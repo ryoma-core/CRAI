@@ -655,7 +655,7 @@ pub async fn apply_permission_consume_in_transaction(
     }
     if one_time != 0 {
         let updated = sqlx::query("UPDATE project_permission_grants SET consumed_at_unix=? WHERE id=? AND consumed_at_unix IS NULL AND revoked_at_unix IS NULL")
-            .bind(command.consumed_at_unix)
+            .bind(consumed_at_unix)
             .bind(&grant_id)
             .execute(&mut *conn)
             .await
@@ -675,7 +675,7 @@ pub async fn apply_permission_consume_in_transaction(
             "capability": command.capability,
             "resource": command.resource,
             "one_time": one_time != 0,
-            "consumed_at_unix": command.consumed_at_unix
+            "consumed_at_unix": consumed_at_unix
         }),
     )
     .await
@@ -691,17 +691,17 @@ pub async fn apply_permission_consume_in_transaction(
                 external_event_id: format!("permission-grant:{grant_id}:consumed"),
                 correlation_id: Some(grant_id.clone()),
                 actor: Some("policy-engine".into()),
-                occurred_at_unix: Some(command.consumed_at_unix),
+                occurred_at_unix: Some(consumed_at_unix),
                 payload: json!({
                     "grant_id": grant_id,
                     "capability": command.capability,
                     "resource": command.resource,
                     "one_time": true,
-                    "consumed_at_unix": command.consumed_at_unix
+                    "consumed_at_unix": consumed_at_unix
                 }),
                 evidence_refs: vec![format!("permission-grant:{grant_id}")],
             },
-            command.consumed_at_unix,
+            consumed_at_unix,
         )
         .await
         .map_err(|error| format!("Permission consume ledger append failed: {error}"))?;
@@ -1586,7 +1586,7 @@ pub async fn apply_system_permission_consume_in_transaction(
         "used",
         "local_runtime",
         json!({ "capability": command.capability }),
-        command.used_at_unix,
+        used_at_unix,
     )
     .await
     .map_err(|error| format!("System permission audit append failed: {error}"))?;
