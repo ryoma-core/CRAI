@@ -633,7 +633,8 @@ impl WorkspaceManager {
                 hit.pointer("/_source/task").cloned()
                     .ok_or_else(|| "Task Workspace candidate has no envelope".to_string())?
             ).map_err(|error| format!("Task Workspace envelope was invalid: {error}"))?;
-            if task.is_deadline_expired(now_ms) || task.attempt >= task.max_attempts {
+            let retry = hit.pointer("/_source/status").and_then(Value::as_str) != Some("pending");
+            if task.is_deadline_expired(now_ms) || (retry && task.attempt >= task.max_attempts) {
                 continue;
             }
             let update_url = self.url(&format!("{index}/_update/{id}?refresh=false"))?;
@@ -641,7 +642,7 @@ impl WorkspaceManager {
                 .json(&json!({
                     "script": {
                         "lang": "painless",
-                        "source": "if ((ctx._source.status == 'pending' || ((ctx._source.status == 'claimed' || ctx._source.status == 'processing') && (ctx._source.lease_expires_at_unix_ms ?: 0) <= params.now)) && ctx._source.task.deadline_at_unix_ms > params.now && ctx._source.attempt < ctx._source.task.max_attempts) { ctx._source.status = 'claimed'; ctx._source.lease_owner = params.owner; ctx._source.lease_expires_at_unix_ms = params.expiry; ctx._source.attempt += 1; ctx._source.task.status = 'claimed'; ctx._source.task.lease_owner = params.owner; ctx._source.task.lease_expires_at_unix_ms = params.expiry; ctx._source.task.attempt = ctx._source.attempt; ctx._source.updated_at_unix_ms = params.now; } else { ctx.op = 'noop'; }",
+                        "source": "if ((ctx._source.status == 'pending' || ((ctx._source.status == 'claimed' || ctx._source.status == 'processing') && (ctx._source.lease_expires_at_unix_ms ?: 0) <= params.now)) && ctx._source.task.deadline_at_unix_ms > params.now && (ctx._source.status == 'pending' || ctx._source.attempt < ctx._source.task.max_attempts)) { if (ctx._source.status != 'pending') { ctx._source.attempt += 1; } ctx._source.status = 'claimed'; ctx._source.lease_owner = params.owner; ctx._source.lease_expires_at_unix_ms = params.expiry; ctx._source.task.status = 'claimed'; ctx._source.task.lease_owner = params.owner; ctx._source.task.lease_expires_at_unix_ms = params.expiry; ctx._source.task.attempt = ctx._source.attempt; ctx._source.updated_at_unix_ms = params.now; } else { ctx.op = 'noop'; }",
                         "params": { "now": now_ms, "expiry": now_ms.saturating_add(lease_ms), "owner": worker_id }
                     }
                 }))
@@ -653,7 +654,7 @@ impl WorkspaceManager {
                 .map_err(|error| format!("Task Workspace claim response was invalid: {error}"))?;
             if response.get("result").and_then(Value::as_str) == Some("updated") {
                 task.status = crate::task_protocol::TaskStatus::Claimed;
-                task.attempt = task.attempt.saturating_add(1);
+                if retry { task.attempt = task.attempt.saturating_add(1); }
                 task.lease_owner = Some(worker_id.to_owned());
                 task.lease_expires_at_unix_ms = Some(now_ms.saturating_add(lease_ms));
                 return Ok(Some(task));
