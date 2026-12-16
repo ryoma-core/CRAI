@@ -2551,27 +2551,36 @@ async fn acquire_knowledge_source(
         ));
     }
 
-    let write_result = state.agent_writer.execute(
-        "knowledge.persist_acquired_source_transaction",
-        statements,
-    ).await.map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({
-            "error": "Source metadata transaction could not be committed",
-            "details": error
-        })),
-    ))?;
-    let persisted_identity = write_result.returned_text.ok_or_else(|| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Source metadata transaction returned no persisted identity" })),
-    ))?;
+    let write_result = state
+        .agent_writer
+        .execute("knowledge.persist_acquired_source_transaction", statements)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": "Source metadata transaction could not be committed",
+                    "details": error
+                })),
+            )
+        })?;
+    let persisted_identity = write_result.returned_text.ok_or_else(|| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Source metadata transaction returned no persisted identity" })),
+        )
+    })?;
     let (persisted_source_id, persisted_version_id) = persisted_identity
         .split_once('\u{1f}')
         .map(|(source_id, version_id)| (source_id.to_owned(), version_id.to_owned()))
-        .ok_or_else(|| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Source metadata transaction returned an invalid identity" })),
-        ))?;
+        .ok_or_else(|| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(
+                    json!({ "error": "Source metadata transaction returned an invalid identity" }),
+                ),
+            )
+        })?;
 
     Ok(Json(json!({
         "source_id": persisted_source_id,
