@@ -392,6 +392,12 @@ enum WriterOperation {
     AgentRunSpanLink {
         command: crate::agent_execution::LinkAgentRunSpanCommand,
     },
+    RuntimeProbeHealthPersist {
+        command: crate::agent_execution::RecordRuntimeProbeHealthCommand,
+    },
+    RuntimeRecoveryProbeClaim {
+        command: crate::agent_execution::ClaimRuntimeRecoveryProbeCommand,
+    },
     AgentExperienceConsolidationRefresh {
         command: crate::agent_execution::RefreshProjectExperienceConsolidationCommand,
     },
@@ -1835,6 +1841,36 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_record_runtime_probe_health_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::agent_execution::RecordRuntimeProbeHealthCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "agent.runtime_probe.health.persist")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::RuntimeProbeHealthPersist { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
+    pub async fn submit_claim_runtime_recovery_probe_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::agent_execution::ClaimRuntimeRecoveryProbeCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "agent.runtime_probe.recovery.claim")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::RuntimeRecoveryProbeClaim { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn submit_refresh_project_experience_consolidation_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
@@ -2811,6 +2847,14 @@ async fn process_request_once(
                 ).await,
             WriterOperation::AgentRunSpanLink { command } =>
                 crate::agent_execution::link_agent_run_span_in_writer_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::RuntimeProbeHealthPersist { command } =>
+                crate::agent_execution::record_runtime_probe_health_in_writer_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::RuntimeRecoveryProbeClaim { command } =>
+                crate::agent_execution::claim_runtime_recovery_probe_in_writer_transaction(
                     &mut *transaction, command
                 ).await,
             WriterOperation::AgentExperienceConsolidationRefresh { command } =>
