@@ -512,6 +512,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         ),
     }
 
+    workspace_manager.spawn_maintenance_worker();
+
     engineering_intelligence::initialize(&databases.agent).await?;
     native_runtime_telemetry::initialize(&databases.agent).await?;
     asset_research::initialize(&databases.agent).await?;
