@@ -3659,20 +3659,23 @@ pub async fn create_patch_batch(
         impact_analysis,
         proposals,
     };
+    let replay_project_id = command.project_id.clone();
+    let replay_action_key = command.agent_action_key.clone();
+    let replay_idempotency_hash = command.idempotency_hash.clone();
     let task = workspace_writer_task("workspace.patch_batch.create");
     let ticket = state.agent_writer
-        .submit_patch_batch_create_task(&task, command.clone())
+        .submit_patch_batch_create_task(&task, command)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     match ticket.wait().await {
         Ok(result) => Ok(Json(workspace_writer_result(result)?)),
         Err(error) if error.contains("PATCH_BATCH_IDEMPOTENCY_REPLAY:") => {
             if let (Some(key), Some(expected_hash)) = (
-                command.agent_action_key.as_deref(),
-                command.idempotency_hash.as_deref(),
+                replay_action_key.as_deref(),
+                replay_idempotency_hash.as_deref(),
             ) {
                 if let Some(existing) = existing_agent_patch_batch_response(
-                    &state, &command.project_id, key, expected_hash
+                    &state, &replay_project_id, key, expected_hash
                 ).await? {
                     return Ok(Json(existing));
                 }
