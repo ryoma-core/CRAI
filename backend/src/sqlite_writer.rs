@@ -407,11 +407,8 @@ impl SqliteWriteQueue {
 
     async fn checkpoint_wal_direct(&self) -> Result<(i64, i64, i64), String> {
         let acquire_started = Instant::now();
-        let mut connection = self
-            .pool
-            .acquire()
-            .await
-            .map_err(|error| {
+        let mut connection =
+            self.pool.acquire().await.map_err(|error| {
                 format!("SQLite WAL checkpoint connection acquire failed: {error}")
             })?;
         self.timing.record_acquire(acquire_started.elapsed());
