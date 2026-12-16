@@ -1703,6 +1703,11 @@ mod tests {
     #[tokio::test]
     #[ignore = "long-running Windows soak harness; run after implementation is complete"]
     async fn long_duration_bounded_writer_soak_survives_restart_and_injected_failures() {
+        assert_eq!(
+            std::env::var("CRAI_RUN_LONG_SQLITE_SOAK").as_deref(),
+            Ok("1"),
+            "set CRAI_RUN_LONG_SQLITE_SOAK=1 before running this ignored soak test"
+        );
         let duration_secs = std::env::var("CRAI_SQLITE_SOAK_DURATION_SECS")
             .ok()
             .and_then(|value| value.parse::<u64>().ok())
@@ -1802,7 +1807,7 @@ mod tests {
             let metrics = writer.metrics().await.unwrap();
             assert_eq!(metrics.queue_capacity, 8);
             assert!(metrics.queue_available_slots <= metrics.queue_capacity);
-            assert!(metrics.completed_requests >= phase_inserted as u64);
+            assert!(metrics.completed_requests >= phase_inserted as i64);
 
             writer.shutdown().await.unwrap();
             pool.close().await;
