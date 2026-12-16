@@ -439,6 +439,18 @@ async fn acquire_distributed_admission_with_priority(
     priority: RuntimeAdmissionPriority,
     schema: &OnceCell<()>,
 ) -> Result<DistributedAdmissionLease, String> {
+    acquire_distributed_admission_inner(pool, endpoint_key, limit, timeout, priority, schema, None).await
+}
+
+async fn acquire_distributed_admission_inner(
+    pool: &SqlitePool,
+    endpoint_key: &str,
+    limit: usize,
+    timeout: Duration,
+    priority: RuntimeAdmissionPriority,
+    schema: &OnceCell<()>,
+    writer: Option<crate::sqlite_writer::SqliteWriteQueue>,
+) -> Result<DistributedAdmissionLease, String> {
     schema
         .get_or_try_init(|| async {
             sqlx::query(
@@ -1057,13 +1069,14 @@ impl RuntimeManager {
             let local_limit = self.effective_in_flight_limit();
             let shared_limit = shared_resource_admission_limit(pool, self.max_in_flight).await;
             Some(
-                acquire_distributed_admission_with_priority(
+                acquire_distributed_admission_inner(
                     pool,
                     &self.admission_key,
                     local_limit.min(shared_limit),
                     queue_deadline.saturating_duration_since(tokio::time::Instant::now()),
                     priority,
                     &self.admission_schema,
+                    self.admission_writer.clone(),
                 )
                 .await?,
             )
