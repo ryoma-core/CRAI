@@ -74,6 +74,105 @@ pub async fn store_context(
     Ok(())
 }
 
+/// Hard byte budgets for ephemeral Working Memory. The global limit covers
+/// context plus retrieved evidence; the per-run limit is the cache/workspace cap.
+#[derive(Debug, Clone, Copy)]
+struct WorkingMemoryBudget {
+    global_bytes: i64,
+    per_run_bytes: i64,
+}
+
+impl WorkingMemoryBudget {
+    fn from_environment() -> Self {
+        fn configured(name: &str, default: i64) -> i64 {
+            std::env::var(name)
+                .ok()
+                .and_then(|value| value.parse::<i64>().ok())
+                .filter(|value| *value > 0)
+                .unwrap_or(default)
+        }
+
+        Self {
+            global_bytes: configured("CRAI_WORKING_MEMORY_GLOBAL_BYTES", 256 * 1024 * 1024),
+            per_run_bytes: configured("CRAI_WORKING_MEMORY_RUN_BYTES", 16 * 1024 * 1024),
+        }
+    }
+}
+
+/// Store one ephemeral context through the User DB writer while enforcing
+/// global and per-execution byte budgets in the same SQLite transaction.
+pub async fn store_context_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    run_id: String,
+    session_id: Option<String>,
+    context: Value,
+) -> Result<(), String> {
+    let budget = WorkingMemoryBudget::from_environment();
+    store_context_queued_with_budget(writer, run_id, session_id, context, budget).await
+}
+
+async fn store_context_queued_with_budget(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    run_id: String,
+    session_id: Option<String>,
+    context: Value,
+    budget: WorkingMemoryBudget,
+) -> Result<(), String> {
+    let encoded = serde_json::to_string(&context).map_err(|error| error.to_string())?;
+    let encoded_bytes = i64::try_from(encoded.len())
+        .map_err(|_| "Working Memory context size exceeds SQLite integer range".to_string())?;
+    let now = unix_time();
+    let result = writer
+        .execute(
+            "working-memory-store-context",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                r#"INSERT INTO working_memory_entries
+                   (run_id,session_id,context_json,context_bytes,created_at_unix,expires_at_unix)
+                   SELECT ?,?,?,?,?,?
+                   WHERE ? <= ?
+                     AND (
+                       COALESCE((SELECT SUM(content_bytes) FROM working_memory_retrieval_items WHERE run_id=?),0)
+                       + ? <= ?
+                     )
+                     AND (
+                       (SELECT COALESCE(SUM(context_bytes),0) FROM working_memory_entries)
+                       + (SELECT COALESCE(SUM(content_bytes),0) FROM working_memory_retrieval_items)
+                       - COALESCE((SELECT context_bytes FROM working_memory_entries WHERE run_id=?),0)
+                       + ? <= ?
+                     )
+                   ON CONFLICT(run_id) DO UPDATE SET
+                     session_id=excluded.session_id,
+                     context_json=excluded.context_json,
+                     context_bytes=excluded.context_bytes,
+                     expires_at_unix=excluded.expires_at_unix"#,
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(run_id.clone()),
+                    session_id.map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                    crate::sqlite_writer::SqliteValue::Text(encoded),
+                    crate::sqlite_writer::SqliteValue::Integer(encoded_bytes),
+                    crate::sqlite_writer::SqliteValue::Integer(now),
+                    crate::sqlite_writer::SqliteValue::Integer(i64::MAX),
+                    crate::sqlite_writer::SqliteValue::Integer(encoded_bytes),
+                    crate::sqlite_writer::SqliteValue::Integer(budget.per_run_bytes),
+                    crate::sqlite_writer::SqliteValue::Text(run_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Integer(encoded_bytes),
+                    crate::sqlite_writer::SqliteValue::Integer(budget.per_run_bytes),
+                    crate::sqlite_writer::SqliteValue::Text(run_id),
+                    crate::sqlite_writer::SqliteValue::Integer(encoded_bytes),
+                    crate::sqlite_writer::SqliteValue::Integer(budget.global_bytes),
+                ],
+            )],
+        )
+        .await?;
+    if result.rows_affected != 1 {
+        return Err(format!(
+            "Working Memory budget exceeded (global={} bytes, per-run={} bytes)",
+            budget.global_bytes, budget.per_run_bytes
+        ));
+    }
+    Ok(())
+}
+
 /// A retrieval result retained only for the lifetime of one QueryExecution.
 /// The durable source remains the Knowledge Generation or Archive Catalog.
 #[derive(Debug, Clone)]
@@ -146,6 +245,20 @@ pub async fn store_retrieval_items_queued(
     run_id: String,
     items: Vec<RetrievalMemoryItem>,
 ) -> Result<usize, String> {
+    store_retrieval_items_queued_with_budget(
+        writer,
+        run_id,
+        items,
+        WorkingMemoryBudget::from_environment(),
+    ).await
+}
+
+async fn store_retrieval_items_queued_with_budget(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    run_id: String,
+    items: Vec<RetrievalMemoryItem>,
+    budget: WorkingMemoryBudget,
+) -> Result<usize, String> {
     const BATCH_SIZE: usize = 30;
     let mut stored = 0usize;
     for batch in items.chunks(BATCH_SIZE) {
@@ -165,9 +278,28 @@ pub async fn store_retrieval_items_queued(
                 })?;
                 Ok(crate::sqlite_writer::WriteStatement::new(
                     r#"INSERT INTO working_memory_retrieval_items
-                       (run_id, source_kind, source_id, content, metadata_json, content_bytes)
-                       VALUES (?, ?, ?, ?, ?, ?)
-                       ON CONFLICT(run_id, source_kind, source_id) DO UPDATE SET
+                       (run_id,source_kind,source_id,content,metadata_json,content_bytes)
+                       SELECT ?,?,?,?,?,?
+                       WHERE EXISTS (
+                         SELECT 1 FROM working_memory_entries
+                         WHERE run_id=?
+                           AND context_bytes
+                             + COALESCE((
+                                 SELECT SUM(content_bytes) FROM working_memory_retrieval_items
+                                 WHERE run_id=? AND NOT(source_kind=? AND source_id=?)
+                               ),0)
+                             + ? <= ?
+                       )
+                       AND (
+                         (SELECT COALESCE(SUM(context_bytes),0) FROM working_memory_entries)
+                         + (SELECT COALESCE(SUM(content_bytes),0) FROM working_memory_retrieval_items)
+                         - COALESCE((
+                             SELECT content_bytes FROM working_memory_retrieval_items
+                             WHERE run_id=? AND source_kind=? AND source_id=?
+                           ),0)
+                         + ? <= ?
+                       )
+                       ON CONFLICT(run_id,source_kind,source_id) DO UPDATE SET
                          content=excluded.content,
                          metadata_json=excluded.metadata_json,
                          content_bytes=excluded.content_bytes"#,
@@ -178,16 +310,36 @@ pub async fn store_retrieval_items_queued(
                         crate::sqlite_writer::SqliteValue::Text(item.content.clone()),
                         crate::sqlite_writer::SqliteValue::Text(metadata_json),
                         crate::sqlite_writer::SqliteValue::Integer(content_bytes),
-                    ],
+                        crate::sqlite_writer::SqliteValue::Text(run_id.clone()),
+                        crate::sqlite_writer::SqliteValue::Text(run_id.clone()),
+                        crate::sqlite_writer::SqliteValue::Text(item.source_kind.clone()),
+                        crate::sqlite_writer::SqliteValue::Text(item.source_id.clone()),
+                        crate::sqlite_writer::SqliteValue::Integer(content_bytes),
+                        crate::sqlite_writer::SqliteValue::Integer(budget.per_run_bytes),
+                        crate::sqlite_writer::SqliteValue::Text(run_id.clone()),
+                        crate::sqlite_writer::SqliteValue::Text(item.source_kind.clone()),
+                        crate::sqlite_writer::SqliteValue::Text(item.source_id.clone()),
+                        crate::sqlite_writer::SqliteValue::Integer(content_bytes),
+                        crate::sqlite_writer::SqliteValue::Integer(budget.global_bytes),
+                    ].into_iter().collect(),
                 ))
             })
             .collect::<Result<Vec<_>, String>>()?;
         if statements.is_empty() {
             continue;
         }
+        let statements = statements
+            .into_iter()
+            .map(|statement| statement.expect_rows_affected(1))
+            .collect();
         let result = writer
             .execute("working-memory-evidence", statements)
-            .await?;
+            .await
+            .map_err(|error| {
+                format!(
+                    "Working Memory evidence batch rejected; check global/per-run budgets or storage health: {error}"
+                )
+            })?;
         stored = stored.saturating_add(result.rows_affected as usize);
     }
     Ok(stored)
