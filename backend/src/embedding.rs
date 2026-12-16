@@ -648,9 +648,34 @@ impl EmbeddingStore {
             || self.lazy_source.as_ref().is_some_and(|source| source.offsets.contains_key(chunk_id))
     }
 
-    /// Consumes the store and transfers its currently resident records.
-    pub fn into_records(self) -> impl Iterator<Item = EmbeddingRecord> {
-        self.records.into_values()
+    /// Consumes the store and loads all vectors into the caller on request.
+    /// Normal pipeline membership checks and saves do not call this eager API.
+    pub fn into_records(self) -> Result<Vec<EmbeddingRecord>, String> {
+        let mut records: Vec<EmbeddingRecord> = self.records.into_values().collect();
+        if let Some(source) = self.lazy_source {
+            let file = std::fs::File::open(&source.path)
+                .map_err(|error| format!("On-demand embedding source open failed: {error}"))?;
+            for (line_index, line) in BufReader::new(file).lines().enumerate() {
+                let line = line.map_err(|error| {
+                    format!("On-demand embedding source read failed at line {}: {error}", line_index + 1)
+                })?;
+                if line.trim().is_empty() {
+                    continue;
+                }
+                let mut record: EmbeddingRecord = serde_json::from_str(&line).map_err(|error| {
+                    format!("On-demand embedding source became invalid at line {}: {error}", line_index + 1)
+                })?;
+                if source.offsets.contains_key(&record.chunk_id)
+                    && !records.iter().any(|loaded| loaded.chunk_id == record.chunk_id)
+                {
+                    if source.compatible_model_id.as_deref() == Some(record.model_id.as_str()) {
+                        record.model_id = self.model_id.clone();
+                    }
+                    records.push(record);
+                }
+            }
+        }
+        Ok(records)
     }
 
     pub fn missing_ids<'a>(&self, chunk_ids: impl IntoIterator<Item = &'a str>) -> Vec<String> {
@@ -686,7 +711,7 @@ impl EmbeddingStore {
             ));
         }
 
-        self.upsert(other.records.into_values())
+        self.upsert(other.into_records()?)
     }
 
     /// Applies a batch atomically: validation errors leave the existing store unchanged.
