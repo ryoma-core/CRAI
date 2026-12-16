@@ -59,10 +59,16 @@ jobs:
           git add backend/src
           git commit -m 'style: format backend Rust sources [skip ci]'
 
+          git fetch origin master
+          git rebase origin/master
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Could not rebase rustfmt output onto the latest master.'
+          }
+
           $token = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:GH_TOKEN"))
           git -c "http.extraheader=AUTHORIZATION: basic $token" push origin HEAD:master
           if ($LASTEXITCODE -ne 0) {
-            throw 'Could not push the rustfmt-only commit to master.'
+            throw 'Could not push the rebased rustfmt-only commit to master.'
           }
 
       - name: Backend cargo check

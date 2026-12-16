@@ -3622,3 +3622,13 @@ Next:
 - The previous run's rustfmt and all other Backend type checks completed; the
   next run will verify this final borrow correction and proceed to Clippy,
   tests and Release Build if successful.
+
+
+2026-12-17 — CI formatter push race hardening
+---------------------------------------------
+- The Windows rustfmt step succeeded, but its follow-up format-only commit was
+  rejected because additional test-only import commits landed on master after
+  checkout. No source validation ran in that attempt.
+- Updated the temporary formatter reconciliation step to fetch and rebase its
+  formatting-only commit onto the latest master before pushing. This preserves
+  concurrent master work and avoids force-push behavior.
