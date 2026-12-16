@@ -155,7 +155,10 @@ pub async fn synchronize_catalog_queued(
     let command = SynchronizeNavigationCatalogCommand {
         knowledge_root: knowledge_root.to_string_lossy().into_owned(),
     };
-    let task = crate::workspace::workspace_writer_task("navigation.catalog.sync");
+    let mut task = crate::workspace::workspace_writer_task("navigation.catalog.sync");
+    // Catalog reconciliation streams the active Generation and may touch a
+    // large metadata set; use a bounded long-running Writer deadline.
+    task.deadline_at_unix_ms = task.created_at_unix_ms.saturating_add(15 * 60 * 1_000);
     let ticket = writer.submit_synchronize_navigation_catalog_task(&task, command).await?;
     let result = ticket.wait().await.map_err(|error| format!("Navigation catalog Writer task failed: {error}"))?;
     serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
