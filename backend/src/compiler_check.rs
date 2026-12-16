@@ -351,34 +351,27 @@ async fn reject_with_audit(
     }
 }
 
-async fn authorize_and_record_start(
-    state: Arc<AppState>,
-    project_id: String,
-    check_id: String,
-    command_display: String,
-) -> Result<PathBuf, ApiError> {
-    let mut tx_connection = state.agent_db.acquire().await.map_err(|_| {
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Could not acquire permission connection",
-        )
-    })?;
-    let mut tx = (&mut *tx_connection).begin().await.map_err(|_| {
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Could not begin permission transaction",
-        )
-    })?;
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct AuthorizeCompilerCheckStartCommand {
+    pub project_id: String,
+    pub check_id: String,
+    pub command_display: String,
+}
+
+pub(crate) async fn authorize_compiler_check_start_in_writer_transaction(
+    connection: &mut SqliteConnection,
+    command: AuthorizeCompilerCheckStartCommand,
+) -> Result<Value, String> {
 
     let project = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
         .bind(project_id.clone())
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *connection)
         .await
         .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not read project"))?;
 
     let Some(project) = project else {
         append_audit_in_transaction(
-            &mut *tx,
+            &mut *connection,
             project_id.clone(),
             "compiler_check.denied".to_owned(),
             Some(check_id.clone()),
@@ -391,19 +384,13 @@ async fn authorize_and_record_start(
                 "Could not audit denied compiler check",
             )
         })?;
-        tx.commit().await.map_err(|_| {
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Could not commit denial audit",
-            )
-        })?;
-        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+        return Ok(json!({"authorized":false,"status":StatusCode::NOT_FOUND.as_u16(),"message":"Project not found"}));
     };
 
     let root_path: Option<String> = project.get("root_path");
     let Some(root_path) = root_path else {
         append_audit_in_transaction(
-            &mut *tx,
+            &mut *connection,
             project_id.clone(),
             "compiler_check.denied".to_owned(),
             Some(check_id.clone()),
@@ -416,23 +403,14 @@ async fn authorize_and_record_start(
                 "Could not audit denied compiler check",
             )
         })?;
-        tx.commit().await.map_err(|_| {
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Could not commit denial audit",
-            )
-        })?;
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "Project directory is not connected",
-        ));
+        return Ok(json!({"authorized":false,"status":StatusCode::CONFLICT.as_u16(),"message":"Project directory is not connected"}));
     };
 
     let canonical_root = match tokio::fs::canonicalize(&root_path).await {
         Ok(path) => path,
         Err(_) => {
             append_audit_in_transaction(
-                &mut *tx,
+                &mut *connection,
                 project_id.clone(),
                 "compiler_check.denied".to_owned(),
                 Some(check_id.clone()),
@@ -445,22 +423,13 @@ async fn authorize_and_record_start(
                     "Could not audit denied compiler check",
                 )
             })?;
-            tx.commit().await.map_err(|_| {
-                api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Could not commit denial audit",
-                )
-            })?;
-            return Err(api_error(
-                StatusCode::CONFLICT,
-                "Connected project directory is unavailable",
-            ));
+            return Ok(json!({"authorized":false,"status":StatusCode::CONFLICT.as_u16(),"message":"Connected project directory is unavailable"}));
         }
     };
     let root_metadata = tokio::fs::metadata(&canonical_root).await;
     if !root_metadata.is_ok_and(|metadata| metadata.is_dir()) {
         append_audit_in_transaction(
-            &mut *tx,
+            &mut *connection,
             project_id.clone(),
             "compiler_check.denied".to_owned(),
             Some(check_id.clone()),
@@ -473,16 +442,7 @@ async fn authorize_and_record_start(
                 "Could not audit denied compiler check",
             )
         })?;
-        tx.commit().await.map_err(|_| {
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Could not commit denial audit",
-            )
-        })?;
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "Connected project root is not a directory",
-        ));
+        return Ok(json!({"authorized":false,"status":StatusCode::CONFLICT.as_u16(),"message":"Connected project root is not a directory"}));
     }
 
     let rows = sqlx::query(
@@ -492,7 +452,7 @@ async fn authorize_and_record_start(
          ORDER BY created_at_unix DESC, rowid DESC",
     )
     .bind(project_id.clone())
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut *connection)
     .await
     .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not read execution grants"))?;
 
@@ -513,7 +473,7 @@ async fn authorize_and_record_start(
         Ok(grant) => grant.clone(),
         Err(reason) => {
             append_audit_in_transaction(
-                &mut *tx,
+                &mut *connection,
                 project_id.clone(),
                 "compiler_check.denied".to_owned(),
                 Some(check_id.clone()),
@@ -531,16 +491,11 @@ async fn authorize_and_record_start(
                     "Could not audit denied compiler check",
                 )
             })?;
-            tx.commit().await.map_err(|_| {
-                api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Could not commit denial audit",
-                )
-            })?;
-            return Err(api_error(
-                StatusCode::FORBIDDEN,
-                format!("Compiler check denied: {}", reason.as_str()),
-            ));
+            return Ok(json!({
+                "authorized":false,
+                "status":StatusCode::FORBIDDEN.as_u16(),
+                "message":format!("Compiler check denied: {}", reason.as_str())
+            }));
         }
     };
 
@@ -556,7 +511,7 @@ async fn authorize_and_record_start(
         .bind(&grant.id)
         .bind(project_id.clone())
         .bind(now_unix())
-        .execute(&mut *tx)
+        .execute(&mut *connection)
         .await
         .map_err(|_| {
             api_error(
@@ -567,7 +522,7 @@ async fn authorize_and_record_start(
 
         if updated.rows_affected() != 1 {
             append_audit_in_transaction(
-                &mut *tx,
+                &mut *connection,
                 project_id.clone(),
                 "compiler_check.denied".to_owned(),
                 Some(check_id.clone()),
@@ -575,21 +530,16 @@ async fn authorize_and_record_start(
             )
             .await
             .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not audit denied compiler check"))?;
-            tx.commit().await.map_err(|_| {
-                api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Could not commit denial audit",
-                )
-            })?;
-            return Err(api_error(
-                StatusCode::FORBIDDEN,
-                "Compiler check denied: execution grant is no longer valid",
-            ));
+            return Ok(json!({
+                "authorized":false,
+                "status":StatusCode::FORBIDDEN.as_u16(),
+                "message":"Compiler check denied: execution grant is no longer valid"
+            }));
         }
     }
 
     append_audit_in_transaction(
-        &mut *tx,
+        &mut *connection,
         project_id.clone(),
         if command_display == CARGO_TEST_DISPLAY {
             "cargo_test.started".to_owned()
@@ -612,14 +562,33 @@ async fn authorize_and_record_start(
         )
     })?;
 
-    tx.commit().await.map_err(|_| {
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Could not commit execution audit; command was not started",
-        )
-    })?;
+    Ok(json!({"authorized":true,"canonical_root":canonical_root.to_string_lossy()}))
 
-    Ok(canonical_root)
+}
+
+async fn authorize_and_record_start(
+    state: Arc<AppState>,
+    project_id: String,
+    check_id: String,
+    command_display: String,
+) -> Result<PathBuf, ApiError> {
+    let command = AuthorizeCompilerCheckStartCommand { project_id, check_id, command_display };
+    let task = crate::workspace::workspace_writer_task("compiler.check.authorize_start");
+    let ticket = state.agent_writer.submit_authorize_compiler_check_start_task(&task, command)
+        .await.map_err(|error| api_error(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    let result = ticket.wait().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if payload.get("authorized").and_then(Value::as_bool) != Some(true) {
+        let status = payload.get("status").and_then(Value::as_u64)
+            .and_then(|value| StatusCode::from_u16(value as u16).ok())
+            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        let message = payload.get("message").and_then(Value::as_str).unwrap_or("Compiler check authorization failed");
+        return Err(api_error(status, message));
+    }
+    let root = payload.get("canonical_root").and_then(Value::as_str)
+        .ok_or_else(|| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Compiler check authorization omitted project root"))?;
+    Ok(PathBuf::from(root))
 }
 
 #[derive(Debug, Clone, Serialize)]
