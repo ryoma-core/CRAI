@@ -326,6 +326,7 @@ fn audit_event_hash_v1(
     hex::encode(Sha256::digest(canonical.as_bytes()))
 }
 
+#[cfg(test)]
 fn append_audit<'a>(
     conn: &'a mut SqliteConnection,
     project_id: &str,
@@ -362,6 +363,7 @@ fn append_audit_as<'a>(
     )
 }
 
+#[cfg(test)]
 fn append_audit_owned<'a>(
     conn: &'a mut SqliteConnection,
     project_id: String,
