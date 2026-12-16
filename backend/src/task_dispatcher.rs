@@ -60,7 +60,7 @@ async fn dispatch_task_workspace(
         }
         "finish" => {
             let task_id = required_string(payload, "task_id")?;
-            let worker_id = required("worker_id")?;
+            let worker_id = required_string(payload, "worker_id")?;
             let result = if let Some(error) = payload.get("error").filter(|value| !value.is_null()) {
                 let error: TaskError = serde_json::from_value(error.clone()).map_err(|error| {
                     TaskError::new(TaskErrorCode::InvalidEnvelope, format!("IPC task error is invalid: {error}"), false)
@@ -78,8 +78,25 @@ async fn dispatch_task_workspace(
             }
             Ok(json!({"finished": true, "task_id": task_id}))
         }
+        "cancel" => {
+            let task_id = required_string(payload, "task_id")?;
+            let updated = state.workspace_manager
+                .request_task_cancellation(execution_id, task_id).await
+                .map_err(|error| TaskError::new(TaskErrorCode::PersistenceFailure, error, true))?;
+            if !updated {
+                return Err(TaskError::new(TaskErrorCode::NotFound, "Task does not exist or is already terminal", false));
+            }
+            Ok(json!({"cancellation_requested": true, "task_id": task_id}))
+        }
+        "status" => {
+            let task_id = required_string(payload, "task_id")?;
+            let status = state.workspace_manager.task_status(execution_id, task_id).await
+                .map_err(|error| TaskError::new(TaskErrorCode::DependencyUnavailable, error, true))?
+                .ok_or_else(|| TaskError::new(TaskErrorCode::NotFound, "Task does not exist", false))?;
+            Ok(status)
+        }
         "acknowledge" => {
-            let task_id = required("task_id")?;
+            let task_id = required_string(payload, "task_id")?;
             let retention_secs = payload.get("retention_seconds").and_then(Value::as_u64).unwrap_or(86_400).clamp(0, 2_592_000);
             let updated = state.workspace_manager.acknowledge_task(execution_id, task_id, Duration::from_secs(retention_secs)).await
                 .map_err(|error| TaskError::new(TaskErrorCode::PersistenceFailure, error, true))?;
