@@ -896,13 +896,17 @@ mod tests {
         let value: String = sqlx::query_scalar("SELECT value FROM queue_test WHERE id=1")
             .fetch_one(&pool).await.unwrap();
         assert_eq!(value, "protocol");
-        assert!(writer.submit_task(
-            &task_envelope("protocol-write-expired", -1),
+        let mut expired = task_envelope("protocol-write-expired", 1);
+        expired.created_at_unix_ms -= 10_000;
+        expired.deadline_at_unix_ms = expired.created_at_unix_ms + 9_999;
+        let expired_result = writer.submit_task(
+            &expired,
             vec![WriteStatement::new(
                 "INSERT INTO queue_test(value) VALUES(?)",
                 vec![SqliteValue::Text("must-not-write".into())],
             )],
-        ).await.unwrap_err().contains("deadline has expired"));
+        ).await;
+        assert!(matches!(expired_result, Err(error) if error.contains("deadline has expired")));
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM queue_test")
             .fetch_one(&pool).await.unwrap();
         assert_eq!(count, 1);
