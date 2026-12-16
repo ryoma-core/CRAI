@@ -2800,3 +2800,21 @@ Next Agent Execution targets:
 - Runtime capacity lease claim, renewal and release writes.
 - Agent Run finalization transaction.
 - Verification attachment and remaining dispatch lifecycle writes.
+
+2026-12-16 — Finalization migration review / safe rollback
+---------------------------------------------------------
+- A first mechanical extraction of the large finalize_agent_run function did
+  not preserve clean function boundaries. The attempted source transformation
+  was immediately reverted before further edits.
+- Restored backend/src/agent_execution.rs to the exact pre-attempt content
+  (SHA 66d8d815e7ac6ec2291bde82b43980f4f4aaa2d7) in commit
+  0313bcbdb8d851d0f1709b0d1655f7bbefe4e38f. The existing finalization
+  implementation remains unchanged; no partial FinalizeAgentRunCommand or
+  Writer route remains.
+- Re-fetched the file from master and verified the original finalizer is present,
+  the incomplete command is absent, and the eight production feedback Writer
+  submissions remain intact.
+- Finalization is still a direct-transaction P0 candidate. It requires a
+  controlled extraction with explicit result-state round-trip tests before
+  migration. No build/tests were run.
+
