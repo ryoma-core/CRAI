@@ -548,7 +548,10 @@ impl WorkspaceManager {
                 "depth_reached": 0
             }));
         }
-        if seed_source_ids.iter().any(|id| id.trim().is_empty() || id.len() > 512) {
+        if seed_source_ids
+            .iter()
+            .any(|id| id.trim().is_empty() || id.len() > 512)
+        {
             return Err("Relationship traversal source IDs must contain 1 to 512 bytes".into());
         }
         let Some(workspace_id) = self.find_workspace_id(execution_id).await? else {
@@ -559,7 +562,10 @@ impl WorkspaceManager {
             }));
         };
 
-        let mut visited = seed_source_ids.iter().cloned().collect::<std::collections::BTreeSet<_>>();
+        let mut visited = seed_source_ids
+            .iter()
+            .cloned()
+            .collect::<std::collections::BTreeSet<_>>();
         let mut frontier = visited.clone();
         let mut relationships = Vec::<Value>::new();
         let mut relationship_keys = std::collections::HashSet::<String>::new();
@@ -572,7 +578,10 @@ impl WorkspaceManager {
                 break;
             }
             let ids = frontier.iter().cloned().collect::<Vec<_>>();
-            let url = self.url(&format!("{}/_search", self.index_name(WorkspaceIndex::Relationships)))?;
+            let url = self.url(&format!(
+                "{}/_search",
+                self.index_name(WorkspaceIndex::Relationships)
+            ))?;
             let response = self
                 .authenticated(self.client.post(&url))
                 .json(&json!({
@@ -599,16 +608,25 @@ impl WorkspaceManager {
                 .await
                 .map_err(|error| format!("Relationship traversal response was invalid: {error}"))?;
             if !status.is_success() {
-                return Err(format!("Relationship traversal failed: HTTP {status}: {payload}"));
+                return Err(format!(
+                    "Relationship traversal failed: HTTP {status}: {payload}"
+                ));
             }
 
             let mut next_frontier = std::collections::BTreeSet::new();
             let hits = payload.pointer("/hits/hits").and_then(Value::as_array);
             for hit in hits.into_iter().flatten() {
-                let Some(record) = hit.get("_source") else { continue };
-                let source_id = record.get("source_id").and_then(Value::as_str).unwrap_or_default();
-                let target_id = record.pointer("/metadata/target_source_id")
-                    .and_then(Value::as_str).unwrap_or_default();
+                let Some(record) = hit.get("_source") else {
+                    continue;
+                };
+                let source_id = record
+                    .get("source_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let target_id = record
+                    .pointer("/metadata/target_source_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
                 if source_id.is_empty() || target_id.is_empty() {
                     continue;
                 }
