@@ -737,7 +737,10 @@ async fn record_trace_queued(
         for batch in items.chunks(30) {
             let mut catalog_statements = Vec::with_capacity(batch.len());
             for item in batch {
-                let source_kind = item.get("source_kind").and_then(Value::as_str).unwrap_or("");
+                let source_kind = item
+                    .get("source_kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
                 let source_id = item.get("source_id").and_then(Value::as_str).unwrap_or("");
                 if source_kind.is_empty() || source_id.is_empty() {
                     continue;
@@ -755,7 +758,9 @@ async fn record_trace_queued(
                 ));
             }
             if !catalog_statements.is_empty() {
-                writer.execute("navigation-catalog-projection", catalog_statements).await?;
+                writer
+                    .execute("navigation-catalog-projection", catalog_statements)
+                    .await?;
             }
         }
     }
