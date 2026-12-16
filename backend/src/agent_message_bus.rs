@@ -4,7 +4,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
     Json,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
@@ -255,7 +255,7 @@ pub(crate) fn validate_evidence_refs(value: &Value) -> Result<(), &'static str> 
     Ok(())
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SendMessage {
     pub task_id: String,
     pub dispatch_id: String,
@@ -266,6 +266,123 @@ pub struct SendMessage {
     pub message_type: String,
     pub body: String,
     pub evidence_refs: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MessagePublishCommand {
+    pub project_id: String,
+    pub run_id: String,
+    pub input: SendMessage,
+    pub producer_evidence_refs: Value,
+    pub evidence_attested_count: usize,
+}
+
+pub async fn publish_message_in_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &MessagePublishCommand,
+) -> Result<Value, String> {
+    let project_id = &command.project_id;
+    let run_id = &command.run_id;
+    let input = &command.input;
+    let lease = sqlx::query(
+        "SELECT d.agent_role,d.lease_epoch,d.lease_owner,d.lease_expires_at_unix,d.status,d.agent_run_id
+         FROM agent_task_dispatches d
+         JOIN project_tasks t ON t.id=d.task_id AND t.project_id=d.project_id
+         JOIN agent_runs r ON r.id=? AND r.project_id=d.project_id
+             AND r.status='running' AND r.cancel_requested_at_unix IS NULL
+             AND t.status='in_progress'
+         WHERE d.id=? AND d.project_id=? AND d.task_id=?"
+    )
+    .bind(run_id).bind(&input.dispatch_id).bind(project_id).bind(&input.task_id)
+    .fetch_optional(&mut *connection).await
+    .map_err(|error| format!("Message lease lookup failed: {error}"))?;
+    let Some(lease) = lease else {
+        return Err("MESSAGE_DISPATCH_NOT_FOUND: Matching task dispatch/run was not found".into());
+    };
+    let lease_role: String = lease.get("agent_role");
+    let lease_epoch: i64 = lease.get("lease_epoch");
+    let lease_owner: String = lease.get("lease_owner");
+    let expires: i64 = lease.get("lease_expires_at_unix");
+    let status: String = lease.get("status");
+    let linked_run: Option<String> = lease.get("agent_run_id");
+    if linked_run.as_deref() != Some(run_id.as_str()) {
+        return Err("MESSAGE_LEASE_CONFLICT: Dispatch is not linked to this Agent Run".into());
+    }
+    if lease_role != input.sender_role {
+        return Err("MESSAGE_FORBIDDEN: Sender role does not own this dispatch".into());
+    }
+    if status != "running"
+        || lease_epoch != input.lease_epoch
+        || lease_owner != input.lease_owner
+        || !dispatch_lease_is_current(expires, now_unix())
+    {
+        return Err("MESSAGE_LEASE_CONFLICT: Dispatch lease expired or was reassigned; stale message rejected".into());
+    }
+    let sequence: i64 = sqlx::query_scalar(
+        "INSERT INTO agent_inter_message_cursors(run_id,task_id,last_sequence)
+         VALUES(?,?,1)
+         ON CONFLICT(run_id,task_id) DO UPDATE
+         SET last_sequence=last_sequence+1
+         RETURNING last_sequence",
+    )
+    .bind(run_id)
+    .bind(&input.task_id)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| format!("Message sequence allocation failed: {error}"))?;
+    let id = Uuid::new_v4().to_string();
+    let created = now_unix();
+    let refs_json = command.producer_evidence_refs.to_string();
+    sqlx::query(
+        "INSERT INTO agent_inter_messages
+         (id,project_id,run_id,task_id,dispatch_id,lease_epoch,sequence,sender_role,recipient_role,message_type,body,evidence_refs_json,created_at_unix)
+         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)"
+    )
+    .bind(&id).bind(project_id).bind(run_id).bind(&input.task_id)
+    .bind(&input.dispatch_id).bind(input.lease_epoch).bind(sequence)
+    .bind(&input.sender_role).bind(&input.recipient_role).bind(&input.message_type)
+    .bind(&input.body).bind(&refs_json).bind(created)
+    .execute(&mut *connection).await
+    .map_err(|error| format!("Message insert failed: {error}"))?;
+    if let Some(items) = command.producer_evidence_refs.as_array() {
+        for item in items {
+            let Some(attestation) = item.get("producer_attestation") else { continue; };
+            if attestation.get("status").and_then(Value::as_str) != Some("verified") {
+                continue;
+            }
+            sqlx::query("INSERT INTO agent_evidence_attestations
+                (attestation_id,message_id,project_id,run_id,task_id,producer_role,artifact_locator,sha256,byte_length,verified_at_unix)
+                VALUES(?,?,?,?,?,?,?,?,?,?)")
+                .bind(attestation.get("attestation_id").and_then(Value::as_str).unwrap_or_default())
+                .bind(&id).bind(project_id).bind(run_id).bind(&input.task_id).bind(&input.sender_role)
+                .bind(item.get("locator").and_then(Value::as_str).unwrap_or_default())
+                .bind(attestation.get("sha256").and_then(Value::as_str).unwrap_or_default())
+                .bind(attestation.get("byte_length").and_then(Value::as_i64).unwrap_or(0))
+                .bind(attestation.get("verified_at_unix").and_then(Value::as_i64).unwrap_or(created))
+                .execute(&mut *connection).await
+                .map_err(|error| format!("Producer evidence attestation insert failed: {error}"))?;
+        }
+    }
+    crate::agent_control::record_event_in_transaction(
+        connection,
+        project_id,
+        "agent.message_published",
+        Some(&id),
+        json!({
+            "run_id":run_id,"task_id":input.task_id,"sequence":sequence,
+            "sender_role":input.sender_role,"recipient_role":input.recipient_role,
+            "message_type":input.message_type,"dispatch_id":input.dispatch_id,
+            "lease_epoch":input.lease_epoch,
+            "evidence_ref_count":command.producer_evidence_refs.as_array().map(Vec::len).unwrap_or(0),
+            "producer_attested_count":command.evidence_attested_count
+        })
+    ).await.map_err(|error| format!("Message publication audit append failed: {error}"))?;
+    Ok(json!({
+        "message_id":id,"project_id":project_id,"run_id":run_id,
+        "task_id":input.task_id,"sequence":sequence,"status":"published",
+        "immutable":true,"lease_fenced":true,
+        "producer_attested_count":command.evidence_attested_count
+    }))
 }
 
 pub async fn send_message(
@@ -283,65 +400,21 @@ pub async fn send_message(
         || input.lease_owner.len() > 256
         || input.lease_epoch < 1
     {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Invalid task or dispatch lease identity",
-        ));
+        return Err(err(StatusCode::BAD_REQUEST, "Invalid task or dispatch lease identity"));
     }
     if !valid_role(&input.sender_role) || !valid_role(&input.recipient_role) {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Unsupported sender or recipient role",
-        ));
+        return Err(err(StatusCode::BAD_REQUEST, "Unsupported sender or recipient role"));
     }
-    if !matches!(
-        input.message_type.as_str(),
-        "request" | "response" | "finding" | "decision" | "handoff" | "status"
-    ) {
-        return Err(err(StatusCode::BAD_REQUEST, "Unsupported message_type"));
+    if !matches!(input.message_type.as_str(), "task" | "result" | "evidence" | "status" | "delegation") {
+        return Err(err(StatusCode::BAD_REQUEST, "Unsupported Agent message type"));
     }
-    if input.body.trim().is_empty() || input.body.len() > 16 * 1024 {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Message body must contain 1 to 16384 bytes",
-        ));
+    if input.body.len() > 64 * 1024 {
+        return Err(err(StatusCode::PAYLOAD_TOO_LARGE, "Agent message body exceeds 64 KiB"));
     }
-    validate_evidence_refs(&input.evidence_refs)
-        .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
-
-    // A message is a set of evidence objects, not a list of repeated reads.
-    // Keep the first identical locator and reject conflicting expected digests.
-    let mut normalized_refs = input.evidence_refs;
-    if let Some(items) = normalized_refs.as_array_mut() {
-        let mut seen = std::collections::BTreeMap::<(String, String), Option<String>>::new();
-        let mut deduplicated = Vec::with_capacity(items.len());
-        for item in items.drain(..) {
-            let kind = item.get("kind").and_then(Value::as_str).unwrap_or("");
-            let locator = item.get("locator").and_then(Value::as_str).unwrap_or("");
-            if matches!(kind, "file" | "artifact") {
-                let key = (kind.to_string(), locator.to_string());
-                let digest = item
-                    .get("sha256")
-                    .and_then(Value::as_str)
-                    .map(str::to_ascii_lowercase);
-                if let Some(previous) = seen.get(&key) {
-                    if previous != &digest {
-                        return Err(err(
-                            StatusCode::BAD_REQUEST,
-                            format!("Conflicting SHA-256 values for duplicate evidence locator: {locator}"),
-                        ));
-                    }
-                    continue;
-                }
-                seen.insert(key, digest);
-            }
-            deduplicated.push(item);
-        }
-        *items = deduplicated;
-    }
-
-    // Hash files before acquiring SQLite's writer reservation. The authoritative
-    // lease is still revalidated inside BEGIN IMMEDIATE before publication.
+    let mut normalized_refs = normalize_evidence_refs(input.evidence_refs.clone())
+        .map_err(|error| err(StatusCode::BAD_REQUEST, error))?;
+    deduplicate_evidence_refs(&mut normalized_refs)
+        .map_err(|error| err(StatusCode::BAD_REQUEST, error))?;
     let producer_evidence_refs = attest_producer_evidence_refs(
         &state.agent_db,
         &project_id,
@@ -349,138 +422,65 @@ pub async fn send_message(
         &input.task_id,
         &input.sender_role,
         normalized_refs,
-    )
-    .await;
+    ).await;
     let evidence_attested_count = producer_evidence_refs.as_array().map_or(0, |items| {
-        items
-            .iter()
-            .filter(|item| {
-                item.pointer("/producer_attestation/status")
-                    .and_then(Value::as_str)
-                    == Some("verified")
-            })
-            .count()
+        items.iter().filter(|item| {
+            item.pointer("/producer_attestation/status")
+                .and_then(Value::as_str) == Some("verified")
+        }).count()
     });
-
-    // Acquire SQLite's writer reservation before validating the lease. This
-    // prevents a concurrent lease reassignment from racing the read-to-write
-    // transition and makes message publication linearizable with lease updates.
-    let _writer_guard = state.agent_writer.lock_transaction().await;
-    let mut tx = state
-        .agent_db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let lease = sqlx::query(
-        "SELECT d.agent_role,d.lease_epoch,d.lease_owner,d.lease_expires_at_unix,d.status,d.agent_run_id
-         FROM agent_task_dispatches d
-         JOIN project_tasks t ON t.id=d.task_id AND t.project_id=d.project_id
-         JOIN agent_runs r ON r.id=? AND r.project_id=d.project_id
-             AND r.status='running' AND r.cancel_requested_at_unix IS NULL
-             AND t.status='in_progress'
-         WHERE d.id=? AND d.project_id=? AND d.task_id=?"
-    )
-    .bind(&run_id).bind(&input.dispatch_id).bind(&project_id).bind(&input.task_id)
-    .fetch_optional(&mut *tx).await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let Some(lease) = lease else {
-        return Err(err(
-            StatusCode::NOT_FOUND,
-            "Matching task dispatch/run was not found",
-        ));
+    let command = MessagePublishCommand {
+        project_id,
+        run_id,
+        input,
+        producer_evidence_refs,
+        evidence_attested_count,
     };
-    let lease_role: String = lease.get("agent_role");
-    let lease_epoch: i64 = lease.get("lease_epoch");
-    let lease_owner: String = lease.get("lease_owner");
-    let expires: i64 = lease.get("lease_expires_at_unix");
-    let status: String = lease.get("status");
-    let linked_run: Option<String> = lease.get("agent_run_id");
-    if linked_run.as_deref() != Some(run_id.as_str()) {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "Dispatch is not linked to this Agent Run",
-        ));
-    }
-    if lease_role != input.sender_role {
-        return Err(err(
-            StatusCode::FORBIDDEN,
-            "Sender role does not own this dispatch",
-        ));
-    }
-    if status != "running"
-        || lease_epoch != input.lease_epoch
-        || lease_owner != input.lease_owner
-        || !dispatch_lease_is_current(expires, now_unix())
-    {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "Dispatch lease expired or was reassigned; stale message rejected",
-        ));
-    }
-    let sequence: i64 = sqlx::query_scalar(
-        "INSERT INTO agent_inter_message_cursors(run_id,task_id,last_sequence)
-         VALUES(?,?,1)
-         ON CONFLICT(run_id,task_id) DO UPDATE
-         SET last_sequence=last_sequence+1
-         RETURNING last_sequence",
-    )
-    .bind(&run_id)
-    .bind(&input.task_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let id = Uuid::new_v4().to_string();
-    let created = now_unix();
-    let refs_json = producer_evidence_refs.to_string();
-    sqlx::query(
-        "INSERT INTO agent_inter_messages
-         (id,project_id,run_id,task_id,dispatch_id,lease_epoch,sequence,sender_role,recipient_role,message_type,body,evidence_refs_json,created_at_unix)
-         VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)"
-    )
-    .bind(&id).bind(&project_id).bind(&run_id).bind(&input.task_id)
-    .bind(&input.dispatch_id).bind(input.lease_epoch).bind(sequence)
-    .bind(&input.sender_role).bind(&input.recipient_role).bind(&input.message_type)
-    .bind(&input.body).bind(&refs_json).bind(created)
-    .execute(&mut *tx).await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if let Some(items) = producer_evidence_refs.as_array() {
-        for item in items {
-            let Some(attestation) = item.get("producer_attestation") else {
-                continue;
-            };
-            if attestation.get("status").and_then(Value::as_str) != Some("verified") {
-                continue;
-            }
-            sqlx::query("INSERT INTO agent_evidence_attestations
-                (attestation_id,message_id,project_id,run_id,task_id,producer_role,artifact_locator,sha256,byte_length,verified_at_unix)
-                VALUES(?,?,?,?,?,?,?,?,?,?)")
-                .bind(attestation.get("attestation_id").and_then(Value::as_str).unwrap_or_default())
-                .bind(&id).bind(&project_id).bind(&run_id).bind(&input.task_id).bind(&input.sender_role)
-                .bind(item.get("locator").and_then(Value::as_str).unwrap_or_default())
-                .bind(attestation.get("sha256").and_then(Value::as_str).unwrap_or_default())
-                .bind(attestation.get("byte_length").and_then(Value::as_i64).unwrap_or(0))
-                .bind(attestation.get("verified_at_unix").and_then(Value::as_i64).unwrap_or(created))
-                .execute(&mut *tx).await
-                .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        }
-    }
-    crate::agent_control::record_event_in_transaction(
-        &mut *tx, &project_id, "agent.message_published", Some(&id),
-        json!({"run_id":run_id,"task_id":input.task_id,"sequence":sequence,
-            "sender_role":input.sender_role,"recipient_role":input.recipient_role,
-            "message_type":input.message_type,"dispatch_id":input.dispatch_id,
-            "lease_epoch":input.lease_epoch,"evidence_ref_count":producer_evidence_refs.as_array().map(Vec::len).unwrap_or(0),
-            "producer_attested_count":evidence_attested_count})
-    ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    tx.commit()
+    let task_id = Uuid::new_v4().to_string();
+    let created_at_unix_ms = now_unix().saturating_mul(1000).max(1);
+    let task = crate::task_protocol::TaskEnvelope {
+        protocol_version: crate::task_protocol::TASK_PROTOCOL_VERSION.to_owned(),
+        task_id: task_id.clone(),
+        correlation_id: task_id,
+        requester_id: "backend.agent_message_bus".into(),
+        target_id: "sqlite_writer.agent".into(),
+        task_type: "sqlite_writer".into(),
+        operation: "agent_message.publish".into(),
+        payload: None,
+        payload_ref: None,
+        status: crate::task_protocol::TaskStatus::Pending,
+        created_at_unix_ms,
+        deadline_at_unix_ms: created_at_unix_ms.saturating_add(30_000),
+        attempt: 1,
+        max_attempts: 3,
+        lease_owner: None,
+        lease_expires_at_unix_ms: None,
+        error: None,
+        cancel_requested_at_unix_ms: None,
+        acknowledged_at_unix_ms: None,
+    };
+    let ticket = state.agent_writer
+        .submit_agent_message_publish_task(&task, command)
         .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(
-        json!({"message_id":id,"project_id":project_id,"run_id":run_id,
-        "task_id":input.task_id,"sequence":sequence,"status":"published",
-        "immutable":true,"lease_fenced":true,"producer_attested_count":evidence_attested_count}),
-    ))
+    let result = ticket.wait().await.map_err(|error| {
+        if error.contains("MESSAGE_DISPATCH_NOT_FOUND:") {
+            err(StatusCode::NOT_FOUND, error)
+        } else if error.contains("MESSAGE_FORBIDDEN:") {
+            err(StatusCode::FORBIDDEN, error)
+        } else if error.contains("MESSAGE_LEASE_CONFLICT:") {
+            err(StatusCode::CONFLICT, error)
+        } else {
+            err(StatusCode::INTERNAL_SERVER_ERROR, error)
+        }
+    })?;
+    let payload = result.returned_text.as_deref()
+        .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "Agent message Writer result is missing"))?;
+    let value = serde_json::from_str::<Value>(payload)
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(value))
 }
+
 
 #[derive(Clone, Deserialize)]
 pub struct ListQuery {
