@@ -24,7 +24,7 @@ type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 const MAX_EVENT_BYTES: usize = 64 * 1024;
 const MAX_EVIDENCE_REFS: usize = 64;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, serde::Serialize, Clone)]
 pub struct EventIngestRequest {
     pub source: String,
     pub event_type: String,
