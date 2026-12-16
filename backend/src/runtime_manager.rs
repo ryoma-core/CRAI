@@ -769,6 +769,7 @@ async fn acquire_distributed_admission_inner(
 }
 
 impl RuntimeManager {
+    #[cfg(test)]
     pub fn new(
         client: Client,
         base_url: String,
