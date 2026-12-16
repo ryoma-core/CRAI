@@ -209,6 +209,15 @@ impl SqliteWriteQueue {
             .and_then(|value| value.parse::<usize>().ok())
             .filter(|value| (1..=4096).contains(value))
             .unwrap_or(DEFAULT_QUEUE_CAPACITY);
+        Self::start_with_capacity(pool, database_name, capacity).await
+    }
+
+    async fn start_with_capacity(
+        pool: SqlitePool,
+        database_name: impl Into<Arc<str>>,
+        capacity: usize,
+    ) -> Result<Self, sqlx::Error> {
+        let capacity = capacity.clamp(1, 4096);
         sqlx::raw_sql(
             r#"
             CREATE TABLE IF NOT EXISTS crai_write_requests (
