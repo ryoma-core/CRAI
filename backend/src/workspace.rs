@@ -803,19 +803,17 @@ pub async fn rollback_patch_proposal(
         return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
     }
     let transaction_result: Result<(), String> = async {
-        let _agent_writer_guard = state.agent_writer.lock_transaction().await;
-        let mut tx_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
-        let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
-        let update = sqlx::query("UPDATE project_patch_proposals SET status = 'rolled_back', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'applied' AND applied_sha256 = ?")
-            .bind(&patch_id).bind(&project_id).bind(applied_hash.as_deref().unwrap_or_default())
-            .execute(&mut *tx).await.map_err(|error| error.to_string())?;
-        if update.rows_affected() != 1 {
-            return Err("Patch state changed during rollback".to_string());
-        }
-        agent_control::record_event_in_transaction(
-            &mut tx, &project_id, "patch.rolled_back", Some(&patch_id), json!({"restored_sha256":restored_hash}),
-        ).await.map_err(|error| format!("Patch audit recording failed: {error}"))?;
-        tx.commit().await.map_err(|error| format!("Patch state commit failed: {error}"))?;
+        let command = PatchProposalRollbackCommand {
+            project_id: project_id.clone(),
+            patch_id: patch_id.clone(),
+            applied_hash: applied_hash.clone().unwrap_or_default(),
+            restored_hash: restored_hash.clone(),
+        };
+        let task = workspace_writer_task("workspace.patch_proposal.rollback");
+        let ticket = state.agent_writer
+            .submit_patch_proposal_rollback_task(&task, command)
+            .await?;
+        ticket.wait().await?;
         Ok(())
     }.await;
     if let Err(error) = transaction_result {
