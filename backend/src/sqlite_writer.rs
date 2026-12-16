@@ -475,10 +475,11 @@ mod tests {
 
         let status = writer.status(ticket.request_id()).await.unwrap().unwrap();
         assert_eq!(status.status, "queued");
+        let request_id = ticket.request_id().to_owned();
         drop(guard);
         ticket.wait().await.unwrap();
 
-        let status = writer.status(ticket.request_id()).await.unwrap().unwrap();
+        let status = writer.status(&request_id).await.unwrap().unwrap();
         assert_eq!(status.status, "completed");
         pool.close().await;
     }
