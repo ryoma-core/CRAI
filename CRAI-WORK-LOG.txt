@@ -1308,3 +1308,57 @@ Verification:
   or generic durable Writer submission and transaction-scoped helpers.
 - No Rust formatting, compilation, unit tests, concurrency tests or Windows
   integration tests were run. P0-1 remains OPEN.
+
+
+2026-12-16 — Engineering Intelligence lifecycle and telemetry Writer paths
+---------------------------------------------------------------------------
+Additional P0-1 migration:
+- Manual memory lifecycle transition now uses a durable Writer request with an
+  INSERT ... SELECT EXISTS guard. Missing source experiences cannot produce
+  orphan lifecycle events.
+- Single-experience lifecycle evaluation now uses a typed
+  cognitive_memory.evaluate_one Writer operation. Provenance lookup, lifecycle
+  classification and append-only event insertion run inside the Writer-owned
+  transaction.
+- Resource telemetry recording now uses a typed
+  engineering.resource_sample.record Writer operation. The transaction helper
+  reads authoritative active dispatch/backlog counts, computes hysteresis and
+  diagnosis against the previous sample, appends a state-change observability
+  event when required, inserts the sample, and enforces the seven-day/1,000-row
+  retention window in one Writer transaction.
+- Resource telemetry's former WriterTransactionGuard + directly acquired
+  SqliteConnection transaction has been removed. The handler now submits the
+  command and performs host-wide pressure/indexing pause decisions only after
+  the durable sample transaction completes.
+
+Changed files:
+- backend/src/engineering_intelligence.rs
+- backend/src/sqlite_writer.rs
+
+Commits:
+- 35e101fece05d0441d933d5cbbfb2d7f93ad89ea — initial manual/evaluated lifecycle
+  handler migration.
+- 735ca431fe9ad4f1ff631e784a107bc13efc1528 — transaction-scoped lifecycle
+  evaluation helper correction.
+- b284e4c399b736ef6d77f4224e74b0c9aebf0450 — typed Writer operation for
+  single-experience evaluation.
+- cd79015c59ee0c3fbe1a94ec30918dc1809e5520 — resource sample transaction
+  helper and handler migration.
+- c2c5441c08c9d6af1efde48d7ffb858ae654974c — typed Writer operation for
+  resource telemetry.
+
+Remaining Engineering Intelligence direct transactions:
+- Acceptance evidence attachment still uses WriterTransactionGuard and a
+  direct transaction.
+- Manual acceptance attestation still uses WriterTransactionGuard and a
+  direct transaction.
+- Completion judge still uses WriterTransactionGuard and a direct transaction.
+- Startup schema migrations remain direct startup operations.
+- P0-1 remains OPEN.
+
+Verification:
+- Re-fetched source after the telemetry migration. Confirmed the HTTP handler
+  now submits a typed Writer operation and the transaction helper owns all
+  DB reads/writes for the sample and diagnosis state.
+- No compiler, formatter, unit test, database concurrency test or Windows
+  runtime test was run.
