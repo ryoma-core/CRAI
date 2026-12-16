@@ -2109,8 +2109,8 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
             }
 
             for (project_id, max_parallelism) in projects {
-                if let Err(error) = crate::agent_execution::recover_stale_agent_runs(
-                    state.agent_db.clone(),
+                if let Err(error) = crate::agent_execution::recover_stale_agent_runs_queued(
+                    &state.agent_writer,
                     project_id.clone(),
                 )
                 .await
@@ -2334,8 +2334,8 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                             .unwrap_or_default()
                             .as_secs() as i64;
                         let renewed_until = now.saturating_add(2 * 60 * 60);
-                        match renew_dispatch_lease(
-                            heartbeat_state.agent_db.clone(),
+                        match renew_dispatch_lease_queued(
+                            &heartbeat_state.agent_writer,
                             heartbeat_dispatch.clone(),
                             heartbeat_project.clone(),
                             heartbeat_owner.clone(),
@@ -2526,7 +2526,7 @@ pub async fn stop_dag_scheduler(
     Ok(Json(json!({
         "project_id":project_id,
         "enabled":false,
-        "stopped":updated.rows_affected()>0,
+        "stopped":updated.rows_affected > 0,
         "active_dispatches_continue":active_dispatches,
         "message":"No new tasks will be dispatched. Already running Agent Runs are not cancelled."
     })))
