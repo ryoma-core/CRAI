@@ -3352,7 +3352,7 @@ pub async fn report_asset_job_result_in_transaction(
     let quality_failed = command.quality_failed;
     let verification_failed = command.verification_failed;
     let vision_failed = command.vision_failed;
-    let mut effective_success = p.success && !quality_failed && !verification_failed && !vision_failed;
+    let mut effective_success: bool;
     let mut failure_feedback = command.failure_feedback.clone();
     let row = sqlx::query(
         "SELECT asset_project_id,job_type,title,brief,parameters_json,status
@@ -3683,6 +3683,16 @@ pub async fn report_asset_job_result_in_transaction(
             .map_err(|error| format!("ASSET_JOB_RESULT_DB_ERROR: {error}"))?;
         }
     }
+    Ok(json!({
+        "accepted": true,
+        "status": if cancelled { "cancelled" } else if effective_success { "succeeded" } else { "failed" },
+        "followup_job": followup_job,
+        "automatic_rework_policy": {
+            "max_attempts": 2,
+            "auto_execution": false,
+            "approval_required": true
+        }
+    }))
 }
 
 pub async fn report_job_result(
@@ -3840,8 +3850,15 @@ pub async fn report_job_result(
     let ticket = state.agent_writer.submit_report_asset_job_result_task(&task, command)
         .await
         .map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
-    let write_result = ticket.wait().await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let write_result = ticket.wait().await.map_err(|error| {
+        if error.starts_with("ASSET_JOB_RESULT_NOT_FOUND:") {
+            err(StatusCode::NOT_FOUND, error)
+        } else if error.starts_with("ASSET_JOB_RESULT_CONFLICT:") {
+            err(StatusCode::CONFLICT, error)
+        } else {
+            err(StatusCode::INTERNAL_SERVER_ERROR, error)
+        }
+    })?;
     let response: Value = serde_json::from_str(write_result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(response))
