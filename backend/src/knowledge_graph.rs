@@ -358,6 +358,8 @@ pub async fn ingest(
         ));
     }
     let now = now_unix();
+    // Keep graph ingestion atomic while coordinating it with queued Agent DB writes.
+    let _writer_guard = state.agent_writer.lock_transaction().await;
     // Reserve SQLite's writer slot before entity/alias reads. Concurrent graph
     // ingests must not race while upgrading a deferred read transaction to a writer.
     let mut tx = state
