@@ -275,6 +275,9 @@ enum WriterOperation {
     WorkspaceScheduleProjectTask {
         command: crate::workspace::ScheduleProjectTaskCommand,
     },
+    WorkspaceRecoverPatchLock {
+        command: crate::workspace::RecoverPatchLockCommand,
+    },
 }
 
 #[derive(Default)]
@@ -1454,6 +1457,24 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_recover_patch_lock_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::workspace::RecoverPatchLockCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "workspace.patch_lock.recover")?;
+        if !matches!(command.outcome.as_str(), "released_without_file_change" | "reconciled_applied" | "released_terminal_proposal") {
+            return Err("Invalid patch lock recovery outcome".into());
+        }
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::WorkspaceRecoverPatchLock { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn execute(
         &self,
         requester: impl Into<String>,
@@ -1731,6 +1752,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::WorkspaceScheduleProjectTask { command } =>
                 crate::workspace::schedule_project_task_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::WorkspaceRecoverPatchLock { command } =>
+                crate::workspace::recover_patch_lock_in_transaction(
                     &mut *transaction, command
                 ).await,
         };
