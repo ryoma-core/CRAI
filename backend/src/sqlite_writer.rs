@@ -422,6 +422,9 @@ enum WriterOperation {
     KnowledgeGraphIngest {
         command: crate::knowledge_graph::IngestKnowledgeGraphCommand,
     },
+    ProjectPlanReplan {
+        command: crate::adaptive_replanning::ReplanProjectCommand,
+    },
     WorkspacePatchBatchCreate {
         command: crate::workspace::PatchBatchCreateCommand,
     },
@@ -1982,6 +1985,21 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_replan_project_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::adaptive_replanning::ReplanProjectCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "project.plan.replan")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::ProjectPlanReplan { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn submit_fail_dispatch_after_resume_claim_miss_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
@@ -2833,6 +2851,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::KnowledgeGraphIngest { command } =>
                 crate::knowledge_graph::ingest_knowledge_graph_in_writer_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::ProjectPlanReplan { command } =>
+                crate::adaptive_replanning::replan_project_in_writer_transaction(
                     &mut *transaction, command
                 ).await,
             WriterOperation::AssetAgentEnroll { command } =>
