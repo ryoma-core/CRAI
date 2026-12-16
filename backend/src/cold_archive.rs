@@ -564,7 +564,7 @@ async fn recover_orphan_files(
 }
 
 async fn mark_archive_corrupt(
-    pool: &SqlitePool,
+    _pool: &SqlitePool,
     writer: Option<&crate::sqlite_writer::SqliteWriteQueue>,
     archive_id: String,
 ) {
