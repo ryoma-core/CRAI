@@ -6,7 +6,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::{Connection, Row};
+use sqlx::Row;
 use std::{collections::HashSet, sync::Arc};
 use uuid::Uuid;
 
@@ -336,8 +336,6 @@ pub async fn reject_patch_proposal_in_transaction(
     connection: &mut sqlx::SqliteConnection,
     command: &PatchProposalRejectCommand,
 ) -> Result<Value, String> {
-    let project_id = &command.project_id;
-    let patch_id = &command.patch_id;
     let result = sqlx::query(
         "UPDATE project_patch_proposals SET status='rejected',updated_at=CURRENT_TIMESTAMP
          WHERE id=? AND project_id=? AND status IN ('proposed','approved')",
