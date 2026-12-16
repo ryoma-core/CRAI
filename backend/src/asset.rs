@@ -679,6 +679,41 @@ async fn consume_pairing_code(
     Ok(Some(project_id))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnrollAssetAgentCommand {
+    pub pairing_code_hash: String,
+    pub device_id: String,
+    pub name: String,
+    pub os: String,
+    pub token_hash: String,
+    pub blender_path: Option<String>,
+    pub blender_version: Option<String>,
+    pub timestamp_unix: i64,
+}
+
+pub async fn enroll_asset_agent_in_transaction(
+    connection: &mut SqliteConnection,
+    command: &EnrollAssetAgentCommand,
+) -> Result<Value, String> {
+    let project_id = consume_pairing_code(
+        connection,
+        &command.pairing_code_hash,
+        command.timestamp_unix,
+    ).await.map_err(|error| format!("Asset pairing-code consumption failed: {error}"))?
+        .ok_or_else(|| "ASSET_PAIRING_CODE_INVALID: Pairing code is invalid, expired, or already used".to_owned())?;
+    sqlx::query(
+        "INSERT INTO asset_agents
+         (id,asset_project_id,name,os,token_hash,blender_path,blender_version,last_seen_unix,created_at_unix)
+         VALUES(?,?,?,?,?,?,?,?,?)",
+    )
+    .bind(&command.device_id).bind(&project_id).bind(&command.name).bind(&command.os)
+    .bind(&command.token_hash).bind(&command.blender_path).bind(&command.blender_version)
+    .bind(command.timestamp_unix).bind(command.timestamp_unix)
+    .execute(&mut *connection).await
+    .map_err(|error| format!("Asset Agent enrollment insert failed: {error}"))?;
+    Ok(json!({"device_id":command.device_id,"asset_project_id":project_id,"status":"paired"}))
+}
+
 pub async fn enroll_agent(
     State(state): State<Arc<AppState>>,
     Json(p): Json<EnrollRequest>,
@@ -694,44 +729,43 @@ pub async fn enroll_agent(
         || os.is_empty()
         || os.len() > 64
         || os.chars().any(char::is_control)
-        || p.blender_path
-            .as_deref()
-            .is_some_and(|value| value.len() > 1024 || value.chars().any(char::is_control))
-        || p.blender_version
-            .as_deref()
-            .is_some_and(|value| value.len() > 128 || value.chars().any(char::is_control))
+        || p.blender_path.as_deref().is_some_and(|value| value.len() > 1024 || value.chars().any(char::is_control))
+        || p.blender_version.as_deref().is_some_and(|value| value.len() > 128 || value.chars().any(char::is_control))
     {
         return Err(err(StatusCode::BAD_REQUEST, "Invalid enrollment payload"));
     }
     let timestamp = now();
-    // Serialize pairing-code consumption across backend processes. A deferred
-    // read transaction could let two enrollments observe the same unused code.
-    let mut tx = state
-        .agent_db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let project_id = consume_pairing_code(&mut *tx, &hash(&code), timestamp)
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
-        .ok_or_else(|| {
-            err(
-                StatusCode::UNAUTHORIZED,
-                "Pairing code is invalid, expired, or already used",
-            )
-        })?;
     let device_id = Uuid::new_v4().to_string();
     let token = Uuid::new_v4().simple().to_string() + &Uuid::new_v4().simple().to_string();
-    sqlx::query("INSERT INTO asset_agents(id,asset_project_id,name,os,token_hash,blender_path,blender_version,last_seen_unix,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?)")
-        .bind(&device_id).bind(&project_id).bind(name).bind(os).bind(hash(&token)).bind(p.blender_path).bind(p.blender_version).bind(timestamp).bind(timestamp)
-        .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    tx.commit()
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(Json(
-        json!({"device_id":device_id,"asset_project_id":project_id,"token":token,"status":"paired"}),
-    ))
+    let command = EnrollAssetAgentCommand {
+        pairing_code_hash: hash(&code),
+        device_id: device_id.clone(),
+        name: name.to_owned(),
+        os: os.to_owned(),
+        token_hash: hash(&token),
+        blender_path: p.blender_path,
+        blender_version: p.blender_version,
+        timestamp_unix: timestamp,
+    };
+    let task = crate::workspace::workspace_writer_task("asset.agent.enroll");
+    let ticket = state.agent_writer.submit_enroll_asset_agent_task(&task, command)
+        .await.map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    let result = ticket.wait().await.map_err(|error| {
+        let status = if error.contains("ASSET_PAIRING_CODE_INVALID") { StatusCode::UNAUTHORIZED }
+            else { StatusCode::INTERNAL_SERVER_ERROR };
+        err(status, error)
+    })?;
+    let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let project_id = response.get("asset_project_id").cloned().unwrap_or(Value::Null);
+    Ok(Json(json!({
+        "device_id":device_id,
+        "asset_project_id":project_id,
+        "token":token,
+        "status":"paired"
+    })))
 }
+
 pub async fn heartbeat_agent(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
