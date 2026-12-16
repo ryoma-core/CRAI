@@ -30,7 +30,7 @@ fn now() -> i64 {
         .unwrap_or(0)
 }
 
-pub async fn initialize(pool: &sqlx::SqlitePool, writer: &crate::sqlite_writer::SqliteWriteQueue) -> Result<(), sqlx::Error> {
+pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
     sqlx::raw_sql(
         r#"
         CREATE TABLE IF NOT EXISTS asset_research_jobs (
@@ -208,7 +208,6 @@ pub async fn initialize(pool: &sqlx::SqlitePool, writer: &crate::sqlite_writer::
         .await?;
     }
 
-    let timestamp = now();
     let relation_columns = sqlx::query("PRAGMA table_info(asset_research_claim_relations)")
         .fetch_all(pool)
         .await?;
@@ -224,8 +223,13 @@ pub async fn initialize(pool: &sqlx::SqlitePool, writer: &crate::sqlite_writer::
         .await?;
     }
 
-    // Reclaim partial output from interrupted jobs, then mark them interrupted.
-    // These operational writes go through the same durable single-writer queue.
+
+
+    Ok(())
+}
+
+pub async fn recover_interrupted_jobs(writer: &crate::sqlite_writer::SqliteWriteQueue) -> Result<(), sqlx::Error> {
+    let timestamp = now();
     writer.execute(
         "asset_research.recover_interrupted_jobs",
         vec![
@@ -254,11 +258,10 @@ pub async fn initialize(pool: &sqlx::SqlitePool, writer: &crate::sqlite_writer::
             ),
         ],
     ).await.map_err(|error| sqlx::Error::Protocol(format!("Asset Research recovery failed: {error}")))?;
-
     Ok(())
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize)]#[derive(Deserialize)]
 pub struct CreateResearchRequest {
     query: String,
 }
@@ -2291,7 +2294,8 @@ mod tests {
         let writer = crate::sqlite_writer::SqliteWriteQueue::start(pool.clone(), "asset-research-test")
             .await
             .unwrap();
-        initialize(&pool, &writer).await.unwrap();
+        initialize(&pool).await.unwrap();
+        recover_interrupted_jobs(&writer).await.unwrap();
 
         let status: String =
             sqlx::query_scalar("SELECT status FROM asset_research_jobs WHERE id='job-1'")
