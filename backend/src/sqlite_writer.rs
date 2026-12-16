@@ -559,12 +559,12 @@ mod tests {
         .fetch_all(&pool)
         .await
         .unwrap();
-        assert!(objects.iter().any(|(kind, name)| {
-            kind == "table" && name == "crai_write_requests"
-        }));
-        assert!(objects.iter().any(|(kind, name)| {
-            kind == "index" && name == "idx_crai_write_requests_pending"
-        }));
+        assert!(objects
+            .iter()
+            .any(|(kind, name)| { kind == "table" && name == "crai_write_requests" }));
+        assert!(objects
+            .iter()
+            .any(|(kind, name)| { kind == "index" && name == "idx_crai_write_requests_pending" }));
         assert!(!objects.iter().any(|(_, name)| name.starts_with("sqlite_")));
         pool.close().await;
     }
@@ -798,12 +798,11 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(value, "after-error");
-        let status: String = sqlx::query_scalar(
-            "SELECT status FROM crai_write_requests ORDER BY sequence LIMIT 1",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM crai_write_requests ORDER BY sequence LIMIT 1")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(status, "failed");
         pool.close().await;
     }
