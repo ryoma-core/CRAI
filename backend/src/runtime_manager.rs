@@ -453,44 +453,51 @@ async fn acquire_distributed_admission_inner(
 ) -> Result<DistributedAdmissionLease, String> {
     schema
         .get_or_try_init(|| async {
-            sqlx::query(
-                r#"CREATE TABLE IF NOT EXISTS runtime_admission_leases (
-                    endpoint_key TEXT NOT NULL,
-                    slot_index INTEGER NOT NULL,
-                    lease_id TEXT NOT NULL UNIQUE,
-                    expires_at_unix INTEGER NOT NULL,
-                    created_at_unix INTEGER NOT NULL,
+            if let Some(writer) = writer.as_ref() {
+                writer.execute("runtime-admission-create-leases", vec![crate::sqlite_writer::WriteStatement::new(
+                    r#"CREATE TABLE IF NOT EXISTS runtime_admission_leases (
+                        endpoint_key TEXT NOT NULL, slot_index INTEGER NOT NULL, lease_id TEXT NOT NULL UNIQUE,
+                        expires_at_unix INTEGER NOT NULL, created_at_unix INTEGER NOT NULL,
+                        PRIMARY KEY(endpoint_key, slot_index)
+                    )"#, vec![]
+                )]).await?;
+            } else {
+                sqlx::query(r#"CREATE TABLE IF NOT EXISTS runtime_admission_leases (
+                    endpoint_key TEXT NOT NULL, slot_index INTEGER NOT NULL, lease_id TEXT NOT NULL UNIQUE,
+                    expires_at_unix INTEGER NOT NULL, created_at_unix INTEGER NOT NULL,
                     PRIMARY KEY(endpoint_key, slot_index)
-                )"#,
-            )
-            .execute(pool)
-            .await
-            .map_err(|error| format!("Initialize shared runtime admission table: {error}"))?;
-            sqlx::query(
-                r#"CREATE TABLE IF NOT EXISTS runtime_admission_limits (
-                    endpoint_key TEXT PRIMARY KEY,
-                    max_in_flight INTEGER NOT NULL CHECK(max_in_flight BETWEEN 1 AND 16),
+                )"#).execute(pool).await.map_err(|error| format!("Initialize shared runtime admission table: {error}"))?;
+            }
+            if let Some(writer) = writer.as_ref() {
+                writer.execute("runtime-admission-create-limits", vec![crate::sqlite_writer::WriteStatement::new(
+                    r#"CREATE TABLE IF NOT EXISTS runtime_admission_limits (
+                        endpoint_key TEXT PRIMARY KEY, max_in_flight INTEGER NOT NULL CHECK(max_in_flight BETWEEN 1 AND 16),
+                        updated_at_unix INTEGER NOT NULL
+                    )"#, vec![]
+                )]).await?;
+            } else {
+                sqlx::query(r#"CREATE TABLE IF NOT EXISTS runtime_admission_limits (
+                    endpoint_key TEXT PRIMARY KEY, max_in_flight INTEGER NOT NULL CHECK(max_in_flight BETWEEN 1 AND 16),
                     updated_at_unix INTEGER NOT NULL
-                )"#,
-            )
-            .execute(pool)
-            .await
-            .map_err(|error| format!("Initialize shared runtime admission limits: {error}"))?;
-            sqlx::query(
-                r#"CREATE TABLE IF NOT EXISTS runtime_admission_waiters (
-                    waiter_id TEXT PRIMARY KEY,
-                    endpoint_key TEXT NOT NULL,
-                    expires_at_unix INTEGER NOT NULL,
-                    priority INTEGER NOT NULL DEFAULT 1,
-                    enqueued_at_unix INTEGER NOT NULL DEFAULT 0
-                )"#,
-            )
-            .execute(pool)
-            .await
-            .map_err(|error| format!("Initialize shared runtime admission wait queue: {error}"))?;
+                )"#).execute(pool).await.map_err(|error| format!("Initialize shared runtime admission limits: {error}"))?;
+            }
+            if let Some(writer) = writer.as_ref() {
+                writer.execute("runtime-admission-create-waiters", vec![crate::sqlite_writer::WriteStatement::new(
+                    r#"CREATE TABLE IF NOT EXISTS runtime_admission_waiters (
+                        waiter_id TEXT PRIMARY KEY, endpoint_key TEXT NOT NULL, expires_at_unix INTEGER NOT NULL,
+                        priority INTEGER NOT NULL DEFAULT 1, enqueued_at_unix INTEGER NOT NULL DEFAULT 0
+                    )"#, vec![]
+                )]).await?;
+            } else {
+                sqlx::query(r#"CREATE TABLE IF NOT EXISTS runtime_admission_waiters (
+                    waiter_id TEXT PRIMARY KEY, endpoint_key TEXT NOT NULL, expires_at_unix INTEGER NOT NULL,
+                    priority INTEGER NOT NULL DEFAULT 1, enqueued_at_unix INTEGER NOT NULL DEFAULT 0
+                )"#).execute(pool).await.map_err(|error| format!("Initialize shared runtime admission wait queue: {error}"))?;
+            }
 
             // CREATE TABLE IF NOT EXISTS does not evolve an existing database.
             // Add columns in place so existing FIFO waiters remain valid.
+            let _schema_writer_guard = if let Some(writer) = writer.as_ref() { Some(writer.lock_transaction().await) } else { None };
             let mut migration = pool.begin_with("BEGIN IMMEDIATE").await
                 .map_err(|error| format!("Begin runtime admission schema migration: {error}"))?;
             let columns = sqlx::query_scalar::<_, String>(
@@ -524,16 +531,28 @@ async fn acquire_distributed_admission_inner(
     let waiter_expires_at = enqueued_at_unix
         .saturating_add(timeout_seconds)
         .saturating_add(30);
-    sqlx::query("INSERT INTO runtime_admission_waiters (waiter_id,endpoint_key,expires_at_unix,priority,enqueued_at_unix) VALUES(?,?,?,?,?)")
-        .bind(&waiter_id).bind(endpoint_key).bind(waiter_expires_at)
-        .bind(priority.as_i64()).bind(enqueued_at_unix)
-        .execute(pool)
-        .await
-        .map_err(|error| format!("Register shared runtime admission waiter: {error}"))?;
+    if let Some(writer) = writer.as_ref() {
+        writer.execute("runtime-admission-register-waiter", vec![crate::sqlite_writer::WriteStatement::new(
+            "INSERT INTO runtime_admission_waiters (waiter_id,endpoint_key,expires_at_unix,priority,enqueued_at_unix) VALUES(?,?,?,?,?)",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(waiter_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(endpoint_key.to_owned()),
+                crate::sqlite_writer::SqliteValue::Integer(waiter_expires_at),
+                crate::sqlite_writer::SqliteValue::Integer(priority.as_i64()),
+                crate::sqlite_writer::SqliteValue::Integer(enqueued_at_unix),
+            ],
+        )]).await?;
+    } else {
+        sqlx::query("INSERT INTO runtime_admission_waiters (waiter_id,endpoint_key,expires_at_unix,priority,enqueued_at_unix) VALUES(?,?,?,?,?)")
+            .bind(&waiter_id).bind(endpoint_key).bind(waiter_expires_at)
+            .bind(priority.as_i64()).bind(enqueued_at_unix).execute(pool).await
+            .map_err(|error| format!("Register shared runtime admission waiter: {error}"))?;
+    }
     let acquisition = async {
         loop {
             let now = unix_time_seconds()?;
             let lease_id = Uuid::new_v4().to_string();
+            let _transaction_writer_guard = if let Some(writer) = writer.as_ref() { Some(writer.lock_transaction().await) } else { None };
             let mut transaction = pool
                 .begin_with("BEGIN IMMEDIATE")
                 .await
