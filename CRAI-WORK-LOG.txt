@@ -3562,3 +3562,24 @@ Next:
   evaluation remains on the shared Writer.
 - These changes are not yet validated by Cargo Check or Cargo Test. The next
   Windows CI run is the source of truth for remaining compile failures.
+
+
+2026-12-17 — Backend compile repair batch: first-pass resolution of CI diagnostics
+----------------------------------------------------------------------------------
+- Added the missing AgentAction serde representation and corrected duplicate
+  Agent Run Asset Job derives.
+- Replaced production raw-Pool permission and action-experience paths with
+  Writer-backed operations; supplied the newly required Writer arguments to
+  runtime event, project experience, archive search/resolve and lifecycle
+  reconciliation calls.
+- Corrected typed Writer dispatch ownership by cloning command payloads before
+  transaction handlers, and repaired the associated serde imports/command
+  contracts.
+- Restored missing Workspace API handlers and the project/task handler split.
+  Project mutations are routed through the shared Agent Writer; read APIs
+  retain permission-checked read-only Pool access.
+- Fixed Agent finalization ownership, web-search candidate types, runtime
+  admission serde, cognitive-memory error conversion, lifecycle test adapter,
+  and Agent Message Bus evidence-reference normalization/deduplication.
+- All changes remain unverified until the next Windows Cargo Check and full
+  test run complete.
