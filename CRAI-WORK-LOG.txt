@@ -1554,3 +1554,64 @@ Verification:
   submit through Writer; direct fallback is test-only.
 - No cargo fmt/check/test, startup recovery test, filesystem race test or
   Windows integration test was run.
+
+
+2026-12-16 — P0-1 Agent Control contract tests and Cold Archive startup recovery
+---------------------------------------------------------------------------------
+Agent Control follow-up:
+- Added focused unit coverage proving domain errors wrapped by the durable
+  Writer retain the established HTTP status contract: project/grant not found
+  remains 404, permission denial remains 403, and one-time consumption
+  conflict remains 409.
+- Added a TaskEnvelope contract test for the Agent Control -> SQLite Writer
+  submission path, including task type, target, operation and Pending state.
+- These tests are source additions only; they have not been executed. They do
+  not replace the required DB-backed atomic rollback and concurrent one-time
+  permission consumption tests.
+
+Cold Archive startup recovery:
+- Replaced the production orphan archive catalog recovery transaction with a
+  single generic SQLite Writer request.
+- The Writer transaction inserts the archive catalog row, conversation
+  catalog row and all searchable term rows atomically.
+- The archive catalog insert is guarded inside the transaction by both
+  conversation absence and archive-ID absence. The conversation catalog insert
+  rechecks conversation absence and requires the archive row to exist.
+- Expected affected-row checks turn a concurrent restore/recovery race into a
+  rollback instead of publishing a partial catalog.
+- initialize_queued now holds the Writer serialization gate only for schema
+  initialization, releases it, and then submits orphan reconciliation through
+  the queue. This avoids waiting on the queue while holding the same Writer
+  gate.
+- The direct transaction fallback is retained only for the cfg(test)
+  initialization helper. Production orphan reconciliation without a Writer
+  returns an explicit error.
+- Existing archive file validation, checksum verification, message ownership
+  checks and QueryExecution/RetrievalRun link validation remain unchanged.
+
+Changed files:
+- backend/src/agent_control.rs
+- backend/src/cold_archive.rs
+
+Commits:
+- 894b29ac7f6b6d4ae1114e34a0e4aaf521a6f5d3 — Agent Control Writer contract
+  and wrapped HTTP error mapping tests.
+- c83e3943f1a5842d87e648b3d0d8f4ba52f2656e — route orphan reconciliation
+  through Writer.
+- 973063230090747ae72de52cc087431bbd1f1dc9 — keep direct orphan recovery
+  fallback test-only.
+- 4e13cf9bd3084090a873b242aa34c3580c2d9012 — fence duplicate concurrent
+  orphan recovery and preserve command payload ownership.
+
+Verification:
+- Re-fetched current Agent Control, SQLite Writer, Cold Archive and Worklog
+  sources after edits.
+- Source inspection confirms the Agent Control project write handlers no
+  longer open direct transactions, and production Cold Archive orphan
+  reconciliation submits a single Writer transaction.
+- No cargo fmt, cargo check, cargo test, SQLite integration test or Windows
+  runtime test was executed. Do not treat these changes as compile-verified.
+- Cold Archive schema DDL and column migration remain startup operations under
+  the Writer serialization gate. A future startup lifecycle pass should move
+  schema mutation into an explicit Writer bootstrap operation before enabling
+  request admission.
