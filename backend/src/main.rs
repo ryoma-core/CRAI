@@ -3193,69 +3193,61 @@ async fn create_knowledge_acquisition_dataset(
         StatusCode::BAD_REQUEST,
         Json(json!({ "error": "Dataset cases could not be serialized", "details": error.to_string() })),
     ))?;
+    if cases_json.len() > 512 * 1024
+        || request.cases.iter().any(|case| {
+            case.id.trim().is_empty()
+                || case.id.len() > 512
+                || case.expected_quote.trim().is_empty()
+                || case.expected_quote.len() > 64 * 1024
+        })
+    {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({
+                "error": "Dataset cases must have bounded IDs and quotes, and the serialized dataset must not exceed 512 KiB"
+            })),
+        ));
+    }
+
     let fingerprint = hex::encode(sha2::Sha256::digest(cases_json.as_bytes()));
     let dataset_id = Uuid::new_v4().to_string();
     let now = unix_timestamp()?;
-    let mut transaction_connection = state.agent_db.acquire().await.map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "error": "Dataset database connection could not be acquired",
-                "details": error.to_string()
-            })),
-        )
-    })?;
-    let mut transaction = (&mut *transaction_connection).begin().await.map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Dataset transaction could not start", "details": error.to_string() })),
-    ))?;
-    sqlx::query(
-        "INSERT INTO knowledge_acquisition_evaluation_datasets
-         (id, name, version, fingerprint, created_at_unix)
-         VALUES (?, ?, ?, ?, ?)",
-    )
-    .bind(&dataset_id)
-    .bind(name)
-    .bind(version)
-    .bind(&fingerprint)
-    .bind(now)
-    .execute(&mut *transaction)
-    .await
-    .map_err(|error| (
-        StatusCode::CONFLICT,
-        Json(json!({ "error": "Dataset name and version already exist or could not be saved", "details": error.to_string() })),
-    ))?;
+    let mut statements = Vec::with_capacity(request.cases.len() + 1);
+    statements.push(sqlite_writer::WriteStatement::new(
+        "INSERT INTO knowledge_acquisition_evaluation_datasets (id,name,version,fingerprint,created_at_unix) VALUES (?,?,?,?,?)",
+        vec![
+            sqlite_writer::SqliteValue::Text(dataset_id.clone()),
+            sqlite_writer::SqliteValue::Text(name.to_owned()),
+            sqlite_writer::SqliteValue::Text(version.to_owned()),
+            sqlite_writer::SqliteValue::Text(fingerprint.clone()),
+            sqlite_writer::SqliteValue::Integer(now),
+        ],
+    ));
     for case in &request.cases {
-        if case.id.trim().is_empty() || case.expected_quote.trim().is_empty() {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                Json(json!({
-                    "error": "Every dataset case requires a non-empty ID and expected quote"
-                })),
-            ));
-        }
-        sqlx::query(
-            "INSERT INTO knowledge_acquisition_evaluation_cases
-             (id, dataset_id, case_key, section_index, expected_quote, created_at_unix)
-             VALUES (?, ?, ?, ?, ?, ?)",
-        )
-        .bind(Uuid::new_v4().to_string())
-        .bind(&dataset_id)
-        .bind(&case.id)
-        .bind(case.section_index as i64)
-        .bind(&case.expected_quote)
-        .bind(now)
-        .execute(&mut *transaction)
+        statements.push(sqlite_writer::WriteStatement::new(
+            "INSERT INTO knowledge_acquisition_evaluation_cases (id,dataset_id,case_key,section_index,expected_quote,created_at_unix) VALUES (?,?,?,?,?,?)",
+            vec![
+                sqlite_writer::SqliteValue::Text(Uuid::new_v4().to_string()),
+                sqlite_writer::SqliteValue::Text(dataset_id.clone()),
+                sqlite_writer::SqliteValue::Text(case.id.clone()),
+                sqlite_writer::SqliteValue::Integer(case.section_index as i64),
+                sqlite_writer::SqliteValue::Text(case.expected_quote.clone()),
+                sqlite_writer::SqliteValue::Integer(now),
+            ],
+        ));
+    }
+    state
+        .agent_writer
+        .execute("knowledge.create_acquisition_evaluation_dataset", statements)
         .await
         .map_err(|error| (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "Dataset case could not be saved; case IDs must be unique", "details": error.to_string() })),
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "Dataset name/version conflict or atomic dataset persistence failed",
+                "details": error
+            })),
         ))?;
-    }
-    transaction.commit().await.map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Dataset transaction could not be committed", "details": error.to_string() })),
-    ))?;
+
     Ok(Json(json!({
         "dataset_id": dataset_id,
         "name": name,
