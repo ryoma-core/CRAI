@@ -148,7 +148,9 @@ pub async fn approve_patch_proposal_in_transaction(
         .execute(&mut *connection).await
         .map_err(|error| format!("Patch proposal approval update failed: {error}"))?;
     if updated.rows_affected() != 1 {
-        return Err("PATCH_PROPOSAL_CONFLICT: Patch proposal not found or not in proposed state".into());
+        return Err(
+            "PATCH_PROPOSAL_CONFLICT: Patch proposal not found or not in proposed state".into(),
+        );
     }
     agent_control::record_event_in_transaction(
         connection,
@@ -230,8 +232,12 @@ fn workspace_user_writer_task(operation: &str) -> crate::task_protocol::TaskEnve
 fn workspace_writer_result(
     result: crate::sqlite_writer::WriteResult,
 ) -> Result<Value, (StatusCode, Json<Value>)> {
-    let payload = result.returned_text.as_deref()
-        .ok_or_else(|| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Workspace Writer result is missing"))?;
+    let payload = result.returned_text.as_deref().ok_or_else(|| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Workspace Writer result is missing",
+        )
+    })?;
     serde_json::from_str::<Value>(payload)
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))
 }
@@ -250,17 +256,15 @@ pub async fn create_patch_proposal(
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
     let root: Option<String> = row.get("root_path");
-    let root = root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
+    let root =
+        root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
     let file = project_patch_file(&root, &payload.path).await?;
     let current = tokio::fs::read(&file)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let proposal = patch_engine::create_proposal(
-        &payload.path,
-        &current,
-        payload.proposed_content.as_bytes(),
-    )
-    .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
+    let proposal =
+        patch_engine::create_proposal(&payload.path, &current, payload.proposed_content.as_bytes())
+            .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
     let command = PatchProposalCreateCommand {
         id: Uuid::new_v4().to_string(),
         project_id,
@@ -272,11 +276,14 @@ pub async fn create_patch_proposal(
         unified_diff: proposal.unified_diff,
     };
     let task = workspace_writer_task("workspace.patch_proposal.create");
-    let ticket = state.agent_writer
+    let ticket = state
+        .agent_writer
         .submit_patch_proposal_create_task(&task, command)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let result = ticket.wait().await
+    let result = ticket
+        .wait()
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(workspace_writer_result(result)?))
 }
@@ -288,14 +295,20 @@ pub async fn approve_patch_proposal(
     let path: Option<String> = sqlx::query_scalar("SELECT path FROM project_patch_proposals WHERE id=? AND project_id=? AND status='proposed'")
         .bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let path = path.ok_or_else(|| api_error(
-        StatusCode::CONFLICT,
-        "Patch proposal not found or not in proposed state",
-    ))?;
+    let path = path.ok_or_else(|| {
+        api_error(
+            StatusCode::CONFLICT,
+            "Patch proposal not found or not in proposed state",
+        )
+    })?;
     agent_control::require_permission(&state, &project_id, "workspace.write", &path).await?;
-    let command = PatchProposalApproveCommand { project_id, patch_id };
+    let command = PatchProposalApproveCommand {
+        project_id,
+        patch_id,
+    };
     let task = workspace_writer_task("workspace.patch_proposal.approve");
-    let ticket = state.agent_writer
+    let ticket = state
+        .agent_writer
         .submit_patch_proposal_approve_task(&task, command)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -331,7 +344,9 @@ pub async fn reject_patch_proposal_in_transaction(
     .await
     .map_err(|error| format!("Patch rejection transaction failed: {error}"))?;
     if result.rows_affected() != 1 {
-        return Err("PATCH_PROPOSAL_CONFLICT: Patch proposal not found or cannot be rejected".into());
+        return Err(
+            "PATCH_PROPOSAL_CONFLICT: Patch proposal not found or cannot be rejected".into(),
+        );
     }
 
     let batch_ids =
@@ -457,12 +472,19 @@ pub async fn reject_patch_proposal(
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let path = path.ok_or_else(|| {
-        api_error(StatusCode::CONFLICT, "Patch proposal not found or cannot be rejected")
+        api_error(
+            StatusCode::CONFLICT,
+            "Patch proposal not found or cannot be rejected",
+        )
     })?;
     agent_control::require_permission(&state, &project_id, "workspace.write", &path).await?;
-    let command = PatchProposalRejectCommand { project_id, patch_id };
+    let command = PatchProposalRejectCommand {
+        project_id,
+        patch_id,
+    };
     let task = workspace_writer_task("workspace.patch_proposal.reject");
-    let ticket = state.agent_writer
+    let ticket = state
+        .agent_writer
         .submit_patch_proposal_reject_task(&task, command)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -475,7 +497,6 @@ pub async fn reject_patch_proposal(
     })?;
     Ok(Json(workspace_writer_result(result)?))
 }
-
 
 async fn atomic_replace(path: &std::path::Path, bytes: &[u8]) -> Result<(), std::io::Error> {
     let parent = path.parent().ok_or_else(|| {
@@ -537,20 +558,24 @@ async fn acquire_patch_lock(
 ) -> Result<bool, (StatusCode, Json<Value>)> {
     // Never expire locks implicitly: a slow but live patch operation must not be
     // overlapped by another writer. Recovery is an explicit, hash-checked action.
-    let result = state.agent_writer.execute(
-        "workspace.acquire_patch_lock",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "INSERT OR IGNORE INTO project_patch_locks (proposal_id, project_id, operation)
+    let result = state
+        .agent_writer
+        .execute(
+            "workspace.acquire_patch_lock",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "INSERT OR IGNORE INTO project_patch_locks (proposal_id, project_id, operation)
              SELECT id, project_id, ? FROM project_patch_proposals
              WHERE id = ? AND project_id = ? AND status = ?",
-            vec![
-                crate::sqlite_writer::SqliteValue::Text(operation.to_owned()),
-                crate::sqlite_writer::SqliteValue::Text(patch_id.to_owned()),
-                crate::sqlite_writer::SqliteValue::Text(project_id.to_owned()),
-                crate::sqlite_writer::SqliteValue::Text(expected_status.to_owned()),
-            ],
-        )],
-    ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(operation.to_owned()),
+                    crate::sqlite_writer::SqliteValue::Text(patch_id.to_owned()),
+                    crate::sqlite_writer::SqliteValue::Text(project_id.to_owned()),
+                    crate::sqlite_writer::SqliteValue::Text(expected_status.to_owned()),
+                ],
+            )],
+        )
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(result.rows_affected == 1)
 }
 
@@ -608,8 +633,11 @@ pub async fn rollback_patch_proposal_in_transaction(
         "UPDATE project_patch_proposals SET status = 'rolled_back', updated_at = CURRENT_TIMESTAMP
          WHERE id = ? AND project_id = ? AND status = 'applied' AND applied_sha256 = ?",
     )
-    .bind(&command.patch_id).bind(&command.project_id).bind(&command.applied_hash)
-    .execute(&mut *connection).await
+    .bind(&command.patch_id)
+    .bind(&command.project_id)
+    .bind(&command.applied_hash)
+    .execute(&mut *connection)
+    .await
     .map_err(|error| format!("Patch rollback state update failed: {error}"))?;
     if update.rows_affected() != 1 {
         return Err("PATCH_ROLLBACK_CONFLICT: Patch state changed during rollback".into());
@@ -680,19 +708,28 @@ pub async fn apply_patch_batch_in_transaction(
              SET status='applied', applied_sha256=?, updated_at=CURRENT_TIMESTAMP
              WHERE id=? AND project_id=? AND status='approved' AND expected_sha256=?",
         )
-        .bind(&patch.proposed_hash).bind(&patch.id).bind(&command.project_id).bind(&patch.expected_hash)
-        .execute(&mut *connection).await
+        .bind(&patch.proposed_hash)
+        .bind(&patch.id)
+        .bind(&command.project_id)
+        .bind(&patch.expected_hash)
+        .execute(&mut *connection)
+        .await
         .map_err(|error| format!("Patch state update failed for {}: {error}", patch.path))?;
         if result.rows_affected() != 1 {
-            return Err(format!("PATCH_BATCH_CONFLICT: Patch state changed during batch apply: {}", patch.path));
+            return Err(format!(
+                "PATCH_BATCH_CONFLICT: Patch state changed during batch apply: {}",
+                patch.path
+            ));
         }
     }
     let batch_update = sqlx::query(
         "UPDATE project_patch_batches SET status='applied', updated_at=CURRENT_TIMESTAMP
          WHERE id=? AND project_id=? AND status='approved'",
     )
-    .bind(&command.batch_id).bind(&command.project_id)
-    .execute(&mut *connection).await
+    .bind(&command.batch_id)
+    .bind(&command.project_id)
+    .execute(&mut *connection)
+    .await
     .map_err(|error| format!("Patch batch state update failed: {error}"))?;
     if batch_update.rows_affected() != 1 {
         return Err("PATCH_BATCH_CONFLICT: Patch batch state changed during apply".into());
@@ -736,21 +773,41 @@ pub async fn apply_patch_batch_in_transaction(
                  SELECT task_id FROM project_patch_batches WHERE id=? AND project_id=?
              ) AND status='passed'",
         )
-        .bind(&command.project_id).bind(&command.batch_id).bind(&command.project_id)
-        .execute(&mut *connection).await
+        .bind(&command.project_id)
+        .bind(&command.batch_id)
+        .bind(&command.project_id)
+        .execute(&mut *connection)
+        .await
         .map_err(|error| format!("Acceptance evidence invalidation failed: {error}"))?;
     }
-    let paths: Vec<&str> = command.patches.iter().map(|patch| patch.path.as_str()).collect();
+    let paths: Vec<&str> = command
+        .patches
+        .iter()
+        .map(|patch| patch.path.as_str())
+        .collect();
     crate::semantic_repair_lineage::record_in_transaction(
-        connection, &command.project_id, None, &command.batch_id, "applied",
+        connection,
+        &command.project_id,
+        None,
+        &command.batch_id,
+        "applied",
         "Patch Batch applied and every file passed independent post-write hash verification",
         json!({"file_count":command.patches.len(),"paths":paths}),
-    ).await.map_err(|error| format!("Repair lineage apply recording failed: {error}"))?;
+    )
+    .await
+    .map_err(|error| format!("Repair lineage apply recording failed: {error}"))?;
     agent_control::record_event_in_transaction(
-        connection, &command.project_id, "patch_batch.applied", Some(&command.batch_id),
+        connection,
+        &command.project_id,
+        "patch_batch.applied",
+        Some(&command.batch_id),
         json!({"file_count":command.patches.len(),"paths":paths}),
-    ).await.map_err(|error| format!("Patch batch audit recording failed: {error}"))?;
-    Ok(json!({"batch_id":command.batch_id,"status":"applied","file_count":command.patches.len(),"audit_recorded":true}))
+    )
+    .await
+    .map_err(|error| format!("Patch batch audit recording failed: {error}"))?;
+    Ok(
+        json!({"batch_id":command.batch_id,"status":"applied","file_count":command.patches.len(),"audit_recorded":true}),
+    )
 }
 
 pub async fn rollback_patch_batch_in_transaction(
@@ -765,48 +822,85 @@ pub async fn rollback_patch_batch_in_transaction(
             "UPDATE project_patch_proposals SET status='rolled_back',updated_at=CURRENT_TIMESTAMP
              WHERE id=? AND project_id=? AND status='applied' AND applied_sha256=?",
         )
-        .bind(&patch.id).bind(&command.project_id).bind(&patch.applied_hash)
-        .execute(&mut *connection).await
-        .map_err(|error| format!("Patch rollback state update failed for {}: {error}", patch.path))?;
+        .bind(&patch.id)
+        .bind(&command.project_id)
+        .bind(&patch.applied_hash)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| {
+            format!(
+                "Patch rollback state update failed for {}: {error}",
+                patch.path
+            )
+        })?;
         if result.rows_affected() != 1 {
-            return Err(format!("PATCH_BATCH_CONFLICT: Patch state changed during rollback: {}", patch.path));
+            return Err(format!(
+                "PATCH_BATCH_CONFLICT: Patch state changed during rollback: {}",
+                patch.path
+            ));
         }
     }
-    let files_json = json!(command.patches.iter().map(|patch| {
-        json!({"path":patch.path,"restored_sha256":patch.original_hash})
-    }).collect::<Vec<_>>()).to_string();
+    let files_json = json!(command
+        .patches
+        .iter()
+        .map(|patch| { json!({"path":patch.path,"restored_sha256":patch.original_hash}) })
+        .collect::<Vec<_>>())
+    .to_string();
     sqlx::query(
         "INSERT INTO project_patch_batch_rollbacks(batch_id,project_id,status,files_json)
          VALUES(?,?,'rolled_back',?)",
     )
-    .bind(&command.batch_id).bind(&command.project_id).bind(files_json)
-    .execute(&mut *connection).await
+    .bind(&command.batch_id)
+    .bind(&command.project_id)
+    .bind(files_json)
+    .execute(&mut *connection)
+    .await
     .map_err(|error| format!("Patch batch rollback manifest insert failed: {error}"))?;
-    let paths: Vec<&str> = command.patches.iter().map(|patch| patch.path.as_str()).collect();
+    let paths: Vec<&str> = command
+        .patches
+        .iter()
+        .map(|patch| patch.path.as_str())
+        .collect();
     crate::semantic_repair_lineage::record_in_transaction(
-        connection, &command.project_id, None, &command.batch_id, "rolled_back",
+        connection,
+        &command.project_id,
+        None,
+        &command.batch_id,
+        "rolled_back",
         "Applied Patch Batch was rolled back after hash-checked restoration",
         json!({"file_count":command.patches.len(),"paths":paths}),
-    ).await.map_err(|error| format!("Repair lineage rollback recording failed: {error}"))?;
+    )
+    .await
+    .map_err(|error| format!("Repair lineage rollback recording failed: {error}"))?;
     agent_control::record_event_in_transaction(
-        connection, &command.project_id, "patch_batch.rolled_back", Some(&command.batch_id),
+        connection,
+        &command.project_id,
+        "patch_batch.rolled_back",
+        Some(&command.batch_id),
         json!({"file_count":command.patches.len(),"paths":paths}),
-    ).await.map_err(|error| format!("Patch batch rollback audit recording failed: {error}"))?;
+    )
+    .await
+    .map_err(|error| format!("Patch batch rollback audit recording failed: {error}"))?;
     #[cfg(test)]
     {
         let should_fail = {
-            let mut fault = PATCH_ROLLBACK_AUDIT_FAILURE.lock()
+            let mut fault = PATCH_ROLLBACK_AUDIT_FAILURE
+                .lock()
                 .expect("rollback audit fault mutex poisoned");
             if fault.as_deref() == Some(command.batch_id.as_str()) {
                 *fault = None;
                 true
-            } else { false }
+            } else {
+                false
+            }
         };
         if should_fail {
             return Err("Injected rollback audit persistence failure".into());
         }
     }
-    Ok(json!({"batch_id":command.batch_id,"status":"rolled_back","file_count":command.patches.len(),"audit_recorded":true,"idempotent_replay":false}))
+    Ok(
+        json!({"batch_id":command.batch_id,"status":"rolled_back","file_count":command.patches.len(),"audit_recorded":true,"idempotent_replay":false}),
+    )
 }
 
 pub async fn approve_patch_batch_in_transaction(
@@ -822,9 +916,11 @@ pub async fn approve_patch_batch_in_transaction(
     .await
     .map_err(|error| format!("Patch batch lookup failed: {error}"))?
     .ok_or_else(|| "PATCH_BATCH_NOT_FOUND: Patch batch not found".to_owned())?;
-    let status: String = row.try_get("status")
+    let status: String = row
+        .try_get("status")
         .map_err(|error| format!("Patch batch status read failed: {error}"))?;
-    let expected_count: i64 = row.try_get("file_count")
+    let expected_count: i64 = row
+        .try_get("file_count")
         .map_err(|error| format!("Patch batch file count read failed: {error}"))?;
     if status != "proposed" {
         return Err("PATCH_BATCH_CONFLICT: Only proposed batches can be approved".into());
@@ -841,7 +937,9 @@ pub async fn approve_patch_batch_in_transaction(
     .await
     .map_err(|error| format!("Patch proposal approval failed: {error}"))?;
     if result.rows_affected() as i64 != expected_count {
-        return Err("PATCH_BATCH_CONFLICT: Batch contains a missing or non-proposed file patch".into());
+        return Err(
+            "PATCH_BATCH_CONFLICT: Batch contains a missing or non-proposed file patch".into(),
+        );
     }
 
     let batch_update = sqlx::query(
@@ -854,7 +952,9 @@ pub async fn approve_patch_batch_in_transaction(
     .await
     .map_err(|error| format!("Patch batch approval state update failed: {error}"))?;
     if batch_update.rows_affected() != 1 {
-        return Err("PATCH_BATCH_CONFLICT: Patch batch changed before approval could be committed".into());
+        return Err(
+            "PATCH_BATCH_CONFLICT: Patch batch changed before approval could be committed".into(),
+        );
     }
 
     crate::semantic_repair_lineage::record_in_transaction(
@@ -888,13 +988,16 @@ pub async fn approve_patch_batch_in_transaction(
 }
 
 async fn release_patch_lock(state: &AppState, patch_id: &str) {
-    let _ = state.agent_writer.execute(
-        "workspace.release_patch_lock",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "DELETE FROM project_patch_locks WHERE proposal_id = ?",
-            vec![crate::sqlite_writer::SqliteValue::Text(patch_id.to_owned())],
-        )],
-    ).await;
+    let _ = state
+        .agent_writer
+        .execute(
+            "workspace.release_patch_lock",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "DELETE FROM project_patch_locks WHERE proposal_id = ?",
+                vec![crate::sqlite_writer::SqliteValue::Text(patch_id.to_owned())],
+            )],
+        )
+        .await;
 }
 
 pub async fn apply_patch_proposal(
@@ -969,12 +1072,14 @@ pub async fn apply_patch_proposal(
             applied_hash: actual_hash.clone(),
         };
         let task = workspace_writer_task("workspace.patch_proposal.apply");
-        let ticket = state.agent_writer
+        let ticket = state
+            .agent_writer
             .submit_patch_proposal_apply_task(&task, command)
             .await?;
         ticket.wait().await?;
         Ok(())
-    }.await;
+    }
+    .await;
     if let Err(error) = transaction_result {
         let restored =
             restore_file_if_hash_matches(&file, &actual_hash, original_content.as_bytes())
@@ -1065,12 +1170,14 @@ pub async fn rollback_patch_proposal(
             restored_hash: restored_hash.clone(),
         };
         let task = workspace_writer_task("workspace.patch_proposal.rollback");
-        let ticket = state.agent_writer
+        let ticket = state
+            .agent_writer
             .submit_patch_proposal_rollback_task(&task, command)
             .await?;
         ticket.wait().await?;
         Ok(())
-    }.await;
+    }
+    .await;
     if let Err(error) = transaction_result {
         let restored = restore_file_if_hash_matches(&file, &restored_hash, proposed.as_bytes())
             .await
@@ -1441,20 +1548,25 @@ pub async fn create_project_task(
         ));
     }
     let id = Uuid::new_v4().to_string();
-    let project_write = state.agent_writer.execute(
-        "workspace.create_project",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "INSERT INTO projects (id, name, description, root_path) VALUES (?, ?, ?, ?)",
-            vec![
-                crate::sqlite_writer::SqliteValue::Text(id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(name.to_owned()),
-                payload.description.clone()
-                    .map(crate::sqlite_writer::SqliteValue::Text)
-                    .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                crate::sqlite_writer::SqliteValue::Text(root_path.clone()),
-            ],
-        )],
-    ).await;
+    let project_write = state
+        .agent_writer
+        .execute(
+            "workspace.create_project",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "INSERT INTO projects (id, name, description, root_path) VALUES (?, ?, ?, ?)",
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(name.to_owned()),
+                    payload
+                        .description
+                        .clone()
+                        .map(crate::sqlite_writer::SqliteValue::Text)
+                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                    crate::sqlite_writer::SqliteValue::Text(root_path.clone()),
+                ],
+            )],
+        )
+        .await;
 
     let mut creation_warnings = Vec::new();
     if let Err(write_error) = project_write {
@@ -1489,9 +1601,11 @@ pub async fn create_project_task(
 
     // Every project owns one persistent archive conversation from creation.
     let conversation_id = Uuid::new_v4().to_string();
-    let archive_result = state.user_writer.execute(
-        "workspace.create_project_archive_conversation",
-        vec![crate::sqlite_writer::WriteStatement::new(
+    let archive_result = state
+        .user_writer
+        .execute(
+            "workspace.create_project_archive_conversation",
+            vec![crate::sqlite_writer::WriteStatement::new(
             "INSERT INTO conversations (id, project_id, title, is_archived) VALUES (?, ?, ?, 1)",
             vec![
                 crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
@@ -1499,22 +1613,26 @@ pub async fn create_project_task(
                 crate::sqlite_writer::SqliteValue::Text(format!("{} 프로젝트", name)),
             ],
         )],
-    ).await;
+        )
+        .await;
 
     if let Err(archive_error) = archive_result {
         // The archive INSERT outcome may be ambiguous. Reconcile the User DB
         // first and do not remove the Agent DB project while an owned archive
         // row may still exist. This preserves referential ownership on failure.
-        let cleanup_result = state.user_writer.execute(
-            "workspace.compensate_project_archive_conversation",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "DELETE FROM conversations WHERE id = ? AND project_id = ?",
-                vec![
-                    crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(id.clone()),
-                ],
-            )],
-        ).await;
+        let cleanup_result = state
+            .user_writer
+            .execute(
+                "workspace.compensate_project_archive_conversation",
+                vec![crate::sqlite_writer::WriteStatement::new(
+                    "DELETE FROM conversations WHERE id = ? AND project_id = ?",
+                    vec![
+                        crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
+                        crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                    ],
+                )],
+            )
+            .await;
 
         let remaining = sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM conversations WHERE id = ? AND project_id = ?",
@@ -1677,16 +1795,21 @@ pub async fn connect_project(
             "This directory is already registered to another project",
         ));
     }
-    state.agent_writer.execute(
-        "workspace.connect_project_root",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "UPDATE projects SET root_path = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-            vec![
-                crate::sqlite_writer::SqliteValue::Text(root_path.clone()),
-                crate::sqlite_writer::SqliteValue::Text(id.clone()),
-            ],
-        ).expect_rows_affected(1)],
-    ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    state
+        .agent_writer
+        .execute(
+            "workspace.connect_project_root",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "UPDATE projects SET root_path = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(root_path.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                ],
+            )
+            .expect_rows_affected(1)],
+        )
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     // Every connected project must have exactly one durable, project-owned
     // archive conversation. The lifecycle lock makes this check-and-create
@@ -1705,16 +1828,21 @@ pub async fn connect_project(
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     let conversation_id = if let Some(conversation_id) = existing_conversation {
-        state.user_writer.execute(
-            "workspace.ensure_project_archive_conversation",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "UPDATE conversations SET is_archived = 1 WHERE id = ? AND project_id = ?",
-                vec![
-                    crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(id.clone()),
-                ],
-            ).expect_rows_affected(1)],
-        ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        state
+            .user_writer
+            .execute(
+                "workspace.ensure_project_archive_conversation",
+                vec![crate::sqlite_writer::WriteStatement::new(
+                    "UPDATE conversations SET is_archived = 1 WHERE id = ? AND project_id = ?",
+                    vec![
+                        crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
+                        crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                    ],
+                )
+                .expect_rows_affected(1)],
+            )
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         conversation_id
     } else {
         let conversation_id = Uuid::new_v4().to_string();
@@ -1855,10 +1983,16 @@ pub async fn delete_project(
     // the two SQLite files cannot participate in one atomic transaction.
     let mut cleanup_warnings = Vec::new();
     let task = crate::workspace::workspace_writer_task("workspace.project.delete");
-    let ticket = state.agent_writer.submit_delete_project_task(
-        &task,
-        DeleteProjectCommand { project_id: id.clone() },
-    ).await.map_err(|error| api_error(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    let ticket = state
+        .agent_writer
+        .submit_delete_project_task(
+            &task,
+            DeleteProjectCommand {
+                project_id: id.clone(),
+            },
+        )
+        .await
+        .map_err(|error| api_error(StatusCode::SERVICE_UNAVAILABLE, error))?;
     if let Err(delete_error) = ticket.wait().await {
         match sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
             .bind(&id)
@@ -1886,13 +2020,17 @@ pub async fn delete_project(
         }
     }
 
-    if let Err(commit_error) = state.user_writer.execute(
-        "workspace.delete_project_conversations",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "DELETE FROM conversations WHERE project_id = ?",
-            vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
-        )],
-    ).await {
+    if let Err(commit_error) = state
+        .user_writer
+        .execute(
+            "workspace.delete_project_conversations",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "DELETE FROM conversations WHERE project_id = ?",
+                vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
+            )],
+        )
+        .await
+    {
         // The Agent DB project is already gone. Retry this idempotent User DB
         // cleanup and verify the final state instead of leaving stale links.
         match state.user_writer.execute(
@@ -1940,7 +2078,9 @@ pub async fn delete_project(
         &state.agent_db,
         &state.agent_writer,
         &state.snapshot_storage_lock,
-    ).await {
+    )
+    .await
+    {
         Ok(count) => count,
         Err(error) => {
             cleanup_warnings.push(format!("Snapshot Blob cleanup deferred: {error}"));
@@ -2016,7 +2156,10 @@ pub async fn save_conversation_in_transaction(
     }
 
     for message in &command.messages {
-        let message_id = message.id.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
+        let message_id = message
+            .id
+            .clone()
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
         let persisted = sqlx::query(
             "INSERT INTO messages (id, conversation_id, role, content, evidence_envelope_json)
              VALUES (?, ?, ?, ?, ?)
@@ -2047,7 +2190,10 @@ pub async fn save_conversation_in_transaction(
             .await
             .map_err(|error| format!("Message ownership check failed: {error}"))?;
             if same_conversation != 1 {
-                return Err("MESSAGE_OWNER_CONFLICT: Message ID is already owned by another conversation".into());
+                return Err(
+                    "MESSAGE_OWNER_CONFLICT: Message ID is already owned by another conversation"
+                        .into(),
+                );
             }
         }
         if let Some(envelope) = message.evidence_envelope.as_ref() {
@@ -2090,7 +2236,11 @@ pub async fn save_conversation(
             "Title and at least one message are required",
         ));
     }
-    if payload.messages.iter().any(|message| !matches!(message.role.as_str(), "user" | "assistant" | "system")) {
+    if payload
+        .messages
+        .iter()
+        .any(|message| !matches!(message.role.as_str(), "user" | "assistant" | "system"))
+    {
         return Err(api_error(StatusCode::BAD_REQUEST, "Invalid message role"));
     }
     for message in &payload.messages {
@@ -2108,7 +2258,10 @@ pub async fn save_conversation(
     let mut message_ids = HashSet::with_capacity(payload.messages.len());
     for message in &payload.messages {
         if let Some(message_id) = message.id.as_deref() {
-            if message_id.trim().is_empty() || message_id.len() > 128 || !message_ids.insert(message_id) {
+            if message_id.trim().is_empty()
+                || message_id.len() > 128
+                || !message_ids.insert(message_id)
+            {
                 return Err(api_error(
                     StatusCode::BAD_REQUEST,
                     "Message IDs must be non-empty, unique, and at most 128 bytes",
@@ -2116,7 +2269,10 @@ pub async fn save_conversation(
             }
         }
     }
-    let id = payload.id.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
+    let id = payload
+        .id
+        .clone()
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
     // Hold the project lifecycle lock across the Agent DB ownership check and
     // the User Writer commit so project deletion cannot race conversation save.
     let _lifecycle_guard = state.project_lifecycle_lock.lock().await;
@@ -2130,10 +2286,8 @@ pub async fn save_conversation(
             return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
         }
     }
-    let is_archived = project_conversation_is_archived(
-        payload.project_id.as_deref(),
-        payload.is_archived,
-    );
+    let is_archived =
+        project_conversation_is_archived(payload.project_id.as_deref(), payload.is_archived);
     let command = SaveConversationCommand {
         id,
         project_id: payload.project_id,
@@ -2142,7 +2296,8 @@ pub async fn save_conversation(
         messages: payload.messages,
     };
     let task = workspace_user_writer_task("workspace.conversation.save");
-    let ticket = state.user_writer
+    let ticket = state
+        .user_writer
         .submit_save_conversation_task(&task, command)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -2158,7 +2313,6 @@ pub async fn save_conversation(
     })?;
     Ok(Json(workspace_writer_result(result)?))
 }
-
 
 pub async fn list_conversations(
     State(state): State<Arc<AppState>>,
@@ -2251,13 +2405,17 @@ pub async fn delete_conversation(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let result = state.user_writer.execute(
-        "workspace.delete_conversation",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "DELETE FROM conversations WHERE id=? AND project_id IS NULL",
-            vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
-        )],
-    ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let result = state
+        .user_writer
+        .execute(
+            "workspace.delete_conversation",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "DELETE FROM conversations WHERE id=? AND project_id IS NULL",
+                vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
+            )],
+        )
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     if result.rows_affected() == 0 {
         return Err(api_error(StatusCode::NOT_FOUND, "Conversation not found"));
@@ -2270,13 +2428,17 @@ pub async fn archive_conversation(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let result = state.user_writer.execute(
-        "workspace.archive_conversation",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "UPDATE conversations SET is_archived=1, updated_at=CURRENT_TIMESTAMP WHERE id=?",
-            vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
-        )],
-    ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let result = state
+        .user_writer
+        .execute(
+            "workspace.archive_conversation",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "UPDATE conversations SET is_archived=1, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+                vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
+            )],
+        )
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     if result.rows_affected() == 0 {
         return Err(api_error(StatusCode::NOT_FOUND, "Conversation not found"));
@@ -2321,13 +2483,17 @@ pub async fn restore_archive(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let result = state.user_writer.execute(
-        "workspace.restore_archive",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            RESTORE_ARCHIVE_SQL,
-            vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
-        )],
-    ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let result = state
+        .user_writer
+        .execute(
+            "workspace.restore_archive",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                RESTORE_ARCHIVE_SQL,
+                vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
+            )],
+        )
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     if result.rows_affected() == 0 {
         return Err(api_error(
@@ -2346,13 +2512,17 @@ pub async fn delete_archive(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let result = state.user_writer.execute(
-        "workspace.delete_archive",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "DELETE FROM conversations WHERE id=? AND is_archived=1 AND project_id IS NULL",
-            vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
-        )],
-    ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let result = state
+        .user_writer
+        .execute(
+            "workspace.delete_archive",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "DELETE FROM conversations WHERE id=? AND is_archived=1 AND project_id IS NULL",
+                vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
+            )],
+        )
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     if result.rows_affected() == 0 {
         return Err(api_error(
@@ -2886,17 +3056,19 @@ pub async fn schedule_project_task_in_transaction(
     connection: &mut sqlx::SqliteConnection,
     command: &ScheduleProjectTaskCommand,
 ) -> Result<Value, String> {
-    let rows = sqlx::query("SELECT id, status, details_json FROM project_tasks WHERE project_id = ?")
-        .bind(&command.project_id)
-        .fetch_all(&mut *connection)
-        .await
-        .map_err(|error| format!("Task dependency graph lookup failed: {error}"))?;
+    let rows =
+        sqlx::query("SELECT id, status, details_json FROM project_tasks WHERE project_id = ?")
+            .bind(&command.project_id)
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(|error| format!("Task dependency graph lookup failed: {error}"))?;
     let mut tasks = std::collections::BTreeMap::<String, (String, Value)>::new();
     for row in rows {
         let id: String = row.get("id");
         let status: String = row.get("status");
         let details: Option<String> = row.get("details_json");
-        let value = details.and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        let value = details
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
             .unwrap_or_else(|| json!({}));
         tasks.insert(id, (status, value));
     }
@@ -2905,13 +3077,23 @@ pub async fn schedule_project_task_in_transaction(
     };
     for dependency in &command.dependencies {
         if !tasks.contains_key(dependency) {
-            return Err(format!("DEPENDENCY_NOT_FOUND: Dependency task {dependency} does not exist in this project"));
+            return Err(format!(
+                "DEPENDENCY_NOT_FOUND: Dependency task {dependency} does not exist in this project"
+            ));
         }
     }
     let mut graph = std::collections::BTreeMap::<String, Vec<String>>::new();
     for (id, (_, details)) in &tasks {
-        let deps = details.get("depends_on").and_then(Value::as_array)
-            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+        let deps = details
+            .get("depends_on")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
             .unwrap_or_default();
         graph.insert(id.clone(), deps);
     }
@@ -2984,15 +3166,24 @@ pub async fn schedule_project_task(
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let priority = payload.priority.unwrap_or(3);
     if !(1..=5).contains(&priority) {
-        return Err(api_error(StatusCode::BAD_REQUEST, "priority must be between 1 (highest) and 5 (lowest)"));
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "priority must be between 1 (highest) and 5 (lowest)",
+        ));
     }
     let dependencies = payload.depends_on.unwrap_or_default();
     if dependencies.len() > 100 || dependencies.iter().any(|id| id == &task_id) {
-        return Err(api_error(StatusCode::BAD_REQUEST, "depends_on must contain at most 100 task IDs and cannot include itself"));
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "depends_on must contain at most 100 task IDs and cannot include itself",
+        ));
     }
     let unique: std::collections::BTreeSet<&String> = dependencies.iter().collect();
     if unique.len() != dependencies.len() {
-        return Err(api_error(StatusCode::BAD_REQUEST, "depends_on contains duplicate task IDs"));
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "depends_on contains duplicate task IDs",
+        ));
     }
     let command = ScheduleProjectTaskCommand {
         project_id,
@@ -3001,7 +3192,8 @@ pub async fn schedule_project_task(
         dependencies,
     };
     let task = workspace_writer_task("workspace.task.schedule");
-    let ticket = state.agent_writer
+    let ticket = state
+        .agent_writer
         .submit_schedule_project_task(&task, command)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -3019,7 +3211,6 @@ pub async fn schedule_project_task(
     })?;
     Ok(Json(workspace_writer_result(result)?))
 }
-
 
 fn dependency_graph_missing_reference_count(
     graph: &std::collections::BTreeMap<String, Vec<String>>,
@@ -3299,12 +3490,13 @@ pub async fn recover_patch_lock_in_transaction(
             return Err("PATCH_STATE_CONFLICT: Proposal state changed during recovery".into());
         }
     }
-    let deleted = sqlx::query(
-        "DELETE FROM project_patch_locks WHERE proposal_id = ? AND project_id = ?",
-    )
-    .bind(&command.patch_id).bind(&command.project_id)
-    .execute(&mut *connection).await
-    .map_err(|error| format!("Patch recovery lock deletion failed: {error}"))?;
+    let deleted =
+        sqlx::query("DELETE FROM project_patch_locks WHERE proposal_id = ? AND project_id = ?")
+            .bind(&command.patch_id)
+            .bind(&command.project_id)
+            .execute(&mut *connection)
+            .await
+            .map_err(|error| format!("Patch recovery lock deletion failed: {error}"))?;
     if deleted.rows_affected() != 1 {
         return Err("PATCH_LOCK_CONFLICT: Patch lock changed during recovery".into());
     }
@@ -3337,7 +3529,10 @@ pub async fn recover_patch_lock(
     Json(payload): Json<RecoverPatchLockRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     if !payload.confirm_process_stopped {
-        return Err(api_error(StatusCode::BAD_REQUEST, "Explicit confirmation that the lock owner has stopped is required"));
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Explicit confirmation that the lock owner has stopped is required",
+        ));
     }
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let row = sqlx::query(
@@ -3348,29 +3543,38 @@ pub async fn recover_patch_lock(
          JOIN projects pr ON pr.id = l.project_id
          WHERE l.proposal_id = ? AND l.project_id = ?",
     )
-    .bind(&patch_id).bind(&project_id)
-    .fetch_optional(&state.agent_db).await
+    .bind(&patch_id)
+    .bind(&project_id)
+    .fetch_optional(&state.agent_db)
+    .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
     .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch lock not found"))?;
     let created_at: String = row.get("created_at");
-    let stale: i64 = sqlx::query_scalar(
-        "SELECT CASE WHEN ? < datetime('now', '-5 minutes') THEN 1 ELSE 0 END",
-    )
-    .bind(&created_at).fetch_one(&state.agent_db).await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let stale: i64 =
+        sqlx::query_scalar("SELECT CASE WHEN ? < datetime('now', '-5 minutes') THEN 1 ELSE 0 END")
+            .bind(&created_at)
+            .fetch_one(&state.agent_db)
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if stale == 0 {
-        return Err(api_error(StatusCode::CONFLICT, "Patch lock is newer than five minutes; recovery is refused"));
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Patch lock is newer than five minutes; recovery is refused",
+        ));
     }
     let root: Option<String> = row.get("root_path");
-    let root = root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is disconnected"))?;
+    let root =
+        root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is disconnected"))?;
     let path: String = row.get("path");
     let file = project_patch_file(&root, &path).await?;
-    let bytes = tokio::fs::read(&file).await
+    let bytes = tokio::fs::read(&file)
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let actual_hash = patch_engine::sha256_hex(&bytes);
     let proposed: String = row.get("proposed_sha256");
     let status: String = row.get("status");
-    let outcome = if status == "approved" && actual_hash == row.get::<String, _>("expected_sha256") {
+    let outcome = if status == "approved" && actual_hash == row.get::<String, _>("expected_sha256")
+    {
         "released_without_file_change"
     } else if status == "approved" && actual_hash == proposed {
         "reconciled_applied"
@@ -3388,7 +3592,8 @@ pub async fn recover_patch_lock(
         path,
     };
     let task = workspace_writer_task("workspace.patch_lock.recover");
-    let ticket = state.agent_writer
+    let ticket = state
+        .agent_writer
         .submit_recover_patch_lock_task(&task, command)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -3401,7 +3606,6 @@ pub async fn recover_patch_lock(
     })?;
     Ok(Json(workspace_writer_result(result)?))
 }
-
 
 #[derive(Clone, Deserialize, Serialize)]
 pub struct CreatePatchBatchItem {
@@ -3604,7 +3808,9 @@ pub async fn create_patch_batch_in_transaction(
             .fetch_optional(&mut *connection).await
             .map_err(|error| format!("Patch Batch idempotency lookup failed: {error}"))?;
             if existing_hash.as_deref() == Some(expected_hash) {
-                return Err("PATCH_BATCH_IDEMPOTENCY_REPLAY: matching action already committed".into());
+                return Err(
+                    "PATCH_BATCH_IDEMPOTENCY_REPLAY: matching action already committed".into(),
+                );
             }
         }
         return Err("PATCH_BATCH_CONFLICT: Patch Batch insert was ignored without a matching idempotent action".into());
@@ -3647,15 +3853,22 @@ pub async fn create_patch_batch_in_transaction(
                  JOIN project_patch_proposals p ON p.id=i.proposal_id AND p.project_id=l.project_id
                  WHERE l.run_id=? AND l.project_id=? AND b.status='rejected'",
             )
-            .bind(run_id).bind(&command.project_id)
-            .fetch_all(&mut *connection).await
+            .bind(run_id)
+            .bind(&command.project_id)
+            .fetch_all(&mut *connection)
+            .await
             .map_err(|error| format!("Rejected patch fingerprint lookup failed: {error}"))?;
             let rejected_fingerprints: std::collections::BTreeSet<(String, String, String)> =
-                previous_rows.into_iter().map(|row| (
-                    row.get::<String, _>("path"),
-                    row.get::<String, _>("expected_sha256"),
-                    row.get::<String, _>("proposed_sha256"),
-                )).collect();
+                previous_rows
+                    .into_iter()
+                    .map(|row| {
+                        (
+                            row.get::<String, _>("path"),
+                            row.get::<String, _>("expected_sha256"),
+                            row.get::<String, _>("proposed_sha256"),
+                        )
+                    })
+                    .collect();
             if rejected_patch_fingerprint_matches(&current_fingerprint, &rejected_fingerprints) {
                 return Err("PATCH_BATCH_REJECTED_FINGERPRINT: identical rejected file changes cannot be proposed again".into());
             }
@@ -3876,19 +4089,31 @@ pub async fn create_patch_batch(
             (Some(content), None) => content.clone(),
             (None, Some(edits)) => {
                 let current_text = std::str::from_utf8(&current).map_err(|_| {
-                    api_error(StatusCode::BAD_REQUEST, "Text edits cannot target a binary or non-UTF-8 file")
+                    api_error(
+                        StatusCode::BAD_REQUEST,
+                        "Text edits cannot target a binary or non-UTF-8 file",
+                    )
                 })?;
                 apply_exact_text_edits(current_text, edits)
                     .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?
             }
-            _ => return Err(api_error(StatusCode::BAD_REQUEST, "Each patch file must contain exactly one patch representation")),
+            _ => {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "Each patch file must contain exactly one patch representation",
+                ))
+            }
         };
         total_bytes = total_bytes.saturating_add(proposed_content.len());
         if total_bytes > 5 * 1024 * 1024 {
-            return Err(api_error(StatusCode::PAYLOAD_TOO_LARGE, "Patch batch proposed content exceeds the 5 MiB total limit"));
+            return Err(api_error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "Patch batch proposed content exceeds the 5 MiB total limit",
+            ));
         }
-        let proposal = patch_engine::create_proposal(&item.path, &current, proposed_content.as_bytes())
-            .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
+        let proposal =
+            patch_engine::create_proposal(&item.path, &current, proposed_content.as_bytes())
+                .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
         proposals.push(PatchBatchProposalRecord {
             id: Uuid::new_v4().to_string(),
             ordinal,
@@ -3916,7 +4141,8 @@ pub async fn create_patch_batch(
     let replay_action_key = command.agent_action_key.clone();
     let replay_idempotency_hash = command.idempotency_hash.clone();
     let task = workspace_writer_task("workspace.patch_batch.create");
-    let ticket = state.agent_writer
+    let ticket = state
+        .agent_writer
         .submit_patch_batch_create_task(&task, command)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -3928,8 +4154,13 @@ pub async fn create_patch_batch(
                 replay_idempotency_hash.as_deref(),
             ) {
                 if let Some(existing) = existing_agent_patch_batch_response(
-                    &state, &replay_project_id, key, expected_hash
-                ).await? {
+                    &state,
+                    &replay_project_id,
+                    key,
+                    expected_hash,
+                )
+                .await?
+                {
                     return Ok(Json(existing));
                 }
             }
@@ -3944,7 +4175,6 @@ pub async fn create_patch_batch(
         Err(error) => Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error)),
     }
 }
-
 
 pub async fn list_patch_batches(
     State(state): State<Arc<AppState>>,
@@ -4311,16 +4541,26 @@ pub async fn rollback_patch_batch(
     let command = PatchBatchRollbackCommand {
         project_id: project_id.clone(),
         batch_id: batch_id.clone(),
-        patches: files.iter().map(|item| PatchBatchRollbackRecord {
-            id: item.id.clone(),
-            path: item.path.clone(),
-            applied_hash: item.applied_hash.clone(),
-            original_hash: item.original_hash.clone(),
-        }).collect(),
+        patches: files
+            .iter()
+            .map(|item| PatchBatchRollbackRecord {
+                id: item.id.clone(),
+                path: item.path.clone(),
+                applied_hash: item.applied_hash.clone(),
+                original_hash: item.original_hash.clone(),
+            })
+            .collect(),
     };
     let task = workspace_writer_task("workspace.patch_batch.rollback");
-    let writer_result = match state.agent_writer.submit_patch_batch_rollback_task(&task, command).await {
-        Ok(ticket) => ticket.wait().await.map(|result| result.returned_text.unwrap_or_else(|| "{}".into())),
+    let writer_result = match state
+        .agent_writer
+        .submit_patch_batch_rollback_task(&task, command)
+        .await
+    {
+        Ok(ticket) => ticket
+            .wait()
+            .await
+            .map(|result| result.returned_text.unwrap_or_else(|| "{}".into())),
         Err(error) => Err(error),
     };
     if let Err(error) = writer_result {
@@ -4330,26 +4570,43 @@ pub async fn rollback_patch_batch(
             "SELECT COUNT(*) FROM project_patch_batch_rollbacks
              WHERE batch_id=? AND project_id=? AND status='rolled_back'",
         )
-        .bind(&batch_id).bind(&project_id)
-        .fetch_one(&state.agent_db).await.unwrap_or(0) > 0;
+        .bind(&batch_id)
+        .bind(&project_id)
+        .fetch_one(&state.agent_db)
+        .await
+        .unwrap_or(0)
+            > 0;
         if !committed {
             let mut compensation_errors = Vec::new();
             for restored_index in restored.iter().rev() {
                 let item = &files[*restored_index];
                 match tokio::fs::read(&item.file).await {
                     Ok(current) if patch_engine::sha256_hex(&current) == item.original_hash => {
-                        if let Err(restore_error) = atomic_replace(&item.file, item.proposed.as_bytes()).await {
+                        if let Err(restore_error) =
+                            atomic_replace(&item.file, item.proposed.as_bytes()).await
+                        {
                             compensation_errors.push(format!("{}: {}", item.path, restore_error));
                         }
                     }
                     Ok(current) if patch_engine::sha256_hex(&current) == item.applied_hash => {}
-                    _ => compensation_errors.push(format!("{}: content changed; compensation refused", item.path)),
+                    _ => compensation_errors.push(format!(
+                        "{}: content changed; compensation refused",
+                        item.path
+                    )),
                 }
             }
-            for held in &locked { release_patch_lock(&state, held).await; }
-            let suffix = if compensation_errors.is_empty() { String::new() }
-                else { format!("; compensation issues: {}", compensation_errors.join(", ")) };
-            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Rollback state commit failed: {error}{suffix}")));
+            for held in &locked {
+                release_patch_lock(&state, held).await;
+            }
+            let suffix = if compensation_errors.is_empty() {
+                String::new()
+            } else {
+                format!("; compensation issues: {}", compensation_errors.join(", "))
+            };
+            return Err(api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Rollback state commit failed: {error}{suffix}"),
+            ));
         }
     }
     for held in &locked {
@@ -4370,7 +4627,8 @@ pub async fn approve_patch_batch(
         batch_id: batch_id.clone(),
     };
     let task = workspace_writer_task("workspace.patch_batch.approve");
-    let ticket = state.agent_writer
+    let ticket = state
+        .agent_writer
         .submit_patch_batch_approve_task(&task, command)
         .await
         .map_err(|error| api_error(StatusCode::SERVICE_UNAVAILABLE, error))?;
@@ -4609,16 +4867,26 @@ pub async fn apply_patch_batch(
     let command = PatchBatchApplyCommand {
         project_id: project_id.clone(),
         batch_id: batch_id.clone(),
-        patches: prepared.iter().map(|patch| PatchBatchApplyRecord {
-            id: patch.id.clone(),
-            path: patch.path.clone(),
-            expected_hash: patch.expected.clone(),
-            proposed_hash: patch.proposed_hash.clone(),
-        }).collect(),
+        patches: prepared
+            .iter()
+            .map(|patch| PatchBatchApplyRecord {
+                id: patch.id.clone(),
+                path: patch.path.clone(),
+                expected_hash: patch.expected.clone(),
+                proposed_hash: patch.proposed_hash.clone(),
+            })
+            .collect(),
     };
     let task = workspace_writer_task("workspace.patch_batch.apply");
-    let writer_result = match state.agent_writer.submit_patch_batch_apply_task(&task, command).await {
-        Ok(ticket) => ticket.wait().await.map(|result| result.returned_text.unwrap_or_else(|| "{}".into())),
+    let writer_result = match state
+        .agent_writer
+        .submit_patch_batch_apply_task(&task, command)
+        .await
+    {
+        Ok(ticket) => ticket
+            .wait()
+            .await
+            .map(|result| result.returned_text.unwrap_or_else(|| "{}".into())),
         Err(error) => Err(error),
     };
     if let Err(error) = writer_result {
@@ -4633,17 +4901,28 @@ pub async fn apply_patch_batch(
             for patch in prepared.iter().rev() {
                 match tokio::fs::read(&patch.file).await {
                     Ok(current) if patch_engine::sha256_hex(&current) == patch.proposed_hash => {
-                        if let Err(restore_error) = atomic_replace(&patch.file, patch.original.as_bytes()).await {
+                        if let Err(restore_error) =
+                            atomic_replace(&patch.file, patch.original.as_bytes()).await
+                        {
                             rollback_errors.push(format!("{}: {}", patch.path, restore_error));
                         }
                     }
-                    _ => rollback_errors.push(format!("{}: content changed; restore refused", patch.path)),
+                    _ => rollback_errors
+                        .push(format!("{}: content changed; restore refused", patch.path)),
                 }
             }
-            for held in &locked { release_patch_lock(&state, held).await; }
-            let suffix = if rollback_errors.is_empty() { String::new() }
-                else { format!("; rollback issues: {}", rollback_errors.join(", ")) };
-            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("{error}{suffix}")));
+            for held in &locked {
+                release_patch_lock(&state, held).await;
+            }
+            let suffix = if rollback_errors.is_empty() {
+                String::new()
+            } else {
+                format!("; rollback issues: {}", rollback_errors.join(", "))
+            };
+            return Err(api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("{error}{suffix}"),
+            ));
         }
     }
     for held in &locked {
@@ -4698,7 +4977,7 @@ mod scheduler_diagnostics_tests {
 #[cfg(test)]
 mod project_delete_writer_tests {
     use super::{workspace_writer_task, DeleteProjectCommand};
-    use crate::sqlite_writer::{SqliteWriteQueue, SqliteValue, WriteStatement};
+    use crate::sqlite_writer::{SqliteValue, SqliteWriteQueue, WriteStatement};
     use sqlx::sqlite::SqlitePoolOptions;
 
     #[tokio::test]
@@ -4709,45 +4988,83 @@ mod project_delete_writer_tests {
             .await
             .unwrap();
         sqlx::query("CREATE TABLE projects(id TEXT PRIMARY KEY)")
-            .execute(&pool).await.unwrap();
-        sqlx::query("CREATE TABLE project_patch_locks(id TEXT PRIMARY KEY, project_id TEXT NOT NULL)")
-            .execute(&pool).await.unwrap();
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE project_patch_locks(id TEXT PRIMARY KEY, project_id TEXT NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         sqlx::query("INSERT INTO projects(id) VALUES('project-delete-test')")
-            .execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO project_patch_locks(id,project_id) VALUES('lock-1','project-delete-test')")
-            .execute(&pool).await.unwrap();
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO project_patch_locks(id,project_id) VALUES('lock-1','project-delete-test')",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
 
         let writer = SqliteWriteQueue::start(pool.clone(), "workspace-project-delete-test")
-            .await.unwrap();
+            .await
+            .unwrap();
         let task = workspace_writer_task("workspace.project.delete");
-        let ticket = writer.submit_delete_project_task(
-            &task,
-            DeleteProjectCommand { project_id: "project-delete-test".to_owned() },
-        ).await.unwrap();
+        let ticket = writer
+            .submit_delete_project_task(
+                &task,
+                DeleteProjectCommand {
+                    project_id: "project-delete-test".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
         let error = ticket.wait().await.unwrap_err();
         assert!(error.contains("ACTIVE_PATCH_LOCKS:1"));
-        let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id='project-delete-test'")
-            .fetch_one(&pool).await.unwrap();
-        assert_eq!(remaining, 1, "failed deletion must roll back the project row");
+        let remaining: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id='project-delete-test'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            remaining, 1,
+            "failed deletion must roll back the project row"
+        );
 
-        writer.execute(
-            "test.remove_project_patch_lock",
-            vec![WriteStatement::new(
-                "DELETE FROM project_patch_locks WHERE project_id=?",
-                vec![SqliteValue::Text("project-delete-test".to_owned())],
-            )],
-        ).await.unwrap();
+        writer
+            .execute(
+                "test.remove_project_patch_lock",
+                vec![WriteStatement::new(
+                    "DELETE FROM project_patch_locks WHERE project_id=?",
+                    vec![SqliteValue::Text("project-delete-test".to_owned())],
+                )],
+            )
+            .await
+            .unwrap();
         let task = workspace_writer_task("workspace.project.delete");
-        let ticket = writer.submit_delete_project_task(
-            &task,
-            DeleteProjectCommand { project_id: "project-delete-test".to_owned() },
-        ).await.unwrap();
+        let ticket = writer
+            .submit_delete_project_task(
+                &task,
+                DeleteProjectCommand {
+                    project_id: "project-delete-test".to_owned(),
+                },
+            )
+            .await
+            .unwrap();
         let result = ticket.wait().await.unwrap();
-        assert!(result.returned_text.as_deref().unwrap_or_default().contains("project-delete-test"));
-        let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id='project-delete-test'")
-            .fetch_one(&pool).await.unwrap();
+        assert!(result
+            .returned_text
+            .as_deref()
+            .unwrap_or_default()
+            .contains("project-delete-test"));
+        let remaining: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id='project-delete-test'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(remaining, 0);
         writer.shutdown().await.unwrap();
     }
 }
-

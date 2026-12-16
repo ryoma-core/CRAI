@@ -1,7 +1,7 @@
 mod adaptive_replanning;
 mod agent_control;
-mod agent_ipc;
 mod agent_execution;
+mod agent_ipc;
 mod agent_message_bus;
 mod ann_api;
 mod ann_artifact;
@@ -30,8 +30,8 @@ mod context_builder;
 mod cross_system_ledger;
 mod database;
 mod disk_bm25;
-mod domain_intelligence;
 mod disk_io_pressure;
+mod domain_intelligence;
 mod embedding;
 mod embedding_pipeline;
 mod engineering_intelligence;
@@ -72,11 +72,11 @@ mod semantic_repair_lineage;
 mod snapshot;
 mod source_filter;
 mod sqlite_writer;
-mod task_protocol;
-#[cfg(windows)]
-mod task_dispatcher;
 mod structured_cfg;
 mod studio_workflow;
+#[cfg(windows)]
+mod task_dispatcher;
+mod task_protocol;
 mod vector_search;
 mod workspace;
 mod workspace_diff;
@@ -453,14 +453,12 @@ async fn append_ledger_event_via_writer(
         cancel_requested_at_unix_ms: None,
         acknowledged_at_unix_ms: None,
     };
-    let ticket = writer.submit_ledger_event_task(
-        &task,
-        project_id.to_owned(),
-        event,
-        received_at_unix,
-    ).await?;
+    let ticket = writer
+        .submit_ledger_event_task(&task, project_id.to_owned(), event, received_at_unix)
+        .await?;
     let result = ticket.wait().await?;
-    let encoded = result.returned_text
+    let encoded = result
+        .returned_text
         .ok_or_else(|| "SQLite Writer completed ledger task without an event result".to_string())?;
     serde_json::from_str(&encoded)
         .map_err(|error| format!("SQLite Writer returned invalid ledger result: {error}"))
@@ -536,11 +534,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::io::Error::other(format!("Agent DB writer initialization failed: {error}"))
         })?;
     let snapshot_storage_lock = lock_order::TrackedMutex::new("snapshot_storage", ());
-    match snapshot::collect_orphaned_blobs(
-        &databases.agent,
-        &agent_writer,
-        &snapshot_storage_lock,
-    ).await {
+    match snapshot::collect_orphaned_blobs(&databases.agent, &agent_writer, &snapshot_storage_lock)
+        .await
+    {
         Ok(reclaimed) if reclaimed > 0 => {
             println!("Snapshot storage cleanup: {reclaimed} orphaned blobs reclaimed.")
         }
@@ -703,17 +699,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Expose the backend as a stable Task Protocol peer. Other Agents can
         // address it directly with request_to_actor("crai.backend", ...), while
         // the legacy pipe remains available for existing local integrations.
-        let backend_actor_id = std::env::var("CRAI_BACKEND_ACTOR_ID")
-            .unwrap_or_else(|_| "crai.backend".to_string());
+        let backend_actor_id =
+            std::env::var("CRAI_BACKEND_ACTOR_ID").unwrap_or_else(|_| "crai.backend".to_string());
         let (peer_shutdown_tx, peer_shutdown_rx) = tokio::sync::watch::channel(false);
         let peer_actor_id = backend_actor_id.clone();
         let peer_listener = tokio::spawn(async move {
-            if let Err(error) = agent_ipc::windows::serve_for_actor(
-                &peer_actor_id,
-                handler,
-                peer_shutdown_rx,
-            )
-            .await
+            if let Err(error) =
+                agent_ipc::windows::serve_for_actor(&peer_actor_id, handler, peer_shutdown_rx).await
             {
                 eprintln!("CRAI backend peer listener stopped: {error}");
             }
@@ -1576,9 +1568,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             shutdown.send_replace(true);
         }
         for listener in ipc_listeners {
-            listener
-                .await
-                .map_err(|error| std::io::Error::other(format!("Named Pipe listener task failed: {error}")))?;
+            listener.await.map_err(|error| {
+                std::io::Error::other(format!("Named Pipe listener task failed: {error}"))
+            })?;
         }
     }
 
@@ -1886,7 +1878,10 @@ async fn search_knowledge_sources(
     agent_control::require_system_permission(&state, "knowledge.acquire").await?;
     let query = request.query.trim().to_owned();
     if query.is_empty() || query.len() > 2048 {
-        return Err((StatusCode::BAD_REQUEST, Json(json!({"error":"Web search query must contain 1 to 2048 bytes"}))));
+        return Err((
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"Web search query must contain 1 to 2048 bytes"})),
+        ));
     }
     let endpoint = env::var("CRAI_SEARCH_ENDPOINT").map_err(|_| (
         StatusCode::SERVICE_UNAVAILABLE,
@@ -1906,20 +1901,28 @@ async fn search_knowledge_sources(
     }
 
     let provider = knowledge_search::SearxngProvider::new(endpoint);
-    match knowledge_search::KnowledgeSearchProvider::search(&provider, &query, request.limit).await {
+    match knowledge_search::KnowledgeSearchProvider::search(&provider, &query, request.limit).await
+    {
         Ok(candidates) => {
             let now = unix_timestamp()?;
             let mut persisted_candidates = Vec::with_capacity(candidates.len());
             for mut candidate in candidates {
                 let mut binds = vec![
                     sqlite_writer::SqliteValue::Text(candidate.candidate_id.clone()),
-                    request_id.as_ref().map(|id| sqlite_writer::SqliteValue::Text(id.clone())).unwrap_or(sqlite_writer::SqliteValue::Null),
+                    request_id
+                        .as_ref()
+                        .map(|id| sqlite_writer::SqliteValue::Text(id.clone()))
+                        .unwrap_or(sqlite_writer::SqliteValue::Null),
                     sqlite_writer::SqliteValue::Text(candidate.title.clone()),
                     sqlite_writer::SqliteValue::Text(candidate.url.clone()),
                     sqlite_writer::SqliteValue::Text(candidate.domain.clone()),
                     sqlite_writer::SqliteValue::Text(candidate.snippet.clone()),
                     sqlite_writer::SqliteValue::Text(candidate.engine.clone()),
-                    candidate.published_at.clone().map(sqlite_writer::SqliteValue::Text).unwrap_or(sqlite_writer::SqliteValue::Null),
+                    candidate
+                        .published_at
+                        .clone()
+                        .map(sqlite_writer::SqliteValue::Text)
+                        .unwrap_or(sqlite_writer::SqliteValue::Null),
                     sqlite_writer::SqliteValue::Real(candidate.relevance_score),
                     sqlite_writer::SqliteValue::Integer(now),
                 ];
@@ -1953,7 +1956,9 @@ async fn search_knowledge_sources(
                     Json(json!({"error":"Research request status could not be saved","details":error})),
                 ))?;
             }
-            Ok(Json(json!({"query":query,"provider":knowledge_search::KnowledgeSearchProvider::provider_name(&provider),"candidates":persisted_candidates})))
+            Ok(Json(
+                json!({"query":query,"provider":knowledge_search::KnowledgeSearchProvider::provider_name(&provider),"candidates":persisted_candidates}),
+            ))
         }
         Err(error) => {
             if let Some(id) = request_id.as_deref() {
@@ -1964,7 +1969,10 @@ async fn search_knowledge_sources(
                     ).expect_rows_affected(1),
                 ]).await;
             }
-            Err((StatusCode::BAD_GATEWAY,Json(json!({"error":"Knowledge source search failed","details":error}))))
+            Err((
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"error":"Knowledge source search failed","details":error})),
+            ))
         }
     }
 }
@@ -7715,7 +7723,8 @@ async fn acknowledge_cognitive_workspace_delivery(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(execution_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    match state.workspace_manager
+    match state
+        .workspace_manager
         .cleanup_execution_after_delivery(&execution_id)
         .await
     {
@@ -10552,16 +10561,21 @@ async fn run_knowledge_pipeline(
     if track_sync_job {
         let _ = state.sync_jobs.set_stage("navigation_catalog");
     }
-    let navigation_catalog = navigation::synchronize_catalog_queued(&state.agent_writer, &knowledge_root)
-        .await
-        .map_err(|error| (
+    let navigation_catalog = navigation::synchronize_catalog_queued(
+        &state.agent_writer,
+        &knowledge_root,
+    )
+    .await
+    .map_err(|error| {
+        (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({
                 "error": "Navigation catalog synchronization failed after generation activation",
                 "details": error,
                 "active_generation": stats.generation_id
             })),
-        ))?;
+        )
+    })?;
 
     if let Some(model_id) = embedding_stats.model_id.as_deref() {
         if let Err(error) =

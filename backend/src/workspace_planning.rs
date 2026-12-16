@@ -280,7 +280,10 @@ pub async fn remember(
         ).returning_text()],
     ).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let memory_id = write.returned_text.ok_or_else(|| {
-        api_error(StatusCode::INTERNAL_SERVER_ERROR, "SQLite writer returned no memory ID")
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "SQLite writer returned no memory ID",
+        )
     })?;
     let audit_recorded = agent_control::record_event(
         &state,
@@ -318,20 +321,23 @@ pub async fn forget_memory(
         )
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        let result = state.agent_writer.execute(
-            "workspace_planning.forget_memory",
-            vec![
-                crate::sqlite_writer::WriteStatement::new(
-                    "DELETE FROM project_memory WHERE id=? AND project_id=?",
-                    vec![
-                        crate::sqlite_writer::SqliteValue::Text(memory_id.clone()),
-                        crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
-                    ],
-                )
-                .expect_rows_affected(1),
-                audit_statement,
-            ],
-        ).await;
+        let result = state
+            .agent_writer
+            .execute(
+                "workspace_planning.forget_memory",
+                vec![
+                    crate::sqlite_writer::WriteStatement::new(
+                        "DELETE FROM project_memory WHERE id=? AND project_id=?",
+                        vec![
+                            crate::sqlite_writer::SqliteValue::Text(memory_id.clone()),
+                            crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+                        ],
+                    )
+                    .expect_rows_affected(1),
+                    audit_statement,
+                ],
+            )
+            .await;
         match result {
             Ok(_) => break,
             Err(error) if error.contains("expected 1 affected row(s), received 0") => {
@@ -344,14 +350,20 @@ pub async fn forget_memory(
                 .await
                 .map_err(|lookup| api_error(StatusCode::INTERNAL_SERVER_ERROR, lookup))?;
                 if still_exists == 0 {
-                    return Err(api_error(StatusCode::NOT_FOUND, "Project memory record not found"));
+                    return Err(api_error(
+                        StatusCode::NOT_FOUND,
+                        "Project memory record not found",
+                    ));
                 }
                 tokio::task::yield_now().await;
             }
             Err(error) => return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error)),
         }
         if _attempt == 15 {
-            return Err(api_error(StatusCode::CONFLICT, "Audit hash chain changed repeatedly while deleting memory"));
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "Audit hash chain changed repeatedly while deleting memory",
+            ));
         }
     }
     Ok(Json(
@@ -469,7 +481,9 @@ pub async fn create_plan(
         tasks.push(json!({"id":id,"sequence":index+1,"title":step.trim(),"status":"planned",
             "priority":3,"depends_on":if index == 0 { Vec::<String>::new() } else { vec![task_ids[index-1].clone()] }}));
     }
-    state.agent_writer.execute("workspace_planning.create_plan", task_writes)
+    state
+        .agent_writer
+        .execute("workspace_planning.create_plan", task_writes)
         .await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let audit_recorded = agent_control::record_event(

@@ -177,7 +177,10 @@ pub(crate) async fn replan_project_in_writer_transaction(
     .map_err(|error| error.to_string())?;
 
     if current_revision != payload.expected_revision {
-        return Err(format!("CONFLICT: Plan revision changed: expected {}, current {}", payload.expected_revision, current_revision));
+        return Err(format!(
+            "CONFLICT: Plan revision changed: expected {}, current {}",
+            payload.expected_revision, current_revision
+        ));
     }
     let new_revision = current_revision.checked_add(1).ok_or_else(|| {
         "CONFLICT: Plan revision counter is exhausted; refusing to wrap the revision".to_owned()
@@ -220,7 +223,10 @@ pub(crate) async fn replan_project_in_writer_transaction(
 
     for update in &payload.updates {
         let task = tasks.get_mut(&update.task_id).ok_or_else(|| {
-            format!("NOT_FOUND: Task {} does not exist in this project", update.task_id)
+            format!(
+                "NOT_FOUND: Task {} does not exist in this project",
+                update.task_id
+            )
         })?;
 
         // Never rewrite active, implemented, verified, completed, or cancelled work.
@@ -239,7 +245,10 @@ pub(crate) async fn replan_project_in_writer_transaction(
         .await
         .map_err(|error| error.to_string())?;
         if active_dispatches > 0 {
-            return Err(format!("CONFLICT: Task {} has an active dispatch lease and cannot be replanned", task.id));
+            return Err(format!(
+                "CONFLICT: Task {} has an active dispatch lease and cannot be replanned",
+                task.id
+            ));
         }
 
         if let Some(priority) = update.priority {
@@ -280,7 +289,10 @@ pub(crate) async fn replan_project_in_writer_transaction(
         .await
         .map_err(|error| error.to_string())?;
         if result.rows_affected() != 1 {
-            return Err(format!("CONFLICT: Task {} changed concurrently; reload before replanning", task.id));
+            return Err(format!(
+                "CONFLICT: Task {} changed concurrently; reload before replanning",
+                task.id
+            ));
         }
     }
 
@@ -340,10 +352,16 @@ async fn replan_project_queued(
     project_id: String,
     payload: ReplanRequest,
 ) -> Result<Value, String> {
-    let command = ReplanProjectCommand { project_id, payload };
+    let command = ReplanProjectCommand {
+        project_id,
+        payload,
+    };
     let task = crate::workspace::workspace_writer_task("project.plan.replan");
     let ticket = writer.submit_replan_project_task(&task, command).await?;
-    let result = ticket.wait().await.map_err(|error| format!("Replan Project: {error}"))?;
+    let result = ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Replan Project: {error}"))?;
     serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| format!("Decode Project Replan result: {error}"))
 }
@@ -537,9 +555,12 @@ mod writer_replan_tests {
             .await
             .unwrap();
         sqlx::query("CREATE TABLE projects(id TEXT PRIMARY KEY)")
-            .execute(&pool).await.unwrap();
+            .execute(&pool)
+            .await
+            .unwrap();
         let writer = SqliteWriteQueue::start(pool.clone(), "project-replan-writer-test")
-            .await.unwrap();
+            .await
+            .unwrap();
         let command = ReplanProjectCommand {
             project_id: "missing-project".to_owned(),
             payload: ReplanRequest {
@@ -550,10 +571,12 @@ mod writer_replan_tests {
             },
         };
         let task = workspace_writer_task("project.plan.replan");
-        let ticket = writer.submit_replan_project_task(&task, command).await.unwrap();
+        let ticket = writer
+            .submit_replan_project_task(&task, command)
+            .await
+            .unwrap();
         let error = ticket.wait().await.unwrap_err();
         assert!(error.contains("NOT_FOUND: Project not found"));
         writer.shutdown().await.unwrap();
     }
 }
-

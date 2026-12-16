@@ -507,15 +507,24 @@ impl WorkspaceManager {
         if !self.is_enabled() {
             return Err("Elasticsearch Task Workspace is disabled".into());
         }
-        let workspace_id = self.find_workspace_id(execution_id).await?
+        let workspace_id = self
+            .find_workspace_id(execution_id)
+            .await?
             .ok_or_else(|| format!("No active workspace for execution {execution_id}"))?;
-        let metadata_id = self.find_workspace_metadata_id(&workspace_id, execution_id).await?
+        let metadata_id = self
+            .find_workspace_metadata_id(&workspace_id, execution_id)
+            .await?
             .ok_or_else(|| format!("Workspace metadata is missing for execution {execution_id}"))?;
         let admission_id = Uuid::new_v4().to_string();
-        if let Err(error) = self.reserve_task_admission(&metadata_id, &admission_id).await {
+        if let Err(error) = self
+            .reserve_task_admission(&metadata_id, &admission_id)
+            .await
+        {
             // The reservation request may have reached Elasticsearch even if
             // its response was lost. A token-specific release is idempotent.
-            let _ = self.release_task_admission(&metadata_id, &admission_id).await;
+            let _ = self
+                .release_task_admission(&metadata_id, &admission_id)
+                .await;
             return Err(error);
         }
 
@@ -537,16 +546,27 @@ impl WorkspaceManager {
                 "acknowledged_at_unix_ms": null,
                 "delete_after_unix": null
             });
-            let object = record.as_object_mut()
+            let object = record
+                .as_object_mut()
                 .ok_or_else(|| "Task Workspace record must be a JSON object".to_string())?;
             object.insert("workspace_id".into(), json!(workspace_id));
             let now = unix_time();
             object.insert("created_at_unix".into(), json!(now));
-            object.insert("lease_expires_at_unix".into(), json!(lease_expires_at(now, self.ttl)));
+            object.insert(
+                "lease_expires_at_unix".into(),
+                json!(lease_expires_at(now, self.ttl)),
+            );
             let id = workspace_record_id(&workspace_id, &record);
-            let url = self.url(&format!("{}/_create/{}?refresh=true",
-                self.index_name(WorkspaceIndex::Metadata), id))?;
-            let response = self.authenticated(self.client.put(&url)).json(&record).send().await
+            let url = self.url(&format!(
+                "{}/_create/{}?refresh=true",
+                self.index_name(WorkspaceIndex::Metadata),
+                id
+            ))?;
+            let response = self
+                .authenticated(self.client.put(&url))
+                .json(&record)
+                .send()
+                .await
                 .map_err(|error| format!("Task Workspace enqueue failed: {error}"))?;
             let status = response.status();
             if status == StatusCode::CONFLICT {
@@ -554,15 +574,21 @@ impl WorkspaceManager {
                     "{}/_doc/{id}",
                     self.index_name(WorkspaceIndex::Metadata)
                 ))?;
-                let existing: Value = self.authenticated(self.client.get(&existing_url))
-                    .send().await
+                let existing: Value = self
+                    .authenticated(self.client.get(&existing_url))
+                    .send()
+                    .await
                     .map_err(|error| format!("Task Workspace duplicate lookup failed: {error}"))?
                     .error_for_status()
                     .map_err(|error| format!("Task Workspace duplicate lookup failed: {error}"))?
-                    .json().await
-                    .map_err(|error| format!("Task Workspace duplicate response was invalid: {error}"))?;
-                let expected_task = serde_json::to_value(task)
-                    .map_err(|error| format!("Task Workspace envelope serialization failed: {error}"))?;
+                    .json()
+                    .await
+                    .map_err(|error| {
+                        format!("Task Workspace duplicate response was invalid: {error}")
+                    })?;
+                let expected_task = serde_json::to_value(task).map_err(|error| {
+                    format!("Task Workspace envelope serialization failed: {error}")
+                })?;
                 if existing.pointer("/_source/task") == Some(&expected_task) {
                     return Ok(());
                 }
@@ -573,22 +599,34 @@ impl WorkspaceManager {
             }
             if !status.is_success() {
                 let payload = response.text().await.unwrap_or_default();
-                return Err(format!("Task Workspace enqueue failed: HTTP {status}: {payload}"));
+                return Err(format!(
+                    "Task Workspace enqueue failed: HTTP {status}: {payload}"
+                ));
             }
             Ok(())
-        }.await;
+        }
+        .await;
 
         // Always release the reservation, including duplicate and failed
         // creates. If delivery ACK raced with this enqueue, release activates
         // the deferred Closing Fence and the finalizer checks the created task.
-        let release_result = self.release_task_admission(&metadata_id, &admission_id).await;
+        let release_result = self
+            .release_task_admission(&metadata_id, &admission_id)
+            .await;
         if let Err(release_error) = release_result {
             return Err(match enqueue_result {
-                Ok(()) => format!("Task was enqueued but admission release failed: {release_error}"),
-                Err(enqueue_error) => format!("{enqueue_error}; admission release also failed: {release_error}"),
+                Ok(()) => {
+                    format!("Task was enqueued but admission release failed: {release_error}")
+                }
+                Err(enqueue_error) => {
+                    format!("{enqueue_error}; admission release also failed: {release_error}")
+                }
             });
         }
-        if let Err(error) = self.try_complete_deferred_cleanup(&workspace_id, execution_id).await {
+        if let Err(error) = self
+            .try_complete_deferred_cleanup(&workspace_id, execution_id)
+            .await
+        {
             eprintln!("Deferred Workspace cleanup check failed for {execution_id}: {error}");
         }
         enqueue_result
@@ -603,7 +641,8 @@ impl WorkspaceManager {
             "{}/_search",
             self.index_name(WorkspaceIndex::Metadata)
         ))?;
-        let response: Value = self.authenticated(self.client.post(&url))
+        let response: Value = self
+            .authenticated(self.client.post(&url))
             .json(&json!({
                 "size": 1,
                 "track_total_hits": false,
@@ -618,13 +657,18 @@ impl WorkspaceManager {
                 },
                 "_source": false
             }))
-            .send().await
+            .send()
+            .await
             .map_err(|error| format!("Workspace metadata ID lookup failed: {error}"))?
             .error_for_status()
             .map_err(|error| format!("Workspace metadata ID lookup failed: {error}"))?
-            .json().await
+            .json()
+            .await
             .map_err(|error| format!("Workspace metadata ID response was invalid: {error}"))?;
-        Ok(response.pointer("/hits/hits/0/_id").and_then(Value::as_str).map(str::to_owned))
+        Ok(response
+            .pointer("/hits/hits/0/_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned))
     }
 
     async fn workspace_is_expired(
@@ -632,29 +676,43 @@ impl WorkspaceManager {
         workspace_id: &str,
         execution_id: &str,
     ) -> Result<bool, String> {
-        let Some(metadata_id) = self.find_workspace_metadata_id(workspace_id, execution_id).await? else {
+        let Some(metadata_id) = self
+            .find_workspace_metadata_id(workspace_id, execution_id)
+            .await?
+        else {
             return Ok(false);
         };
         let url = self.url(&format!(
             "{}/_doc/{metadata_id}",
             self.index_name(WorkspaceIndex::Metadata)
         ))?;
-        let response: Value = self.authenticated(self.client.get(&url))
-            .send().await
+        let response: Value = self
+            .authenticated(self.client.get(&url))
+            .send()
+            .await
             .map_err(|error| format!("Workspace state lookup failed: {error}"))?
             .error_for_status()
             .map_err(|error| format!("Workspace state lookup failed: {error}"))?
-            .json().await
+            .json()
+            .await
             .map_err(|error| format!("Workspace state response was invalid: {error}"))?;
         let source = response.get("_source").unwrap_or(&response);
-        let expired_flag = source.get("workspace_expired")
-            .and_then(Value::as_bool).unwrap_or(false);
-        let lease_expired = source.get("lease_expires_at_unix")
-            .and_then(Value::as_i64).is_some_and(|expires_at| expires_at <= unix_time());
+        let expired_flag = source
+            .get("workspace_expired")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let lease_expired = source
+            .get("lease_expires_at_unix")
+            .and_then(Value::as_i64)
+            .is_some_and(|expires_at| expires_at <= unix_time());
         Ok(expired_flag || lease_expired)
     }
 
-    async fn reserve_task_admission(&self, metadata_id: &str, admission_id: &str) -> Result<(), String> {
+    async fn reserve_task_admission(
+        &self,
+        metadata_id: &str,
+        admission_id: &str,
+    ) -> Result<(), String> {
         let url = self.url(&format!(
             "{}/_update/{metadata_id}?retry_on_conflict=10&refresh=true",
             self.index_name(WorkspaceIndex::Metadata)
@@ -679,7 +737,11 @@ impl WorkspaceManager {
         Ok(())
     }
 
-    async fn release_task_admission(&self, metadata_id: &str, admission_id: &str) -> Result<(), String> {
+    async fn release_task_admission(
+        &self,
+        metadata_id: &str,
+        admission_id: &str,
+    ) -> Result<(), String> {
         let url = self.url(&format!(
             "{}/_update/{metadata_id}?retry_on_conflict=10&refresh=true",
             self.index_name(WorkspaceIndex::Metadata)
@@ -715,7 +777,8 @@ impl WorkspaceManager {
         worker_id: &str,
         lease: Duration,
     ) -> Result<Option<crate::task_protocol::TaskEnvelope>, String> {
-        self.claim_task_inner(execution_id, worker_id, None, lease).await
+        self.claim_task_inner(execution_id, worker_id, None, lease)
+            .await
     }
 
     pub async fn claim_task_for_target(
@@ -725,10 +788,12 @@ impl WorkspaceManager {
         target_id: &str,
         lease: Duration,
     ) -> Result<Option<crate::task_protocol::TaskEnvelope>, String> {
-        if target_id.trim().is_empty() || target_id.len() > crate::task_protocol::MAX_ACTOR_ID_BYTES {
+        if target_id.trim().is_empty() || target_id.len() > crate::task_protocol::MAX_ACTOR_ID_BYTES
+        {
             return Err("Task Workspace target ID is invalid".into());
         }
-        self.claim_task_inner(execution_id, worker_id, Some(target_id), lease).await
+        self.claim_task_inner(execution_id, worker_id, Some(target_id), lease)
+            .await
     }
 
     async fn claim_task_inner(
@@ -738,8 +803,7 @@ impl WorkspaceManager {
         target_id: Option<&str>,
         lease: Duration,
     ) -> Result<Option<crate::task_protocol::TaskEnvelope>, String> {
-        if worker_id.trim().is_empty()
-            || worker_id.len() > crate::task_protocol::MAX_ACTOR_ID_BYTES
+        if worker_id.trim().is_empty() || worker_id.len() > crate::task_protocol::MAX_ACTOR_ID_BYTES
         {
             return Err("Task Workspace worker ID is invalid".into());
         }
@@ -749,7 +813,10 @@ impl WorkspaceManager {
         let Some(workspace_id) = self.find_workspace_id(execution_id).await? else {
             return Ok(None);
         };
-        if self.workspace_is_expired(&workspace_id, execution_id).await? {
+        if self
+            .workspace_is_expired(&workspace_id, execution_id)
+            .await?
+        {
             return Ok(None);
         }
         let index = self.index_name(WorkspaceIndex::Metadata);
@@ -782,33 +849,47 @@ impl WorkspaceManager {
             }
         });
         if let Some(target_id) = target_id {
-            claim_query["query"]["bool"]["filter"].as_array_mut()
+            claim_query["query"]["bool"]["filter"]
+                .as_array_mut()
                 .ok_or_else(|| "Task Workspace claim filter is invalid".to_string())?
                 .push(json!({"term":{"task.target_id":target_id}}));
         }
-        let candidates: Value = self.authenticated(self.client.post(&search_url))
+        let candidates: Value = self
+            .authenticated(self.client.post(&search_url))
             .json(&claim_query)
-            .send().await
+            .send()
+            .await
             .map_err(|error| format!("Task Workspace claim search failed: {error}"))?
             .error_for_status()
             .map_err(|error| format!("Task Workspace claim search failed: {error}"))?
-            .json().await
+            .json()
+            .await
             .map_err(|error| format!("Task Workspace claim response was invalid: {error}"))?;
-        let hits = candidates.pointer("/hits/hits").and_then(Value::as_array)
+        let hits = candidates
+            .pointer("/hits/hits")
+            .and_then(Value::as_array)
             .ok_or_else(|| "Task Workspace claim response has no hits array".to_string())?;
-        let lease_ms = i64::try_from(lease.as_millis()).unwrap_or(i64::MAX).clamp(1_000, 3_600_000);
+        let lease_ms = i64::try_from(lease.as_millis())
+            .unwrap_or(i64::MAX)
+            .clamp(1_000, 3_600_000);
         for hit in hits {
-            let id = hit.get("_id").and_then(Value::as_str)
+            let id = hit
+                .get("_id")
+                .and_then(Value::as_str)
                 .ok_or_else(|| "Task Workspace candidate has no document ID".to_string())?;
             let mut task: crate::task_protocol::TaskEnvelope = serde_json::from_value(
-                hit.pointer("/_source/task").cloned()
-                    .ok_or_else(|| "Task Workspace candidate has no envelope".to_string())?
-            ).map_err(|error| format!("Task Workspace envelope was invalid: {error}"))?;
+                hit.pointer("/_source/task")
+                    .cloned()
+                    .ok_or_else(|| "Task Workspace candidate has no envelope".to_string())?,
+            )
+            .map_err(|error| format!("Task Workspace envelope was invalid: {error}"))?;
             let retry = hit.pointer("/_source/status").and_then(Value::as_str) != Some("pending");
             if task.is_deadline_expired(now_ms) || (retry && task.attempt >= task.max_attempts) {
                 continue;
             }
-            let update_url = self.url(&format!("{index}/_update/{id}?retry_on_conflict=3&refresh=false"))?;
+            let update_url = self.url(&format!(
+                "{index}/_update/{id}?retry_on_conflict=3&refresh=false"
+            ))?;
             let response: Value = self.authenticated(self.client.post(&update_url))
                 .json(&json!({
                     "script": {
@@ -825,7 +906,9 @@ impl WorkspaceManager {
                 .map_err(|error| format!("Task Workspace claim response was invalid: {error}"))?;
             if response.get("result").and_then(Value::as_str) == Some("updated") {
                 task.status = crate::task_protocol::TaskStatus::Claimed;
-                if retry { task.attempt = task.attempt.saturating_add(1); }
+                if retry {
+                    task.attempt = task.attempt.saturating_add(1);
+                }
                 task.lease_owner = Some(worker_id.to_owned());
                 task.lease_expires_at_unix_ms = Some(now_ms.saturating_add(lease_ms));
                 return Ok(Some(task));
@@ -904,21 +987,29 @@ impl WorkspaceManager {
         let Some(workspace_id) = self.find_workspace_id(execution_id).await? else {
             return Ok(None);
         };
-        let id = workspace_record_id(&workspace_id, &json!({
-            "record_kind": "agent_task", "source_id": task_id
-        }));
+        let id = workspace_record_id(
+            &workspace_id,
+            &json!({
+                "record_kind": "agent_task", "source_id": task_id
+            }),
+        );
         let url = self.url(&format!(
             "{}/_doc/{id}",
             self.index_name(WorkspaceIndex::Metadata)
         ))?;
-        let response = self.authenticated(self.client.get(&url)).send().await
+        let response = self
+            .authenticated(self.client.get(&url))
+            .send()
+            .await
             .map_err(|error| format!("Task Workspace status lookup failed: {error}"))?;
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        let response: Value = response.error_for_status()
+        let response: Value = response
+            .error_for_status()
             .map_err(|error| format!("Task Workspace status lookup failed: {error}"))?
-            .json().await
+            .json()
+            .await
             .map_err(|error| format!("Task Workspace status response was invalid: {error}"))?;
         Ok(response.get("_source").cloned())
     }
@@ -933,11 +1024,16 @@ impl WorkspaceManager {
         let Some(workspace_id) = self.find_workspace_id(execution_id).await? else {
             return Ok(false);
         };
-        let id = workspace_record_id(&workspace_id, &json!({
-            "record_kind": "agent_task", "source_id": task_id
-        }));
+        let id = workspace_record_id(
+            &workspace_id,
+            &json!({
+                "record_kind": "agent_task", "source_id": task_id
+            }),
+        );
         let index = self.index_name(WorkspaceIndex::Metadata);
-        let url = self.url(&format!("{index}/_update/{id}?retry_on_conflict=3&refresh=false"))?;
+        let url = self.url(&format!(
+            "{index}/_update/{id}?retry_on_conflict=3&refresh=false"
+        ))?;
         let now_ms = unix_time_ms();
         let response: Value = self.authenticated(self.client.post(&url))
             .json(&json!({
@@ -967,11 +1063,16 @@ impl WorkspaceManager {
         let Some(workspace_id) = self.find_workspace_id(execution_id).await? else {
             return Ok(false);
         };
-        let id = workspace_record_id(&workspace_id, &json!({
-            "record_kind": "agent_task", "source_id": task_id
-        }));
+        let id = workspace_record_id(
+            &workspace_id,
+            &json!({
+                "record_kind": "agent_task", "source_id": task_id
+            }),
+        );
         let index = self.index_name(WorkspaceIndex::Metadata);
-        let url = self.url(&format!("{index}/_update/{id}?retry_on_conflict=3&refresh=true"))?;
+        let url = self.url(&format!(
+            "{index}/_update/{id}?retry_on_conflict=3&refresh=true"
+        ))?;
         let (status, value, error) = match result {
             Ok(value) => ("succeeded", Some(value), None),
             Err(error) if error.code == crate::task_protocol::TaskErrorCode::Cancelled => {
@@ -998,7 +1099,10 @@ impl WorkspaceManager {
             .map_err(|error| format!("Task Workspace result response was invalid: {error}"))?;
         let updated = response.get("result").and_then(Value::as_str) == Some("updated");
         if updated {
-            if let Err(error) = self.try_complete_deferred_cleanup(&workspace_id, execution_id).await {
+            if let Err(error) = self
+                .try_complete_deferred_cleanup(&workspace_id, execution_id)
+                .await
+            {
                 eprintln!("Deferred Workspace cleanup after task completion failed for {execution_id}: {error}");
             }
         }
@@ -1015,11 +1119,16 @@ impl WorkspaceManager {
         let Some(workspace_id) = self.find_workspace_id(execution_id).await? else {
             return Ok(false);
         };
-        let id = workspace_record_id(&workspace_id, &json!({
-            "record_kind": "agent_task", "source_id": task_id
-        }));
+        let id = workspace_record_id(
+            &workspace_id,
+            &json!({
+                "record_kind": "agent_task", "source_id": task_id
+            }),
+        );
         let index = self.index_name(WorkspaceIndex::Metadata);
-        let url = self.url(&format!("{index}/_update/{id}?retry_on_conflict=3&refresh=false"))?;
+        let url = self.url(&format!(
+            "{index}/_update/{id}?retry_on_conflict=3&refresh=false"
+        ))?;
         let now_ms = unix_time_ms();
         let retention_secs = retention.as_secs().min(i64::MAX as u64) as i64;
         let response: Value = self.authenticated(self.client.post(&url))
@@ -1086,7 +1195,10 @@ impl WorkspaceManager {
         let Some(workspace_id) = self.find_workspace_id(execution_id).await? else {
             return Ok(0);
         };
-        let Some(metadata_id) = self.find_workspace_metadata_id(&workspace_id, execution_id).await? else {
+        let Some(metadata_id) = self
+            .find_workspace_metadata_id(&workspace_id, execution_id)
+            .await?
+        else {
             return Ok(0);
         };
         let fence_url = self.url(&format!(
@@ -1109,7 +1221,8 @@ impl WorkspaceManager {
         if fence.get("result").and_then(Value::as_str) != Some("updated") {
             return Ok(0);
         }
-        self.try_complete_deferred_cleanup(&workspace_id, execution_id).await
+        self.try_complete_deferred_cleanup(&workspace_id, execution_id)
+            .await
     }
 
     /// Complete a delivery cleanup only after all enqueue reservations have
@@ -1120,24 +1233,36 @@ impl WorkspaceManager {
         workspace_id: &str,
         execution_id: &str,
     ) -> Result<usize, String> {
-        let Some(metadata_id) = self.find_workspace_metadata_id(workspace_id, execution_id).await? else {
+        let Some(metadata_id) = self
+            .find_workspace_metadata_id(workspace_id, execution_id)
+            .await?
+        else {
             return Ok(0);
         };
         let metadata_url = self.url(&format!(
             "{}/_doc/{metadata_id}",
             self.index_name(WorkspaceIndex::Metadata)
         ))?;
-        let metadata: Value = self.authenticated(self.client.get(&metadata_url))
-            .send().await
+        let metadata: Value = self
+            .authenticated(self.client.get(&metadata_url))
+            .send()
+            .await
             .map_err(|error| format!("Workspace cleanup metadata lookup failed: {error}"))?
             .error_for_status()
             .map_err(|error| format!("Workspace cleanup metadata lookup failed: {error}"))?
-            .json().await
+            .json()
+            .await
             .map_err(|error| format!("Workspace cleanup metadata was invalid: {error}"))?;
         let source = metadata.get("_source").unwrap_or(&metadata);
         if source.get("cleanup_requested").and_then(Value::as_bool) != Some(true)
-            || !matches!(source.get("workspace_state").and_then(Value::as_str), Some("closing" | "expired"))
-            || source.get("active_task_admissions").and_then(Value::as_array).is_some_and(|items| !items.is_empty())
+            || !matches!(
+                source.get("workspace_state").and_then(Value::as_str),
+                Some("closing" | "expired")
+            )
+            || source
+                .get("active_task_admissions")
+                .and_then(Value::as_array)
+                .is_some_and(|items| !items.is_empty())
         {
             return Ok(0);
         }
@@ -1146,7 +1271,8 @@ impl WorkspaceManager {
             "{}/_count",
             self.index_name(WorkspaceIndex::Metadata)
         ))?;
-        let count: Value = self.authenticated(self.client.post(&count_url))
+        let count: Value = self
+            .authenticated(self.client.post(&count_url))
             .json(&json!({
                 "query": {
                     "bool": {
@@ -1158,11 +1284,13 @@ impl WorkspaceManager {
                     }
                 }
             }))
-            .send().await
+            .send()
+            .await
             .map_err(|error| format!("Workspace active-task check failed: {error}"))?
             .error_for_status()
             .map_err(|error| format!("Workspace active-task check failed: {error}"))?
-            .json().await
+            .json()
+            .await
             .map_err(|error| format!("Workspace active-task response was invalid: {error}"))?;
         let active = count.get("count").and_then(Value::as_u64).unwrap_or(0);
         if active > 0 {
@@ -1550,7 +1678,8 @@ impl WorkspaceManager {
             "{}/_search",
             self.index_name(WorkspaceIndex::Metadata)
         ))?;
-        let response: Value = self.authenticated(self.client.post(&url))
+        let response: Value = self
+            .authenticated(self.client.post(&url))
             .json(&json!({
                 "size": max_docs,
                 "track_total_hits": false,
@@ -1565,14 +1694,19 @@ impl WorkspaceManager {
                 },
                 "_source": ["workspace_id", "execution_id"]
             }))
-            .send().await
+            .send()
+            .await
             .map_err(|error| format!("Deferred workspace cleanup scan failed: {error}"))?
             .error_for_status()
             .map_err(|error| format!("Deferred workspace cleanup scan failed: {error}"))?
-            .json().await
+            .json()
+            .await
             .map_err(|error| format!("Deferred workspace cleanup response was invalid: {error}"))?;
-        let hits = response.pointer("/hits/hits").and_then(Value::as_array)
-            .cloned().unwrap_or_default();
+        let hits = response
+            .pointer("/hits/hits")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
         let mut deleted = 0usize;
         for hit in hits {
             let source = hit.get("_source").unwrap_or(&hit);
@@ -1580,7 +1714,8 @@ impl WorkspaceManager {
             let execution_id = source.get("execution_id").and_then(Value::as_str);
             if let (Some(workspace_id), Some(execution_id)) = (workspace_id, execution_id) {
                 deleted = deleted.saturating_add(
-                    self.try_complete_deferred_cleanup(workspace_id, execution_id).await?
+                    self.try_complete_deferred_cleanup(workspace_id, execution_id)
+                        .await?,
                 );
             }
         }
@@ -1611,7 +1746,6 @@ impl WorkspaceManager {
             }
         });
     }
-
 }
 
 pub struct WorkspaceLease {
@@ -1705,10 +1839,13 @@ fn validate_workspace_records(records: &[Value]) -> Result<(), String> {
 }
 
 fn workspace_metadata_record_id(workspace_id: &str, execution_id: &str) -> String {
-    workspace_record_id(workspace_id, &json!({
-        "record_kind": "workspace_created",
-        "source_id": execution_id
-    }))
+    workspace_record_id(
+        workspace_id,
+        &json!({
+            "record_kind": "workspace_created",
+            "source_id": execution_id
+        }),
+    )
 }
 
 fn workspace_record_id(workspace_id: &str, record: &Value) -> String {
@@ -1988,14 +2125,32 @@ mod elasticsearch_workspace_e2e_tests {
         }
 
         let wrong_target = manager
-            .claim_task_for_target(&execution_id, "agent-outsider", "agent-outsider", Duration::from_secs(1))
+            .claim_task_for_target(
+                &execution_id,
+                "agent-outsider",
+                "agent-outsider",
+                Duration::from_secs(1),
+            )
             .await
             .unwrap();
-        assert!(wrong_target.is_none(), "an Agent must not claim work addressed to another target");
+        assert!(
+            wrong_target.is_none(),
+            "an Agent must not claim work addressed to another target"
+        );
 
         let (first_claim, second_claim) = tokio::join!(
-            manager.claim_task_for_target(&execution_id, "worker-a", "agent-worker", Duration::from_secs(1)),
-            manager.claim_task_for_target(&execution_id, "worker-b", "agent-worker", Duration::from_secs(1)),
+            manager.claim_task_for_target(
+                &execution_id,
+                "worker-a",
+                "agent-worker",
+                Duration::from_secs(1)
+            ),
+            manager.claim_task_for_target(
+                &execution_id,
+                "worker-b",
+                "agent-worker",
+                Duration::from_secs(1)
+            ),
         );
         let claims = [first_claim.unwrap(), second_claim.unwrap()];
         assert_eq!(
@@ -2006,23 +2161,37 @@ mod elasticsearch_workspace_e2e_tests {
         let claimed = claims.into_iter().flatten().next().unwrap();
         let stale_owner = claimed.lease_owner.clone().unwrap();
         assert_eq!(claimed.attempt, 1, "the initial claim is attempt one");
-        manager.refresh_index(WorkspaceIndex::Metadata).await.unwrap();
+        manager
+            .refresh_index(WorkspaceIndex::Metadata)
+            .await
+            .unwrap();
         tokio::time::sleep(Duration::from_millis(1_100)).await;
         let retried = manager
-            .claim_task_for_target(&execution_id, "worker-retry", "agent-worker", Duration::from_secs(30))
+            .claim_task_for_target(
+                &execution_id,
+                "worker-retry",
+                "agent-worker",
+                Duration::from_secs(30),
+            )
             .await
             .unwrap()
             .expect("an expired lease with retry budget should be reclaimed");
-        assert_eq!(retried.attempt, 2, "lease recovery must increment the attempt");
-        assert!(!manager
-            .finish_task(
-                &execution_id,
-                &claimed.task_id,
-                &stale_owner,
-                Ok(json!({"summary":"stale result"})),
-            )
-            .await
-            .unwrap(), "a stale lease owner must be fenced out");
+        assert_eq!(
+            retried.attempt, 2,
+            "lease recovery must increment the attempt"
+        );
+        assert!(
+            !manager
+                .finish_task(
+                    &execution_id,
+                    &claimed.task_id,
+                    &stale_owner,
+                    Ok(json!({"summary":"stale result"})),
+                )
+                .await
+                .unwrap(),
+            "a stale lease owner must be fenced out"
+        );
         let retry_owner = retried.lease_owner.clone().unwrap();
         assert!(manager
             .finish_task(
@@ -2037,7 +2206,10 @@ mod elasticsearch_workspace_e2e_tests {
             .acknowledge_task(&execution_id, &retried.task_id, Duration::ZERO)
             .await
             .unwrap());
-        manager.refresh_index(WorkspaceIndex::Metadata).await.unwrap();
+        manager
+            .refresh_index(WorkspaceIndex::Metadata)
+            .await
+            .unwrap();
         assert!(
             manager.cleanup_acknowledged_tasks(500).await.unwrap() >= 1,
             "ACKed tasks must be removed by the bounded TTL cleanup pass"
@@ -2046,8 +2218,14 @@ mod elasticsearch_workspace_e2e_tests {
         let mut cancelled_task = task.clone();
         cancelled_task.task_id = format!("task-cancel-{}", Uuid::new_v4());
         cancelled_task.correlation_id = format!("corr-cancel-{}", Uuid::new_v4());
-        manager.enqueue_task(&execution_id, &cancelled_task).await.unwrap();
-        manager.refresh_index(WorkspaceIndex::Metadata).await.unwrap();
+        manager
+            .enqueue_task(&execution_id, &cancelled_task)
+            .await
+            .unwrap();
+        manager
+            .refresh_index(WorkspaceIndex::Metadata)
+            .await
+            .unwrap();
         assert!(manager
             .request_task_cancellation(&execution_id, &cancelled_task.task_id)
             .await
@@ -2058,7 +2236,9 @@ mod elasticsearch_workspace_e2e_tests {
             .unwrap()
             .unwrap();
         assert_eq!(
-            cancelled_status.pointer("/_source/status").and_then(Value::as_str),
+            cancelled_status
+                .pointer("/_source/status")
+                .and_then(Value::as_str),
             Some("cancelled"),
             "cancelling an unclaimed task must make it terminal"
         );
@@ -2066,7 +2246,10 @@ mod elasticsearch_workspace_e2e_tests {
             .acknowledge_task(&execution_id, &cancelled_task.task_id, Duration::ZERO)
             .await
             .unwrap());
-        manager.refresh_index(WorkspaceIndex::Metadata).await.unwrap();
+        manager
+            .refresh_index(WorkspaceIndex::Metadata)
+            .await
+            .unwrap();
         assert!(manager.cleanup_acknowledged_tasks(500).await.unwrap() >= 1);
 
         let context = manager
@@ -2124,7 +2307,11 @@ mod elasticsearch_workspace_e2e_tests {
             "delivery ACK must eagerly delete the execution workspace"
         );
         assert!(
-            manager.find_workspace_id(&execution_id).await.unwrap().is_none(),
+            manager
+                .find_workspace_id(&execution_id)
+                .await
+                .unwrap()
+                .is_none(),
             "delivery ACK must remove the workspace metadata"
         );
         drop(lease);
@@ -2168,7 +2355,11 @@ mod elasticsearch_workspace_e2e_tests {
             "TTL reclaimer must delete an expired orphan workspace"
         );
         assert!(
-            manager.find_workspace_id(&other_execution_id).await.unwrap().is_none(),
+            manager
+                .find_workspace_id(&other_execution_id)
+                .await
+                .unwrap()
+                .is_none(),
             "TTL recovery must remove the orphan workspace metadata"
         );
     }

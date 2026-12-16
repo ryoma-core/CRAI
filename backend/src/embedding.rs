@@ -480,7 +480,10 @@ impl EmbeddingStore {
         loop {
             line.clear();
             let line_bytes = reader.read_until(b'\n', &mut line).map_err(|error| {
-                format!("Embedding store read failed at line {}: {error}", line_index + 1)
+                format!(
+                    "Embedding store read failed at line {}: {error}",
+                    line_index + 1
+                )
             })?;
             if line_bytes == 0 {
                 break;
@@ -509,7 +512,10 @@ impl EmbeddingStore {
                     None => expected_dimensions = Some(record.dimensions),
                     _ => {}
                 }
-                if offsets.insert(record.chunk_id.clone(), (byte_offset, line_bytes as u64)).is_some() {
+                if offsets
+                    .insert(record.chunk_id.clone(), (byte_offset, line_bytes as u64))
+                    .is_some()
+                {
                     return Err(format!(
                         "Duplicate embedding chunk ID '{}' at line {line_index}",
                         record.chunk_id
@@ -526,7 +532,6 @@ impl EmbeddingStore {
         });
         Ok(store)
     }
-
 
     /// Loads records produced under a previous model ID and normalizes that ID
     /// only when the caller has independently verified model-file identity.
@@ -627,14 +632,19 @@ impl EmbeddingStore {
 
     pub fn len(&self) -> usize {
         self.records.len().saturating_add(
-            self.lazy_source.as_ref().map_or(0, |source| source.offsets.len()),
+            self.lazy_source
+                .as_ref()
+                .map_or(0, |source| source.offsets.len()),
         )
     }
 
     /// Returns whether the store currently contains no embedding records.
     pub fn is_empty(&self) -> bool {
         self.records.is_empty()
-            && self.lazy_source.as_ref().is_none_or(|source| source.offsets.is_empty())
+            && self
+                .lazy_source
+                .as_ref()
+                .is_none_or(|source| source.offsets.is_empty())
     }
 
     /// Returns a loaded vector record. On-demand records are checked with contains()
@@ -645,26 +655,38 @@ impl EmbeddingStore {
 
     pub fn contains(&self, chunk_id: &str) -> bool {
         self.records.contains_key(chunk_id)
-            || self.lazy_source.as_ref().is_some_and(|source| source.offsets.contains_key(chunk_id))
+            || self
+                .lazy_source
+                .as_ref()
+                .is_some_and(|source| source.offsets.contains_key(chunk_id))
     }
 
     /// Consumes the store and loads all vectors into the caller on request.
     /// Normal pipeline membership checks and saves do not call this eager API.
     pub fn into_records(self) -> Result<Vec<EmbeddingRecord>, String> {
         let mut records: Vec<EmbeddingRecord> = self.records.into_values().collect();
-        let mut seen = records.iter().map(|record| record.chunk_id.clone()).collect::<HashSet<_>>();
+        let mut seen = records
+            .iter()
+            .map(|record| record.chunk_id.clone())
+            .collect::<HashSet<_>>();
         if let Some(source) = self.lazy_source {
             let file = std::fs::File::open(&source.path)
                 .map_err(|error| format!("On-demand embedding source open failed: {error}"))?;
             for (line_index, line) in BufReader::new(file).lines().enumerate() {
                 let line = line.map_err(|error| {
-                    format!("On-demand embedding source read failed at line {}: {error}", line_index + 1)
+                    format!(
+                        "On-demand embedding source read failed at line {}: {error}",
+                        line_index + 1
+                    )
                 })?;
                 if line.trim().is_empty() {
                     continue;
                 }
                 let mut record: EmbeddingRecord = serde_json::from_str(&line).map_err(|error| {
-                    format!("On-demand embedding source became invalid at line {}: {error}", line_index + 1)
+                    format!(
+                        "On-demand embedding source became invalid at line {}: {error}",
+                        line_index + 1
+                    )
                 })?;
                 if source.offsets.contains_key(&record.chunk_id)
                     && seen.insert(record.chunk_id.clone())
@@ -690,12 +712,18 @@ impl EmbeddingStore {
     /// Removes cached vectors that are not part of the current generation.
     pub fn retain_chunk_ids<'a>(&mut self, chunk_ids: impl IntoIterator<Item = &'a str>) {
         let retained: HashSet<&str> = chunk_ids.into_iter().collect();
-        self.records.retain(|chunk_id, _| retained.contains(chunk_id.as_str()));
+        self.records
+            .retain(|chunk_id, _| retained.contains(chunk_id.as_str()));
         if let Some(source) = self.lazy_source.as_mut() {
-            source.offsets.retain(|chunk_id, _| retained.contains(chunk_id.as_str()));
+            source
+                .offsets
+                .retain(|chunk_id, _| retained.contains(chunk_id.as_str()));
         }
         if self.records.is_empty()
-            && self.lazy_source.as_ref().is_none_or(|source| source.offsets.is_empty())
+            && self
+                .lazy_source
+                .as_ref()
+                .is_none_or(|source| source.offsets.is_empty())
         {
             self.dimensions = None;
         }
@@ -873,14 +901,21 @@ impl EmbeddingStore {
                     let reader = BufReader::new(file);
                     for (line_index, line) in reader.lines().enumerate() {
                         let line = line.map_err(|error| {
-                            format!("On-demand embedding source read failed at line {}: {error}", line_index + 1)
+                            format!(
+                                "On-demand embedding source read failed at line {}: {error}",
+                                line_index + 1
+                            )
                         })?;
                         if line.trim().is_empty() {
                             continue;
                         }
-                        let mut record: EmbeddingRecord = serde_json::from_str(&line).map_err(|error| {
-                            format!("On-demand embedding source became invalid at line {}: {error}", line_index + 1)
-                        })?;
+                        let mut record: EmbeddingRecord =
+                            serde_json::from_str(&line).map_err(|error| {
+                                format!(
+                                    "On-demand embedding source became invalid at line {}: {error}",
+                                    line_index + 1
+                                )
+                            })?;
                         if !source.offsets.contains_key(&record.chunk_id)
                             || self.records.contains_key(&record.chunk_id)
                         {
@@ -891,7 +926,8 @@ impl EmbeddingStore {
                         }
                         serde_json::to_writer(&mut writer, &record)
                             .map_err(|error| format!("Embedding serialization failed: {error}"))?;
-                        writer.write_all(b"\n")
+                        writer
+                            .write_all(b"\n")
                             .map_err(|error| format!("Embedding store write failed: {error}"))?;
                     }
                 }
@@ -1072,28 +1108,35 @@ mod tests {
 
     #[test]
     fn on_demand_jsonl_cache_streams_vectors_and_preserves_overrides() {
-        let root = std::env::temp_dir().join(format!("crai-embedding-lazy-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("crai-embedding-lazy-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&root).unwrap();
         let source = root.join("source.jsonl");
         let output = root.join("output.jsonl");
         let mut original = EmbeddingStore::new("test-model").unwrap();
-        original.upsert([
-            record("chunk-a", "test-model", &[0.1, 0.2]),
-            record("chunk-b", "test-model", &[0.3, 0.4]),
-            record("chunk-c", "test-model", &[0.5, 0.6]),
-        ]).unwrap();
+        original
+            .upsert([
+                record("chunk-a", "test-model", &[0.1, 0.2]),
+                record("chunk-b", "test-model", &[0.3, 0.4]),
+                record("chunk-c", "test-model", &[0.5, 0.6]),
+            ])
+            .unwrap();
         original.save(&source).unwrap();
 
         let mut lazy = EmbeddingStore::load_on_demand(&source, "test-model").unwrap();
         assert_eq!(lazy.len(), 3);
         assert!(lazy.contains("chunk-a"));
-        assert!(lazy.get("chunk-a").is_none(), "lazy records must not retain decoded vectors");
+        assert!(
+            lazy.get("chunk-a").is_none(),
+            "lazy records must not retain decoded vectors"
+        );
         assert_eq!(lazy.missing_ids(["chunk-a", "chunk-d"]), vec!["chunk-d"]);
 
         lazy.upsert([
             record("chunk-b", "test-model", &[0.7, 0.8]),
             record("chunk-d", "test-model", &[0.9, 1.0]),
-        ]).unwrap();
+        ])
+        .unwrap();
         lazy.retain_chunk_ids(["chunk-a", "chunk-b", "chunk-d"]);
         lazy.save(&output).unwrap();
 

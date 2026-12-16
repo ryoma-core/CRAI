@@ -137,8 +137,10 @@ pub async fn synchronize_catalog(
     pool: &SqlitePool,
     knowledge_root: &std::path::Path,
 ) -> Result<Value, String> {
-    let writer = crate::sqlite_writer::SqliteWriteQueue::start(pool.clone(), "navigation-catalog-test")
-        .await.map_err(|error| error.to_string())?;
+    let writer =
+        crate::sqlite_writer::SqliteWriteQueue::start(pool.clone(), "navigation-catalog-test")
+            .await
+            .map_err(|error| error.to_string())?;
     let result = synchronize_catalog_queued(&writer, knowledge_root).await;
     let shutdown = writer.shutdown().await;
     match (result, shutdown) {
@@ -159,8 +161,13 @@ pub async fn synchronize_catalog_queued(
     // Catalog reconciliation streams the active Generation and may touch a
     // large metadata set; use a bounded long-running Writer deadline.
     task.deadline_at_unix_ms = task.created_at_unix_ms.saturating_add(15 * 60 * 1_000);
-    let ticket = writer.submit_synchronize_navigation_catalog_task(&task, command).await?;
-    let result = ticket.wait().await.map_err(|error| format!("Navigation catalog Writer task failed: {error}"))?;
+    let ticket = writer
+        .submit_synchronize_navigation_catalog_task(&task, command)
+        .await?;
+    let result = ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Navigation catalog Writer task failed: {error}"))?;
     serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| format!("Decode Navigation catalog Writer result: {error}"))
 }
@@ -657,7 +664,6 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
         "catalog_mode": "incremental_upsert",
         "payload_policy": "metadata_and_locators_only"
     }))
-
 }
 
 #[cfg(test)]

@@ -1198,24 +1198,27 @@ async fn renew_dispatch_lease_queued(
     now: i64,
     renewed_until: i64,
 ) -> Result<bool, String> {
-    let result = writer.execute("agent-task-dispatch-renew-lease", vec![
-        crate::sqlite_writer::WriteStatement::new(
-            "UPDATE agent_task_dispatches
+    let result = writer
+        .execute(
+            "agent-task-dispatch-renew-lease",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "UPDATE agent_task_dispatches
              SET lease_expires_at_unix=MAX(lease_expires_at_unix,?),updated_at_unix=?
              WHERE id=? AND project_id=? AND status IN ('claimed','running')
                AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>=?
                AND lease_expires_at_unix<9223372036854775807",
-            vec![
-                crate::sqlite_writer::SqliteValue::Integer(renewed_until),
-                crate::sqlite_writer::SqliteValue::Integer(now),
-                crate::sqlite_writer::SqliteValue::Text(dispatch_id),
-                crate::sqlite_writer::SqliteValue::Text(project_id),
-                crate::sqlite_writer::SqliteValue::Text(lease_owner),
-                crate::sqlite_writer::SqliteValue::Integer(lease_epoch),
-                crate::sqlite_writer::SqliteValue::Integer(now),
-            ],
-        ),
-    ]).await?;
+                vec![
+                    crate::sqlite_writer::SqliteValue::Integer(renewed_until),
+                    crate::sqlite_writer::SqliteValue::Integer(now),
+                    crate::sqlite_writer::SqliteValue::Text(dispatch_id),
+                    crate::sqlite_writer::SqliteValue::Text(project_id),
+                    crate::sqlite_writer::SqliteValue::Text(lease_owner),
+                    crate::sqlite_writer::SqliteValue::Integer(lease_epoch),
+                    crate::sqlite_writer::SqliteValue::Integer(now),
+                ],
+            )],
+        )
+        .await?;
     Ok(result.rows_affected == 1)
 }
 
@@ -1299,15 +1302,15 @@ pub async fn fail_dispatch_in_transaction(
     if updated.rows_affected() != 1 {
         return Ok(json!({ "updated": false, "stale_lease": true }));
     }
-    let task_updated = mark_project_task_failed_in_transaction(
-        connection,
-        &command.project_id,
-        &command.task_id,
-    )
-    .await
-    .map_err(|error| format!("DAG dispatch task failure update failed: {error}"))?;
+    let task_updated =
+        mark_project_task_failed_in_transaction(connection, &command.project_id, &command.task_id)
+            .await
+            .map_err(|error| format!("DAG dispatch task failure update failed: {error}"))?;
     if !task_updated {
-        return Err("TASK_TRANSITION_CONFLICT: Project task was not in the expected in_progress state".into());
+        return Err(
+            "TASK_TRANSITION_CONFLICT: Project task was not in the expected in_progress state"
+                .into(),
+        );
     }
     agent_control::record_event_in_transaction_owned(
         connection,
@@ -1758,25 +1761,49 @@ async fn claim_ready_tasks_impl(
         enforce_user_permission,
     };
     let task = dag_writer_task("studio_workflow.claim_ready_tasks", 60_000);
-    let ticket = state.agent_writer
+    let ticket = state
+        .agent_writer
         .submit_studio_dag_claim_task(&task, command)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let result = ticket.wait().await
+    let result = ticket
+        .wait()
+        .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let payload = result.returned_text.as_deref()
-        .ok_or_else(|| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DAG claim Writer result is missing"))?;
+    let payload = result.returned_text.as_deref().ok_or_else(|| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "DAG claim Writer result is missing",
+        )
+    })?;
     let claim_result = serde_json::from_str::<Value>(payload)
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if claim_result.get("scheduler_enabled").and_then(Value::as_bool) == Some(false) {
+    if claim_result
+        .get("scheduler_enabled")
+        .and_then(Value::as_bool)
+        == Some(false)
+    {
         return Ok(Json(claim_result));
     }
-    let active_count = claim_result.get("active_count").and_then(Value::as_i64).unwrap_or(0);
-    let available_capacity = claim_result.get("available_capacity").and_then(Value::as_u64).unwrap_or(0) as usize;
-    let effective_parallelism = claim_result.get("effective_parallelism").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let active_count = claim_result
+        .get("active_count")
+        .and_then(Value::as_i64)
+        .unwrap_or(0);
+    let available_capacity = claim_result
+        .get("available_capacity")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    let effective_parallelism = claim_result
+        .get("effective_parallelism")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
     let claimed: Vec<Value> = serde_json::from_value(
-        claim_result.get("claimed").cloned().unwrap_or_else(|| json!([]))
-    ).map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        claim_result
+            .get("claimed")
+            .cloned()
+            .unwrap_or_else(|| json!([])),
+    )
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let dag = claim_result.get("dag").cloned().unwrap_or(Value::Null);
 
     // Each ready task gets an independent /api/chat invocation and therefore its
@@ -2179,10 +2206,12 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     continue;
                 }
                 let recovery_lease_owner = format!("{}:{}", worker_id, Uuid::new_v4());
-                let claimed = state.agent_writer.execute(
-                    "dag-worker-claim-recovery-dispatch",
-                    vec![crate::sqlite_writer::WriteStatement::new(
-                        "UPDATE agent_task_dispatches
+                let claimed = state
+                    .agent_writer
+                    .execute(
+                        "dag-worker-claim-recovery-dispatch",
+                        vec![crate::sqlite_writer::WriteStatement::new(
+                            "UPDATE agent_task_dispatches
                          SET status='claimed',attempt=attempt+1,lease_epoch=lease_epoch+1,
                              lease_owner=?,lease_expires_at_unix=?,updated_at_unix=?
                          WHERE id=? AND status='failed' AND attempt=? AND agent_run_id IS NOT NULL
@@ -2195,19 +2224,26 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                                AND active.lease_expires_at_unix>=?
                                AND active.lease_expires_at_unix<9223372036854775807
                            ) < ?",
-                        vec![
-                            crate::sqlite_writer::SqliteValue::Text(recovery_lease_owner.clone()),
-                            crate::sqlite_writer::SqliteValue::Integer(now.saturating_add(2 * 60 * 60)),
-                            crate::sqlite_writer::SqliteValue::Integer(now),
-                            crate::sqlite_writer::SqliteValue::Text(dispatch_id.clone()),
-                            crate::sqlite_writer::SqliteValue::Integer(attempt),
-                            crate::sqlite_writer::SqliteValue::Integer(now),
-                            crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
-                            crate::sqlite_writer::SqliteValue::Integer(now),
-                            crate::sqlite_writer::SqliteValue::Integer(GLOBAL_MAX_PARALLEL_AGENT_TASKS as i64),
-                        ],
-                    )],
-                ).await;
+                            vec![
+                                crate::sqlite_writer::SqliteValue::Text(
+                                    recovery_lease_owner.clone(),
+                                ),
+                                crate::sqlite_writer::SqliteValue::Integer(
+                                    now.saturating_add(2 * 60 * 60),
+                                ),
+                                crate::sqlite_writer::SqliteValue::Integer(now),
+                                crate::sqlite_writer::SqliteValue::Text(dispatch_id.clone()),
+                                crate::sqlite_writer::SqliteValue::Integer(attempt),
+                                crate::sqlite_writer::SqliteValue::Integer(now),
+                                crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+                                crate::sqlite_writer::SqliteValue::Integer(now),
+                                crate::sqlite_writer::SqliteValue::Integer(
+                                    GLOBAL_MAX_PARALLEL_AGENT_TASKS as i64,
+                                ),
+                            ],
+                        )],
+                    )
+                    .await;
                 match claimed {
                     Ok(result) if result.rows_affected == 1 => {}
                     Ok(_) => continue,
@@ -2357,12 +2393,15 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                         failed_at_unix: now,
                     };
                     let task = dag_writer_task("studio_workflow.recovery_failure", 30_000);
-                    let failed = match state.agent_writer
+                    let failed = match state
+                        .agent_writer
                         .submit_studio_recovery_failure_task(&task, command)
                         .await
                     {
                         Ok(ticket) => match ticket.wait().await {
-                            Ok(result) => result.returned_text.as_deref()
+                            Ok(result) => result
+                                .returned_text
+                                .as_deref()
                                 .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
                                 .and_then(|value| value.get("updated").and_then(Value::as_bool))
                                 .unwrap_or(false),
@@ -2461,17 +2500,21 @@ pub async fn stop_dag_scheduler(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
-    let updated = state.agent_writer.execute(
-        "studio_workflow.stop_dag_scheduler",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "UPDATE agent_project_dag_schedulers SET enabled=0,updated_at_unix=?
+    let updated = state
+        .agent_writer
+        .execute(
+            "studio_workflow.stop_dag_scheduler",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "UPDATE agent_project_dag_schedulers SET enabled=0,updated_at_unix=?
              WHERE project_id=?",
-            vec![
-                crate::sqlite_writer::SqliteValue::Integer(now),
-                crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
-            ],
-        )],
-    ).await.map_err(|error| api_error(StatusCode::SERVICE_UNAVAILABLE, error))?;
+                vec![
+                    crate::sqlite_writer::SqliteValue::Integer(now),
+                    crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+                ],
+            )],
+        )
+        .await
+        .map_err(|error| api_error(StatusCode::SERVICE_UNAVAILABLE, error))?;
     let active_dispatches: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM agent_task_dispatches WHERE project_id=?
          AND status IN ('claimed','running')",

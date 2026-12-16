@@ -6,8 +6,8 @@
 //! all statements execute atomically with the terminal outbox state.
 
 use serde::{Deserialize, Serialize};
-use sqlx::{sqlite::SqliteRow, Connection, Row, SqliteConnection, SqlitePool};
 use sha2::{Digest, Sha256};
+use sqlx::{sqlite::SqliteRow, Connection, Row, SqliteConnection, SqlitePool};
 use std::{
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -48,15 +48,9 @@ pub fn classify_sqlite_error(error: &sqlx::Error) -> SqliteFailureClass {
 
 /// Classify SQLite primary and extended result codes. SQLite extended codes
 /// retain the primary result in the low eight bits (BUSY=5, LOCKED=6).
-pub fn classify_sqlite_failure_code(
-    code: Option<&str>,
-    message: &str,
-) -> SqliteFailureClass {
+pub fn classify_sqlite_failure_code(code: Option<&str>, message: &str) -> SqliteFailureClass {
     let normalized = code.unwrap_or_default().trim().to_ascii_uppercase();
-    let primary = normalized
-        .parse::<i32>()
-        .ok()
-        .map(|value| value & 0xff);
+    let primary = normalized.parse::<i32>().ok().map(|value| value & 0xff);
     if primary == Some(5) || normalized.contains("SQLITE_BUSY") {
         return SqliteFailureClass::SqliteBusy;
     }
@@ -64,8 +58,7 @@ pub fn classify_sqlite_failure_code(
         return SqliteFailureClass::SqliteLocked;
     }
     let message = message.to_ascii_lowercase();
-    if message.contains("database table is locked")
-        || message.contains("database schema is locked")
+    if message.contains("database table is locked") || message.contains("database schema is locked")
     {
         SqliteFailureClass::SqliteLocked
     } else if message.contains("database is busy") || message.contains("database is locked") {
@@ -597,7 +590,8 @@ impl SqliteWriteQueue {
             .fetch_all(&pool)
             .await?;
         let has_intent_fingerprint = columns.iter().any(|row| {
-            row.try_get::<String, _>("name").is_ok_and(|name| name == "intent_sha256")
+            row.try_get::<String, _>("name")
+                .is_ok_and(|name| name == "intent_sha256")
         });
         if !has_intent_fingerprint {
             sqlx::query("ALTER TABLE crai_write_requests ADD COLUMN intent_sha256 TEXT")
@@ -608,8 +602,10 @@ impl SqliteWriteQueue {
         // their queued payloads are replayed by the recovery worker.
         let pending_rows = sqlx::query(
             "SELECT request_id,statements_json FROM crai_write_requests
-             WHERE status='queued' AND intent_sha256 IS NULL"
-        ).fetch_all(&pool).await?;
+             WHERE status='queued' AND intent_sha256 IS NULL",
+        )
+        .fetch_all(&pool)
+        .await?;
         for row in pending_rows {
             let request_id: String = row.try_get("request_id")?;
             let encoded: String = row.try_get("statements_json")?;
@@ -734,7 +730,8 @@ impl SqliteWriteQueue {
                                 let delay_ms =
                                     20u64.saturating_mul(1u64 << admission_attempt.min(4));
                                 admission_attempt += 1;
-                                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                                tokio::time::sleep(std::time::Duration::from_millis(delay_ms))
+                                    .await;
                                 continue;
                             }
                             break Err(error);
@@ -775,14 +772,18 @@ impl SqliteWriteQueue {
                             let existing_intent: Option<String> =
                                 row.try_get("intent_sha256").unwrap_or(None);
                             if existing_requester != envelope.request.requester
-                                || existing_intent.as_deref().is_some_and(|value| value != intent_sha256.as_str())
+                                || existing_intent
+                                    .as_deref()
+                                    .is_some_and(|value| value != intent_sha256.as_str())
                                 || (existing_intent.is_none() && existing_statements != encoded)
                             {
                                 Err("SQLite request ID is already bound to a different write intent".into())
                             } else {
                                 let status: String = row.try_get("status").unwrap_or_default();
-                                let result_json: Option<String> = row.try_get("result_json").unwrap_or(None);
-                                let error_text: Option<String> = row.try_get("error_text").unwrap_or(None);
+                                let result_json: Option<String> =
+                                    row.try_get("result_json").unwrap_or(None);
+                                let error_text: Option<String> =
+                                    row.try_get("error_text").unwrap_or(None);
                                 match status.as_str() {
                                     "completed" => result_json
                                         .ok_or_else(|| "Completed SQLite request has no result payload".to_string())
@@ -792,8 +793,12 @@ impl SqliteWriteQueue {
                                 }
                             }
                         }
-                        Ok(None) => Err("SQLite duplicate request record disappeared during lookup".into()),
-                        Err(error) => Err(format!("SQLite duplicate request lookup failed: {error}")),
+                        Ok(None) => {
+                            Err("SQLite duplicate request record disappeared during lookup".into())
+                        }
+                        Err(error) => {
+                            Err(format!("SQLite duplicate request lookup failed: {error}"))
+                        }
                     };
                     let _ = envelope.accepted.send(Ok(()));
                     let _ = envelope.completed.send(duplicate_result);
@@ -806,7 +811,9 @@ impl SqliteWriteQueue {
                 writes_since_prune = writes_since_prune.saturating_add(1);
                 if writes_since_prune >= 128 {
                     if let Err(error) = prune_terminal_requests(&worker_pool).await {
-                        eprintln!("SQLite writer could not prune terminal request history: {error}");
+                        eprintln!(
+                            "SQLite writer could not prune terminal request history: {error}"
+                        );
                     }
                     writes_since_prune = 0;
                 }
@@ -1013,10 +1020,12 @@ impl SqliteWriteQueue {
                 .map_err(|_| format!("SQLite Writer task {request_id} deadline expired while awaiting durable admission; reconcile by task ID"))?
                 .map_err(|_| "SQLite writer stopped before acknowledging admission".to_string())??;
         } else {
-            enqueue.await
+            enqueue
+                .await
                 .map_err(|_| "SQLite writer queue is unavailable".to_string())?;
-            accepted_rx.await
-                .map_err(|_| "SQLite writer stopped before acknowledging admission".to_string())??;
+            accepted_rx.await.map_err(|_| {
+                "SQLite writer stopped before acknowledging admission".to_string()
+            })??;
         }
         Ok(WriteTicket {
             request_id,
@@ -1117,16 +1126,15 @@ impl SqliteWriteQueue {
             return Err(format!("SQLite task {} deadline has expired", task.task_id));
         }
         let admission_deadline = tokio::time::Instant::now()
-            + std::time::Duration::from_millis(
-                (task.deadline_at_unix_ms - now_unix_ms) as u64,
-            );
+            + std::time::Duration::from_millis((task.deadline_at_unix_ms - now_unix_ms) as u64);
         let request = PersistedRequest {
             request_id: task.task_id.clone(),
             requester: task.requester_id.clone(),
             statements,
             operation: None,
         };
-        self.enqueue_persisted_request(request, Some(admission_deadline)).await
+        self.enqueue_persisted_request(request, Some(admission_deadline))
+            .await
     }
 
     /// Submit an authenticated external ledger ingest. The event and its
@@ -1156,9 +1164,7 @@ impl SqliteWriteQueue {
             return Err(format!("SQLite task {} deadline has expired", task.task_id));
         }
         let admission_deadline = tokio::time::Instant::now()
-            + std::time::Duration::from_millis(
-                (task.deadline_at_unix_ms - now_unix_ms) as u64,
-            );
+            + std::time::Duration::from_millis((task.deadline_at_unix_ms - now_unix_ms) as u64);
         let project_id = project_id.into();
         if project_id.trim().is_empty() || project_id.len() > 128 {
             return Err("Ledger project ID must contain 1..=128 bytes".into());
@@ -1173,7 +1179,8 @@ impl SqliteWriteQueue {
                 received_at_unix,
             }),
         };
-        self.enqueue_persisted_request(persisted, Some(admission_deadline)).await
+        self.enqueue_persisted_request(persisted, Some(admission_deadline))
+            .await
     }
 
     /// Submit the trusted cross-system ledger append as a typed durable
@@ -1204,9 +1211,7 @@ impl SqliteWriteQueue {
             return Err(format!("SQLite task {} deadline has expired", task.task_id));
         }
         let admission_deadline = tokio::time::Instant::now()
-            + std::time::Duration::from_millis(
-                (task.deadline_at_unix_ms - now_unix_ms) as u64,
-            );
+            + std::time::Duration::from_millis((task.deadline_at_unix_ms - now_unix_ms) as u64);
         let project_id = project_id.into();
         if project_id.trim().is_empty() || project_id.len() > 128 {
             return Err("Ledger project ID must contain 1..=128 bytes".into());
@@ -1237,7 +1242,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentControlGrantCreate { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_agent_control_grant_revoke_task(
@@ -1252,7 +1258,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentControlGrantRevoke { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_agent_control_permission_consume_task(
@@ -1267,7 +1274,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentControlPermissionConsume { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_agent_control_system_grant_create_task(
@@ -1282,7 +1290,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentControlSystemGrantCreate { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_agent_control_system_grant_revoke_task(
@@ -1297,7 +1306,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentControlSystemGrantRevoke { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_agent_control_system_permission_consume_task(
@@ -1312,7 +1322,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentControlSystemPermissionConsume { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_cognitive_memory_evaluate_task(
@@ -1330,7 +1341,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::CognitiveMemoryEvaluatePending { limit }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_cognitive_memory_consolidate_task(
@@ -1348,7 +1360,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::CognitiveMemoryConsolidate { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_cognitive_memory_evaluate_one_task(
@@ -1367,7 +1380,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::CognitiveMemoryEvaluateOne { experience_id }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_resource_sample_record_task(
@@ -1382,7 +1396,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::EngineeringResourceSampleRecord { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_manual_acceptance_evidence_task(
@@ -1397,7 +1412,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::EngineeringManualAcceptanceEvidence { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_acceptance_evidence_task(
@@ -1412,7 +1428,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::EngineeringAcceptanceEvidence { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_completion_judge_task(
@@ -1427,7 +1444,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::EngineeringCompletionJudge { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_studio_dispatch_failure_task(
@@ -1442,7 +1460,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::StudioDispatchFailure { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_studio_recovery_failure_task(
@@ -1457,7 +1476,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::StudioRecoveryFailure { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_studio_dag_claim_task(
@@ -1475,7 +1495,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::StudioDagClaim { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_projection_rebuild_task(
@@ -1494,7 +1515,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::CrossSystemProjectionRebuild { project_id }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_agent_message_publish_task(
@@ -1509,7 +1531,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentMessagePublish { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_runtime_admission_attempt_task(
@@ -1532,7 +1555,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::RuntimeAdmissionAttempt { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_patch_proposal_create_task(
@@ -1547,7 +1571,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::WorkspacePatchProposalCreate { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_patch_proposal_approve_task(
@@ -1562,7 +1587,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::WorkspacePatchProposalApprove { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_patch_proposal_reject_task(
@@ -1577,7 +1603,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::WorkspacePatchProposalReject { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_save_conversation_task(
@@ -1592,7 +1619,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::WorkspaceSaveConversation { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_schedule_project_task(
@@ -1610,7 +1638,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::WorkspaceScheduleProjectTask { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_recover_patch_lock_task(
@@ -1619,7 +1648,10 @@ impl SqliteWriteQueue {
         command: crate::workspace::RecoverPatchLockCommand,
     ) -> Result<WriteTicket, String> {
         let deadline = validate_typed_writer_task(task, "workspace.patch_lock.recover")?;
-        if !matches!(command.outcome.as_str(), "released_without_file_change" | "reconciled_applied" | "released_terminal_proposal") {
+        if !matches!(
+            command.outcome.as_str(),
+            "released_without_file_change" | "reconciled_applied" | "released_terminal_proposal"
+        ) {
             return Err("Invalid patch lock recovery outcome".into());
         }
         let persisted = PersistedRequest {
@@ -1628,7 +1660,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::WorkspaceRecoverPatchLock { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_patch_proposal_apply_task(
@@ -1643,7 +1676,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::WorkspacePatchProposalApply { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_patch_proposal_rollback_task(
@@ -1658,7 +1692,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::WorkspacePatchProposalRollback { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_patch_batch_approve_task(
@@ -1673,7 +1708,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::WorkspacePatchBatchApprove { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_patch_batch_apply_task(
@@ -1688,7 +1724,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::WorkspacePatchBatchApply { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_patch_batch_rollback_task(
@@ -1703,7 +1740,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::WorkspacePatchBatchRollback { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_persist_agent_run_feedback_task(
@@ -1718,7 +1756,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentRunFeedbackPersist { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_finalize_agent_run_task(
@@ -1733,7 +1772,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentRunFinalize { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_attach_agent_run_verification_task(
@@ -1748,7 +1788,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentRunVerificationAttach { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_update_agent_round_progress_task(
@@ -1763,7 +1804,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentRoundProgressPersist { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_reacquire_agent_dispatch_for_resume_task(
@@ -1778,7 +1820,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentDispatchResumeReacquire { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_recover_stale_agent_runs_task(
@@ -1793,7 +1836,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentStaleRunsRecover { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_create_agent_run_asset_job_task(
@@ -1808,7 +1852,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentRunAssetJobCreate { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_create_agent_run_task(
@@ -1823,7 +1868,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentRunCreate { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_link_agent_run_span_task(
@@ -1838,7 +1884,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentRunSpanLink { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_record_runtime_probe_health_task(
@@ -1853,7 +1900,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::RuntimeProbeHealthPersist { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_claim_runtime_recovery_probe_task(
@@ -1868,7 +1916,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::RuntimeRecoveryProbeClaim { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_refresh_project_experience_consolidation_task(
@@ -1883,7 +1932,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentExperienceConsolidationRefresh { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_persist_experience_embedding_consolidation_task(
@@ -1891,14 +1941,16 @@ impl SqliteWriteQueue {
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::PersistExperienceEmbeddingConsolidationCommand,
     ) -> Result<WriteTicket, String> {
-        let deadline = validate_typed_writer_task(task, "agent.experience.embedding_cache.persist")?;
+        let deadline =
+            validate_typed_writer_task(task, "agent.experience.embedding_cache.persist")?;
         let persisted = PersistedRequest {
             request_id: task.task_id.clone(),
             requester: task.requester_id.clone(),
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentExperienceEmbeddingCachePersist { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_agent_arbitration_label_task(
@@ -1913,7 +1965,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentArbitrationLabelSubmit { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_persist_agent_action_experiences_task(
@@ -1928,7 +1981,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentActionExperiencesPersist { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_synchronize_navigation_catalog_task(
@@ -1943,7 +1997,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::NavigationCatalogSync { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_delete_project_task(
@@ -1958,7 +2013,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::WorkspaceProjectDelete { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_persist_compiler_check_result_task(
@@ -1973,7 +2029,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::CompilerCheckResultPersist { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_append_compiler_check_audit_task(
@@ -1988,7 +2045,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::CompilerCheckAuditAppend { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_authorize_compiler_check_start_task(
@@ -2003,7 +2061,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::CompilerCheckAuthorizeStart { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_ingest_knowledge_graph_task(
@@ -2018,7 +2077,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::KnowledgeGraphIngest { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_replan_project_task(
@@ -2033,7 +2093,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::ProjectPlanReplan { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_fail_dispatch_after_resume_claim_miss_task(
@@ -2048,7 +2109,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentResumeFailureCleanup { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_claim_agent_run_resume_task(
@@ -2063,7 +2125,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentRunResumeClaim { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_request_agent_run_cancel_task(
@@ -2078,7 +2141,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentRunCancelRequest { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_assert_agent_dispatch_lease_task(
@@ -2093,7 +2157,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentDispatchLeaseAssert { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_claim_agent_repair_attempt_task(
@@ -2108,7 +2173,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentRepairAttemptClaim { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_record_repair_strategy_outcomes_task(
@@ -2123,7 +2189,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentRepairOutcomesRecord { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_persist_agent_action_checkpoint_task(
@@ -2138,7 +2205,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentActionCheckpointPersist { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_persist_agent_round_plan_task(
@@ -2153,7 +2221,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentRoundPlanPersist { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_append_agent_round_two_actions_task(
@@ -2168,7 +2237,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentRoundTwoActionsAppend { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_set_agent_execution_stage_task(
@@ -2183,7 +2253,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentExecutionStageSet { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_persist_agent_role_state_task(
@@ -2198,7 +2269,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AgentRoleStatePersist { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_report_asset_job_result_task(
@@ -2213,7 +2285,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AssetJobResultReport { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_create_or_retry_asset_promotion_task(
@@ -2228,7 +2301,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AssetPromotionRequest { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_upload_asset_artifact_task(
@@ -2243,7 +2317,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AssetArtifactUpload { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_create_asset_job_task(
@@ -2258,7 +2333,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AssetJobCreate { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_create_asset_revision_task(
@@ -2273,7 +2349,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AssetRevisionCreate { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_complete_asset_agent_command_task(
@@ -2288,7 +2365,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AssetAgentCommandComplete { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_enroll_asset_agent_task(
@@ -2303,7 +2381,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AssetAgentEnroll { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_revoke_asset_agent_task(
@@ -2318,7 +2397,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AssetAgentRevoke { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_claim_asset_job_task(
@@ -2333,7 +2413,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AssetJobClaim { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_claim_asset_agent_command_task(
@@ -2348,7 +2429,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AssetAgentCommandClaim { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_approve_asset_job_task(
@@ -2363,7 +2445,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AssetJobApprove { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_update_asset_job_priority_task(
@@ -2378,7 +2461,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AssetJobPriorityUpdate { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_cancel_asset_job_task(
@@ -2393,7 +2477,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::AssetJobCancel { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn submit_patch_batch_create_task(
@@ -2415,7 +2500,8 @@ impl SqliteWriteQueue {
             statements: Vec::new(),
             operation: Some(WriterOperation::WorkspacePatchBatchCreate { command }),
         };
-        self.enqueue_persisted_request(persisted, Some(deadline)).await
+        self.enqueue_persisted_request(persisted, Some(deadline))
+            .await
     }
 
     pub async fn execute(
@@ -2434,11 +2520,16 @@ fn validate_typed_writer_task(
     task.validate()
         .map_err(|error| format!("Invalid SQLite Writer task envelope: {error}"))?;
     if task.task_type != "sqlite_writer"
-        || !matches!(task.target_id.as_str(), "sqlite_writer.agent" | "sqlite_writer.user")
+        || !matches!(
+            task.target_id.as_str(),
+            "sqlite_writer.agent" | "sqlite_writer.user"
+        )
         || task.operation != expected_operation
         || task.status != crate::task_protocol::TaskStatus::Pending
     {
-        return Err(format!("Invalid SQLite Writer task contract for {expected_operation}"));
+        return Err(format!(
+            "Invalid SQLite Writer task contract for {expected_operation}"
+        ));
     }
     let now_unix_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2449,9 +2540,7 @@ fn validate_typed_writer_task(
         return Err(format!("SQLite task {} deadline has expired", task.task_id));
     }
     Ok(tokio::time::Instant::now()
-        + std::time::Duration::from_millis(
-            (task.deadline_at_unix_ms - now_unix_ms) as u64,
-        ))
+        + std::time::Duration::from_millis((task.deadline_at_unix_ms - now_unix_ms) as u64))
 }
 
 async fn load_pending(pool: &SqlitePool) -> Result<Vec<PersistedRequest>, sqlx::Error> {
@@ -2924,7 +3013,9 @@ async fn process_request_once(
                     "SQLite Writer typed operation {} failed: {error}",
                     request.request_id
                 );
-                transaction.rollback().await
+                transaction
+                    .rollback()
+                    .await
                     .map_err(|rollback| format!("{message}; rollback also failed: {rollback}"))?;
                 if retryable {
                     return Err(format!("SQLITE_RETRYABLE: {message}"));
@@ -2933,16 +3024,24 @@ async fn process_request_once(
                 return Err(message);
             }
         };
-        let rows_affected = if event_result.get("idempotent_replay")
-            .and_then(serde_json::Value::as_bool).unwrap_or(false) { 0 } else { 1 };
+        let rows_affected = if event_result
+            .get("idempotent_replay")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false)
+        {
+            0
+        } else {
+            1
+        };
         let result = WriteResult {
             request_id: request.request_id.clone(),
             statements_executed: 1,
             rows_affected,
             last_insert_rowid: 0,
             returned_integer: None,
-            returned_text: Some(serde_json::to_string(&event_result)
-                .map_err(|error| error.to_string())?),
+            returned_text: Some(
+                serde_json::to_string(&event_result).map_err(|error| error.to_string())?,
+            ),
         };
         let encoded = serde_json::to_string(&result).map_err(|error| error.to_string())?;
         sqlx::query(
@@ -2953,7 +3052,10 @@ async fn process_request_once(
         .execute(&mut *transaction)
         .await
         .map_err(|error| error.to_string())?;
-        transaction.commit().await.map_err(|error| error.to_string())?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| error.to_string())?;
         timing.record_transaction(transaction_started.elapsed());
         return Ok(result);
     }
@@ -3188,8 +3290,11 @@ mod tests {
                 event_hash TEXT NOT NULL,
                 received_at_unix INTEGER NOT NULL,
                 UNIQUE(project_id,source,external_event_id)
-            )"
-        ).execute(&pool).await.unwrap();
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         sqlx::raw_sql(
             "CREATE TABLE project_execution_audit(
                 id TEXT PRIMARY KEY,
@@ -3201,11 +3306,16 @@ mod tests {
                 previous_hash TEXT,
                 event_hash TEXT NOT NULL,
                 created_at_unix INTEGER NOT NULL
-            )"
-        ).execute(&pool).await.unwrap();
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
 
         let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
         let event = crate::cross_system_ledger::EventIngestRequest {
             source: "knowledge".into(),
             event_type: "knowledge.query_execution.planned".into(),
@@ -3221,9 +3331,13 @@ mod tests {
         first_task.task_type = "sqlite_writer".into();
         first_task.target_id = "sqlite_writer.agent".into();
         first_task.operation = "cross_system_ledger.append".into();
-        let first = writer.submit_ledger_event_task(
-            &first_task, "project-typed-writer", event.clone(), now
-        ).await.unwrap().wait().await.unwrap();
+        let first = writer
+            .submit_ledger_event_task(&first_task, "project-typed-writer", event.clone(), now)
+            .await
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
         let first_event: serde_json::Value =
             serde_json::from_str(first.returned_text.as_deref().unwrap()).unwrap();
         assert_eq!(first.rows_affected, 1);
@@ -3233,9 +3347,13 @@ mod tests {
         replay_task.task_type = "sqlite_writer".into();
         replay_task.target_id = "sqlite_writer.agent".into();
         replay_task.operation = "cross_system_ledger.append".into();
-        let replay = writer.submit_ledger_event_task(
-            &replay_task, "project-typed-writer", event, now
-        ).await.unwrap().wait().await.unwrap();
+        let replay = writer
+            .submit_ledger_event_task(&replay_task, "project-typed-writer", event, now)
+            .await
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
         let replay_event: serde_json::Value =
             serde_json::from_str(replay.returned_text.as_deref().unwrap()).unwrap();
         assert_eq!(replay.rows_affected, 0);
@@ -3243,7 +3361,9 @@ mod tests {
         assert_eq!(replay_event["id"], first_event["id"]);
 
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cross_system_events")
-            .fetch_one(&pool).await.unwrap();
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert_eq!(count, 1);
         let first_status = writer.status("ledger-task-first").await.unwrap().unwrap();
         assert_eq!(first_status.status, "completed");
@@ -3264,22 +3384,43 @@ mod tests {
         ingest_task.task_type = "sqlite_writer".into();
         ingest_task.target_id = "sqlite_writer.agent".into();
         ingest_task.operation = "cross_system_ledger.ingest".into();
-        writer.submit_ledger_ingest_task(
-            &ingest_task, "project-typed-writer", ingest_event.clone(), now
-        ).await.unwrap().wait().await.unwrap();
+        writer
+            .submit_ledger_ingest_task(
+                &ingest_task,
+                "project-typed-writer",
+                ingest_event.clone(),
+                now,
+            )
+            .await
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
 
         let mut ingest_replay_task = task_envelope("ledger-ingest-replay", 60_000);
         ingest_replay_task.task_type = "sqlite_writer".into();
         ingest_replay_task.target_id = "sqlite_writer.agent".into();
         ingest_replay_task.operation = "cross_system_ledger.ingest".into();
-        writer.submit_ledger_ingest_task(
-            &ingest_replay_task, "project-typed-writer", ingest_event, now
-        ).await.unwrap().wait().await.unwrap();
+        writer
+            .submit_ledger_ingest_task(
+                &ingest_replay_task,
+                "project-typed-writer",
+                ingest_event,
+                now,
+            )
+            .await
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
 
         let audit_count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM project_execution_audit WHERE event_type='cross_system.event_ingested'"
         ).fetch_one(&pool).await.unwrap();
-        assert_eq!(audit_count, 1, "event replay must not append duplicate audit events");
+        assert_eq!(
+            audit_count, 1,
+            "event replay must not append duplicate audit events"
+        );
         pool.close().await;
     }
 
@@ -3325,32 +3466,41 @@ mod tests {
     async fn task_protocol_submission_uses_task_id_and_enforces_deadline() {
         let (pool, writer) = queue().await;
         let task = task_envelope("protocol-write-1", 30_000);
-        let ticket = writer.submit_task(
-            &task,
-            vec![WriteStatement::new(
-                "INSERT INTO queue_test(value) VALUES(?)",
-                vec![SqliteValue::Text("protocol".into())],
-            )],
-        ).await.unwrap();
+        let ticket = writer
+            .submit_task(
+                &task,
+                vec![WriteStatement::new(
+                    "INSERT INTO queue_test(value) VALUES(?)",
+                    vec![SqliteValue::Text("protocol".into())],
+                )],
+            )
+            .await
+            .unwrap();
         assert_eq!(ticket.request_id(), "protocol-write-1");
         ticket.wait().await.unwrap();
 
         let value: String = sqlx::query_scalar("SELECT value FROM queue_test WHERE id=1")
-            .fetch_one(&pool).await.unwrap();
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert_eq!(value, "protocol");
         let mut expired = task_envelope("protocol-write-expired", 1);
         expired.created_at_unix_ms -= 10_000;
         expired.deadline_at_unix_ms = expired.created_at_unix_ms + 9_999;
-        let expired_result = writer.submit_task(
-            &expired,
-            vec![WriteStatement::new(
-                "INSERT INTO queue_test(value) VALUES(?)",
-                vec![SqliteValue::Text("must-not-write".into())],
-            )],
-        ).await;
+        let expired_result = writer
+            .submit_task(
+                &expired,
+                vec![WriteStatement::new(
+                    "INSERT INTO queue_test(value) VALUES(?)",
+                    vec![SqliteValue::Text("must-not-write".into())],
+                )],
+            )
+            .await;
         assert!(matches!(expired_result, Err(error) if error.contains("deadline has expired")));
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM queue_test")
-            .fetch_one(&pool).await.unwrap();
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert_eq!(count, 1);
         pool.close().await;
     }
@@ -3388,16 +3538,27 @@ mod tests {
             "INSERT INTO queue_test(value) VALUES(?)",
             vec![SqliteValue::Text("exactly-once".into())],
         )];
-        let first = writer.submit_with_request_id("stable-request-1", "retry-test", statements.clone()).await.unwrap();
+        let first = writer
+            .submit_with_request_id("stable-request-1", "retry-test", statements.clone())
+            .await
+            .unwrap();
         let first_result = first.wait().await.unwrap();
-        let duplicate = writer.submit_with_request_id("stable-request-1", "retry-test", statements).await.unwrap();
+        let duplicate = writer
+            .submit_with_request_id("stable-request-1", "retry-test", statements)
+            .await
+            .unwrap();
         let duplicate_result = duplicate.wait().await.unwrap();
 
         assert_eq!(first_result.request_id, duplicate_result.request_id);
         assert_eq!(first_result.rows_affected, duplicate_result.rows_affected);
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM queue_test")
-            .fetch_one(&pool).await.unwrap();
-        assert_eq!(count, 1, "a duplicate request ID must not execute its SQL twice");
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            count, 1,
+            "a duplicate request ID must not execute its SQL twice"
+        );
         pool.close().await;
     }
 
@@ -3431,11 +3592,10 @@ mod tests {
         let error = conflicting.wait().await.unwrap_err();
         assert!(error.contains("different write intent"));
 
-        let values: Vec<String> =
-            sqlx::query_scalar("SELECT value FROM queue_test ORDER BY id")
-                .fetch_all(&pool)
-                .await
-                .unwrap();
+        let values: Vec<String> = sqlx::query_scalar("SELECT value FROM queue_test ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
         assert_eq!(values, vec!["original-intent"]);
         pool.close().await;
     }
@@ -3725,25 +3885,45 @@ mod tests {
             "INSERT INTO queue_test(value) VALUES(?)",
             vec![SqliteValue::Text("exactly-once".into())],
         )];
-        let first = writer.submit_with_request_id(
-            request_id, "idempotency-test", statements.clone()
-        ).await.unwrap().wait().await.unwrap();
-        let replay = writer.submit_with_request_id(
-            request_id, "idempotency-test", statements
-        ).await.unwrap().wait().await.unwrap();
+        let first = writer
+            .submit_with_request_id(request_id, "idempotency-test", statements.clone())
+            .await
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
+        let replay = writer
+            .submit_with_request_id(request_id, "idempotency-test", statements)
+            .await
+            .unwrap()
+            .wait()
+            .await
+            .unwrap();
 
         assert_eq!(first.request_id, replay.request_id);
         assert_eq!(first.rows_affected, replay.rows_affected);
         let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM queue_test")
-            .fetch_one(&pool).await.unwrap();
-        assert_eq!(count, 1, "a replayed durable request must not execute twice");
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            count, 1,
+            "a replayed durable request must not execute twice"
+        );
         let stored_payload: String = sqlx::query_scalar(
-            "SELECT statements_json FROM crai_write_requests WHERE request_id=?"
-        ).bind(request_id).fetch_one(&pool).await.unwrap();
+            "SELECT statements_json FROM crai_write_requests WHERE request_id=?",
+        )
+        .bind(request_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(stored_payload, "[]", "executed SQL body remains discarded");
-        let fingerprint: Option<String> = sqlx::query_scalar(
-            "SELECT intent_sha256 FROM crai_write_requests WHERE request_id=?"
-        ).bind(request_id).fetch_one(&pool).await.unwrap();
+        let fingerprint: Option<String> =
+            sqlx::query_scalar("SELECT intent_sha256 FROM crai_write_requests WHERE request_id=?")
+                .bind(request_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert!(fingerprint.is_some_and(|value| value.len() == 64));
         pool.close().await;
     }
@@ -3894,7 +4074,8 @@ mod tests {
         use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
         use std::time::Duration;
 
-        let path = std::env::temp_dir().join(format!("crai-sqlite-contention-{}.db", Uuid::new_v4()));
+        let path =
+            std::env::temp_dir().join(format!("crai-sqlite-contention-{}.db", Uuid::new_v4()));
         let options = SqliteConnectOptions::new()
             .filename(&path)
             .create_if_missing(true)
@@ -3950,12 +4131,10 @@ mod tests {
             metrics.sqlite_busy_errors > 0,
             "the test must observe at least one real SQLite BUSY retry"
         );
-        let count: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM queue_test WHERE value='once'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM queue_test WHERE value='once'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
         assert_eq!(count, 1, "retry must not duplicate the committed write");
 
         writer.shutdown().await.unwrap();
@@ -4099,10 +4278,7 @@ mod tests {
             .and_then(|value| value.parse::<u64>().ok())
             .unwrap_or(600)
             .clamp(60, 86_400);
-        let path = std::env::temp_dir().join(format!(
-            "crai-writer-soak-{}.db",
-            Uuid::new_v4()
-        ));
+        let path = std::env::temp_dir().join(format!("crai-writer-soak-{}.db", Uuid::new_v4()));
         let phase_duration = std::time::Duration::from_secs((duration_secs + 1) / 2);
         let mut expected_rows = 0i64;
         let mut total_failures = 0usize;
@@ -4156,10 +4332,7 @@ mod tests {
                         let result = writer
                             .execute(
                                 format!("long-soak-{phase}-{producer}"),
-                                vec![WriteStatement::new(
-                                    sql,
-                                    vec![SqliteValue::Text(value)],
-                                )],
+                                vec![WriteStatement::new(sql, vec![SqliteValue::Text(value)])],
                             )
                             .await;
                         match (inject_failure, result) {
@@ -4184,11 +4357,10 @@ mod tests {
             expected_rows += phase_inserted as i64;
             total_failures += phase_failures;
 
-            let actual_rows: i64 =
-                sqlx::query_scalar("SELECT COUNT(*) FROM soak_rows")
-                    .fetch_one(&pool)
-                    .await
-                    .unwrap();
+            let actual_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM soak_rows")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
             assert_eq!(actual_rows, expected_rows);
             let metrics = writer.metrics().await.unwrap();
             assert_eq!(metrics.queue_capacity, 8);
@@ -4199,7 +4371,10 @@ mod tests {
             pool.close().await;
         }
 
-        assert!(total_failures > 0, "the soak must exercise injected write failures");
+        assert!(
+            total_failures > 0,
+            "the soak must exercise injected write failures"
+        );
         for suffix in ["", "-wal", "-shm"] {
             let file = std::path::PathBuf::from(format!("{}{suffix}", path.display()));
             let _ = std::fs::remove_file(file);

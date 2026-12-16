@@ -417,12 +417,18 @@ pub async fn create_snapshot(
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         let mut statements = write_statements.clone();
         statements.push(audit_statement);
-        match state.agent_writer.execute("snapshot.create", statements).await {
+        match state
+            .agent_writer
+            .execute("snapshot.create", statements)
+            .await
+        {
             Ok(_) => {
                 committed = true;
                 break;
             }
-            Err(error) if error.contains("expected 1 affected row(s), received 0") && attempt < 15 => {
+            Err(error)
+                if error.contains("expected 1 affected row(s), received 0") && attempt < 15 =>
+            {
                 tokio::task::yield_now().await;
             }
             Err(error) => {
@@ -1247,17 +1253,19 @@ pub async fn collect_orphaned_blobs(
                 ));
             }
         }
-        let result = writer.execute(
-            "snapshot-orphan-blob-delete",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "DELETE FROM snapshot_blobs WHERE sha256 = ?
+        let result = writer
+            .execute(
+                "snapshot-orphan-blob-delete",
+                vec![crate::sqlite_writer::WriteStatement::new(
+                    "DELETE FROM snapshot_blobs WHERE sha256 = ?
                  AND NOT EXISTS (SELECT 1 FROM snapshot_files WHERE blob_sha256 = ?)",
-                vec![
-                    crate::sqlite_writer::SqliteValue::Text(hash.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(hash),
-                ],
-            )],
-        ).await?;
+                    vec![
+                        crate::sqlite_writer::SqliteValue::Text(hash.clone()),
+                        crate::sqlite_writer::SqliteValue::Text(hash),
+                    ],
+                )],
+            )
+            .await?;
         reclaimed = reclaimed.saturating_add(result.rows_affected as u64);
     }
     Ok(reclaimed)

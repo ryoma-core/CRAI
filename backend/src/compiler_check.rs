@@ -288,7 +288,9 @@ pub(crate) async fn append_compiler_check_audit_in_writer_transaction(
         command.event_type,
         command.resource_id,
         command.details,
-    ).await.map_err(|error| error.to_string())?;
+    )
+    .await
+    .map_err(|error| error.to_string())?;
     Ok(json!({"persisted":true}))
 }
 
@@ -299,10 +301,20 @@ async fn append_compiler_check_audit_queued(
     resource_id: Option<String>,
     details: Value,
 ) -> Result<(), String> {
-    let command = AppendCompilerCheckAuditCommand { project_id, event_type, resource_id, details };
+    let command = AppendCompilerCheckAuditCommand {
+        project_id,
+        event_type,
+        resource_id,
+        details,
+    };
     let task = crate::workspace::workspace_writer_task("compiler.check.audit.append");
-    let ticket = writer.submit_append_compiler_check_audit_task(&task, command).await?;
-    ticket.wait().await.map_err(|error| format!("Persist Compiler Check audit: {error}"))?;
+    let ticket = writer
+        .submit_append_compiler_check_audit_task(&task, command)
+        .await?;
+    ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Persist Compiler Check audit: {error}"))?;
     Ok(())
 }
 
@@ -382,7 +394,9 @@ pub(crate) async fn authorize_compiler_check_start_in_writer_transaction(
         )
         .await
         .map_err(|error| format!("Could not audit denied compiler check: {error}"))?;
-        return Ok(json!({"authorized":false,"status":StatusCode::NOT_FOUND.as_u16(),"message":"Project not found"}));
+        return Ok(
+            json!({"authorized":false,"status":StatusCode::NOT_FOUND.as_u16(),"message":"Project not found"}),
+        );
     };
 
     let root_path: Option<String> = project.get("root_path");
@@ -396,7 +410,9 @@ pub(crate) async fn authorize_compiler_check_start_in_writer_transaction(
         )
         .await
         .map_err(|error| format!("Could not audit denied compiler check: {error}"))?;
-        return Ok(json!({"authorized":false,"status":StatusCode::CONFLICT.as_u16(),"message":"Project directory is not connected"}));
+        return Ok(
+            json!({"authorized":false,"status":StatusCode::CONFLICT.as_u16(),"message":"Project directory is not connected"}),
+        );
     };
 
     let canonical_root = match tokio::fs::canonicalize(&root_path).await {
@@ -411,7 +427,9 @@ pub(crate) async fn authorize_compiler_check_start_in_writer_transaction(
             )
             .await
             .map_err(|error| format!("Could not audit denied compiler check: {error}"))?;
-            return Ok(json!({"authorized":false,"status":StatusCode::CONFLICT.as_u16(),"message":"Connected project directory is unavailable"}));
+            return Ok(
+                json!({"authorized":false,"status":StatusCode::CONFLICT.as_u16(),"message":"Connected project directory is unavailable"}),
+            );
         }
     };
     let root_metadata = tokio::fs::metadata(&canonical_root).await;
@@ -425,7 +443,9 @@ pub(crate) async fn authorize_compiler_check_start_in_writer_transaction(
         )
         .await
         .map_err(|error| format!("Could not audit denied compiler check: {error}"))?;
-        return Ok(json!({"authorized":false,"status":StatusCode::CONFLICT.as_u16(),"message":"Connected project root is not a directory"}));
+        return Ok(
+            json!({"authorized":false,"status":StatusCode::CONFLICT.as_u16(),"message":"Connected project root is not a directory"}),
+        );
     }
 
     let rows = sqlx::query(
@@ -528,10 +548,11 @@ pub(crate) async fn authorize_compiler_check_start_in_writer_transaction(
         }),
     )
     .await
-    .map_err(|error| format!("Could not persist execution audit; command was not started: {error}"))?;
+    .map_err(|error| {
+        format!("Could not persist execution audit; command was not started: {error}")
+    })?;
 
     Ok(json!({"authorized":true,"canonical_root":canonical_root.to_string_lossy()}))
-
 }
 
 async fn authorize_and_record_start(
@@ -540,22 +561,44 @@ async fn authorize_and_record_start(
     check_id: String,
     command_display: String,
 ) -> Result<PathBuf, ApiError> {
-    let command = AuthorizeCompilerCheckStartCommand { project_id, check_id, command_display };
+    let command = AuthorizeCompilerCheckStartCommand {
+        project_id,
+        check_id,
+        command_display,
+    };
     let task = crate::workspace::workspace_writer_task("compiler.check.authorize_start");
-    let ticket = state.agent_writer.submit_authorize_compiler_check_start_task(&task, command)
-        .await.map_err(|error| api_error(StatusCode::SERVICE_UNAVAILABLE, error))?;
-    let result = ticket.wait().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let ticket = state
+        .agent_writer
+        .submit_authorize_compiler_check_start_task(&task, command)
+        .await
+        .map_err(|error| api_error(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    let result = ticket
+        .wait()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if payload.get("authorized").and_then(Value::as_bool) != Some(true) {
-        let status = payload.get("status").and_then(Value::as_u64)
+        let status = payload
+            .get("status")
+            .and_then(Value::as_u64)
             .and_then(|value| StatusCode::from_u16(value as u16).ok())
             .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-        let message = payload.get("message").and_then(Value::as_str).unwrap_or("Compiler check authorization failed");
+        let message = payload
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("Compiler check authorization failed");
         return Err(api_error(status, message));
     }
-    let root = payload.get("canonical_root").and_then(Value::as_str)
-        .ok_or_else(|| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Compiler check authorization omitted project root"))?;
+    let root = payload
+        .get("canonical_root")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Compiler check authorization omitted project root",
+            )
+        })?;
     Ok(PathBuf::from(root))
 }
 
@@ -1369,7 +1412,9 @@ pub(crate) async fn persist_compiler_check_result_in_writer_transaction(
         &output,
         command.started_at_unix,
         command.finished_at_unix,
-    ).await.map_err(|error| error.to_string())?;
+    )
+    .await
+    .map_err(|error| error.to_string())?;
     append_audit_in_transaction(
         connection,
         command.project_id.clone(),
@@ -1392,7 +1437,9 @@ pub(crate) async fn persist_compiler_check_result_in_writer_transaction(
             "error_code":command.error_code,
             "acceptance_evidence_auto_attached":auto_attached_count
         }),
-    ).await.map_err(|error| error.to_string())?;
+    )
+    .await
+    .map_err(|error| error.to_string())?;
     Ok(json!({"persisted":true,"auto_attached_count":auto_attached_count}))
 }
 
@@ -1409,21 +1456,32 @@ async fn persist_check_result_queued(
     duration_ms: i64,
 ) -> Result<(), String> {
     let command = PersistCompilerCheckResultCommand {
-        project_id, check_id, command_display, is_test,
+        project_id,
+        check_id,
+        command_display,
+        is_test,
         status: output.status.clone(),
         exit_code: output.exit_code,
         timed_out: output.timed_out,
         output_limited: output.output_limited,
         stdout: output.stdout.clone(),
         stderr: output.stderr.clone(),
-        diagnostics_json: serde_json::to_string(&parsed.diagnostics).unwrap_or_else(|_| "[]".to_owned()),
+        diagnostics_json: serde_json::to_string(&parsed.diagnostics)
+            .unwrap_or_else(|_| "[]".to_owned()),
         malformed_json_lines: parsed.malformed_json_lines as i64,
         error_code: output.error_code.clone(),
-        started_at_unix, finished_at_unix, duration_ms,
+        started_at_unix,
+        finished_at_unix,
+        duration_ms,
     };
     let task = crate::workspace::workspace_writer_task("compiler.check.result.persist");
-    let ticket = writer.submit_persist_compiler_check_result_task(&task, command).await?;
-    ticket.wait().await.map_err(|error| format!("Persist Compiler Check result: {error}"))?;
+    let ticket = writer
+        .submit_persist_compiler_check_result_task(&task, command)
+        .await?;
+    ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Persist Compiler Check result: {error}"))?;
     Ok(())
 }
 

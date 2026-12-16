@@ -1,7 +1,7 @@
 use serde_json::Value;
-use sqlx::SqlitePool;
 #[cfg(test)]
 use sqlx::Connection;
+use sqlx::SqlitePool;
 use std::time::Duration;
 use tokio::time::{interval, MissedTickBehavior};
 

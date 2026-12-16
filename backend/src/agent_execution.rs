@@ -1141,25 +1141,54 @@ fn build_conflict_consensus(reviewer: &Value, tester: &Value) -> Value {
 
 #[cfg(test)]
 async fn persist_agent_role_state(
-    pool: &sqlx::SqlitePool, project_id: &str, run_id: &str, role: AgentRole,
-    stage: &str, cycle: usize, status: &str, output: &Value,
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    run_id: &str,
+    role: AgentRole,
+    stage: &str,
+    cycle: usize,
+    status: &str,
+    output: &Value,
 ) -> Result<(), String> {
-    let task_id = output.get("task_id").and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty()).map(str::to_owned);
-    let persisted_stage = task_id.as_deref()
-        .map(|id| format!("task:{id}:{stage}")).unwrap_or_else(|| stage.to_owned());
+    let task_id = output
+        .get("task_id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned);
+    let persisted_stage = task_id
+        .as_deref()
+        .map(|id| format!("task:{id}:{stage}"))
+        .unwrap_or_else(|| stage.to_owned());
     let encoded = serde_json::to_string(output).map_err(|error| error.to_string())?;
     if encoded.len() > 64 * 1024 {
         return Err("Agent role state output exceeds the 64 KiB persistence limit".into());
     }
     let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let mut tx = (&mut *connection).begin().await.map_err(|error| error.to_string())?;
+    let mut tx = (&mut *connection)
+        .begin()
+        .await
+        .map_err(|error| error.to_string())?;
     match persist_agent_role_state_in_transaction(
-        &mut *tx, project_id.to_owned(), run_id.to_owned(), role, stage.to_owned(),
-        persisted_stage, cycle, status.to_owned(), encoded, now_unix(), task_id, output.clone()
-    ).await {
+        &mut *tx,
+        project_id.to_owned(),
+        run_id.to_owned(),
+        role,
+        stage.to_owned(),
+        persisted_stage,
+        cycle,
+        status.to_owned(),
+        encoded,
+        now_unix(),
+        task_id,
+        output.clone(),
+    )
+    .await
+    {
         Ok(()) => tx.commit().await.map_err(|error| error.to_string()),
-        Err(error) => { let _ = tx.rollback().await; Err(error) }
+        Err(error) => {
+            let _ = tx.rollback().await;
+            Err(error)
+        }
     }
 }
 
@@ -1191,16 +1220,32 @@ pub(crate) async fn persist_agent_role_state_in_writer_transaction(
         "Developer" => AgentRole::Developer,
         "Reviewer" => AgentRole::Reviewer,
         "Tester" => AgentRole::Tester,
-        _ => return Err(format!("Unsupported persistent Agent role: {}", command.role)),
+        _ => {
+            return Err(format!(
+                "Unsupported persistent Agent role: {}",
+                command.role
+            ))
+        }
     };
-    if !matches!(command.status.as_str(), "running" | "completed" | "warning" | "failed") {
-        return Err(format!("Unsupported persistent Agent state: {}", command.status));
+    if !matches!(
+        command.status.as_str(),
+        "running" | "completed" | "warning" | "failed"
+    ) {
+        return Err(format!(
+            "Unsupported persistent Agent state: {}",
+            command.status
+        ));
     }
-    let task_id = command.task_id.clone().or_else(|| command.output.get("task_id")
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .map(str::to_owned));
-    let persisted_stage = task_id.as_deref()
+    let task_id = command.task_id.clone().or_else(|| {
+        command
+            .output
+            .get("task_id")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_owned)
+    });
+    let persisted_stage = task_id
+        .as_deref()
         .map(|id| format!("task:{id}:{}", command.stage))
         .unwrap_or_else(|| command.stage.clone());
     let fence_parts = [
@@ -1229,7 +1274,9 @@ pub(crate) async fn persist_agent_role_state_in_writer_transaction(
         .await
         .map_err(|error| format!("Validate Agent role-state dispatch lease: {error}"))?;
         if lease.rows_affected() != 1 {
-            return Err("Dispatch lease expired or was reassigned; stale role checkpoint rejected".into());
+            return Err(
+                "Dispatch lease expired or was reassigned; stale role checkpoint rejected".into(),
+            );
         }
     }
 
@@ -1250,15 +1297,25 @@ pub(crate) async fn persist_agent_role_state_in_writer_transaction(
         now_unix(),
         task_id.clone(),
         command.output.clone(),
-    ).await?;
-    if let (Some(task_id), Some(dispatch_id), Some(lease_epoch)) = (
-        task_id, command.dispatch_id.clone(), command.lease_epoch,
-    ) {
+    )
+    .await?;
+    if let (Some(task_id), Some(dispatch_id), Some(lease_epoch)) =
+        (task_id, command.dispatch_id.clone(), command.lease_epoch)
+    {
         publish_terminal_role_message(
-            connection, command.project_id.clone(), command.run_id.clone(),
-            task_id, dispatch_id, lease_epoch, role, command.stage.clone(),
-            command.cycle, command.status.clone(), command.output.clone(),
-        ).await?;
+            connection,
+            command.project_id.clone(),
+            command.run_id.clone(),
+            task_id,
+            dispatch_id,
+            lease_epoch,
+            role,
+            command.stage.clone(),
+            command.cycle,
+            command.status.clone(),
+            command.output.clone(),
+        )
+        .await?;
     }
     Ok(json!({"persisted":true,"role":command.role,"run_id":command.run_id}))
 }
@@ -1274,12 +1331,26 @@ async fn persist_agent_role_state_owned(
     output: Value,
 ) -> Result<(), String> {
     let command = PersistAgentRoleStateCommand {
-        project_id, run_id, role: role.as_str().to_owned(), stage, cycle, status, output,
-        task_id: None, dispatch_id: None, lease_owner: None, lease_epoch: None,
+        project_id,
+        run_id,
+        role: role.as_str().to_owned(),
+        stage,
+        cycle,
+        status,
+        output,
+        task_id: None,
+        dispatch_id: None,
+        lease_owner: None,
+        lease_epoch: None,
     };
     let task = crate::workspace::workspace_writer_task("agent.role_state.persist");
-    let ticket = writer.submit_persist_agent_role_state_task(&task, command).await?;
-    ticket.wait().await.map_err(|error| format!("Persist Agent role state: {error}"))?;
+    let ticket = writer
+        .submit_persist_agent_role_state_task(&task, command)
+        .await?;
+    ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Persist Agent role state: {error}"))?;
     Ok(())
 }
 
@@ -1301,11 +1372,19 @@ async fn persist_agent_role_state_queued(
         cycle,
         status: status.to_owned(),
         output: output.clone(),
-        task_id: None, dispatch_id: None, lease_owner: None, lease_epoch: None,
+        task_id: None,
+        dispatch_id: None,
+        lease_owner: None,
+        lease_epoch: None,
     };
     let task = crate::workspace::workspace_writer_task("agent.role_state.persist");
-    let ticket = writer.submit_persist_agent_role_state_task(&task, command).await?;
-    ticket.wait().await.map_err(|error| format!("Persist Agent role state: {error}"))?;
+    let ticket = writer
+        .submit_persist_agent_role_state_task(&task, command)
+        .await?;
+    ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Persist Agent role state: {error}"))?;
     Ok(())
 }
 
@@ -2696,41 +2775,81 @@ async fn persist_agent_role_state_fenced(
 
 async fn persist_agent_role_state_fenced_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
-    project_id: String, run_id: String, role: AgentRole, stage: String,
-    cycle: usize, status: String, output: Value, request_payload: Value,
+    project_id: String,
+    run_id: String,
+    role: AgentRole,
+    stage: String,
+    cycle: usize,
+    status: String,
+    output: Value,
+    request_payload: Value,
 ) -> Result<(), String> {
-    let dispatch_id = request_payload.get("crai_task_dispatch_id")
-        .and_then(Value::as_str).filter(|value| !value.trim().is_empty()).map(str::to_owned);
-    let task_id = request_payload.get("crai_task_id")
+    let dispatch_id = request_payload
+        .get("crai_task_dispatch_id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned);
+    let task_id = request_payload
+        .get("crai_task_id")
         .or_else(|| request_payload.get("crai_active_task_id"))
         .or_else(|| output.get("task_id"))
-        .and_then(Value::as_str).filter(|value| !value.trim().is_empty()).map(str::to_owned);
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned);
     let Some(dispatch_id) = dispatch_id else {
         if task_id.is_some() {
-            return Err("Task-scoped role checkpoint is missing its dispatch lease identity".into());
+            return Err(
+                "Task-scoped role checkpoint is missing its dispatch lease identity".into(),
+            );
         }
         return persist_agent_role_state_queued(
-            writer, &project_id, &run_id, role, &stage, cycle, &status, &output
-        ).await;
+            writer,
+            &project_id,
+            &run_id,
+            role,
+            &stage,
+            cycle,
+            &status,
+            &output,
+        )
+        .await;
     };
-    let task_id = task_id.ok_or_else(|| "Task-scoped role checkpoint has no task identity".to_string())?;
-    let lease_owner = request_payload.get("crai_task_lease_owner")
-        .and_then(Value::as_str).filter(|value| !value.trim().is_empty())
-        .map(str::to_owned).ok_or_else(|| "Role checkpoint has no lease owner".to_string())?;
-    let lease_epoch = request_payload.get("crai_task_lease_epoch")
-        .and_then(Value::as_i64).filter(|epoch| *epoch >= 1)
+    let task_id =
+        task_id.ok_or_else(|| "Task-scoped role checkpoint has no task identity".to_string())?;
+    let lease_owner = request_payload
+        .get("crai_task_lease_owner")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| "Role checkpoint has no lease owner".to_string())?;
+    let lease_epoch = request_payload
+        .get("crai_task_lease_epoch")
+        .and_then(Value::as_i64)
+        .filter(|epoch| *epoch >= 1)
         .ok_or_else(|| "Role checkpoint has no positive lease epoch".to_string())?;
     let command = PersistAgentRoleStateCommand {
-        project_id, run_id, role: role.as_str().to_owned(), stage, cycle, status, output,
-        task_id: Some(task_id), dispatch_id: Some(dispatch_id),
-        lease_owner: Some(lease_owner), lease_epoch: Some(lease_epoch),
+        project_id,
+        run_id,
+        role: role.as_str().to_owned(),
+        stage,
+        cycle,
+        status,
+        output,
+        task_id: Some(task_id),
+        dispatch_id: Some(dispatch_id),
+        lease_owner: Some(lease_owner),
+        lease_epoch: Some(lease_epoch),
     };
     let task = crate::workspace::workspace_writer_task("agent.role_state.persist");
-    let ticket = writer.submit_persist_agent_role_state_task(&task, command).await?;
-    ticket.wait().await.map_err(|error| format!("Persist fenced Agent role state: {error}"))?;
+    let ticket = writer
+        .submit_persist_agent_role_state_task(&task, command)
+        .await?;
+    ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Persist fenced Agent role state: {error}"))?;
     Ok(())
 }
-
 
 fn record_agent_role_step(
     results: &mut Vec<Value>,
@@ -2986,10 +3105,15 @@ pub(crate) async fn set_agent_execution_stage_in_writer_transaction(
         .await
         .map_err(|error| format!("Validate execution-stage dispatch lease: {error}"))?;
         if guard.rows_affected() != 1 {
-            return Err("Dispatch lease expired or was reassigned; stale execution-stage update rejected".into());
+            return Err(
+                "Dispatch lease expired or was reassigned; stale execution-stage update rejected"
+                    .into(),
+            );
         }
     } else if command.task_id.is_some() {
-        return Err("Task-scoped execution stage update is missing its dispatch lease identity".into());
+        return Err(
+            "Task-scoped execution stage update is missing its dispatch lease identity".into(),
+        );
     }
 
     let now = now_unix();
@@ -3043,29 +3167,55 @@ async fn set_execution_stage_fenced_queued(
     stage: String,
     request_payload: Value,
 ) -> Result<(), String> {
-    let dispatch_id = request_payload.get("crai_task_dispatch_id")
-        .and_then(Value::as_str).filter(|value| !value.trim().is_empty()).map(str::to_owned);
-    let task_id = request_payload.get("crai_task_id")
+    let dispatch_id = request_payload
+        .get("crai_task_dispatch_id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned);
+    let task_id = request_payload
+        .get("crai_task_id")
         .or_else(|| request_payload.get("crai_active_task_id"))
-        .and_then(Value::as_str).filter(|value| !value.trim().is_empty()).map(str::to_owned);
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned);
     if dispatch_id.is_none() && task_id.is_some() {
-        return Err("Task-scoped execution stage update is missing its dispatch lease identity".into());
+        return Err(
+            "Task-scoped execution stage update is missing its dispatch lease identity".into(),
+        );
     }
     let (lease_owner, lease_epoch) = if dispatch_id.is_some() {
-        let owner = request_payload.get("crai_task_lease_owner")
-            .and_then(Value::as_str).filter(|value| !value.trim().is_empty())
-            .map(str::to_owned).ok_or_else(|| "Execution stage update has no lease owner".to_string())?;
-        let epoch = request_payload.get("crai_task_lease_epoch")
-            .and_then(Value::as_i64).filter(|epoch| *epoch >= 1)
+        let owner = request_payload
+            .get("crai_task_lease_owner")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| "Execution stage update has no lease owner".to_string())?;
+        let epoch = request_payload
+            .get("crai_task_lease_epoch")
+            .and_then(Value::as_i64)
+            .filter(|epoch| *epoch >= 1)
             .ok_or_else(|| "Execution stage update has no lease epoch".to_string())?;
         (Some(owner), Some(epoch))
-    } else { (None, None) };
+    } else {
+        (None, None)
+    };
     let command = SetAgentExecutionStageCommand {
-        project_id, run_id, stage, task_id, dispatch_id, lease_owner, lease_epoch,
+        project_id,
+        run_id,
+        stage,
+        task_id,
+        dispatch_id,
+        lease_owner,
+        lease_epoch,
     };
     let task = crate::workspace::workspace_writer_task("agent.execution.stage.set");
-    let ticket = writer.submit_set_agent_execution_stage_task(&task, command).await?;
-    ticket.wait().await.map_err(|error| format!("Persist Agent execution stage: {error}"))?;
+    let ticket = writer
+        .submit_set_agent_execution_stage_task(&task, command)
+        .await?;
+    ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Persist Agent execution stage: {error}"))?;
     Ok(())
 }
 
@@ -3357,7 +3507,10 @@ pub(crate) async fn create_agent_run_asset_job_in_writer_transaction(
     connection: &mut sqlx::SqliteConnection,
     command: CreateAgentRunAssetJobCommand,
 ) -> Result<Value, String> {
-    if !matches!(command.event_type.as_str(), "agent.toolchain_job.requested" | "agent.asset_job.requested") {
+    if !matches!(
+        command.event_type.as_str(),
+        "agent.toolchain_job.requested" | "agent.asset_job.requested"
+    ) {
         return Err("Unsupported Agent Run Asset Job event type".into());
     }
     sqlx::query(
@@ -3402,7 +3555,9 @@ pub(crate) async fn create_agent_run_asset_job_in_writer_transaction(
             "job_type":command.job_type,
             "action_key":command.action_key
         }),
-    ).await.map_err(|error| error.to_string())?;
+    )
+    .await
+    .map_err(|error| error.to_string())?;
     Ok(json!({
         "job_id":command.job_id,
         "asset_project_id":command.asset_project_id,
@@ -3426,13 +3581,26 @@ async fn create_agent_run_asset_job_queued(
     event_type: String,
 ) -> Result<Value, String> {
     let command = CreateAgentRunAssetJobCommand {
-        project_id, run_id, action_key, asset_project_id,
-        job_id: Uuid::new_v4().to_string(), job_type, title, brief,
-        parameters_json, event_type, created_at_unix: now_unix(),
+        project_id,
+        run_id,
+        action_key,
+        asset_project_id,
+        job_id: Uuid::new_v4().to_string(),
+        job_type,
+        title,
+        brief,
+        parameters_json,
+        event_type,
+        created_at_unix: now_unix(),
     };
     let task = crate::workspace::workspace_writer_task("agent.run.asset_job.create");
-    let ticket = writer.submit_create_agent_run_asset_job_task(&task, command).await?;
-    let result = ticket.wait().await.map_err(|error| format!("Create Agent Run Asset Job: {error}"))?;
+    let ticket = writer
+        .submit_create_agent_run_asset_job_task(&task, command)
+        .await?;
+    let result = ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Create Agent Run Asset Job: {error}"))?;
     serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| format!("Decode Agent Run Asset Job result: {error}"))
 }
@@ -4770,10 +4938,17 @@ fn dispatch_action(
                 )?;
                 create_agent_run_asset_job_queued(
                     &state.agent_writer,
-                    project_id.clone(), run_id.clone(), action_key, asset_project_id,
-                    job_type, title, brief, json!({}).to_string(),
+                    project_id.clone(),
+                    run_id.clone(),
+                    action_key,
+                    asset_project_id,
+                    job_type,
+                    title,
+                    brief,
+                    json!({}).to_string(),
                     "agent.toolchain_job.requested".to_owned(),
-                ).await
+                )
+                .await
             }
             AgentAction::RequestAssetJob {
                 job_type,
@@ -4912,11 +5087,17 @@ fn dispatch_action(
                 )?;
                 create_agent_run_asset_job_queued(
                     &state.agent_writer,
-                    project_id.clone(), run_id.clone(), action_key, asset_project_id,
-                    job_type, title, brief,
+                    project_id.clone(),
+                    run_id.clone(),
+                    action_key,
+                    asset_project_id,
+                    job_type,
+                    title,
+                    brief,
                     serde_json::to_string(&parameters).map_err(|error| error.to_string())?,
                     "agent.asset_job.requested".to_owned(),
-                ).await
+                )
+                .await
             }
             AgentAction::ProposePatchBatch {
                 title,
@@ -5222,33 +5403,53 @@ async fn persist_action_experiences_queued(
 ) -> Result<(), String> {
     let mut records = Vec::with_capacity(actions.len());
     for (index, action) in actions.iter().enumerate() {
-        let result = results.iter().rev()
-            .find(|item| item.get("index").and_then(Value::as_u64)==Some(index as u64))
-            .cloned().unwrap_or_else(|| json!({"status":"unknown"}));
-        let outcome = result.pointer("/result/toolchain_execution/status")
+        let result = results
+            .iter()
+            .rev()
+            .find(|item| item.get("index").and_then(Value::as_u64) == Some(index as u64))
+            .cloned()
+            .unwrap_or_else(|| json!({"status":"unknown"}));
+        let outcome = result
+            .pointer("/result/toolchain_execution/status")
             .and_then(Value::as_str)
             .or_else(|| result.pointer("/result/status").and_then(Value::as_str))
             .or_else(|| result.get("status").and_then(Value::as_str))
-            .unwrap_or("unknown").to_owned();
+            .unwrap_or("unknown")
+            .to_owned();
         let detail = describe_action(action);
-        let summary = if outcome=="failed" || outcome=="rejected" {
-            let error=result.get("error").and_then(Value::as_str)
+        let summary = if outcome == "failed" || outcome == "rejected" {
+            let error = result
+                .get("error")
+                .and_then(Value::as_str)
                 .unwrap_or("Action failed without a diagnostic");
-            format!("{detail} failed: {}",error.chars().take(600).collect::<String>())
-        } else if outcome=="recovered" {
+            format!(
+                "{detail} failed: {}",
+                error.chars().take(600).collect::<String>()
+            )
+        } else if outcome == "recovered" {
             format!("{detail}; a previous failure was recovered during Agent Run resume")
         } else {
             match action {
                 AgentAction::ProposePatchBatch { .. } => {
-                    let batch_id=result.pointer("/result/batch_id").and_then(Value::as_str).unwrap_or("unknown");
+                    let batch_id = result
+                        .pointer("/result/batch_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown");
                     format!("{detail}; batch_id={batch_id}; user approval is still required")
                 }
-                AgentAction::RequestVerification { .. } => format!("{detail}; no process was executed"),
+                AgentAction::RequestVerification { .. } => {
+                    format!("{detail}; no process was executed")
+                }
                 _ => format!("{detail}; action status={outcome}"),
             }
         };
-        let confidence = if outcome=="completed" || outcome=="recovered" {0.65}
-            else if outcome=="failed" {0.85} else {0.5};
+        let confidence = if outcome == "completed" || outcome == "recovered" {
+            0.65
+        } else if outcome == "failed" {
+            0.85
+        } else {
+            0.5
+        };
         records.push(AgentActionExperienceRecord {
             action_type: action_name(action).to_owned(),
             outcome,
@@ -5260,13 +5461,21 @@ async fn persist_action_experiences_queued(
     if records.is_empty() {
         return Ok(());
     }
-    let command = PersistAgentActionExperiencesCommand { project_id, run_id, records };
+    let command = PersistAgentActionExperiencesCommand {
+        project_id,
+        run_id,
+        records,
+    };
     let task = crate::workspace::workspace_writer_task("agent.action.experiences.persist");
-    let ticket = writer.submit_persist_agent_action_experiences_task(&task, command).await?;
-    ticket.wait().await.map_err(|error| format!("Persist Agent Action experiences: {error}"))?;
+    let ticket = writer
+        .submit_persist_agent_action_experiences_task(&task, command)
+        .await?;
+    ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Persist Agent Action experiences: {error}"))?;
     Ok(())
 }
-
 
 fn query_terms(query: &str) -> Vec<String> {
     query
@@ -6487,11 +6696,18 @@ async fn record_runtime_probe_health_queued(
         return Err("Refusing to persist an invalid Agent runtime endpoint identity".into());
     }
     let command = RecordRuntimeProbeHealthCommand {
-        runtime_url, succeeded, now_unix: unix_now_seconds(),
+        runtime_url,
+        succeeded,
+        now_unix: unix_now_seconds(),
     };
     let task = crate::workspace::workspace_writer_task("agent.runtime_probe.health.persist");
-    let ticket = writer.submit_record_runtime_probe_health_task(&task, command).await?;
-    ticket.wait().await.map_err(|error| format!("Persist Agent runtime probe health: {error}"))?;
+    let ticket = writer
+        .submit_record_runtime_probe_health_task(&task, command)
+        .await?;
+    ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Persist Agent runtime probe health: {error}"))?;
     Ok(())
 }
 
@@ -6529,14 +6745,24 @@ async fn claim_runtime_recovery_probe_queued(
     now_unix: i64,
 ) -> Result<bool, String> {
     let command = ClaimRuntimeRecoveryProbeCommand {
-        runtime_url, now_unix, lease_until_unix: now_unix.saturating_add(10),
+        runtime_url,
+        now_unix,
+        lease_until_unix: now_unix.saturating_add(10),
     };
     let task = crate::workspace::workspace_writer_task("agent.runtime_probe.recovery.claim");
-    let ticket = writer.submit_claim_runtime_recovery_probe_task(&task, command).await?;
-    let result = ticket.wait().await.map_err(|error| format!("Claim Agent runtime recovery probe: {error}"))?;
+    let ticket = writer
+        .submit_claim_runtime_recovery_probe_task(&task, command)
+        .await?;
+    let result = ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Claim Agent runtime recovery probe: {error}"))?;
     let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| format!("Decode Agent runtime recovery probe claim: {error}"))?;
-    Ok(payload.get("claimed").and_then(Value::as_bool).unwrap_or(false))
+    Ok(payload
+        .get("claimed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false))
 }
 
 fn filter_runtime_probe_candidates(
@@ -6566,28 +6792,40 @@ async fn runtime_probe_candidates_queued(
 ) -> Result<Vec<String>, String> {
     let now_unix = unix_now_seconds();
     let now = std::time::Instant::now();
-    let mut connection = pool.acquire().await
+    let mut connection = pool
+        .acquire()
+        .await
         .map_err(|error| format!("Acquire runtime probe connection: {error}"))?;
     let rows = sqlx::query(
         "SELECT runtime_url,consecutive_failures,open_until_unix
          FROM agent_runtime_probe_health",
-    ).fetch_all(&mut *connection).await
-        .map_err(|error| format!("Read Agent runtime probe health: {error}"))?;
+    )
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| format!("Read Agent runtime probe health: {error}"))?;
     let mut health = std::collections::HashMap::with_capacity(rows.len());
     for row in rows {
         let runtime_url: String = row.get("runtime_url");
         let failures: i64 = row.get("consecutive_failures");
         let open_until_unix: Option<i64> = row.get("open_until_unix");
-        let open_until = open_until_unix.filter(|until| *until > now_unix)
+        let open_until = open_until_unix
+            .filter(|until| *until > now_unix)
             .map(|until| now + Duration::from_secs((until - now_unix) as u64));
-        health.insert(runtime_url, RuntimeProbeHealth {
-            consecutive_failures: failures.clamp(0, u8::MAX as i64) as u8,
-            open_until,
-        });
+        health.insert(
+            runtime_url,
+            RuntimeProbeHealth {
+                consecutive_failures: failures.clamp(0, u8::MAX as i64) as u8,
+                open_until,
+            },
+        );
     }
-    let all_open = !candidates.is_empty() && candidates.iter().all(|candidate| {
-        health.get(candidate).and_then(|state| state.open_until).is_some_and(|until| until > now)
-    });
+    let all_open = !candidates.is_empty()
+        && candidates.iter().all(|candidate| {
+            health
+                .get(candidate)
+                .and_then(|state| state.open_until)
+                .is_some_and(|until| until > now)
+        });
     if !all_open {
         return Ok(filter_runtime_probe_candidates(candidates, &health, now));
     }
@@ -6857,7 +7095,8 @@ async fn release_agent_runtime_pool_lease(
             "DELETE FROM agent_runtime_pool_leases WHERE id=?",
             vec![crate::sqlite_writer::SqliteValue::Text(lease_id)],
         )],
-    ).await?;
+    )
+    .await?;
     Ok(())
 }
 
@@ -6870,7 +7109,8 @@ async fn claim_agent_runtime_pool_lease(
         runtime_url,
         agent_runtime_pool_capacity(),
         AGENT_RUNTIME_POOL_LEASE_TTL_SECS,
-    ).await
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -7112,7 +7352,12 @@ async fn select_agent_runtime_candidate(
                 })?;
             return Ok((
                 fallback,
-                Some(AgentRuntimePoolPermit::new_with_writer(pool, writer, lease_id, local_permit)),
+                Some(AgentRuntimePoolPermit::new_with_writer(
+                    pool,
+                    writer,
+                    lease_id,
+                    local_permit,
+                )),
             ));
         }
         return Ok((fallback, None));
@@ -7248,46 +7493,45 @@ async fn run_tool_followup_inner(
             role.as_str()
         ));
     }
-    let runtime_lease =
-        if runtime_url.trim_end_matches('/') == state.runtime_url.trim_end_matches('/') {
-            let lease = state
-                .runtime_manager
-                .lease_for_request(
-                    crate::runtime_manager::RuntimeProfile::General,
-                    crate::runtime_manager::RuntimeRequestClass::AgentExecution,
-                )
-                .await?;
-            lease.ensure_admission_valid()?;
-            // RuntimeManager may activate failover or detect primary recovery.
-            // Dispatch and prompt-budget probes must use the leased endpoint,
-            // not the stale primary URL selected before acquiring the lease.
-            let leased_url = lease.base_url().trim_end_matches('/').to_string();
-            if leased_url != runtime_url && role.runtime_pool_is_configured(&request_payload) {
-                // Keep the in-flight limit attached to the actual failover
-                // endpoint when RuntimeManager redirects this dispatch.
-                let failover_pool = agent_runtime_pool_semaphore(&leased_url)?;
-                let local_permit = failover_pool.try_acquire_owned().map_err(|_| {
-                    "Runtime failover endpoint is at local Agent pool capacity".to_string()
+    let runtime_lease = if runtime_url.trim_end_matches('/')
+        == state.runtime_url.trim_end_matches('/')
+    {
+        let lease = state
+            .runtime_manager
+            .lease_for_request(
+                crate::runtime_manager::RuntimeProfile::General,
+                crate::runtime_manager::RuntimeRequestClass::AgentExecution,
+            )
+            .await?;
+        lease.ensure_admission_valid()?;
+        // RuntimeManager may activate failover or detect primary recovery.
+        // Dispatch and prompt-budget probes must use the leased endpoint,
+        // not the stale primary URL selected before acquiring the lease.
+        let leased_url = lease.base_url().trim_end_matches('/').to_string();
+        if leased_url != runtime_url && role.runtime_pool_is_configured(&request_payload) {
+            // Keep the in-flight limit attached to the actual failover
+            // endpoint when RuntimeManager redirects this dispatch.
+            let failover_pool = agent_runtime_pool_semaphore(&leased_url)?;
+            let local_permit = failover_pool.try_acquire_owned().map_err(|_| {
+                "Runtime failover endpoint is at local Agent pool capacity".to_string()
+            })?;
+            let lease_id = claim_agent_runtime_pool_lease(&state.agent_writer, leased_url.clone())
+                .await?
+                .ok_or_else(|| {
+                    "Runtime failover endpoint is at cross-process Agent pool capacity".to_string()
                 })?;
-                let lease_id =
-                    claim_agent_runtime_pool_lease(&state.agent_writer, leased_url.clone())
-                        .await?
-                        .ok_or_else(|| {
-                            "Runtime failover endpoint is at cross-process Agent pool capacity"
-                                .to_string()
-                        })?;
-                _runtime_pool_permit = Some(AgentRuntimePoolPermit::new_with_writer(
-                    state.agent_db.clone(),
-                    state.agent_writer.clone(),
-                    lease_id,
-                    local_permit,
-                ));
-            }
-            runtime_url = leased_url;
-            Some(lease)
-        } else {
-            None
-        };
+            _runtime_pool_permit = Some(AgentRuntimePoolPermit::new_with_writer(
+                state.agent_db.clone(),
+                state.agent_writer.clone(),
+                lease_id,
+                local_permit,
+            ));
+        }
+        runtime_url = leased_url;
+        Some(lease)
+    } else {
+        None
+    };
     let mut payload = request_payload.clone();
     let legacy_policy_would_include =
         crate::context_builder::legacy_policy_should_be_injected(&payload);
@@ -8119,32 +8363,49 @@ async fn ensure_agent_experience_revision_tracking_in_writer_transaction(
     .fetch_one(&mut *connection)
     .await
     .map_err(|error| error.to_string())?;
-    if schema_ready { return Ok(()); }
+    if schema_ready {
+        return Ok(());
+    }
     sqlx::query(
         "CREATE TABLE IF NOT EXISTS agent_experience_revisions (
             project_id TEXT PRIMARY KEY,
             revision INTEGER NOT NULL CHECK(revision >= 0)
          )",
-    ).execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    )
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
     let columns = sqlx::query("PRAGMA table_info(agent_experience_consolidations)")
-        .fetch_all(&mut *connection).await.map_err(|error| error.to_string())?;
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(|error| error.to_string())?;
     let has_source_revision = columns.iter().any(|row| {
-        row.get::<String, _>("name").eq_ignore_ascii_case("source_revision")
+        row.get::<String, _>("name")
+            .eq_ignore_ascii_case("source_revision")
     });
     if !has_source_revision {
         sqlx::query(
             "ALTER TABLE agent_experience_consolidations
              ADD COLUMN source_revision INTEGER NOT NULL DEFAULT 0 CHECK(source_revision >= 0)",
-        ).execute(&mut *connection).await.map_err(|error| error.to_string())?;
+        )
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| error.to_string())?;
     }
     sqlx::query(
         "INSERT OR IGNORE INTO agent_experience_revisions(project_id,revision)
          SELECT project_id,1 FROM agent_experiences GROUP BY project_id",
-    ).execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    )
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
     sqlx::query(
         "INSERT OR IGNORE INTO agent_experience_revisions(project_id,revision)
          SELECT project_id,1 FROM agent_experience_consolidations",
-    ).execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    )
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
     sqlx::query(
         "CREATE TRIGGER IF NOT EXISTS trg_agent_experiences_revision_insert
          AFTER INSERT ON agent_experiences BEGIN
@@ -8152,7 +8413,10 @@ async fn ensure_agent_experience_revision_tracking_in_writer_transaction(
            VALUES(NEW.project_id,1)
            ON CONFLICT(project_id) DO UPDATE SET revision=revision+1;
          END",
-    ).execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    )
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
     sqlx::query(
         "CREATE TRIGGER IF NOT EXISTS trg_agent_experiences_revision_update
          AFTER UPDATE ON agent_experiences BEGIN
@@ -8164,7 +8428,10 @@ async fn ensure_agent_experience_revision_tracking_in_writer_transaction(
            UPDATE agent_experience_revisions SET revision=revision+1
            WHERE project_id=OLD.project_id AND OLD.project_id<>NEW.project_id;
          END",
-    ).execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    )
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
     sqlx::query(
         "CREATE TRIGGER IF NOT EXISTS trg_agent_experiences_revision_delete
          AFTER DELETE ON agent_experiences BEGIN
@@ -8173,7 +8440,10 @@ async fn ensure_agent_experience_revision_tracking_in_writer_transaction(
            UPDATE agent_experience_revisions SET revision=revision+1
            WHERE project_id=OLD.project_id;
          END",
-    ).execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    )
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
     Ok(())
 }
 
@@ -8185,8 +8455,11 @@ pub(crate) async fn refresh_project_experience_consolidation_in_writer_transacti
     let project_id = command.project_id;
     let source_revision: i64 = sqlx::query_scalar(
         "SELECT COALESCE((SELECT revision FROM agent_experience_revisions WHERE project_id=?),0)",
-    ).bind(project_id.clone()).fetch_one(&mut *connection).await
-        .map_err(|error| error.to_string())?;
+    )
+    .bind(project_id.clone())
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
     let existing_snapshot = sqlx::query(
         "SELECT source_revision,consolidated_json FROM agent_experience_consolidations WHERE project_id=?",
     ).bind(project_id.clone()).fetch_optional(&mut *connection).await
@@ -8204,8 +8477,11 @@ pub(crate) async fn refresh_project_experience_consolidation_in_writer_transacti
         "SELECT id,action_type,outcome,summary,confidence,created_at_unix
          FROM agent_experiences WHERE project_id=?
          ORDER BY created_at_unix DESC,id DESC LIMIT 5000",
-    ).bind(project_id.clone()).fetch_all(&mut *connection).await
-        .map_err(|error| error.to_string())?;
+    )
+    .bind(project_id.clone())
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
     let mut source_hasher = Sha256::new();
     let mut observations = Vec::with_capacity(rows.len());
     for row in rows {
@@ -8227,13 +8503,19 @@ pub(crate) async fn refresh_project_experience_consolidation_in_writer_transacti
     let source_digest = hex::encode(source_hasher.finalize());
     let existing = sqlx::query_scalar::<_, String>(
         "SELECT source_digest FROM agent_experience_consolidations WHERE project_id=?",
-    ).bind(project_id.clone()).fetch_optional(&mut *connection).await
-        .map_err(|error| error.to_string())?;
+    )
+    .bind(project_id.clone())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
     if existing.as_deref() == Some(source_digest.as_str()) {
         let snapshot = sqlx::query_scalar::<_, String>(
             "SELECT consolidated_json FROM agent_experience_consolidations WHERE project_id=?",
-        ).bind(project_id.clone()).fetch_one(&mut *connection).await
-            .map_err(|error| error.to_string())?;
+        )
+        .bind(project_id.clone())
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|error| error.to_string())?;
         if let Ok(groups) = serde_json::from_str::<Vec<Value>>(&snapshot) {
             return Ok(json!({"groups":groups}));
         }
@@ -8281,7 +8563,11 @@ async fn refresh_project_experience_consolidation_queued(
                ON revision_state.project_id=requested.project_id
              LEFT JOIN agent_experience_consolidations consolidation
                ON consolidation.project_id=requested.project_id",
-        ).bind(project_id.clone()).fetch_one(&pool).await.map_err(|error| error.to_string())?;
+        )
+        .bind(project_id.clone())
+        .fetch_one(&pool)
+        .await
+        .map_err(|error| error.to_string())?;
         let current_revision: i64 = cached.get("current_revision");
         let cached_revision: Option<i64> = cached.try_get("source_revision").ok().flatten();
         let cached_snapshot: Option<String> = cached.try_get("consolidated_json").ok().flatten();
@@ -8298,8 +8584,13 @@ async fn refresh_project_experience_consolidation_queued(
         now_unix: now_unix(),
     };
     let task = crate::workspace::workspace_writer_task("agent.experience.consolidation.refresh");
-    let ticket = writer.submit_refresh_project_experience_consolidation_task(&task, command).await?;
-    let result = ticket.wait().await.map_err(|error| format!("Refresh Project Experience consolidation: {error}"))?;
+    let ticket = writer
+        .submit_refresh_project_experience_consolidation_task(&task, command)
+        .await?;
+    let result = ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Refresh Project Experience consolidation: {error}"))?;
     let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| format!("Decode Project Experience consolidation: {error}"))?;
     serde_json::from_value(payload.get("groups").cloned().unwrap_or(Value::Null))
@@ -8644,11 +8935,20 @@ async fn persist_experience_embedding_consolidation_queued(
     clusters_json: String,
 ) -> Result<(), String> {
     let command = PersistExperienceEmbeddingConsolidationCommand {
-        project_id, source_digest, model_id, clusters_json, created_at_unix: now_unix(),
+        project_id,
+        source_digest,
+        model_id,
+        clusters_json,
+        created_at_unix: now_unix(),
     };
     let task = crate::workspace::workspace_writer_task("agent.experience.embedding_cache.persist");
-    let ticket = writer.submit_persist_experience_embedding_consolidation_task(&task, command).await?;
-    ticket.wait().await.map_err(|error| format!("Persist Agent Experience embedding cache: {error}"))?;
+    let ticket = writer
+        .submit_persist_experience_embedding_consolidation_task(&task, command)
+        .await?;
+    ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Persist Agent Experience embedding cache: {error}"))?;
     Ok(())
 }
 
@@ -8912,7 +9212,8 @@ async fn enrich_experience_groups_with_embeddings(
             source_digest,
             provider.model_id().to_owned(),
             encoded,
-        ).await?;
+        )
+        .await?;
     }
     Ok(())
 }
@@ -9055,9 +9356,17 @@ pub(crate) async fn persist_agent_round_plan_in_writer_transaction(
     if command.round_actions.is_empty() {
         return Err("Cannot persist an empty Agent action round".into());
     }
-    let round_json = serde_json::to_string(&command.round_actions).map_err(|error| error.to_string())?;
-    let all_json = serde_json::to_string(&command.all_actions).map_err(|error| error.to_string())?;
-    guard_dispatch_lease_tx(connection, command.project_id.clone(), command.run_id.clone(), command.request_payload.clone()).await?;
+    let round_json =
+        serde_json::to_string(&command.round_actions).map_err(|error| error.to_string())?;
+    let all_json =
+        serde_json::to_string(&command.all_actions).map_err(|error| error.to_string())?;
+    guard_dispatch_lease_tx(
+        connection,
+        command.project_id.clone(),
+        command.run_id.clone(),
+        command.request_payload.clone(),
+    )
+    .await?;
     let updated = sqlx::query(
         "UPDATE agent_runs SET actions_json=?,tool_feedback_text=COALESCE(?,tool_feedback_text),updated_at_unix=?
          WHERE id=? AND project_id=? AND status='running'"
@@ -9071,7 +9380,10 @@ pub(crate) async fn persist_agent_round_plan_in_writer_transaction(
         "SELECT actions_json FROM agent_run_rounds WHERE run_id=? AND project_id=? AND action_round=?"
     ).bind(command.run_id.clone()).bind(command.project_id.clone()).bind(command.action_round as i64)
         .fetch_optional(&mut *connection).await.map_err(|error| error.to_string())?;
-    if existing_plan.as_deref().is_some_and(|existing| existing != round_json.as_str()) {
+    if existing_plan
+        .as_deref()
+        .is_some_and(|existing| existing != round_json.as_str())
+    {
         return Err("Agent action round already has a different persisted plan".into());
     }
     if existing_plan.is_none() {
@@ -9091,23 +9403,38 @@ pub(crate) async fn append_agent_round_two_actions_in_writer_transaction(
     connection: &mut sqlx::SqliteConnection,
     command: &AppendAgentRoundTwoActionsCommand,
 ) -> Result<Value, String> {
-    if command.new_actions.is_empty() || !action_budget_allows(command.all_actions.len(), command.new_actions.len()) {
+    if command.new_actions.is_empty()
+        || !action_budget_allows(command.all_actions.len(), command.new_actions.len())
+    {
         return Err("Additional Agent actions exceed the remaining run budget".into());
     }
-    guard_dispatch_lease_tx(connection, command.project_id.clone(), command.run_id.clone(), command.request_payload.clone()).await?;
+    guard_dispatch_lease_tx(
+        connection,
+        command.project_id.clone(),
+        command.run_id.clone(),
+        command.request_payload.clone(),
+    )
+    .await?;
     let existing = sqlx::query(
         "SELECT actions_json,action_count,status FROM agent_run_rounds
          WHERE run_id=? AND project_id=? AND action_round=2",
-    ).bind(command.run_id.clone()).bind(command.project_id.clone())
-        .fetch_optional(&mut *connection).await.map_err(|error| error.to_string())?
-        .ok_or_else(|| "Agent Run has no second-round plan to extend".to_string())?;
+    )
+    .bind(command.run_id.clone())
+    .bind(command.project_id.clone())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?
+    .ok_or_else(|| "Agent Run has no second-round plan to extend".to_string())?;
     let existing_raw: String = existing.get("actions_json");
     let existing_count: i64 = existing.get("action_count");
     let existing_status: String = existing.get("status");
     if existing_status != "completed" {
-        return Err("Second-round actions must be fully checkpointed before adding repair actions".into());
+        return Err(
+            "Second-round actions must be fully checkpointed before adding repair actions".into(),
+        );
     }
-    let mut combined_round = serde_json::from_str::<Vec<AgentAction>>(&existing_raw).map_err(|error| error.to_string())?;
+    let mut combined_round = serde_json::from_str::<Vec<AgentAction>>(&existing_raw)
+        .map_err(|error| error.to_string())?;
     if combined_round.len() as i64 != existing_count {
         return Err("Persisted second-round action count does not match its plan".into());
     }
@@ -9122,9 +9449,15 @@ pub(crate) async fn append_agent_round_two_actions_in_writer_transaction(
     let updated_run = sqlx::query(
         "UPDATE agent_runs SET actions_json=?,tool_feedback_text=?,updated_at_unix=?
          WHERE id=? AND project_id=? AND status='running'",
-    ).bind(&all_json).bind(command.tool_feedback.clone()).bind(now_unix())
-        .bind(command.run_id.clone()).bind(command.project_id.clone())
-        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    )
+    .bind(&all_json)
+    .bind(command.tool_feedback.clone())
+    .bind(now_unix())
+    .bind(command.run_id.clone())
+    .bind(command.project_id.clone())
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
     if updated_run.rows_affected() != 1 {
         return Err("Agent Run stopped accepting additional repair actions".into());
     }
@@ -9142,34 +9475,64 @@ pub(crate) async fn append_agent_round_two_actions_in_writer_transaction(
 
 async fn persist_round_plan_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
-    project_id: String, run_id: String, action_round: usize,
-    round_actions: Vec<AgentAction>, all_actions: Vec<AgentAction>,
-    tool_feedback: Option<String>, request_payload: Value,
+    project_id: String,
+    run_id: String,
+    action_round: usize,
+    round_actions: Vec<AgentAction>,
+    all_actions: Vec<AgentAction>,
+    tool_feedback: Option<String>,
+    request_payload: Value,
 ) -> Result<(), String> {
     let command = PersistAgentRoundPlanCommand {
-        project_id, run_id, action_round, round_actions, all_actions, tool_feedback, request_payload,
+        project_id,
+        run_id,
+        action_round,
+        round_actions,
+        all_actions,
+        tool_feedback,
+        request_payload,
     };
     let task = crate::workspace::workspace_writer_task("agent.round_plan.persist");
-    let ticket = writer.submit_persist_agent_round_plan_task(&task, command).await?;
-    ticket.wait().await.map_err(|error| format!("Persist Agent round plan: {error}"))?;
+    let ticket = writer
+        .submit_persist_agent_round_plan_task(&task, command)
+        .await?;
+    ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Persist Agent round plan: {error}"))?;
     Ok(())
 }
 
 async fn append_round_two_actions_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
-    project_id: String, run_id: String, new_actions: Vec<AgentAction>,
-    all_actions: Vec<AgentAction>, tool_feedback: String, request_payload: Value,
+    project_id: String,
+    run_id: String,
+    new_actions: Vec<AgentAction>,
+    all_actions: Vec<AgentAction>,
+    tool_feedback: String,
+    request_payload: Value,
 ) -> Result<(Vec<AgentAction>, Vec<AgentAction>), String> {
     let command = AppendAgentRoundTwoActionsCommand {
-        project_id, run_id, new_actions, all_actions, tool_feedback, request_payload,
+        project_id,
+        run_id,
+        new_actions,
+        all_actions,
+        tool_feedback,
+        request_payload,
     };
     let task = crate::workspace::workspace_writer_task("agent.round_two_actions.append");
-    let ticket = writer.submit_append_agent_round_two_actions_task(&task, command).await?;
-    let result = ticket.wait().await.map_err(|error| format!("Append Agent round-two actions: {error}"))?;
+    let ticket = writer
+        .submit_append_agent_round_two_actions_task(&task, command)
+        .await?;
+    let result = ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Append Agent round-two actions: {error}"))?;
     let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| format!("Decode appended Agent actions: {error}"))?;
-    let round = serde_json::from_value(payload.get("round_actions").cloned().unwrap_or(Value::Null))
-        .map_err(|error| format!("Decode appended Agent round plan: {error}"))?;
+    let round =
+        serde_json::from_value(payload.get("round_actions").cloned().unwrap_or(Value::Null))
+            .map_err(|error| format!("Decode appended Agent round plan: {error}"))?;
     let all = serde_json::from_value(payload.get("all_actions").cloned().unwrap_or(Value::Null))
         .map_err(|error| format!("Decode appended Agent action list: {error}"))?;
     Ok((round, all))
@@ -10456,40 +10819,70 @@ pub(crate) async fn record_repair_strategy_outcomes_in_writer_transaction(
 ) -> Result<Value, String> {
     let outcome = repair_outcome(&command.results, &command.run_status).to_owned();
     let summary = truncate_text(
-        &command.results.iter().rev().take(8).map(Value::to_string).collect::<Vec<_>>().join(" | "),
+        &command
+            .results
+            .iter()
+            .rev()
+            .take(8)
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join(" | "),
         1200,
     );
     let verification_evidence = if outcome == "verified_success" {
         repair_verification_evidence(&command.results)
-    } else { Vec::new() };
+    } else {
+        Vec::new()
+    };
     if outcome == "verified_success" && verification_evidence.is_empty() {
         return Err("Verified repair outcome has no structured post-failure evidence".into());
     }
     let verification_evidence_json = Value::Array(verification_evidence).to_string();
-    let verification_evidence_sha256 = crate::patch_engine::sha256_hex(verification_evidence_json.as_bytes());
+    let verification_evidence_sha256 =
+        crate::patch_engine::sha256_hex(verification_evidence_json.as_bytes());
     let repair_run_status = match outcome.as_str() {
         "verified_success" => "verified_success",
         "unresolved" => "unresolved",
         "awaiting_user_verification" | "unverified" => "awaiting_verification",
         "pending" if command.run_status == "awaiting_approval" => "awaiting_approval",
         _ => "active",
-    }.to_owned();
+    }
+    .to_owned();
     record_repair_strategy_outcomes_in_transaction(
-        connection, command.project_id.clone(), command.run_id.clone(),
-        outcome, summary, verification_evidence_json, verification_evidence_sha256,
+        connection,
+        command.project_id.clone(),
+        command.run_id.clone(),
+        outcome,
+        summary,
+        verification_evidence_json,
+        verification_evidence_sha256,
         repair_run_status,
-    ).await?;
+    )
+    .await?;
     Ok(json!({"persisted":true,"run_id":command.run_id}))
 }
 
 async fn record_repair_strategy_outcomes_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
-    project_id: String, run_id: String, results: Vec<Value>, run_status: String,
+    project_id: String,
+    run_id: String,
+    results: Vec<Value>,
+    run_status: String,
 ) -> Result<(), String> {
-    let command = RecordRepairStrategyOutcomesCommand { project_id, run_id, results, run_status };
+    let command = RecordRepairStrategyOutcomesCommand {
+        project_id,
+        run_id,
+        results,
+        run_status,
+    };
     let task = crate::workspace::workspace_writer_task("agent.repair.outcomes.record");
-    let ticket = writer.submit_record_repair_strategy_outcomes_task(&task, command).await?;
-    ticket.wait().await.map_err(|error| format!("Record Agent repair outcomes: {error}"))?;
+    let ticket = writer
+        .submit_record_repair_strategy_outcomes_task(&task, command)
+        .await?;
+    ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Record Agent repair outcomes: {error}"))?;
     Ok(())
 }
 
@@ -10749,7 +11142,10 @@ pub(crate) async fn claim_agent_repair_attempt_in_writer_transaction(
     command: &ClaimAgentRepairAttemptCommand,
 ) -> Result<Value, String> {
     if command.error_fingerprint.len() != 64
-        || !command.error_fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || !command
+            .error_fingerprint
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
     {
         return Err("Repair failure fingerprint must be a SHA-256 hex digest".into());
     }
@@ -10772,13 +11168,25 @@ pub(crate) async fn claim_agent_repair_attempt_in_writer_transaction(
             SELECT 1 FROM agent_run_repair_attempts
             WHERE project_id=? AND run_id=? AND error_fingerprint=?
          )",
-    ).bind(attempt_id.clone()).bind(command.project_id.clone()).bind(command.run_id.clone())
-        .bind(command.project_id.clone()).bind(command.run_id.clone())
-        .bind(command.error_fingerprint.clone()).bind(truncate_text(&command.error_summary, 1200)).bind(now)
-        .bind(command.project_id.clone()).bind(command.run_id.clone())
-        .bind(command.run_id.clone()).bind(command.project_id.clone())
-        .bind(command.project_id.clone()).bind(command.run_id.clone()).bind(command.error_fingerprint.clone())
-        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    )
+    .bind(attempt_id.clone())
+    .bind(command.project_id.clone())
+    .bind(command.run_id.clone())
+    .bind(command.project_id.clone())
+    .bind(command.run_id.clone())
+    .bind(command.error_fingerprint.clone())
+    .bind(truncate_text(&command.error_summary, 1200))
+    .bind(now)
+    .bind(command.project_id.clone())
+    .bind(command.run_id.clone())
+    .bind(command.run_id.clone())
+    .bind(command.project_id.clone())
+    .bind(command.project_id.clone())
+    .bind(command.run_id.clone())
+    .bind(command.error_fingerprint.clone())
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
     if inserted.rows_affected() != 1 {
         return Ok(json!({"claimed":false}));
     }
@@ -10791,8 +11199,12 @@ pub(crate) async fn claim_agent_repair_attempt_in_writer_transaction(
         .execute(&mut *connection).await.map_err(|error| error.to_string())?;
     let attempt_number: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM agent_run_repair_attempts WHERE project_id=? AND run_id=?",
-    ).bind(command.project_id.clone()).bind(command.run_id.clone())
-        .fetch_one(&mut *connection).await.map_err(|error| error.to_string())?;
+    )
+    .bind(command.project_id.clone())
+    .bind(command.run_id.clone())
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
     sqlx::query(
         "INSERT INTO agent_repair_runs
          (id,project_id,run_id,status,current_attempt_id,started_at_unix,updated_at_unix)
@@ -10800,14 +11212,26 @@ pub(crate) async fn claim_agent_repair_attempt_in_writer_transaction(
          ON CONFLICT(project_id,run_id) DO UPDATE SET
              status='active',current_attempt_id=excluded.current_attempt_id,
              updated_at_unix=excluded.updated_at_unix,interrupted_at_unix=NULL,last_error=''",
-    ).bind(Uuid::new_v4().to_string()).bind(command.project_id.clone()).bind(command.run_id.clone())
-        .bind(attempt_id.clone()).bind(now).bind(now)
-        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(command.project_id.clone())
+    .bind(command.run_id.clone())
+    .bind(attempt_id.clone())
+    .bind(now)
+    .bind(now)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
     let updated = sqlx::query(
         "UPDATE agent_runs SET repair_attempted=1,updated_at_unix=?
          WHERE id=? AND project_id=? AND status='running' AND cancel_requested_at_unix IS NULL",
-    ).bind(now).bind(command.run_id.clone()).bind(command.project_id.clone())
-        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    )
+    .bind(now)
+    .bind(command.run_id.clone())
+    .bind(command.project_id.clone())
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
     if updated.rows_affected() != 1 {
         return Ok(json!({"claimed":false}));
     }
@@ -10820,7 +11244,9 @@ pub(crate) async fn claim_agent_repair_attempt_in_writer_transaction(
         .bind(command.strategy_text.clone()).bind(now)
         .execute(&mut *connection).await.map_err(|error| error.to_string())?;
     agent_control::record_event_in_transaction_owned(
-        connection, command.project_id.clone(), "agent_run.repair_claimed".to_owned(),
+        connection,
+        command.project_id.clone(),
+        "agent_run.repair_claimed".to_owned(),
         Some(command.run_id.clone()),
         json!({
             "repair_attempt":attempt_number,"max_repair_attempts":3,
@@ -10828,24 +11254,45 @@ pub(crate) async fn claim_agent_repair_attempt_in_writer_transaction(
             "error_summary":truncate_text(&command.error_summary,1200),
             "duplicate_fingerprint_blocked":true,"claimed_at_unix":now
         }),
-    ).await.map_err(|error| format!("Could not audit Agent Run repair claim: {error}"))?;
+    )
+    .await
+    .map_err(|error| format!("Could not audit Agent Run repair claim: {error}"))?;
     Ok(json!({"claimed":true,"attempt_id":attempt_id,"attempt_number":attempt_number}))
 }
 
 async fn claim_repair_attempt_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
-    project_id: String, run_id: String, error_fingerprint: String,
-    error_summary: String, failure_class: String, strategy_id: String, strategy_text: String,
+    project_id: String,
+    run_id: String,
+    error_fingerprint: String,
+    error_summary: String,
+    failure_class: String,
+    strategy_id: String,
+    strategy_text: String,
 ) -> Result<bool, String> {
     let command = ClaimAgentRepairAttemptCommand {
-        project_id, run_id, error_fingerprint, error_summary, failure_class, strategy_id, strategy_text,
+        project_id,
+        run_id,
+        error_fingerprint,
+        error_summary,
+        failure_class,
+        strategy_id,
+        strategy_text,
     };
     let task = crate::workspace::workspace_writer_task("agent.repair.attempt.claim");
-    let ticket = writer.submit_claim_agent_repair_attempt_task(&task, command).await?;
-    let result = ticket.wait().await.map_err(|error| format!("Claim Agent repair attempt: {error}"))?;
+    let ticket = writer
+        .submit_claim_agent_repair_attempt_task(&task, command)
+        .await?;
+    let result = ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Claim Agent repair attempt: {error}"))?;
     let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| format!("Decode Agent repair claim result: {error}"))?;
-    Ok(payload.get("claimed").and_then(Value::as_bool).unwrap_or(false))
+    Ok(payload
+        .get("claimed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false))
 }
 
 #[cfg(test)]
@@ -11036,24 +11483,48 @@ async fn finalize_agent_run(
     dispatch_lease: Option<(String, String, i64)>,
 ) -> Result<(String, bool), String> {
     let command = FinalizeAgentRunCommand {
-        project_id, run_id, requested_status, actions_json,
+        project_id,
+        run_id,
+        requested_status,
+        actions_json,
         results: results.clone(),
         error_text: error_text.clone(),
         final_answer: final_answer.clone(),
         dispatch_lease,
     };
     let task = crate::workspace::workspace_writer_task("agent.run.finalize");
-    let ticket = writer.submit_finalize_agent_run_task(&task, command).await?;
-    let result = ticket.wait().await.map_err(|error| format!("Finalize Agent Run: {error}"))?;
+    let ticket = writer
+        .submit_finalize_agent_run_task(&task, command)
+        .await?;
+    let result = ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Finalize Agent Run: {error}"))?;
     let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| format!("Decode Agent Run finalization result: {error}"))?;
-    *results = payload.get("results").and_then(Value::as_array).cloned().unwrap_or_default();
-    *error_text = payload.get("error_text").and_then(Value::as_str).map(str::to_owned);
-    *final_answer = payload.get("final_answer").and_then(Value::as_str).unwrap_or_default().to_owned();
-    let status = payload.get("status").and_then(Value::as_str)
+    *results = payload
+        .get("results")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    *error_text = payload
+        .get("error_text")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    *final_answer = payload
+        .get("final_answer")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let status = payload
+        .get("status")
+        .and_then(Value::as_str)
         .ok_or_else(|| "Agent Run finalization Writer result omitted status".to_string())?
         .to_owned();
-    let cancelled = payload.get("cancelled").and_then(Value::as_bool).unwrap_or(false);
+    let cancelled = payload
+        .get("cancelled")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     Ok((status, cancelled))
 }
 
@@ -11338,8 +11809,6 @@ pub(crate) async fn finalize_agent_run_in_writer_transaction(
     }))
 }
 
-
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct PersistAgentRunFeedbackCommand {
     pub project_id: String,
@@ -11354,9 +11823,14 @@ pub(crate) async fn persist_agent_run_feedback_in_writer_transaction(
     let updated = sqlx::query(
         "UPDATE agent_runs SET tool_feedback_text=?,updated_at_unix=?
          WHERE id=? AND project_id=? AND status='running'",
-    ).bind(command.tool_feedback.clone()).bind(now_unix())
-        .bind(command.run_id.clone()).bind(command.project_id.clone())
-        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    )
+    .bind(command.tool_feedback.clone())
+    .bind(now_unix())
+    .bind(command.run_id.clone())
+    .bind(command.project_id.clone())
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
     if updated.rows_affected() != 1 {
         return Err("Agent Run stopped accepting tool feedback".into());
     }
@@ -11365,12 +11839,23 @@ pub(crate) async fn persist_agent_run_feedback_in_writer_transaction(
 
 async fn persist_run_feedback_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
-    project_id: String, run_id: String, tool_feedback: String,
+    project_id: String,
+    run_id: String,
+    tool_feedback: String,
 ) -> Result<(), String> {
-    let command = PersistAgentRunFeedbackCommand { project_id, run_id, tool_feedback };
+    let command = PersistAgentRunFeedbackCommand {
+        project_id,
+        run_id,
+        tool_feedback,
+    };
     let task = crate::workspace::workspace_writer_task("agent.run.feedback.persist");
-    let ticket = writer.submit_persist_agent_run_feedback_task(&task, command).await?;
-    ticket.wait().await.map_err(|error| format!("Persist Agent Run feedback: {error}"))?;
+    let ticket = writer
+        .submit_persist_agent_run_feedback_task(&task, command)
+        .await?;
+    ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Persist Agent Run feedback: {error}"))?;
     Ok(())
 }
 
@@ -11515,27 +12000,45 @@ pub(crate) async fn assert_agent_dispatch_lease_in_writer_transaction(
     connection: &mut sqlx::SqliteConnection,
     command: &AssertAgentDispatchLeaseCommand,
 ) -> Result<Value, String> {
-    if command.request_payload.get("crai_task_dispatch_id").and_then(Value::as_str).is_none() {
+    if command
+        .request_payload
+        .get("crai_task_dispatch_id")
+        .and_then(Value::as_str)
+        .is_none()
+    {
         return Ok(json!({"valid":true,"fenced":false}));
     }
     guard_dispatch_lease_tx(
-        connection, command.project_id.clone(), command.run_id.clone(),
+        connection,
+        command.project_id.clone(),
+        command.run_id.clone(),
         command.request_payload.clone(),
-    ).await?;
+    )
+    .await?;
     Ok(json!({"valid":true,"fenced":true}))
 }
 
 async fn assert_dispatch_lease_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
-    project_id: String, run_id: String, request_payload: Value,
+    project_id: String,
+    run_id: String,
+    request_payload: Value,
 ) -> Result<(), String> {
-    let command = AssertAgentDispatchLeaseCommand { project_id, run_id, request_payload };
+    let command = AssertAgentDispatchLeaseCommand {
+        project_id,
+        run_id,
+        request_payload,
+    };
     let task = crate::workspace::workspace_writer_task("agent.dispatch_lease.assert");
-    let ticket = writer.submit_assert_agent_dispatch_lease_task(&task, command).await?;
-    ticket.wait().await.map_err(|error| format!("Assert Agent dispatch lease: {error}"))?;
+    let ticket = writer
+        .submit_assert_agent_dispatch_lease_task(&task, command)
+        .await?;
+    ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Assert Agent dispatch lease: {error}"))?;
     Ok(())
 }
-
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct PersistAgentActionCheckpointCommand {
@@ -11558,17 +12061,23 @@ pub(crate) async fn persist_agent_action_checkpoint_in_writer_transaction(
     let action_value = serde_json::to_value(&command.action).map_err(|error| error.to_string())?;
     let action_json = serde_json::to_string(&summarize_action_value(&action_value))
         .map_err(|error| error.to_string())?;
-    let actions_json = serde_json::to_string(&command.actions).map_err(|error| error.to_string())?;
+    let actions_json =
+        serde_json::to_string(&command.actions).map_err(|error| error.to_string())?;
     let results_json = serde_json::to_string(&compact_action_results(&command.results))
         .map_err(|error| error.to_string())?;
     let mut checkpoint_budget = MAX_TOOL_CONTENT_BUDGET_BYTES;
-    let result_json = command.results.last()
+    let result_json = command
+        .results
+        .last()
         .map(|result| compact_action_result(result, &mut checkpoint_budget).to_string())
         .unwrap_or_else(|| "null".to_string());
     guard_dispatch_lease_tx(
-        connection, command.project_id.clone(), command.run_id.clone(),
+        connection,
+        command.project_id.clone(),
+        command.run_id.clone(),
         command.request_payload.clone(),
-    ).await?;
+    )
+    .await?;
     sqlx::query(
         "INSERT OR IGNORE INTO agent_run_checkpoints
          (id,run_id,project_id,action_round,action_index,action_type,action_json,result_json,created_at_unix)
@@ -11580,11 +12089,19 @@ pub(crate) async fn persist_agent_action_checkpoint_in_writer_transaction(
     let updated = sqlx::query(
         "UPDATE agent_runs SET actions_json=?,result_json=?,updated_at_unix=?
          WHERE id=? AND project_id=? AND status='running'",
-    ).bind(actions_json).bind(results_json).bind(now_unix())
-        .bind(command.run_id.clone()).bind(command.project_id.clone())
-        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    )
+    .bind(actions_json)
+    .bind(results_json)
+    .bind(now_unix())
+    .bind(command.run_id.clone())
+    .bind(command.project_id.clone())
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
     if updated.rows_affected() != 1 {
-        return Err("Agent Run stopped accepting checkpoints before the action result was persisted".into());
+        return Err(
+            "Agent Run stopped accepting checkpoints before the action result was persisted".into(),
+        );
     }
     let round_update = sqlx::query(
         "UPDATE agent_run_rounds SET status=CASE WHEN ?+1>=action_count THEN 'completed' ELSE 'running' END,updated_at_unix=?
@@ -11595,7 +12112,11 @@ pub(crate) async fn persist_agent_action_checkpoint_in_writer_transaction(
     if round_update.rows_affected() != 1 {
         return Err("Agent action checkpoint has no persisted round plan".into());
     }
-    let stage = if command.action_round == 1 { "action_round_1" } else { "action_round_2" };
+    let stage = if command.action_round == 1 {
+        "action_round_1"
+    } else {
+        "action_round_2"
+    };
     let stage_budget = execution_stage_budget_seconds(stage);
     let stage_now = now_unix();
     sqlx::query(
@@ -11606,34 +12127,63 @@ pub(crate) async fn persist_agent_action_checkpoint_in_writer_transaction(
              deadline_at_unix=CASE WHEN current_stage=? THEN deadline_at_unix ELSE ? END,
              updated_at_unix=?,revision=revision+1
          WHERE run_id=? AND project_id=?",
-    ).bind(stage.to_owned()).bind(command.action_round as i64)
-        .bind((command.action_index + 1) as i64).bind(stage.to_owned()).bind(stage_budget)
-        .bind(stage.to_owned()).bind(stage_now).bind(stage.to_owned())
-        .bind(stage_now.saturating_add(stage_budget)).bind(stage_now)
-        .bind(command.run_id.clone()).bind(command.project_id.clone())
-        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    )
+    .bind(stage.to_owned())
+    .bind(command.action_round as i64)
+    .bind((command.action_index + 1) as i64)
+    .bind(stage.to_owned())
+    .bind(stage_budget)
+    .bind(stage.to_owned())
+    .bind(stage_now)
+    .bind(stage.to_owned())
+    .bind(stage_now.saturating_add(stage_budget))
+    .bind(stage_now)
+    .bind(command.run_id.clone())
+    .bind(command.project_id.clone())
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
     if command.action_index + 1 > command.action_count {
         return Err("Agent action index exceeds the persisted round plan".into());
     }
-    Ok(json!({"persisted":true,"action_round":command.action_round,"action_index":command.action_index}))
+    Ok(
+        json!({"persisted":true,"action_round":command.action_round,"action_index":command.action_index}),
+    )
 }
 
 async fn persist_action_checkpoint_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
-    project_id: String, run_id: String, action_round: usize,
-    action_index: usize, action_count: usize, action: AgentAction,
-    actions: Vec<AgentAction>, results: Vec<Value>, request_payload: Value,
+    project_id: String,
+    run_id: String,
+    action_round: usize,
+    action_index: usize,
+    action_count: usize,
+    action: AgentAction,
+    actions: Vec<AgentAction>,
+    results: Vec<Value>,
+    request_payload: Value,
 ) -> Result<(), String> {
     let command = PersistAgentActionCheckpointCommand {
-        project_id, run_id, action_round, action_index, action_count, action,
-        actions, results, request_payload,
+        project_id,
+        run_id,
+        action_round,
+        action_index,
+        action_count,
+        action,
+        actions,
+        results,
+        request_payload,
     };
     let task = crate::workspace::workspace_writer_task("agent.action_checkpoint.persist");
-    let ticket = writer.submit_persist_agent_action_checkpoint_task(&task, command).await?;
-    ticket.wait().await.map_err(|error| format!("Persist Agent action checkpoint: {error}"))?;
+    let ticket = writer
+        .submit_persist_agent_action_checkpoint_task(&task, command)
+        .await?;
+    ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Persist Agent action checkpoint: {error}"))?;
     Ok(())
 }
-
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct RecoverStaleAgentRunsCommand {
@@ -11681,9 +12231,13 @@ pub(crate) async fn recover_stale_agent_runs_in_writer_transaction(
                      failure_stage='stale_agent_run_recovery'
                  WHERE project_id=? AND agent_run_id=? AND status='running'",
             )
-            .bind(ended_at_unix_ms).bind(ended_at_unix_ms)
-            .bind(command.project_id.clone()).bind(run_id.clone())
-            .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+            .bind(ended_at_unix_ms)
+            .bind(ended_at_unix_ms)
+            .bind(command.project_id.clone())
+            .bind(run_id.clone())
+            .execute(&mut *connection)
+            .await
+            .map_err(|error| error.to_string())?;
             sqlx::query(
                 "UPDATE agent_task_dispatches SET status='failed',lease_epoch=lease_epoch+1,lease_expires_at_unix=?,updated_at_unix=?,
                  retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
@@ -11710,7 +12264,9 @@ pub(crate) async fn recover_stale_agent_runs_in_writer_transaction(
                     "completed_checkpoints_preserved":true,
                     "automatic_action_replay":false
                 }),
-            ).await.map_err(|error| error.to_string())?;
+            )
+            .await
+            .map_err(|error| error.to_string())?;
             recovered += 1;
         }
     }
@@ -11721,13 +12277,23 @@ pub(crate) async fn recover_stale_agent_runs_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
     project_id: String,
 ) -> Result<u64, String> {
-    let command = RecoverStaleAgentRunsCommand { project_id, now_unix: now_unix() };
+    let command = RecoverStaleAgentRunsCommand {
+        project_id,
+        now_unix: now_unix(),
+    };
     let task = crate::workspace::workspace_writer_task("agent.run.stale.recover");
-    let ticket = writer.submit_recover_stale_agent_runs_task(&task, command).await?;
-    let result = ticket.wait().await.map_err(|error| format!("Recover stale Agent Runs: {error}"))?;
+    let ticket = writer
+        .submit_recover_stale_agent_runs_task(&task, command)
+        .await?;
+    let result = ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Recover stale Agent Runs: {error}"))?;
     let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| format!("Decode stale Agent Run recovery result: {error}"))?;
-    payload.get("recovered").and_then(Value::as_u64)
+    payload
+        .get("recovered")
+        .and_then(Value::as_u64)
         .ok_or_else(|| "Writer returned an invalid stale Agent Run recovery count".to_string())
 }
 
@@ -11737,9 +12303,11 @@ async fn recover_stale_agent_runs(
     project_id: String,
 ) -> Result<u64, sqlx::Error> {
     let writer = crate::sqlite_writer::SqliteWriteQueue::start(pool, "agent-stale-recovery-test")
-        .await.map_err(|error| sqlx::Error::Protocol(error.into()))?;
+        .await
+        .map_err(|error| sqlx::Error::Protocol(error.into()))?;
     let result = recover_stale_agent_runs_queued(&writer, project_id)
-        .await.map_err(sqlx::Error::Protocol);
+        .await
+        .map_err(sqlx::Error::Protocol);
     let shutdown = writer.shutdown().await.map_err(sqlx::Error::Protocol);
     match (result, shutdown) {
         (Ok(count), Ok(())) => Ok(count),
@@ -11747,7 +12315,6 @@ async fn recover_stale_agent_runs(
         (Ok(_), Err(error)) => Err(error),
     }
 }
-
 
 pub async fn recover_stale_runs(
     State(state): State<Arc<AppState>>,
@@ -11884,7 +12451,13 @@ pub(crate) async fn create_agent_run_in_writer_transaction(
     .bind(command.initial_stage)
     .bind(command.initial_budget_seconds)
     .bind(command.now_unix)
-    .bind(command.now_unix.saturating_add(command.initial_budget_seconds.min(MAX_AGENT_RUN_DURATION_SECONDS)))
+    .bind(
+        command.now_unix.saturating_add(
+            command
+                .initial_budget_seconds
+                .min(MAX_AGENT_RUN_DURATION_SECONDS),
+        ),
+    )
     .bind(command.now_unix)
     .execute(&mut *connection)
     .await
@@ -11898,7 +12471,11 @@ pub(crate) async fn create_agent_run_in_writer_transaction(
                AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>?",
         )
         .bind(command.run_id.clone())
-        .bind(command.now_unix.saturating_add(MAX_AGENT_RUN_DURATION_SECONDS + 300))
+        .bind(
+            command
+                .now_unix
+                .saturating_add(MAX_AGENT_RUN_DURATION_SECONDS + 300),
+        )
         .bind(command.now_unix)
         .bind(dispatch.dispatch_id.clone())
         .bind(command.project_id.clone())
@@ -11911,7 +12488,10 @@ pub(crate) async fn create_agent_run_in_writer_transaction(
         .await
         .map_err(|error| format!("Could not bind task dispatch to Agent Run: {error}"))?;
         if linked.rows_affected() != 1 {
-            return Err("CONFLICT: Task dispatch lease was consumed, expired, or belongs to another task".into());
+            return Err(
+                "CONFLICT: Task dispatch lease was consumed, expired, or belongs to another task"
+                    .into(),
+            );
         }
     }
     agent_control::record_event_in_transaction_owned(
@@ -11939,7 +12519,10 @@ async fn create_agent_run_queued(
 ) -> Result<(), String> {
     let task = crate::workspace::workspace_writer_task("agent.run.create");
     let ticket = writer.submit_create_agent_run_task(&task, command).await?;
-    ticket.wait().await.map_err(|error| format!("Create Agent Run: {error}"))?;
+    ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Create Agent Run: {error}"))?;
     Ok(())
 }
 
@@ -11985,14 +12568,26 @@ async fn link_agent_run_span_queued(
     lease_epoch: i64,
 ) -> Result<bool, String> {
     let command = LinkAgentRunSpanCommand {
-        project_id, run_id, dispatch_id, lease_owner, lease_epoch,
+        project_id,
+        run_id,
+        dispatch_id,
+        lease_owner,
+        lease_epoch,
     };
     let task = crate::workspace::workspace_writer_task("agent.run.span.link");
-    let ticket = writer.submit_link_agent_run_span_task(&task, command).await?;
-    let result = ticket.wait().await.map_err(|error| format!("Link Agent Run execution span: {error}"))?;
+    let ticket = writer
+        .submit_link_agent_run_span_task(&task, command)
+        .await?;
+    let result = ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Link Agent Run execution span: {error}"))?;
     let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| format!("Decode Agent Run span link result: {error}"))?;
-    Ok(payload.get("linked").and_then(Value::as_bool).unwrap_or(false))
+    Ok(payload
+        .get("linked")
+        .and_then(Value::as_bool)
+        .unwrap_or(false))
 }
 
 pub async fn process_chat_response(
@@ -12117,7 +12712,11 @@ pub async fn process_chat_response(
     let resume_available = resumable_payload.is_some();
     let request_payload_json = resumable_payload.unwrap_or_else(|| "{}".into());
     let initial_actions_json = serde_json::to_string(&actions).unwrap_or_else(|_| "[]".into());
-    let initial_stage = if actions.is_empty() { "final_synthesis" } else { "action_round_1" };
+    let initial_stage = if actions.is_empty() {
+        "final_synthesis"
+    } else {
+        "action_round_1"
+    };
     let initial_budget = execution_stage_budget_seconds(initial_stage);
     let dispatch = if let Some(dispatch_id) = request_payload
         .get("crai_task_dispatch_id")
@@ -12127,16 +12726,42 @@ pub async fn process_chat_response(
         let task_id = request_payload
             .get("crai_task_id")
             .and_then(Value::as_str)
-            .or_else(|| request_payload.get("crai_active_task_id").and_then(Value::as_str))
+            .or_else(|| {
+                request_payload
+                    .get("crai_active_task_id")
+                    .and_then(Value::as_str)
+            })
             .map(str::to_owned)
-            .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "Task dispatch requires a task id"))?;
-        let lease_owner = request_payload.get("crai_task_lease_owner")
-            .and_then(Value::as_str).filter(|value| !value.is_empty()).map(str::to_owned)
-            .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "Task dispatch requires its lease fencing token"))?;
-        let lease_epoch = request_payload.get("crai_task_lease_epoch")
-            .and_then(Value::as_i64).filter(|epoch| *epoch >= 1)
-            .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "Task dispatch requires a positive lease epoch"))?;
-        Some(AgentRunDispatchBinding { dispatch_id, task_id, lease_owner, lease_epoch })
+            .ok_or_else(|| {
+                api_error(StatusCode::BAD_REQUEST, "Task dispatch requires a task id")
+            })?;
+        let lease_owner = request_payload
+            .get("crai_task_lease_owner")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                api_error(
+                    StatusCode::BAD_REQUEST,
+                    "Task dispatch requires its lease fencing token",
+                )
+            })?;
+        let lease_epoch = request_payload
+            .get("crai_task_lease_epoch")
+            .and_then(Value::as_i64)
+            .filter(|epoch| *epoch >= 1)
+            .ok_or_else(|| {
+                api_error(
+                    StatusCode::BAD_REQUEST,
+                    "Task dispatch requires a positive lease epoch",
+                )
+            })?;
+        Some(AgentRunDispatchBinding {
+            dispatch_id,
+            task_id,
+            lease_owner,
+            lease_epoch,
+        })
     } else {
         None
     };
@@ -12158,7 +12783,9 @@ pub async fn process_chat_response(
             planned_action_count: actions.len(),
             dispatch,
         },
-    ).await.map_err(|error| {
+    )
+    .await
+    .map_err(|error| {
         let (status, message) = if let Some(message) = error.strip_prefix("CONFLICT: ") {
             (StatusCode::CONFLICT, message.to_owned())
         } else {
@@ -12186,7 +12813,9 @@ pub async fn process_chat_response(
             dispatch_id,
             owner,
             epoch,
-        ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        )
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         if !linked {
             eprintln!(
                 "No unlinked LLM invocation span matched Agent Run {run_id} and its dispatch lease"
@@ -12850,7 +13479,9 @@ pub async fn process_chat_response(
         run_id.clone(),
         actions.clone(),
         results.clone(),
-    ).await {
+    )
+    .await
+    {
         eprintln!("Agent Action experience persistence failed for run {run_id}: {error}");
     }
 
@@ -13035,7 +13666,8 @@ pub(crate) async fn attach_agent_run_verification_in_writer_transaction(
         &mut *connection,
         command.project_id.clone(),
         command.run_id.clone(),
-    ).await?;
+    )
+    .await?;
     if has_pending_patch {
         return Err("CONFLICT: Resolve every linked Patch Batch approval before attaching Compiler Check evidence".into());
     }
@@ -13044,10 +13676,12 @@ pub(crate) async fn attach_agent_run_verification_in_writer_transaction(
     if !results.is_array() {
         results = json!([]);
     }
-    if results.as_array().is_some_and(|items| items.iter().any(|item| {
-        item.get("type").and_then(Value::as_str) == Some("controlled_verification")
-            && item.get("check_id").and_then(Value::as_str) == Some(command.check_id.as_str())
-    })) {
+    if results.as_array().is_some_and(|items| {
+        items.iter().any(|item| {
+            item.get("type").and_then(Value::as_str) == Some("controlled_verification")
+                && item.get("check_id").and_then(Value::as_str) == Some(command.check_id.as_str())
+        })
+    }) {
         return Ok(json!({"duplicate":true,"agent_run_status":existing_status}));
     }
     let check = sqlx::query(
@@ -13071,8 +13705,13 @@ pub(crate) async fn attach_agent_run_verification_in_writer_transaction(
         command.run_id.clone(),
         command.check_id.clone(),
         command.attached_at_unix,
-    ).await.map_err(|error| error.to_string())? {
-        return Err("CONFLICT: This Compiler Check is already associated with another Agent Run".into());
+    )
+    .await
+    .map_err(|error| error.to_string())?
+    {
+        return Err(
+            "CONFLICT: This Compiler Check is already associated with another Agent Run".into(),
+        );
     }
     let check_status: String = check.get("status");
     let check_command: String = check.get("command");
@@ -13089,22 +13728,29 @@ pub(crate) async fn attach_agent_run_verification_in_writer_transaction(
         "{check_command}: passed={succeeded}, status={check_status}, exit_code={exit_code:?}, diagnostics={diagnostic_count}, timed_out={}, output_limited={}, error={}",
         timed_out != 0, output_limited != 0, error_code.as_deref().unwrap_or("none")
     );
-    results.as_array_mut().expect("array initialized").push(json!({
-        "type":"controlled_verification",
-        "check_id":command.check_id,
-        "command":check_command,
-        "status":check_status,
-        "passed":succeeded,
-        "exit_code":exit_code,
-        "timed_out":timed_out != 0,
-        "output_limited":output_limited != 0,
-        "diagnostics":diagnostics,
-        "duration_ms":duration_ms,
-        "summary":summary
-    }));
+    results
+        .as_array_mut()
+        .expect("array initialized")
+        .push(json!({
+            "type":"controlled_verification",
+            "check_id":command.check_id,
+            "command":check_command,
+            "status":check_status,
+            "passed":succeeded,
+            "exit_code":exit_code,
+            "timed_out":timed_out != 0,
+            "output_limited":output_limited != 0,
+            "diagnostics":diagnostics,
+            "duration_ms":duration_ms,
+            "summary":summary
+        }));
     let run_status = verification_run_status(&existing_status, succeeded);
     let existing_error: Option<String> = run.get("error_text");
-    let next_error = if succeeded { existing_error } else { Some(summary.clone()) };
+    let next_error = if succeeded {
+        existing_error
+    } else {
+        Some(summary.clone())
+    };
     let now = command.attached_at_unix;
     sqlx::query(
         "UPDATE agent_runs SET status=?,result_json=?,error_text=?,updated_at_unix=?,
@@ -13166,7 +13812,9 @@ pub(crate) async fn attach_agent_run_verification_in_writer_transaction(
                 "output_limited":output_limited != 0,
                 "diagnostic_count":diagnostic_count
             }),
-        ).await.map_err(|error| format!("Repair verification lineage recording failed: {error}"))?;
+        )
+        .await
+        .map_err(|error| format!("Repair verification lineage recording failed: {error}"))?;
     }
     agent_control::record_event_in_transaction_owned(
         &mut *connection,
@@ -13178,7 +13826,9 @@ pub(crate) async fn attach_agent_run_verification_in_writer_transaction(
             "timed_out":timed_out != 0,"output_limited":output_limited != 0,
             "agent_run_status":run_status
         }),
-    ).await.map_err(|error| format!("Verification audit failed: {error}"))?;
+    )
+    .await
+    .map_err(|error| format!("Verification audit failed: {error}"))?;
     Ok(json!({
         "duplicate":false,
         "check_status":check_status,
@@ -13196,11 +13846,19 @@ async fn attach_verification_queued(
     check_id: String,
 ) -> Result<Value, String> {
     let command = AttachAgentRunVerificationCommand {
-        project_id, run_id, check_id, attached_at_unix: now_unix(),
+        project_id,
+        run_id,
+        check_id,
+        attached_at_unix: now_unix(),
     };
     let task = crate::workspace::workspace_writer_task("agent.run.verification.attach");
-    let ticket = writer.submit_attach_agent_run_verification_task(&task, command).await?;
-    let result = ticket.wait().await.map_err(|error| format!("Attach Agent Run verification: {error}"))?;
+    let ticket = writer
+        .submit_attach_agent_run_verification_task(&task, command)
+        .await?;
+    let result = ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Attach Agent Run verification: {error}"))?;
     serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| format!("Decode Agent Run verification result: {error}"))
 }
@@ -13222,7 +13880,9 @@ pub async fn attach_verification(
         project_id.clone(),
         run_id.clone(),
         payload.check_id.clone(),
-    ).await.map_err(|error| {
+    )
+    .await
+    .map_err(|error| {
         let (status, message) = if let Some(message) = error.strip_prefix("NOT_FOUND: ") {
             (StatusCode::NOT_FOUND, message.to_owned())
         } else if let Some(message) = error.strip_prefix("CONFLICT: ") {
@@ -13240,11 +13900,29 @@ pub async fn attach_verification(
             "message":"This compiler check is already attached to the Agent Run"
         })));
     }
-    let check_status = attached.get("check_status").and_then(Value::as_str).unwrap_or("unknown").to_owned();
-    let run_status = attached.get("agent_run_status").and_then(Value::as_str).unwrap_or("failed").to_owned();
-    let succeeded = attached.get("succeeded").and_then(Value::as_bool).unwrap_or(false);
-    let summary = attached.get("summary").and_then(Value::as_str).unwrap_or_default().to_owned();
-    let mut results = attached.get("results").cloned().unwrap_or_else(|| json!([]));
+    let check_status = attached
+        .get("check_status")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_owned();
+    let run_status = attached
+        .get("agent_run_status")
+        .and_then(Value::as_str)
+        .unwrap_or("failed")
+        .to_owned();
+    let succeeded = attached
+        .get("succeeded")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let summary = attached
+        .get("summary")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    let mut results = attached
+        .get("results")
+        .cloned()
+        .unwrap_or_else(|| json!([]));
     // A failed independent Compiler Check triggers a narrowly scoped Patch Batch
     // rollback. The rollback handler re-reads every touched file and refuses to
     // restore any file whose current hash no longer matches the applied hash.
@@ -13625,9 +14303,13 @@ pub(crate) async fn fail_dispatch_after_resume_claim_miss_in_writer_transaction(
         "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
          WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=? AND project_id=?)
            AND project_id=? AND status='in_progress'",
-    ).bind(command.dispatch_id.clone()).bind(command.project_id.clone())
-        .bind(command.project_id.clone())
-        .execute(&mut *connection).await.map_err(|error| format!("Could not mark resumed Project Task failed: {error}"))?;
+    )
+    .bind(command.dispatch_id.clone())
+    .bind(command.project_id.clone())
+    .bind(command.project_id.clone())
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| format!("Could not mark resumed Project Task failed: {error}"))?;
     if task_update.rows_affected() != 1 {
         return Err(format!("Dispatch {} was reset but its Project Task was not in_progress; transaction rolled back", command.dispatch_id));
     }
@@ -13636,20 +14318,34 @@ pub(crate) async fn fail_dispatch_after_resume_claim_miss_in_writer_transaction(
 
 async fn fail_dispatch_after_resume_claim_miss_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
-    project_id: &str, dispatch_id: &str, lease_owner: &str, lease_epoch: i64, now: i64,
+    project_id: &str,
+    dispatch_id: &str,
+    lease_owner: &str,
+    lease_epoch: i64,
+    now: i64,
 ) -> Result<bool, String> {
     let command = FailDispatchAfterResumeClaimMissCommand {
-        project_id: project_id.to_owned(), dispatch_id: dispatch_id.to_owned(),
-        lease_owner: lease_owner.to_owned(), lease_epoch, now,
+        project_id: project_id.to_owned(),
+        dispatch_id: dispatch_id.to_owned(),
+        lease_owner: lease_owner.to_owned(),
+        lease_epoch,
+        now,
     };
     let task = crate::workspace::workspace_writer_task("agent.resume_failure.cleanup");
-    let ticket = writer.submit_fail_dispatch_after_resume_claim_miss_task(&task, command).await?;
-    let result = ticket.wait().await.map_err(|error| format!("Persist resume-failure cleanup: {error}"))?;
+    let ticket = writer
+        .submit_fail_dispatch_after_resume_claim_miss_task(&task, command)
+        .await?;
+    let result = ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Persist resume-failure cleanup: {error}"))?;
     let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| format!("Decode resume-failure cleanup result: {error}"))?;
-    Ok(payload.get("reset").and_then(Value::as_bool).unwrap_or(false))
+    Ok(payload
+        .get("reset")
+        .and_then(Value::as_bool)
+        .unwrap_or(false))
 }
-
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct ClaimAgentRunResumeCommand {
@@ -13674,27 +14370,50 @@ pub(crate) async fn claim_agent_run_resume_in_writer_transaction(
     sqlx::query(
         "UPDATE agent_repair_runs SET status='active',updated_at_unix=?
          WHERE project_id=? AND run_id=? AND status IN ('interrupted','awaiting_approval')",
-    ).bind(now).bind(command.project_id.clone()).bind(command.run_id.clone())
-        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    )
+    .bind(now)
+    .bind(command.project_id.clone())
+    .bind(command.run_id.clone())
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
     agent_control::record_event_in_transaction_owned(
-        connection, command.project_id.clone(), "agent_run.resumed".to_owned(),
+        connection,
+        command.project_id.clone(),
+        "agent_run.resumed".to_owned(),
         Some(command.run_id.clone()),
         json!({"run_id":command.run_id,"repair_budget_exhausted":command.repair_budget_exhausted}),
-    ).await.map_err(|error| format!("Could not audit Agent Run resume: {error}"))?;
+    )
+    .await
+    .map_err(|error| format!("Could not audit Agent Run resume: {error}"))?;
     Ok(json!({"claimed":true}))
 }
 
 async fn claim_agent_run_resume_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
-    project_id: String, run_id: String, repair_budget_exhausted: bool,
+    project_id: String,
+    run_id: String,
+    repair_budget_exhausted: bool,
 ) -> Result<bool, String> {
-    let command = ClaimAgentRunResumeCommand { project_id, run_id, repair_budget_exhausted };
+    let command = ClaimAgentRunResumeCommand {
+        project_id,
+        run_id,
+        repair_budget_exhausted,
+    };
     let task = crate::workspace::workspace_writer_task("agent.run.resume.claim");
-    let ticket = writer.submit_claim_agent_run_resume_task(&task, command).await?;
-    let result = ticket.wait().await.map_err(|error| format!("Claim Agent Run resume: {error}"))?;
+    let ticket = writer
+        .submit_claim_agent_run_resume_task(&task, command)
+        .await?;
+    let result = ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Claim Agent Run resume: {error}"))?;
     let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| format!("Decode Agent Run resume claim: {error}"))?;
-    Ok(payload.get("claimed").and_then(Value::as_bool).unwrap_or(false))
+    Ok(payload
+        .get("claimed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false))
 }
 
 #[cfg(test)]
@@ -13766,33 +14485,54 @@ pub(crate) async fn request_agent_run_cancel_in_writer_transaction(
     let updated = sqlx::query(
         "UPDATE agent_runs SET cancel_requested_at_unix=?,updated_at_unix=?
          WHERE id=? AND project_id=? AND status='running' AND cancel_requested_at_unix IS NULL",
-    ).bind(command.requested_at_unix).bind(command.requested_at_unix)
-        .bind(command.run_id.clone()).bind(command.project_id.clone())
-        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    )
+    .bind(command.requested_at_unix)
+    .bind(command.requested_at_unix)
+    .bind(command.run_id.clone())
+    .bind(command.project_id.clone())
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
     if updated.rows_affected() != 1 {
         return Ok(json!({"requested":false}));
     }
     agent_control::record_event_in_transaction_owned(
-        connection, command.project_id.clone(), "agent_run.cancel_requested".to_owned(),
+        connection,
+        command.project_id.clone(),
+        "agent_run.cancel_requested".to_owned(),
         Some(command.run_id.clone()),
         json!({"run_id":command.run_id,"requested_at_unix":command.requested_at_unix}),
-    ).await.map_err(|error| format!("Could not audit Agent Run cancellation: {error}"))?;
+    )
+    .await
+    .map_err(|error| format!("Could not audit Agent Run cancellation: {error}"))?;
     Ok(json!({"requested":true}))
 }
 
 async fn request_agent_run_cancel_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
-    project_id: &str, run_id: &str, requested_at_unix: i64,
+    project_id: &str,
+    run_id: &str,
+    requested_at_unix: i64,
 ) -> Result<bool, String> {
     let command = RequestAgentRunCancelCommand {
-        project_id: project_id.to_owned(), run_id: run_id.to_owned(), requested_at_unix,
+        project_id: project_id.to_owned(),
+        run_id: run_id.to_owned(),
+        requested_at_unix,
     };
     let task = crate::workspace::workspace_writer_task("agent.run.cancel.request");
-    let ticket = writer.submit_request_agent_run_cancel_task(&task, command).await?;
-    let result = ticket.wait().await.map_err(|error| format!("Request Agent Run cancellation: {error}"))?;
+    let ticket = writer
+        .submit_request_agent_run_cancel_task(&task, command)
+        .await?;
+    let result = ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Request Agent Run cancellation: {error}"))?;
     let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| format!("Decode Agent Run cancellation result: {error}"))?;
-    Ok(payload.get("requested").and_then(Value::as_bool).unwrap_or(false))
+    Ok(payload
+        .get("requested")
+        .and_then(Value::as_bool)
+        .unwrap_or(false))
 }
 
 #[cfg(test)]
@@ -13889,7 +14629,8 @@ pub(crate) async fn update_agent_round_progress_in_writer_transaction(
         command.project_id.clone(),
         command.run_id.clone(),
         command.request_payload,
-    ).await?;
+    )
+    .await?;
     if command.complete_round {
         sqlx::query(
             "UPDATE agent_run_rounds SET status='completed',updated_at_unix=?
@@ -13939,8 +14680,13 @@ async fn update_agent_round_progress_queued(
         updated_at_unix: now_unix(),
     };
     let task = crate::workspace::workspace_writer_task("agent.round.progress.persist");
-    let ticket = writer.submit_update_agent_round_progress_task(&task, command).await?;
-    ticket.wait().await.map_err(|error| format!("Persist Agent round progress: {error}"))?;
+    let ticket = writer
+        .submit_update_agent_round_progress_task(&task, command)
+        .await?;
+    ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Persist Agent round progress: {error}"))?;
     Ok(())
 }
 
@@ -13992,9 +14738,15 @@ async fn execute_resumable_round(
         .and_then(Value::as_str)
         .map(str::to_owned);
     update_agent_round_progress_queued(
-        &state.agent_writer, project_id.clone(), run_id.clone(),
-        action_round, next_action_index, false, request_payload.clone(),
-    ).await?;
+        &state.agent_writer,
+        project_id.clone(),
+        run_id.clone(),
+        action_round,
+        next_action_index,
+        false,
+        request_payload.clone(),
+    )
+    .await?;
     for (index, action) in round_actions.iter().enumerate() {
         if completed.contains(&index) {
             continue;
@@ -14056,9 +14808,15 @@ async fn execute_resumable_round(
     require_execution_stage_budget(state.agent_db.clone(), project_id.clone(), run_id.clone())
         .await?;
     update_agent_round_progress_queued(
-        &state.agent_writer, project_id.clone(), run_id.clone(),
-        action_round, 0, true, request_payload.clone(),
-    ).await?;
+        &state.agent_writer,
+        project_id.clone(),
+        run_id.clone(),
+        action_round,
+        0,
+        true,
+        request_payload.clone(),
+    )
+    .await?;
     Ok(())
 }
 
@@ -14123,9 +14881,8 @@ pub(crate) async fn reacquire_agent_dispatch_for_resume_in_writer_transaction(
         .fetch_optional(&mut *connection)
         .await
         .map_err(|error| error.to_string())?;
-        let expected_epoch = expected_epoch.ok_or_else(|| {
-            "CONFLICT: Recovery dispatch lease no longer exists".to_string()
-        })?;
+        let expected_epoch = expected_epoch
+            .ok_or_else(|| "CONFLICT: Recovery dispatch lease no longer exists".to_string())?;
         let updated = sqlx::query(
             "UPDATE agent_task_dispatches SET status='running',
              lease_expires_at_unix=?,updated_at_unix=?
@@ -14206,22 +14963,37 @@ async fn reacquire_agent_dispatch_for_resume_queued(
     now_unix: i64,
 ) -> Result<(String, i64), String> {
     let command = ReacquireAgentDispatchForResumeCommand {
-        project_id, run_id, dispatch_id, recovery_lease_owner, now_unix,
+        project_id,
+        run_id,
+        dispatch_id,
+        recovery_lease_owner,
+        now_unix,
     };
     let task = crate::workspace::workspace_writer_task("agent.dispatch.resume.reacquire");
-    let ticket = writer.submit_reacquire_agent_dispatch_for_resume_task(&task, command).await?;
-    let result = ticket.wait().await.map_err(|error| format!("Reacquire Agent Task Dispatch: {error}"))?;
+    let ticket = writer
+        .submit_reacquire_agent_dispatch_for_resume_task(&task, command)
+        .await?;
+    let result = ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Reacquire Agent Task Dispatch: {error}"))?;
     let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| format!("Decode resumed dispatch lease: {error}"))?;
     if payload.get("linked").and_then(Value::as_bool) != Some(true) {
         return Err("CONFLICT: Task dispatch is already owned by another resume attempt or is bound to another Agent Run".into());
     }
-    let owner = payload.get("lease_owner").and_then(Value::as_str)
+    let owner = payload
+        .get("lease_owner")
+        .and_then(Value::as_str)
         .ok_or_else(|| "Writer returned a resumed dispatch without a lease owner".to_string())?
         .to_owned();
-    let epoch = payload.get("lease_epoch").and_then(Value::as_i64)
+    let epoch = payload
+        .get("lease_epoch")
+        .and_then(Value::as_i64)
         .filter(|epoch| *epoch >= 1)
-        .ok_or_else(|| "Writer returned a resumed dispatch without a positive lease epoch".to_string())?;
+        .ok_or_else(|| {
+            "Writer returned a resumed dispatch without a positive lease epoch".to_string()
+        })?;
     Ok((owner, epoch))
 }
 
@@ -14390,7 +15162,9 @@ pub(crate) async fn resume_run_impl(
             dispatch_id,
             resume_lease_owner.clone(),
             now_unix(),
-        ).await.map_err(|error| {
+        )
+        .await
+        .map_err(|error| {
             let (status, message) = if let Some(message) = error.strip_prefix("CONFLICT: ") {
                 (StatusCode::CONFLICT, message.to_owned())
             } else {
@@ -15479,13 +16253,18 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-        let writer = crate::sqlite_writer::SqliteWriteQueue::start(
-            pool.clone(), "runtime-probe-writer-1",
-        ).await.unwrap();
+        let writer =
+            crate::sqlite_writer::SqliteWriteQueue::start(pool.clone(), "runtime-probe-writer-1")
+                .await
+                .unwrap();
         for _ in 0..3 {
             super::record_runtime_probe_health_queued(
-                &writer, "http://runtime-a".to_owned(), false,
-            ).await.unwrap();
+                &writer,
+                "http://runtime-a".to_owned(),
+                false,
+            )
+            .await
+            .unwrap();
         }
         writer.shutdown().await.unwrap();
         pool.close().await;
@@ -15497,12 +16276,18 @@ mod tests {
             .await
             .unwrap();
         let restarted_writer = crate::sqlite_writer::SqliteWriteQueue::start(
-            restarted_pool.clone(), "runtime-probe-writer-2",
-        ).await.unwrap();
+            restarted_pool.clone(),
+            "runtime-probe-writer-2",
+        )
+        .await
+        .unwrap();
         let selected = super::runtime_probe_candidates_queued(
-            restarted_pool.clone(), &restarted_writer,
+            restarted_pool.clone(),
+            &restarted_writer,
             vec!["http://runtime-a".into(), "http://runtime-b".into()],
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
         assert_eq!(selected, vec!["http://runtime-b".to_string()]);
 
         // A second independent Writer models another backend process. Only one
@@ -15513,26 +16298,42 @@ mod tests {
             .await
             .unwrap();
         let competing_writer = crate::sqlite_writer::SqliteWriteQueue::start(
-            competing_pool.clone(), "runtime-probe-writer-3",
-        ).await.unwrap();
+            competing_pool.clone(),
+            "runtime-probe-writer-3",
+        )
+        .await
+        .unwrap();
         let recovery = super::runtime_probe_candidates_queued(
-            restarted_pool.clone(), &restarted_writer,
+            restarted_pool.clone(),
+            &restarted_writer,
             vec!["http://runtime-a".into()],
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
         assert_eq!(recovery, vec!["http://runtime-a".to_string()]);
         let competing_recovery = super::runtime_probe_candidates_queued(
-            competing_pool.clone(), &competing_writer,
+            competing_pool.clone(),
+            &competing_writer,
             vec!["http://runtime-a".into()],
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
         assert!(competing_recovery.is_empty());
 
         super::record_runtime_probe_health_queued(
-            &competing_writer, "http://runtime-a".to_owned(), true,
-        ).await.unwrap();
+            &competing_writer,
+            "http://runtime-a".to_owned(),
+            true,
+        )
+        .await
+        .unwrap();
         let recovered = super::runtime_probe_candidates_queued(
-            restarted_pool.clone(), &restarted_writer,
+            restarted_pool.clone(),
+            &restarted_writer,
             vec!["http://runtime-a".into()],
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
         assert_eq!(recovered, vec!["http://runtime-a".to_string()]);
 
         competing_writer.shutdown().await.unwrap();
@@ -16443,7 +17244,9 @@ mod tests {
         let writer = crate::sqlite_writer::SqliteWriteQueue::start(
             databases.agent.clone(),
             "agent-finalization-test",
-        ).await.unwrap();
+        )
+        .await
+        .unwrap();
         let mut results = Vec::new();
         let mut error = None;
         let mut answer = "partial result".to_string();
@@ -21276,7 +22079,9 @@ pub(crate) async fn submit_agent_arbitration_label_in_writer_transaction(
             evidence_refs: command.evidence_refs,
         },
         command.created_at_unix,
-    ).await.map_err(|error| error.to_string())?;
+    )
+    .await
+    .map_err(|error| error.to_string())?;
     Ok(json!({"saved":true,"id":command.id}))
 }
 
@@ -21285,8 +22090,13 @@ async fn submit_agent_arbitration_label_queued(
     command: SubmitAgentArbitrationLabelCommand,
 ) -> Result<(), String> {
     let task = crate::workspace::workspace_writer_task("agent.arbitration.label.submit");
-    let ticket = writer.submit_agent_arbitration_label_task(&task, command).await?;
-    ticket.wait().await.map_err(|error| format!("Persist Agent arbitration label: {error}"))?;
+    let ticket = writer
+        .submit_agent_arbitration_label_task(&task, command)
+        .await?;
+    ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Persist Agent arbitration label: {error}"))?;
     Ok(())
 }
 
@@ -21395,7 +22205,9 @@ pub async fn submit_arbitration_label(
             evidence_refs: payload.evidence_refs.clone(),
             created_at_unix,
         },
-    ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    )
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     Ok(Json(json!({
         "id": id,

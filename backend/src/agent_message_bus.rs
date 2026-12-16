@@ -346,7 +346,9 @@ pub async fn publish_message_in_transaction(
     .map_err(|error| format!("Message insert failed: {error}"))?;
     if let Some(items) = command.producer_evidence_refs.as_array() {
         for item in items {
-            let Some(attestation) = item.get("producer_attestation") else { continue; };
+            let Some(attestation) = item.get("producer_attestation") else {
+                continue;
+            };
             if attestation.get("status").and_then(Value::as_str) != Some("verified") {
                 continue;
             }
@@ -400,16 +402,31 @@ pub async fn send_message(
         || input.lease_owner.len() > 256
         || input.lease_epoch < 1
     {
-        return Err(err(StatusCode::BAD_REQUEST, "Invalid task or dispatch lease identity"));
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Invalid task or dispatch lease identity",
+        ));
     }
     if !valid_role(&input.sender_role) || !valid_role(&input.recipient_role) {
-        return Err(err(StatusCode::BAD_REQUEST, "Unsupported sender or recipient role"));
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Unsupported sender or recipient role",
+        ));
     }
-    if !matches!(input.message_type.as_str(), "task" | "result" | "evidence" | "status" | "delegation") {
-        return Err(err(StatusCode::BAD_REQUEST, "Unsupported Agent message type"));
+    if !matches!(
+        input.message_type.as_str(),
+        "task" | "result" | "evidence" | "status" | "delegation"
+    ) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Unsupported Agent message type",
+        ));
     }
     if input.body.len() > 64 * 1024 {
-        return Err(err(StatusCode::PAYLOAD_TOO_LARGE, "Agent message body exceeds 64 KiB"));
+        return Err(err(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Agent message body exceeds 64 KiB",
+        ));
     }
     let mut normalized_refs = normalize_evidence_refs(input.evidence_refs.clone())
         .map_err(|error| err(StatusCode::BAD_REQUEST, error))?;
@@ -422,12 +439,17 @@ pub async fn send_message(
         &input.task_id,
         &input.sender_role,
         normalized_refs,
-    ).await;
+    )
+    .await;
     let evidence_attested_count = producer_evidence_refs.as_array().map_or(0, |items| {
-        items.iter().filter(|item| {
-            item.pointer("/producer_attestation/status")
-                .and_then(Value::as_str) == Some("verified")
-        }).count()
+        items
+            .iter()
+            .filter(|item| {
+                item.pointer("/producer_attestation/status")
+                    .and_then(Value::as_str)
+                    == Some("verified")
+            })
+            .count()
     });
     let command = MessagePublishCommand {
         project_id,
@@ -459,7 +481,8 @@ pub async fn send_message(
         cancel_requested_at_unix_ms: None,
         acknowledged_at_unix_ms: None,
     };
-    let ticket = state.agent_writer
+    let ticket = state
+        .agent_writer
         .submit_agent_message_publish_task(&task, command)
         .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -474,13 +497,16 @@ pub async fn send_message(
             err(StatusCode::INTERNAL_SERVER_ERROR, error)
         }
     })?;
-    let payload = result.returned_text.as_deref()
-        .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "Agent message Writer result is missing"))?;
+    let payload = result.returned_text.as_deref().ok_or_else(|| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Agent message Writer result is missing",
+        )
+    })?;
     let value = serde_json::from_str::<Value>(payload)
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(value))
 }
-
 
 #[derive(Clone, Deserialize)]
 pub struct ListQuery {

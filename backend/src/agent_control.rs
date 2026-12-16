@@ -642,7 +642,10 @@ pub async fn apply_permission_consume_in_transaction(
         .await
         .map_err(|error| format!("Permission grant lookup failed: {error}"))?;
     let Some(row) = row else {
-        return Err(format!("PERMISSION_DENIED: Permission denied: {} grant required", command.capability));
+        return Err(format!(
+            "PERMISSION_DENIED: Permission denied: {} grant required",
+            command.capability
+        ));
     };
     let grant_id: String = row.get("id");
     let scope: String = row.get("resource_scope");
@@ -742,10 +745,12 @@ fn control_writer_api_error(error: String) -> (StatusCode, Json<Value>) {
         ("SYSTEM_GRANT_NOT_FOUND: ", StatusCode::NOT_FOUND),
         ("SYSTEM_PERMISSION_DENIED: ", StatusCode::FORBIDDEN),
         ("UNSUPPORTED_SYSTEM_CAPABILITY: ", StatusCode::BAD_REQUEST),
-    ].into_iter().find_map(|(marker, status)| {
-        error.find(marker).map(|index| {
-            (status, error[index + marker.len()..].to_owned())
-        })
+    ]
+    .into_iter()
+    .find_map(|(marker, status)| {
+        error
+            .find(marker)
+            .map(|index| (status, error[index + marker.len()..].to_owned()))
     });
     match mapped {
         Some((status, message)) => err(status, message),
@@ -839,7 +844,8 @@ pub async fn create_grant(
         code_execution_acknowledged: p.code_execution_acknowledged.unwrap_or(false),
     };
     let task = control_writer_task("agent_control.grant.create");
-    let ticket = state.agent_writer
+    let ticket = state
+        .agent_writer
         .submit_agent_control_grant_create_task(&task, command)
         .await
         .map_err(control_writer_api_error)?;
@@ -860,7 +866,8 @@ pub async fn revoke_grant(
         revoked_at_unix: now(),
     };
     let task = control_writer_task("agent_control.grant.revoke");
-    let ticket = state.agent_writer
+    let ticket = state
+        .agent_writer
         .submit_agent_control_grant_revoke_task(&task, command)
         .await
         .map_err(control_writer_api_error)?;
@@ -1022,8 +1029,14 @@ pub async fn audit_event_write_statement(
     let id = Uuid::new_v4().to_string();
     let details_json = details.to_string();
     let event_hash = audit_event_hash_v2(
-        &id, project_id, event_type, resource_id, actor, previous.as_deref(),
-        created_at, &details_json,
+        &id,
+        project_id,
+        event_type,
+        resource_id,
+        actor,
+        previous.as_deref(),
+        created_at,
+        &details_json,
     );
     Ok(crate::sqlite_writer::WriteStatement::new(
         "INSERT INTO project_execution_audit(id,project_id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix) SELECT ?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT event_hash FROM project_execution_audit WHERE project_id=? ORDER BY rowid DESC LIMIT 1),'')=?",
@@ -1099,12 +1112,14 @@ mod control_writer_contract_tests {
     #[test]
     fn wrapped_writer_domain_errors_preserve_http_status_codes() {
         let (status, _) = control_writer_api_error(
-            "SQLite Writer typed operation task-1 failed: PROJECT_NOT_FOUND: Project not found".into()
+            "SQLite Writer typed operation task-1 failed: PROJECT_NOT_FOUND: Project not found"
+                .into(),
         );
         assert_eq!(status, StatusCode::NOT_FOUND);
 
         let (status, _) = control_writer_api_error(
-            "SQLite Writer typed operation task-2 failed: PERMISSION_DENIED: Permission denied".into()
+            "SQLite Writer typed operation task-2 failed: PERMISSION_DENIED: Permission denied"
+                .into(),
         );
         assert_eq!(status, StatusCode::FORBIDDEN);
 
@@ -1690,7 +1705,8 @@ pub async fn create_system_grant(
         created_at_unix: created,
     };
     let task = control_writer_task("agent_control.system.grant.create");
-    let ticket = state.agent_writer
+    let ticket = state
+        .agent_writer
         .submit_agent_control_system_grant_create_task(&task, command)
         .await
         .map_err(control_writer_api_error)?;
@@ -1712,7 +1728,8 @@ pub async fn revoke_system_grant(
         revoked_at_unix: revoked,
     };
     let task = control_writer_task("agent_control.system.grant.revoke");
-    let ticket = state.agent_writer
+    let ticket = state
+        .agent_writer
         .submit_agent_control_system_grant_revoke_task(&task, command)
         .await
         .map_err(control_writer_api_error)?;

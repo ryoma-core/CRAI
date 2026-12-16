@@ -166,10 +166,9 @@ mod tests {
 
     #[test]
     fn parses_windows_physical_disk_counter_names() {
-        let counters: WindowsDiskCounters = serde_json::from_str(
-            r#"{"AvgDisksecPerTransfer":0.075,"CurrentDiskQueueLength":3}"#,
-        )
-        .unwrap();
+        let counters: WindowsDiskCounters =
+            serde_json::from_str(r#"{"AvgDisksecPerTransfer":0.075,"CurrentDiskQueueLength":3}"#)
+                .unwrap();
         assert_eq!(counters.average_seconds_per_transfer, 0.075);
         assert_eq!(counters.current_queue_length, 3.0);
     }

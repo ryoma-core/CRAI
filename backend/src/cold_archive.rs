@@ -378,10 +378,14 @@ async fn reconcile_orphan_archive(
     Uuid::parse_str(archive_id).map_err(|_| "Orphan archive ID is invalid".to_string())?;
     let archive_hash = sha256(&compressed);
     let payload_hash = sha256(&payload);
-    let updated_at = records.iter().find_map(|record| match record {
-        ArchiveRecord::Conversation { updated_at, .. } => Some(updated_at.as_str()),
-        _ => None,
-    }).unwrap_or(&created_at).to_owned();
+    let updated_at = records
+        .iter()
+        .find_map(|record| match record {
+            ArchiveRecord::Conversation { updated_at, .. } => Some(updated_at.as_str()),
+            _ => None,
+        })
+        .unwrap_or(&created_at)
+        .to_owned();
     let mut statements = Vec::new();
     statements.push(crate::sqlite_writer::WriteStatement::new(
         "INSERT INTO cold_archives(id,format_version,codec,relative_path,archive_sha256,payload_sha256,compressed_size_bytes,uncompressed_size_bytes,record_count,status) SELECT ?,?,'zstd',?,?,?,?,?,?,'ready' WHERE NOT EXISTS(SELECT 1 FROM conversations WHERE id=?) AND NOT EXISTS(SELECT 1 FROM cold_archives WHERE id=?)",
@@ -429,23 +433,27 @@ async fn reconcile_orphan_archive(
         }
     }
     if let Some(writer) = writer {
-        if let Err(error) = writer.execute("cold-archive.reconcile-orphan", statements).await {
+        if let Err(error) = writer
+            .execute("cold-archive.reconcile-orphan", statements)
+            .await
+        {
             if error.contains("expected 1 affected row(s), received 0") {
                 return Ok(false);
             }
-            return Err(format!("Orphan archive reconciliation Writer failed: {error}"));
+            return Err(format!(
+                "Orphan archive reconciliation Writer failed: {error}"
+            ));
         }
     } else {
         #[cfg(test)]
         {
             let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
-            let still_absent: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM conversations WHERE id=?"
-            )
-            .bind(&conversation_id)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|error| error.to_string())?;
+            let still_absent: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM conversations WHERE id=?")
+                    .bind(&conversation_id)
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(|error| error.to_string())?;
             if still_absent != 0 {
                 return Ok(false);
             }
@@ -561,14 +569,19 @@ async fn mark_archive_corrupt(
     archive_id: String,
 ) {
     if let Some(writer) = writer {
-        if let Err(error) = writer.execute(
-            "cold-archive-mark-corrupt",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "UPDATE cold_archives SET status='corrupt' WHERE id=?",
-                vec![crate::sqlite_writer::SqliteValue::Text(archive_id.clone())],
-            )],
-        ).await {
-            eprintln!("Cold Archive corruption status update was deferred for {archive_id}: {error}");
+        if let Err(error) = writer
+            .execute(
+                "cold-archive-mark-corrupt",
+                vec![crate::sqlite_writer::WriteStatement::new(
+                    "UPDATE cold_archives SET status='corrupt' WHERE id=?",
+                    vec![crate::sqlite_writer::SqliteValue::Text(archive_id.clone())],
+                )],
+            )
+            .await
+        {
+            eprintln!(
+                "Cold Archive corruption status update was deferred for {archive_id}: {error}"
+            );
         }
     } else {
         #[cfg(test)]
@@ -974,7 +987,9 @@ async fn archive_one_conversation(
              .bind(is_archived).execute(&mut *tx).await.map_err(|error| error.to_string())?;
             for row in &messages {
                 let role: String = row.try_get("role").map_err(|error| error.to_string())?;
-                if role != "user" && role != "assistant" { continue; }
+                if role != "user" && role != "assistant" {
+                    continue;
+                }
                 let message_id: String = row.try_get("id").map_err(|error| error.to_string())?;
                 let content: String = row.try_get("content").map_err(|error| error.to_string())?;
                 for term in search_terms(&content) {
@@ -985,10 +1000,17 @@ async fn archive_one_conversation(
             }
             let current_updated_at: Option<String> = sqlx::query_scalar(
                 "SELECT updated_at FROM conversations WHERE id=? AND project_id IS NULL",
-            ).bind(conversation_id.clone()).fetch_optional(&mut *tx).await.map_err(|error| error.to_string())?;
-            let current_message_count: i64 = sqlx::query_scalar(
-                "SELECT COUNT(*) FROM messages WHERE conversation_id=?",
-            ).bind(conversation_id.clone()).fetch_one(&mut *tx).await.map_err(|error| error.to_string())?;
+            )
+            .bind(conversation_id.clone())
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+            let current_message_count: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE conversation_id=?")
+                    .bind(conversation_id.clone())
+                    .fetch_one(&mut *tx)
+                    .await
+                    .map_err(|error| error.to_string())?;
             let current_attachment_count: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM attachments a JOIN messages m ON m.id=a.message_id WHERE m.conversation_id=?",
             ).bind(conversation_id.clone()).fetch_one(&mut *tx).await.map_err(|error| error.to_string())?;
@@ -1008,8 +1030,12 @@ async fn archive_one_conversation(
             }
             let deleted = sqlx::query(
                 "DELETE FROM conversations WHERE id=? AND project_id IS NULL AND updated_at=?",
-            ).bind(conversation_id.clone()).bind(original_updated_at.clone())
-             .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+            )
+            .bind(conversation_id.clone())
+            .bind(original_updated_at.clone())
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
             if deleted.rows_affected() != 1 {
                 return Err("Conversation ownership changed before archive commit".to_string());
             }
@@ -1109,7 +1135,8 @@ async fn compact_eligible_with_writer(
         deferred_by_limit: eligible_count.saturating_sub(ids.len() as i64).max(0) as usize,
     };
     for id in ids {
-        match archive_one_conversation(pool.clone(), root.clone(), id.clone(), writer.clone()).await {
+        match archive_one_conversation(pool.clone(), root.clone(), id.clone(), writer.clone()).await
+        {
             Ok((archive_id, count)) => {
                 stats.conversations_archived += 1;
                 stats.messages_archived += count;
@@ -1342,7 +1369,13 @@ async fn restore_conversation(
     conversation_id: String,
     writer: Option<crate::sqlite_writer::SqliteWriteQueue>,
 ) -> Result<usize, String> {
-    let (payload, _) = load_archive_bytes(pool.clone(), root.clone(), archive_id.clone(), writer.as_ref()).await?;
+    let (payload, _) = load_archive_bytes(
+        pool.clone(),
+        root.clone(),
+        archive_id.clone(),
+        writer.as_ref(),
+    )
+    .await?;
     let mut conversation = None;
     let mut messages = Vec::new();
     let mut links = Vec::new();
@@ -1374,11 +1407,15 @@ async fn restore_conversation(
     }
     let (title, created_at, updated_at, is_archived) =
         conversation.ok_or_else(|| "Conversation is not part of this Cold Archive".to_string())?;
-    let message_ids = messages.iter().filter_map(|record| match record {
-        ArchiveRecord::Message { id, .. } => Some(id.clone()),
-        _ => None,
-    }).collect::<HashSet<_>>();
-    let mut statements = Vec::with_capacity(2 + messages.len() + links.len() + retrieval_links.len());
+    let message_ids = messages
+        .iter()
+        .filter_map(|record| match record {
+            ArchiveRecord::Message { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .collect::<HashSet<_>>();
+    let mut statements =
+        Vec::with_capacity(2 + messages.len() + links.len() + retrieval_links.len());
     statements.push(
         crate::sqlite_writer::WriteStatement::new(
             "INSERT INTO conversations(id,project_id,title,is_archived,created_at,updated_at) VALUES (?,NULL,?,?,?,?)",
@@ -1421,7 +1458,11 @@ async fn restore_conversation(
         }
     }
     for record in &links {
-        if let ArchiveRecord::QueryLink { query_execution_id, message_id } = record {
+        if let ArchiveRecord::QueryLink {
+            query_execution_id,
+            message_id,
+        } = record
+        {
             if !message_ids.contains(message_id) {
                 continue;
             }
@@ -1439,7 +1480,11 @@ async fn restore_conversation(
         }
     }
     for record in &retrieval_links {
-        if let ArchiveRecord::RetrievalLink { retrieval_run_id, message_id } = record {
+        if let ArchiveRecord::RetrievalLink {
+            retrieval_run_id,
+            message_id,
+        } = record
+        {
             if !message_ids.contains(message_id) {
                 continue;
             }
@@ -1483,15 +1528,28 @@ async fn restore_conversation(
         {
             let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
             let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM conversations WHERE id=?")
-                .bind(conversation_id.clone()).fetch_one(&mut *tx).await.map_err(|error| error.to_string())?;
+                .bind(conversation_id.clone())
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|error| error.to_string())?;
             if exists != 0 {
-                return Err("Conversation already exists; refusing to overwrite live data".to_string());
+                return Err(
+                    "Conversation already exists; refusing to overwrite live data".to_string(),
+                );
             }
             sqlx::query("INSERT INTO conversations(id,project_id,title,is_archived,created_at,updated_at) VALUES (?,NULL,?,?,?,?)")
                 .bind(conversation_id.clone()).bind(title).bind(is_archived).bind(created_at).bind(updated_at)
                 .execute(&mut *tx).await.map_err(|error| error.to_string())?;
             for record in &messages {
-                if let ArchiveRecord::Message { id, conversation_id, role, content, evidence_envelope_json, created_at } = record {
+                if let ArchiveRecord::Message {
+                    id,
+                    conversation_id,
+                    role,
+                    content,
+                    evidence_envelope_json,
+                    created_at,
+                } = record
+                {
                     sqlx::query("INSERT INTO messages(id,conversation_id,role,content,evidence_envelope_json,created_at) VALUES (?,?,?,?,?,?)")
                         .bind(id.clone()).bind(conversation_id.clone()).bind(role.clone()).bind(content.clone())
                         .bind(evidence_envelope_json.clone()).bind(created_at)
@@ -1499,24 +1557,40 @@ async fn restore_conversation(
                 }
             }
             for record in &links {
-                if let ArchiveRecord::QueryLink { query_execution_id, message_id } = record {
-                    if !message_ids.contains(message_id) { continue; }
+                if let ArchiveRecord::QueryLink {
+                    query_execution_id,
+                    message_id,
+                } = record
+                {
+                    if !message_ids.contains(message_id) {
+                        continue;
+                    }
                     let linked = sqlx::query("UPDATE query_executions SET message_id=? WHERE id=? AND (message_id IS NULL OR message_id=?)")
                         .bind(message_id.clone()).bind(query_execution_id.clone()).bind(message_id.clone())
                         .execute(&mut *tx).await.map_err(|error| error.to_string())?;
                     if linked.rows_affected() == 0 {
-                        return Err(format!("QueryExecution {query_execution_id} could not be safely relinked"));
+                        return Err(format!(
+                            "QueryExecution {query_execution_id} could not be safely relinked"
+                        ));
                     }
                 }
             }
             for record in &retrieval_links {
-                if let ArchiveRecord::RetrievalLink { retrieval_run_id, message_id } = record {
-                    if !message_ids.contains(message_id) { continue; }
+                if let ArchiveRecord::RetrievalLink {
+                    retrieval_run_id,
+                    message_id,
+                } = record
+                {
+                    if !message_ids.contains(message_id) {
+                        continue;
+                    }
                     let linked = sqlx::query("UPDATE retrieval_runs SET message_id=? WHERE id=? AND (message_id IS NULL OR message_id=?)")
                         .bind(message_id.clone()).bind(retrieval_run_id.clone()).bind(message_id.clone())
                         .execute(&mut *tx).await.map_err(|error| error.to_string())?;
                     if linked.rows_affected() == 0 {
-                        return Err(format!("RetrievalRun {retrieval_run_id} could not be safely relinked"));
+                        return Err(format!(
+                            "RetrievalRun {retrieval_run_id} could not be safely relinked"
+                        ));
                     }
                 }
             }
@@ -1524,7 +1598,9 @@ async fn restore_conversation(
                 .bind(archive_id.clone()).bind(conversation_id.clone())
                 .execute(&mut *tx).await.map_err(|error| error.to_string())?;
             if marked.rows_affected() != 1 {
-                return Err("Cold Archive conversation is already restored or not cataloged".into());
+                return Err(
+                    "Cold Archive conversation is already restored or not cataloged".into(),
+                );
             }
             tx.commit().await.map_err(|error| error.to_string())?;
         }
@@ -1717,7 +1793,15 @@ pub fn spawn_auto_worker(
                 );
                 tokio::time::sleep(backoff).await;
             }
-            match compact_eligible_with_writer(pool.clone(), root.clone(), RETENTION_DAYS, 100, Some(writer.clone())).await {
+            match compact_eligible_with_writer(
+                pool.clone(),
+                root.clone(),
+                RETENTION_DAYS,
+                100,
+                Some(writer.clone()),
+            )
+            .await
+            {
                 Ok(stats) => eprintln!(
                     "Cold Archive maintenance: conversations={} messages={} skipped={}",
                     stats.conversations_archived,
@@ -1863,9 +1947,15 @@ mod tests {
                 .unwrap();
         assert_eq!(retrieval_link_after_archive, None);
 
-        let hits = search_archives(pool.clone(), root.clone(), "Rust systems".to_string(), 5, None)
-            .await
-            .unwrap();
+        let hits = search_archives(
+            pool.clone(),
+            root.clone(),
+            "Rust systems".to_string(),
+            5,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].message_id, "m1");
         assert_eq!(hits[0].conversation_id, "c1");
@@ -1998,9 +2088,15 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(recovered_terms, 1);
-        let hits = search_archives(pool.clone(), root.clone(), "recover catalog".to_string(), 5, None)
-            .await
-            .unwrap();
+        let hits = search_archives(
+            pool.clone(),
+            root.clone(),
+            "recover catalog".to_string(),
+            5,
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].conversation_id, "c-orphan");
         assert_eq!(relative, archive_file_name(&archive_id));

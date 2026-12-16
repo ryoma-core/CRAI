@@ -331,19 +331,25 @@ pub async fn consolidate_memories(
         cancel_requested_at_unix_ms: None,
         acknowledged_at_unix_ms: None,
     };
-    let ticket = state.agent_writer
+    let ticket = state
+        .agent_writer
         .submit_cognitive_memory_consolidate_task(&task, command)
         .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let result = ticket.wait().await
+    let result = ticket
+        .wait()
+        .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let payload = result.returned_text.as_deref()
-        .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "Cognitive consolidation result is missing"))?;
+    let payload = result.returned_text.as_deref().ok_or_else(|| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Cognitive consolidation result is missing",
+        )
+    })?;
     let value = serde_json::from_str::<Value>(payload)
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(value))
 }
-
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryConsolidationCommand {
@@ -671,8 +677,6 @@ pub async fn consolidate_memories_in_transaction(
         "promotion_policy":"semantic/procedural tiers require verified-success provenance; other experiences remain episodic or working memory"
     }))
 }
-
-
 
 #[derive(Debug, Deserialize)]
 pub struct MemoryHierarchyQuery {

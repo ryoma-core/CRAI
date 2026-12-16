@@ -55,7 +55,9 @@ fn engineering_writer_error(error: String) -> (StatusCode, Json<Value>) {
         ("CHECK_COMMAND_MISMATCH: ", StatusCode::BAD_REQUEST),
     ];
     let mapped = mappings.into_iter().find_map(|(marker, status)| {
-        error.find(marker).map(|index| (status, error[index + marker.len()..].to_owned()))
+        error
+            .find(marker)
+            .map(|index| (status, error[index + marker.len()..].to_owned()))
     });
     match mapped {
         Some((status, message)) => err(status, message),
@@ -357,10 +359,11 @@ pub async fn start_agent_execution_span_queued(
     }
     let span_id = Uuid::new_v4().to_string();
     let now = now_unix();
-    writer.execute(
-        "engineering.agent_span.start",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "INSERT INTO agent_execution_spans(
+    writer
+        .execute(
+            "engineering.agent_span.start",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "INSERT INTO agent_execution_spans(
                 span_id,project_id,task_id,dispatch_id,agent_run_id,span_kind,agent_role,
                 lease_owner,lease_epoch,status,started_at_unix_ms
              )
@@ -372,37 +375,45 @@ pub async fn start_agent_execution_span_queued(
                   AND lease_expires_at_unix>=? AND status IN ('claimed','running')
                   AND (? IS NULL OR agent_run_id=?)
              )",
-            vec![
-                crate::sqlite_writer::SqliteValue::Text(span_id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(task_id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(dispatch_id.clone()),
-                agent_run_id.clone().map(crate::sqlite_writer::SqliteValue::Text)
-                    .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                crate::sqlite_writer::SqliteValue::Text(span_kind),
-                crate::sqlite_writer::SqliteValue::Text(agent_role),
-                crate::sqlite_writer::SqliteValue::Text(lease_owner.clone()),
-                crate::sqlite_writer::SqliteValue::Integer(lease_epoch),
-                crate::sqlite_writer::SqliteValue::Integer(now_unix_ms()),
-                crate::sqlite_writer::SqliteValue::Text(dispatch_id),
-                crate::sqlite_writer::SqliteValue::Text(project_id),
-                crate::sqlite_writer::SqliteValue::Text(task_id),
-                crate::sqlite_writer::SqliteValue::Text(lease_owner),
-                crate::sqlite_writer::SqliteValue::Integer(lease_epoch),
-                crate::sqlite_writer::SqliteValue::Integer(now),
-                agent_run_id.clone().map(crate::sqlite_writer::SqliteValue::Text)
-                    .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                agent_run_id.map(crate::sqlite_writer::SqliteValue::Text)
-                    .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-            ],
-        ).expect_rows_affected(1)],
-    ).await.map_err(|error| {
-        if error.contains("expected 1 affected row(s), received 0") {
-            "Dispatch lease changed or expired before Agent span creation".to_owned()
-        } else {
-            format!("Persist Agent execution span through Writer: {error}")
-        }
-    })?;
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(span_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(task_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(dispatch_id.clone()),
+                    agent_run_id
+                        .clone()
+                        .map(crate::sqlite_writer::SqliteValue::Text)
+                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                    crate::sqlite_writer::SqliteValue::Text(span_kind),
+                    crate::sqlite_writer::SqliteValue::Text(agent_role),
+                    crate::sqlite_writer::SqliteValue::Text(lease_owner.clone()),
+                    crate::sqlite_writer::SqliteValue::Integer(lease_epoch),
+                    crate::sqlite_writer::SqliteValue::Integer(now_unix_ms()),
+                    crate::sqlite_writer::SqliteValue::Text(dispatch_id),
+                    crate::sqlite_writer::SqliteValue::Text(project_id),
+                    crate::sqlite_writer::SqliteValue::Text(task_id),
+                    crate::sqlite_writer::SqliteValue::Text(lease_owner),
+                    crate::sqlite_writer::SqliteValue::Integer(lease_epoch),
+                    crate::sqlite_writer::SqliteValue::Integer(now),
+                    agent_run_id
+                        .clone()
+                        .map(crate::sqlite_writer::SqliteValue::Text)
+                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                    agent_run_id
+                        .map(crate::sqlite_writer::SqliteValue::Text)
+                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                ],
+            )
+            .expect_rows_affected(1)],
+        )
+        .await
+        .map_err(|error| {
+            if error.contains("expected 1 affected row(s), received 0") {
+                "Dispatch lease changed or expired before Agent span creation".to_owned()
+            } else {
+                format!("Persist Agent execution span through Writer: {error}")
+            }
+        })?;
     Ok(span_id)
 }
 
@@ -422,10 +433,11 @@ pub async fn finish_agent_execution_span_queued(
         return Err("Invalid Agent execution span terminal status".into());
     }
     let now = now_unix_ms();
-    let result = writer.execute(
-        "engineering.agent_span.finish",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "UPDATE agent_execution_spans
+    let result = writer
+        .execute(
+            "engineering.agent_span.finish",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "UPDATE agent_execution_spans
              SET status=?,ended_at_unix_ms=?,
                  duration_ms=MAX(0,?-started_at_unix_ms),failure_stage=?
              WHERE span_id=? AND dispatch_id=? AND lease_owner=? AND lease_epoch=?
@@ -436,24 +448,29 @@ pub async fn finish_agent_execution_span_queued(
                    AND d.lease_expires_at_unix>=?
                    AND d.status IN ('claimed','running','completed','failed','cancelled')
                )",
-            vec![
-                crate::sqlite_writer::SqliteValue::Text(status),
-                crate::sqlite_writer::SqliteValue::Integer(now),
-                crate::sqlite_writer::SqliteValue::Integer(now),
-                failure_stage.map(|value| crate::sqlite_writer::SqliteValue::Text(
-                    value.chars().take(128).collect::<String>()
-                )).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                crate::sqlite_writer::SqliteValue::Text(span_id),
-                crate::sqlite_writer::SqliteValue::Text(dispatch_id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(lease_owner.clone()),
-                crate::sqlite_writer::SqliteValue::Integer(lease_epoch),
-                crate::sqlite_writer::SqliteValue::Text(dispatch_id),
-                crate::sqlite_writer::SqliteValue::Text(lease_owner),
-                crate::sqlite_writer::SqliteValue::Integer(lease_epoch),
-                crate::sqlite_writer::SqliteValue::Integer(now_unix()),
-            ],
-        )],
-    ).await?;
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(status),
+                    crate::sqlite_writer::SqliteValue::Integer(now),
+                    crate::sqlite_writer::SqliteValue::Integer(now),
+                    failure_stage
+                        .map(|value| {
+                            crate::sqlite_writer::SqliteValue::Text(
+                                value.chars().take(128).collect::<String>(),
+                            )
+                        })
+                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                    crate::sqlite_writer::SqliteValue::Text(span_id),
+                    crate::sqlite_writer::SqliteValue::Text(dispatch_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(lease_owner.clone()),
+                    crate::sqlite_writer::SqliteValue::Integer(lease_epoch),
+                    crate::sqlite_writer::SqliteValue::Text(dispatch_id),
+                    crate::sqlite_writer::SqliteValue::Text(lease_owner),
+                    crate::sqlite_writer::SqliteValue::Integer(lease_epoch),
+                    crate::sqlite_writer::SqliteValue::Integer(now_unix()),
+                ],
+            )],
+        )
+        .await?;
     Ok(result.rows_affected == 1)
 }
 
@@ -470,11 +487,20 @@ pub async fn start_agent_execution_span(
     lease_epoch: i64,
 ) -> Result<String, String> {
     let writer = crate::sqlite_writer::SqliteWriteQueue::start(pool, "agent-span-test")
-        .await.map_err(|error| error.to_string())?;
+        .await
+        .map_err(|error| error.to_string())?;
     let result = start_agent_execution_span_queued(
-        writer.clone(), project_id, task_id, dispatch_id, agent_run_id,
-        span_kind, agent_role, lease_owner, lease_epoch,
-    ).await;
+        writer.clone(),
+        project_id,
+        task_id,
+        dispatch_id,
+        agent_run_id,
+        span_kind,
+        agent_role,
+        lease_owner,
+        lease_epoch,
+    )
+    .await;
     let shutdown = writer.shutdown().await;
     if let Err(error) = shutdown {
         return Err(match result {
@@ -496,10 +522,18 @@ pub async fn finish_agent_execution_span(
     failure_stage: Option<String>,
 ) -> Result<bool, String> {
     let writer = crate::sqlite_writer::SqliteWriteQueue::start(pool, "agent-span-test")
-        .await.map_err(|error| error.to_string())?;
+        .await
+        .map_err(|error| error.to_string())?;
     let result = finish_agent_execution_span_queued(
-        writer.clone(), span_id, dispatch_id, lease_owner, lease_epoch, status, failure_stage,
-    ).await;
+        writer.clone(),
+        span_id,
+        dispatch_id,
+        lease_owner,
+        lease_epoch,
+        status,
+        failure_stage,
+    )
+    .await;
     let shutdown = writer.shutdown().await;
     if let Err(error) = shutdown {
         return Err(match result {
@@ -652,9 +686,12 @@ pub async fn evaluate_pending_experiences_queued(
         cancel_requested_at_unix_ms: None,
         acknowledged_at_unix_ms: None,
     };
-    let ticket = writer.submit_cognitive_memory_evaluate_task(&task, limit).await?;
+    let ticket = writer
+        .submit_cognitive_memory_evaluate_task(&task, limit)
+        .await?;
     let result = ticket.wait().await?;
-    let payload = result.returned_text
+    let payload = result
+        .returned_text
         .as_deref()
         .ok_or_else(|| "Cognitive lifecycle Writer result is missing".to_string())?;
     let value: Value = serde_json::from_str(payload)
@@ -926,25 +963,47 @@ pub async fn record_resource_sample_in_transaction(
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
     });
     let previous_severity = previous_diagnosis.as_ref().and_then(|value| {
-        value.get("status").and_then(Value::as_str).map(str::to_string)
+        value
+            .get("status")
+            .and_then(Value::as_str)
+            .map(str::to_string)
     });
     let previous_components = previous_diagnosis
         .as_ref()
         .and_then(|value| value.get("bottlenecks").and_then(Value::as_array))
-        .map(|items| items.iter().filter_map(|item| {
-            item.get("component").and_then(Value::as_str).map(str::to_string)
-        }).collect::<Vec<_>>())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    item.get("component")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .collect::<Vec<_>>()
+        })
         .unwrap_or_default();
     let diagnosis = apply_resource_hysteresis(
         previous_diagnosis.as_ref(),
         &p,
         diagnose_resource_sample(&p),
     );
-    let current_severity = diagnosis.get("status").and_then(Value::as_str).unwrap_or("unknown");
-    let current_components = diagnosis.get("bottlenecks").and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(|item| {
-            item.get("component").and_then(Value::as_str).map(str::to_string)
-        }).collect::<Vec<_>>())
+    let current_severity = diagnosis
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let current_components = diagnosis
+        .get("bottlenecks")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    item.get("component")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                })
+                .collect::<Vec<_>>()
+        })
         .unwrap_or_default();
     let diagnosis_changed = previous_severity.as_deref() != Some(current_severity)
         || previous_components != current_components;
@@ -965,13 +1024,16 @@ pub async fn record_resource_sample_in_transaction(
         .bind(Uuid::new_v4().to_string())
         .bind(project_id)
         .bind(event_severity)
-        .bind(json!({
-            "previous_severity":previous_severity,
-            "current_severity":current_severity,
-            "previous_bottlenecks":previous_components,
-            "current_bottlenecks":current_components,
-            "diagnosis":diagnosis.clone()
-        }).to_string())
+        .bind(
+            json!({
+                "previous_severity":previous_severity,
+                "current_severity":current_severity,
+                "previous_bottlenecks":previous_components,
+                "current_bottlenecks":current_components,
+                "diagnosis":diagnosis.clone()
+            })
+            .to_string(),
+        )
         .bind(now)
         .execute(&mut *connection)
         .await
@@ -1105,14 +1167,21 @@ pub async fn record_resource_sample(
         sample: p.clone(),
         observed_at_unix: now,
     };
-    let ticket = state.agent_writer
+    let ticket = state
+        .agent_writer
         .submit_resource_sample_record_task(&task, command)
         .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let result = ticket.wait().await
+    let result = ticket
+        .wait()
+        .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let payload = result.returned_text.as_deref()
-        .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "Resource sample Writer result is missing"))?;
+    let payload = result.returned_text.as_deref().ok_or_else(|| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Resource sample Writer result is missing",
+        )
+    })?;
     let recorded = serde_json::from_str::<Value>(payload)
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let diagnosis = recorded.get("diagnosis").cloned().unwrap_or(json!({}));
@@ -1870,12 +1939,23 @@ pub async fn record_llm_runtime_metrics(
     dispatch_id: Option<String>,
 ) -> Result<(), String> {
     let writer = crate::sqlite_writer::SqliteWriteQueue::start(pool, "llm-metrics-test")
-        .await.map_err(|error| error.to_string())?;
+        .await
+        .map_err(|error| error.to_string())?;
     let result = record_llm_runtime_metrics_queued(
-        writer.clone(), project_id, model_id, request_latency_ms, inference_latency_ms,
-        ttft_ms, tokens_per_second, completion_tokens, queue_wait_ms, agent_role, task_id,
+        writer.clone(),
+        project_id,
+        model_id,
+        request_latency_ms,
+        inference_latency_ms,
+        ttft_ms,
+        tokens_per_second,
+        completion_tokens,
+        queue_wait_ms,
+        agent_role,
+        task_id,
         dispatch_id,
-    ).await;
+    )
+    .await;
     let shutdown = writer.shutdown().await;
     if let Err(error) = shutdown {
         return Err(match result {
@@ -2298,7 +2378,10 @@ pub async fn attach_acceptance_evidence_in_transaction(
         _ => return Err("UNSUPPORTED_MAPPING: This acceptance mapping requires a dedicated trusted evidence adapter".into()),
     };
     if test_ref != expected_command {
-        return Err("MAPPING_CONFLICT: Acceptance mapping does not match its allowlisted test command".into());
+        return Err(
+            "MAPPING_CONFLICT: Acceptance mapping does not match its allowlisted test command"
+                .into(),
+        );
     }
     let check = sqlx::query("SELECT status,exit_code,timed_out,output_limited,command,started_at_unix FROM compiler_checks WHERE id=? AND project_id=?")
         .bind(&command.check_id).bind(&command.project_id)
@@ -2307,7 +2390,10 @@ pub async fn attach_acceptance_evidence_in_transaction(
         .ok_or_else(|| "CHECK_NOT_FOUND: Compiler or Cargo Test execution not found".to_owned())?;
     let actual_command: String = check.get("command");
     if actual_command != expected_command {
-        return Err("CHECK_COMMAND_MISMATCH: Execution command does not match this acceptance mapping".into());
+        return Err(
+            "CHECK_COMMAND_MISMATCH: Execution command does not match this acceptance mapping"
+                .into(),
+        );
     }
     let status: String = check.get("status");
     let exit: Option<i64> = check.get("exit_code");
@@ -2318,8 +2404,10 @@ pub async fn attach_acceptance_evidence_in_transaction(
         "SELECT MAX(CAST(strftime('%s',updated_at) AS INTEGER)) FROM project_patch_batches
          WHERE project_id=? AND task_id=? AND status='applied'",
     )
-    .bind(&command.project_id).bind(&command.task_id)
-    .fetch_one(&mut *connection).await
+    .bind(&command.project_id)
+    .bind(&command.task_id)
+    .fetch_one(&mut *connection)
+    .await
     .map_err(|error| format!("Acceptance patch freshness lookup failed: {error}"))?;
     let evidence_is_fresh = acceptance_evidence_is_fresh(started_at, latest_patch_at);
     let check_succeeded = status == "succeeded" && exit == Some(0) && timed == 0 && limited == 0;
@@ -2342,7 +2430,9 @@ pub async fn attach_acceptance_evidence_in_transaction(
         .execute(&mut *connection).await
         .map_err(|error| format!("Acceptance evidence update failed: {error}"))?;
     if updated.rows_affected() != 1 {
-        return Err("MAPPING_CONFLICT: Acceptance mapping changed while evidence was attached".into());
+        return Err(
+            "MAPPING_CONFLICT: Acceptance mapping changed while evidence was attached".into(),
+        );
     }
     agent_control::record_event_in_transaction(
         connection,
@@ -2408,13 +2498,18 @@ pub async fn attach_acceptance_evidence(
         check_id: p.check_id,
     };
     let task = engineering_writer_task("engineering.acceptance.evidence", 30_000);
-    let ticket = state.agent_writer
+    let ticket = state
+        .agent_writer
         .submit_acceptance_evidence_task(&task, command)
         .await
         .map_err(engineering_writer_error)?;
     let result = ticket.wait().await.map_err(engineering_writer_error)?;
-    let payload = result.returned_text.as_deref()
-        .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "Acceptance evidence Writer result is missing"))?;
+    let payload = result.returned_text.as_deref().ok_or_else(|| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Acceptance evidence Writer result is missing",
+        )
+    })?;
     let value = serde_json::from_str::<Value>(payload)
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(value))
@@ -2440,8 +2535,10 @@ pub async fn attach_manual_acceptance_evidence_in_transaction(
         "SELECT MAX(CAST(strftime('%s',updated_at) AS INTEGER)) FROM project_patch_batches
          WHERE project_id=? AND task_id=? AND status='applied'",
     )
-    .bind(&command.project_id).bind(&command.task_id)
-    .fetch_one(&mut *connection).await
+    .bind(&command.project_id)
+    .bind(&command.task_id)
+    .fetch_one(&mut *connection)
+    .await
     .map_err(|error| format!("Manual acceptance patch lookup failed: {error}"))?;
     let now = now_unix();
     if latest_patch_at.is_some_and(|patched_at| now <= patched_at) {
@@ -2467,7 +2564,9 @@ pub async fn attach_manual_acceptance_evidence_in_transaction(
     .execute(&mut *connection).await
     .map_err(|error| format!("Manual acceptance update failed: {error}"))?;
     if updated.rows_affected() != 1 {
-        return Err("MAPPING_CONFLICT: Manual acceptance mapping changed during attestation".into());
+        return Err(
+            "MAPPING_CONFLICT: Manual acceptance mapping changed during attestation".into(),
+        );
     }
     agent_control::record_event_in_transaction(
         connection,
@@ -2540,18 +2639,22 @@ pub async fn attach_manual_acceptance_evidence(
         evidence_reference: p.evidence_reference,
     };
     let task = engineering_writer_task("engineering.acceptance.manual_evidence", 30_000);
-    let ticket = state.agent_writer
+    let ticket = state
+        .agent_writer
         .submit_manual_acceptance_evidence_task(&task, command)
         .await
         .map_err(engineering_writer_error)?;
     let result = ticket.wait().await.map_err(engineering_writer_error)?;
-    let payload = result.returned_text.as_deref()
-        .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "Manual acceptance Writer result is missing"))?;
+    let payload = result.returned_text.as_deref().ok_or_else(|| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Manual acceptance Writer result is missing",
+        )
+    })?;
     let value = serde_json::from_str::<Value>(payload)
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(value))
 }
-
 
 fn acceptance_evidence_status(check_succeeded: bool, evidence_is_fresh: bool) -> &'static str {
     if !evidence_is_fresh {
@@ -2871,9 +2974,13 @@ pub async fn run_completion_judge_in_transaction(
         .ok_or_else(|| "RUN_NOT_FOUND: Agent Run not found".to_owned())?;
     let run_status: String = run.get("status");
     if run_status == "running" {
-        return Err("RUN_STATE_CONFLICT: Independent completion judgement requires a stopped Agent Run".into());
+        return Err(
+            "RUN_STATE_CONFLICT: Independent completion judgement requires a stopped Agent Run"
+                .into(),
+        );
     }
-    let results: Value = serde_json::from_str(&run.get::<String, _>("result_json")).unwrap_or(json!([]));
+    let results: Value =
+        serde_json::from_str(&run.get::<String, _>("result_json")).unwrap_or(json!([]));
     let mut judgement = record_completion_judgement_in_transaction(
         connection,
         command.project_id.clone(),
@@ -2883,12 +2990,21 @@ pub async fn run_completion_judge_in_transaction(
     )
     .await
     .map_err(|error| format!("Completion judgement evaluation failed: {error}"))?;
-    let verdict = judgement.get("verdict").and_then(Value::as_str).unwrap_or("defer");
+    let verdict = judgement
+        .get("verdict")
+        .and_then(Value::as_str)
+        .unwrap_or("defer");
     let transition = if run_status == "awaiting_user_verification"
         && matches!(verdict, "approve" | "reject")
     {
-        let next_status = if verdict == "approve" { "completed" } else { "failed" };
-        let rationale = judgement.get("rationale").and_then(Value::as_str)
+        let next_status = if verdict == "approve" {
+            "completed"
+        } else {
+            "failed"
+        };
+        let rationale = judgement
+            .get("rationale")
+            .and_then(Value::as_str)
             .unwrap_or("Independent completion evidence rejected the run.");
         let now = now_unix();
         let updated = sqlx::query(
@@ -2896,14 +3012,28 @@ pub async fn run_completion_judge_in_transaction(
              WHERE id=? AND project_id=? AND status='awaiting_user_verification'",
         )
         .bind(next_status)
-        .bind(if verdict == "approve" { None } else { Some(rationale) })
-        .bind(now).bind(now).bind(&command.run_id).bind(&command.project_id)
-        .execute(&mut *connection).await
+        .bind(if verdict == "approve" {
+            None
+        } else {
+            Some(rationale)
+        })
+        .bind(now)
+        .bind(now)
+        .bind(&command.run_id)
+        .bind(&command.project_id)
+        .execute(&mut *connection)
+        .await
         .map_err(|error| format!("Completion judgement run transition failed: {error}"))?;
         if updated.rows_affected() != 1 {
-            return Err("RUN_STATE_CONFLICT: Agent Run status changed during completion judgement".into());
+            return Err(
+                "RUN_STATE_CONFLICT: Agent Run status changed during completion judgement".into(),
+            );
         }
-        let task_status = if verdict == "approve" { "completed" } else { "failed" };
+        let task_status = if verdict == "approve" {
+            "completed"
+        } else {
+            "failed"
+        };
         sqlx::query(
             "UPDATE project_tasks SET status=?,updated_at=CURRENT_TIMESTAMP
              WHERE project_id=? AND status='implemented'
@@ -2917,17 +3047,26 @@ pub async fn run_completion_judge_in_transaction(
                      AND active.task_id=project_tasks.id AND active.status IN ('claimed','running')
                )",
         )
-        .bind(task_status).bind(&command.project_id).bind(&command.project_id).bind(&command.run_id)
-        .execute(&mut *connection).await
+        .bind(task_status)
+        .bind(&command.project_id)
+        .bind(&command.project_id)
+        .bind(&command.run_id)
+        .execute(&mut *connection)
+        .await
         .map_err(|error| format!("Completion judgement task transition failed: {error}"))?;
         sqlx::query(
             "UPDATE agent_run_execution_state SET current_stage=?,stage_budget_seconds=0,
              stage_started_at_unix=?,deadline_at_unix=?,updated_at_unix=?,revision=revision+1
              WHERE project_id=? AND run_id=?",
         )
-        .bind(next_status).bind(now).bind(now).bind(now)
-        .bind(&command.project_id).bind(&command.run_id)
-        .execute(&mut *connection).await
+        .bind(next_status)
+        .bind(now)
+        .bind(now)
+        .bind(now)
+        .bind(&command.project_id)
+        .bind(&command.run_id)
+        .execute(&mut *connection)
+        .await
         .map_err(|error| format!("Completion judgement execution-state update failed: {error}"))?;
         agent_control::record_event_in_transaction(
             connection,
@@ -2962,18 +3101,22 @@ pub async fn run_completion_judge(
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let command = CompletionJudgeCommand { project_id, run_id };
     let task = engineering_writer_task("engineering.completion_judge", 60_000);
-    let ticket = state.agent_writer
+    let ticket = state
+        .agent_writer
         .submit_completion_judge_task(&task, command)
         .await
         .map_err(engineering_writer_error)?;
     let result = ticket.wait().await.map_err(engineering_writer_error)?;
-    let payload = result.returned_text.as_deref()
-        .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "Completion judgement Writer result is missing"))?;
+    let payload = result.returned_text.as_deref().ok_or_else(|| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Completion judgement Writer result is missing",
+        )
+    })?;
     let value = serde_json::from_str::<Value>(payload)
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(value))
 }
-
 
 #[derive(Deserialize)]
 pub struct MemoryLifecycleInput {
@@ -3152,25 +3295,28 @@ pub async fn evaluate_memory_lifecycle(
         cancel_requested_at_unix_ms: None,
         acknowledged_at_unix_ms: None,
     };
-    let ticket = state.agent_writer
+    let ticket = state
+        .agent_writer
         .submit_cognitive_memory_evaluate_one_task(&task, experience_id)
         .await
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let result = ticket.wait().await
-        .map_err(|error| {
-            if error.contains("EXPERIENCE_NOT_FOUND:") {
-                err(StatusCode::NOT_FOUND, error)
-            } else {
-                err(StatusCode::INTERNAL_SERVER_ERROR, error)
-            }
-        })?;
-    let payload = result.returned_text.as_deref()
-        .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "Memory lifecycle result is missing"))?;
+    let result = ticket.wait().await.map_err(|error| {
+        if error.contains("EXPERIENCE_NOT_FOUND:") {
+            err(StatusCode::NOT_FOUND, error)
+        } else {
+            err(StatusCode::INTERNAL_SERVER_ERROR, error)
+        }
+    })?;
+    let payload = result.returned_text.as_deref().ok_or_else(|| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Memory lifecycle result is missing",
+        )
+    })?;
     let value = serde_json::from_str::<Value>(payload)
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(value))
 }
-
 
 pub async fn memory_lifecycle_status(
     State(state): State<Arc<AppState>>,
@@ -3323,29 +3469,35 @@ pub async fn record_agent_runtime_event(
     {
         return Err("Invalid internal Agent runtime observability event".into());
     }
-    writer.execute(
-        "engineering.agent_runtime_event.record",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "INSERT INTO engineering_observability_events(
+    writer
+        .execute(
+            "engineering.agent_runtime_event.record",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "INSERT INTO engineering_observability_events(
                 id,project_id,run_id,task_id,component,event_type,severity,
                 duration_ms,details_json,created_at_unix
              ) VALUES(?,?,?,?,?,?,?,?,?,?)",
-            vec![
-                crate::sqlite_writer::SqliteValue::Text(Uuid::new_v4().to_string()),
-                crate::sqlite_writer::SqliteValue::Text(project_id),
-                crate::sqlite_writer::SqliteValue::Text(run_id),
-                task_id.map(crate::sqlite_writer::SqliteValue::Text)
-                    .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                crate::sqlite_writer::SqliteValue::Text(format!("agent_runtime.{role}")),
-                crate::sqlite_writer::SqliteValue::Text(event_type),
-                crate::sqlite_writer::SqliteValue::Text(severity),
-                duration_ms.map(crate::sqlite_writer::SqliteValue::Integer)
-                    .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                crate::sqlite_writer::SqliteValue::Text(details.to_string()),
-                crate::sqlite_writer::SqliteValue::Integer(now_unix()),
-            ],
-        ).expect_rows_affected(1)],
-    ).await.map_err(|error| format!("Agent runtime observability Writer failed: {error}"))?;
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(Uuid::new_v4().to_string()),
+                    crate::sqlite_writer::SqliteValue::Text(project_id),
+                    crate::sqlite_writer::SqliteValue::Text(run_id),
+                    task_id
+                        .map(crate::sqlite_writer::SqliteValue::Text)
+                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                    crate::sqlite_writer::SqliteValue::Text(format!("agent_runtime.{role}")),
+                    crate::sqlite_writer::SqliteValue::Text(event_type),
+                    crate::sqlite_writer::SqliteValue::Text(severity),
+                    duration_ms
+                        .map(crate::sqlite_writer::SqliteValue::Integer)
+                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                    crate::sqlite_writer::SqliteValue::Text(details.to_string()),
+                    crate::sqlite_writer::SqliteValue::Integer(now_unix()),
+                ],
+            )
+            .expect_rows_affected(1)],
+        )
+        .await
+        .map_err(|error| format!("Agent runtime observability Writer failed: {error}"))?;
     Ok(())
 }
 

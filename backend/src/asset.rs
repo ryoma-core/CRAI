@@ -699,8 +699,12 @@ pub async fn enroll_asset_agent_in_transaction(
         connection,
         &command.pairing_code_hash,
         command.timestamp_unix,
-    ).await.map_err(|error| format!("Asset pairing-code consumption failed: {error}"))?
-        .ok_or_else(|| "ASSET_PAIRING_CODE_INVALID: Pairing code is invalid, expired, or already used".to_owned())?;
+    )
+    .await
+    .map_err(|error| format!("Asset pairing-code consumption failed: {error}"))?
+    .ok_or_else(|| {
+        "ASSET_PAIRING_CODE_INVALID: Pairing code is invalid, expired, or already used".to_owned()
+    })?;
     sqlx::query(
         "INSERT INTO asset_agents
          (id,asset_project_id,name,os,token_hash,blender_path,blender_version,last_seen_unix,created_at_unix)
@@ -729,8 +733,12 @@ pub async fn enroll_agent(
         || os.is_empty()
         || os.len() > 64
         || os.chars().any(char::is_control)
-        || p.blender_path.as_deref().is_some_and(|value| value.len() > 1024 || value.chars().any(char::is_control))
-        || p.blender_version.as_deref().is_some_and(|value| value.len() > 128 || value.chars().any(char::is_control))
+        || p.blender_path
+            .as_deref()
+            .is_some_and(|value| value.len() > 1024 || value.chars().any(char::is_control))
+        || p.blender_version
+            .as_deref()
+            .is_some_and(|value| value.len() > 128 || value.chars().any(char::is_control))
     {
         return Err(err(StatusCode::BAD_REQUEST, "Invalid enrollment payload"));
     }
@@ -748,16 +756,25 @@ pub async fn enroll_agent(
         timestamp_unix: timestamp,
     };
     let task = crate::workspace::workspace_writer_task("asset.agent.enroll");
-    let ticket = state.agent_writer.submit_enroll_asset_agent_task(&task, command)
-        .await.map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    let ticket = state
+        .agent_writer
+        .submit_enroll_asset_agent_task(&task, command)
+        .await
+        .map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
     let result = ticket.wait().await.map_err(|error| {
-        let status = if error.contains("ASSET_PAIRING_CODE_INVALID") { StatusCode::UNAUTHORIZED }
-            else { StatusCode::INTERNAL_SERVER_ERROR };
+        let status = if error.contains("ASSET_PAIRING_CODE_INVALID") {
+            StatusCode::UNAUTHORIZED
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
         err(status, error)
     })?;
     let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let project_id = response.get("asset_project_id").cloned().unwrap_or(Value::Null);
+    let project_id = response
+        .get("asset_project_id")
+        .cloned()
+        .unwrap_or(Value::Null);
     Ok(Json(json!({
         "device_id":device_id,
         "asset_project_id":project_id,
@@ -943,8 +960,10 @@ pub async fn claim_asset_agent_command_in_transaction(
         "SELECT COUNT(*) FROM asset_agents
          WHERE id=? AND asset_project_id=? AND status IN ('paired','online')",
     )
-    .bind(&command.device_id).bind(&command.asset_project_id)
-    .fetch_one(&mut *connection).await
+    .bind(&command.device_id)
+    .bind(&command.asset_project_id)
+    .fetch_one(&mut *connection)
+    .await
     .map_err(|error| format!("Asset Agent active-state check failed: {error}"))?;
     if active != 1 {
         return Err("ASSET_AGENT_REVOKED: Agent has been revoked".into());
@@ -956,7 +975,8 @@ pub async fn claim_asset_agent_command_in_transaction(
     )
     .bind(&command.device_id)
     .bind(command.timestamp_unix.saturating_sub(900))
-    .execute(&mut *connection).await
+    .execute(&mut *connection)
+    .await
     .map_err(|error| format!("Asset command lease recovery failed: {error}"))?;
     let claimed = sqlx::query(
         "UPDATE asset_agent_commands
@@ -971,13 +991,20 @@ pub async fn claim_asset_agent_command_in_transaction(
     .bind(command.timestamp_unix)
     .bind(&command.device_id)
     .bind(&command.device_id)
-    .fetch_optional(&mut *connection).await
+    .fetch_optional(&mut *connection)
+    .await
     .map_err(|error| format!("Asset command atomic claim failed: {error}"))?;
     if let Some(row) = claimed {
         let id: String = row.try_get("id").map_err(|error| error.to_string())?;
-        let kind: String = row.try_get("command_type").map_err(|error| error.to_string())?;
-        let payload: String = row.try_get("payload_json").map_err(|error| error.to_string())?;
-        let claim_epoch: i64 = row.try_get("claim_epoch").map_err(|error| error.to_string())?;
+        let kind: String = row
+            .try_get("command_type")
+            .map_err(|error| error.to_string())?;
+        let payload: String = row
+            .try_get("payload_json")
+            .map_err(|error| error.to_string())?;
+        let claim_epoch: i64 = row
+            .try_get("claim_epoch")
+            .map_err(|error| error.to_string())?;
         Ok(json!({"command":{
             "id":id,"type":kind,"claim_epoch":claim_epoch,
             "payload":serde_json::from_str::<Value>(&payload).unwrap_or(json!({}))
@@ -998,11 +1025,17 @@ pub async fn next_command(
         timestamp_unix: now(),
     };
     let task = crate::workspace::workspace_writer_task("asset.agent.command.claim");
-    let ticket = state.agent_writer.submit_claim_asset_agent_command_task(&task, command)
-        .await.map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    let ticket = state
+        .agent_writer
+        .submit_claim_asset_agent_command_task(&task, command)
+        .await
+        .map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
     let result = ticket.wait().await.map_err(|error| {
-        let status = if error.contains("ASSET_AGENT_REVOKED") { StatusCode::UNAUTHORIZED }
-            else { StatusCode::INTERNAL_SERVER_ERROR };
+        let status = if error.contains("ASSET_AGENT_REVOKED") {
+            StatusCode::UNAUTHORIZED
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
         err(status, error)
     })?;
     let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
@@ -1045,7 +1078,11 @@ pub async fn complete_asset_agent_command_in_transaction(
          WHERE id=? AND agent_id=? AND asset_project_id=? AND status='running' AND claim_epoch=?
          RETURNING command_type,payload_json",
     )
-    .bind(if command.success { "completed" } else { "failed" })
+    .bind(if command.success {
+        "completed"
+    } else {
+        "failed"
+    })
     .bind(json!({"success":command.success,"error":command.error}).to_string())
     .bind(command.timestamp_unix)
     .bind(&command.command_id)
@@ -1061,9 +1098,17 @@ pub async fn complete_asset_agent_command_in_transaction(
     let payload: Value = serde_json::from_str(&payload_raw).unwrap_or_else(|_| json!({}));
 
     if command.success && command_type == "select_directory" {
-        let directory_id = command.directory_id.as_deref().filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| "ASSET_COMMAND_DIRECTORY_REQUIRED: directory_id is required".to_owned())?;
-        let label = command.display_label.as_deref().filter(|value| !value.trim().is_empty())
+        let directory_id = command
+            .directory_id
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| {
+                "ASSET_COMMAND_DIRECTORY_REQUIRED: directory_id is required".to_owned()
+            })?;
+        let label = command
+            .display_label
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
             .ok_or_else(|| "ASSET_COMMAND_LABEL_REQUIRED: display_label is required".to_owned())?;
         sqlx::query(
             "INSERT INTO asset_directories(id,asset_project_id,agent_id,display_label,created_at_unix)
@@ -1072,14 +1117,29 @@ pub async fn complete_asset_agent_command_in_transaction(
          .bind(label).bind(command.timestamp_unix).execute(&mut *connection).await
          .map_err(|error| format!("ASSET_COMMAND_DIRECTORY_INSERT_FAILED: {error}"))?;
     } else if command.success && command_type == "select_game_project_directory" {
-        let linked_game_project_id = payload.get("game_project_id").and_then(Value::as_str)
-            .ok_or_else(|| "ASSET_COMMAND_GAME_PROJECT_MISSING: Command has no linked Game Project ID".to_owned())?;
+        let linked_game_project_id = payload
+            .get("game_project_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                "ASSET_COMMAND_GAME_PROJECT_MISSING: Command has no linked Game Project ID"
+                    .to_owned()
+            })?;
         if command.game_project_id.as_deref() != Some(linked_game_project_id) {
-            return Err("ASSET_COMMAND_GAME_PROJECT_MISMATCH: response does not match command".into());
+            return Err(
+                "ASSET_COMMAND_GAME_PROJECT_MISMATCH: response does not match command".into(),
+            );
         }
-        let directory_id = command.directory_id.as_deref().filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| "ASSET_COMMAND_DIRECTORY_REQUIRED: directory_id is required".to_owned())?;
-        let label = command.display_label.as_deref().filter(|value| !value.trim().is_empty())
+        let directory_id = command
+            .directory_id
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| {
+                "ASSET_COMMAND_DIRECTORY_REQUIRED: directory_id is required".to_owned()
+            })?;
+        let label = command
+            .display_label
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
             .ok_or_else(|| "ASSET_COMMAND_LABEL_REQUIRED: display_label is required".to_owned())?;
         sqlx::query(
             "INSERT INTO asset_game_project_directories(id,asset_project_id,game_project_id,agent_id,display_label,created_at_unix)
@@ -1091,27 +1151,53 @@ pub async fn complete_asset_agent_command_in_transaction(
          .execute(&mut *connection).await
          .map_err(|error| format!("ASSET_COMMAND_GAME_DIRECTORY_UPSERT_FAILED: {error}"))?;
     } else if command_type == "promote_asset" {
-        let promotion_id = payload.get("promotion_id").and_then(Value::as_str)
-            .ok_or_else(|| "ASSET_PROMOTION_ID_MISSING: Promotion command has no promotion ID".to_owned())?;
-        if command.promotion_id.as_deref().is_some_and(|value| value != promotion_id) {
+        let promotion_id = payload
+            .get("promotion_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                "ASSET_PROMOTION_ID_MISSING: Promotion command has no promotion ID".to_owned()
+            })?;
+        if command
+            .promotion_id
+            .as_deref()
+            .is_some_and(|value| value != promotion_id)
+        {
             return Err("ASSET_PROMOTION_ID_MISMATCH: result ID does not match command".into());
         }
         let promotion_update = sqlx::query(
             "UPDATE asset_promotions SET status=?,error_text=?,updated_at_unix=?
              WHERE id=? AND asset_project_id=? AND agent_id=? AND status='queued'",
-        ).bind(if command.success { "completed" } else { "failed" })
-         .bind(command.error.as_deref()).bind(command.timestamp_unix).bind(promotion_id)
-         .bind(&command.asset_project_id).bind(&command.device_id)
-         .execute(&mut *connection).await
-         .map_err(|error| format!("ASSET_PROMOTION_UPDATE_FAILED: {error}"))?;
+        )
+        .bind(if command.success {
+            "completed"
+        } else {
+            "failed"
+        })
+        .bind(command.error.as_deref())
+        .bind(command.timestamp_unix)
+        .bind(promotion_id)
+        .bind(&command.asset_project_id)
+        .bind(&command.device_id)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| format!("ASSET_PROMOTION_UPDATE_FAILED: {error}"))?;
         if promotion_update.rows_affected() == 0 {
-            return Err("ASSET_PROMOTION_CONFLICT: Promotion record was not queued for this Agent".into());
+            return Err(
+                "ASSET_PROMOTION_CONFLICT: Promotion record was not queued for this Agent".into(),
+            );
         }
-        let game_project_id = payload.get("game_project_id").and_then(Value::as_str)
+        let game_project_id = payload
+            .get("game_project_id")
+            .and_then(Value::as_str)
             .ok_or_else(|| "ASSET_PROMOTION_GAME_PROJECT_MISSING: no Game Project ID".to_owned())?;
         crate::agent_control::record_event_in_transaction(
-            connection, game_project_id,
-            if command.success { "asset.promotion.completed" } else { "asset.promotion.failed" },
+            connection,
+            game_project_id,
+            if command.success {
+                "asset.promotion.completed"
+            } else {
+                "asset.promotion.failed"
+            },
             Some(promotion_id),
             json!({
                 "asset_project_id": command.asset_project_id,
@@ -1120,13 +1206,23 @@ pub async fn complete_asset_agent_command_in_transaction(
                 "destination_relative_path": payload.get("destination_relative_path"),
                 "error": command.error.as_deref()
             }),
-        ).await.map_err(|error| format!("ASSET_PROMOTION_AUDIT_FAILED: {error}"))?;
+        )
+        .await
+        .map_err(|error| format!("ASSET_PROMOTION_AUDIT_FAILED: {error}"))?;
         if let Some(job_id) = payload.get("job_id").and_then(Value::as_str) {
             let message = if command.success {
-                format!("Asset Promotion 완료: {}", payload.get("destination_relative_path")
-                    .and_then(Value::as_str).unwrap_or("Assets/CRAI"))
+                format!(
+                    "Asset Promotion 완료: {}",
+                    payload
+                        .get("destination_relative_path")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Assets/CRAI")
+                )
             } else {
-                format!("Asset Promotion 실패: {}", command.error.as_deref().unwrap_or("Agent promotion failed"))
+                format!(
+                    "Asset Promotion 실패: {}",
+                    command.error.as_deref().unwrap_or("Agent promotion failed")
+                )
             };
             sqlx::query(
                 "INSERT INTO asset_conversation_messages(id,asset_project_id,job_id,role,content,created_at_unix)
@@ -1147,9 +1243,12 @@ pub async fn complete_command(
     Json(p): Json<CommandResult>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
-    let claim_epoch = p.claim_epoch.ok_or_else(|| err(
-        StatusCode::BAD_REQUEST, "claim_epoch is required for command completion"
-    ))?;
+    let claim_epoch = p.claim_epoch.ok_or_else(|| {
+        err(
+            StatusCode::BAD_REQUEST,
+            "claim_epoch is required for command completion",
+        )
+    })?;
     let command = CompleteAssetAgentCommand {
         command_id,
         device_id,
@@ -1164,23 +1263,35 @@ pub async fn complete_command(
         timestamp_unix: now(),
     };
     let task = crate::workspace::workspace_writer_task("asset.agent.command.complete");
-    let ticket = state.agent_writer.submit_complete_asset_agent_command_task(&task, command)
-        .await.map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    let ticket = state
+        .agent_writer
+        .submit_complete_asset_agent_command_task(&task, command)
+        .await
+        .map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
     let result = ticket.wait().await.map_err(|error| {
-        let status = if error.contains("ASSET_COMMAND_STALE") || error.contains("ASSET_PROMOTION_CONFLICT") {
+        let status = if error.contains("ASSET_COMMAND_STALE")
+            || error.contains("ASSET_PROMOTION_CONFLICT")
+        {
             StatusCode::CONFLICT
         } else if error.contains("ASSET_COMMAND_DIRECTORY_REQUIRED")
             || error.contains("ASSET_COMMAND_LABEL_REQUIRED")
             || error.contains("ASSET_COMMAND_GAME_PROJECT_MISMATCH")
-            || error.contains("ASSET_PROMOTION_ID_MISMATCH") {
+            || error.contains("ASSET_PROMOTION_ID_MISMATCH")
+        {
             StatusCode::BAD_REQUEST
         } else {
             StatusCode::INTERNAL_SERVER_ERROR
         };
         err(status, error)
     })?;
-    serde_json::from_str(result.returned_text.as_deref().unwrap_or("{\"accepted\":true}"))
-        .map(Json).map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))
+    serde_json::from_str(
+        result
+            .returned_text
+            .as_deref()
+            .unwrap_or("{\"accepted\":true}"),
+    )
+    .map(Json)
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))
 }
 
 #[derive(Deserialize)]
@@ -1227,28 +1338,42 @@ pub async fn create_asset_job_in_transaction(
         "SELECT game_project_id FROM asset_game_project_directories WHERE asset_project_id=?
          UNION SELECT target_project_id FROM asset_projects
          WHERE id=? AND target_project_id IS NOT NULL",
-    ).bind(&command.asset_project_id).bind(&command.asset_project_id)
-     .fetch_all(&mut *connection).await
-     .map_err(|error| format!("ASSET_JOB_CREATE_LINK_LOOKUP_FAILED: {error}"))?;
+    )
+    .bind(&command.asset_project_id)
+    .bind(&command.asset_project_id)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| format!("ASSET_JOB_CREATE_LINK_LOOKUP_FAILED: {error}"))?;
     for target_project_id in linked_project_ids {
         crate::cross_system_ledger::append_trusted_event_in_transaction(
-            connection, &target_project_id,
+            connection,
+            &target_project_id,
             crate::cross_system_ledger::EventIngestRequest {
-                source:"asset".into(), event_type:"asset.job.created".into(),
-                external_event_id:format!("{}:created",command.id),
-                correlation_id:Some(command.id.clone()), actor:Some("asset-workspace".into()),
-                occurred_at_unix:Some(command.timestamp_unix),
-                payload:json!({"asset_project_id":command.asset_project_id,"job_id":command.id,
+                source: "asset".into(),
+                event_type: "asset.job.created".into(),
+                external_event_id: format!("{}:created", command.id),
+                correlation_id: Some(command.id.clone()),
+                actor: Some("asset-workspace".into()),
+                occurred_at_unix: Some(command.timestamp_unix),
+                payload: json!({"asset_project_id":command.asset_project_id,"job_id":command.id,
                     "job_type":command.job_type,"status":"awaiting_approval",
                     "priority":command.priority,"approval_required":true}),
-                evidence_refs:vec![format!("asset-job:{}",command.id)],
-            }, command.timestamp_unix,
-        ).await.map_err(|error| format!("ASSET_JOB_CREATE_LEDGER_FAILED: {error}"))?;
+                evidence_refs: vec![format!("asset-job:{}", command.id)],
+            },
+            command.timestamp_unix,
+        )
+        .await
+        .map_err(|error| format!("ASSET_JOB_CREATE_LEDGER_FAILED: {error}"))?;
         crate::agent_control::record_event_in_transaction(
-            connection, &target_project_id, "asset.job.created", Some(&command.id),
+            connection,
+            &target_project_id,
+            "asset.job.created",
+            Some(&command.id),
             json!({"asset_project_id":command.asset_project_id,"job_type":command.job_type,
                 "priority":command.priority,"approval_required":true}),
-        ).await.map_err(|error| format!("ASSET_JOB_CREATE_AUDIT_FAILED: {error}"))?;
+        )
+        .await
+        .map_err(|error| format!("ASSET_JOB_CREATE_AUDIT_FAILED: {error}"))?;
     }
     Ok(json!({"id":command.id,"status":"awaiting_approval",
         "job_type":command.job_type,"priority":command.priority}))
@@ -2132,7 +2257,10 @@ pub async fn create_job(
     let timestamp = now();
     let priority = p.priority.unwrap_or(50);
     if !(0..=100).contains(&priority) {
-        return Err(err(StatusCode::BAD_REQUEST, "priority must be between 0 and 100"));
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "priority must be between 0 and 100",
+        ));
     }
     let command = CreateAssetJobCommand {
         id: id_job.clone(),
@@ -2145,9 +2273,15 @@ pub async fn create_job(
         timestamp_unix: timestamp,
     };
     let task = crate::workspace::workspace_writer_task("asset.job.create");
-    let ticket = state.agent_writer.submit_create_asset_job_task(&task, command)
-        .await.map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
-    let result = ticket.wait().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let ticket = state
+        .agent_writer
+        .submit_create_asset_job_task(&task, command)
+        .await
+        .map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    let result = ticket
+        .wait()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(response))
@@ -2179,16 +2313,23 @@ pub async fn create_asset_revision_in_transaction(
     command: &CreateAssetRevisionCommand,
 ) -> Result<Value, String> {
     sqlx::query("UPDATE asset_projects SET updated_at=updated_at WHERE id=?")
-        .bind(&command.asset_project_id).execute(&mut *connection).await
+        .bind(&command.asset_project_id)
+        .execute(&mut *connection)
+        .await
         .map_err(|error| format!("ASSET_REVISION_PROJECT_LOCK_FAILED: {error}"))?;
     let next_revision: i64 = sqlx::query_scalar(
         "SELECT COALESCE(MAX(revision_number),0)+1 FROM asset_jobs
          WHERE asset_project_id=? AND parent_job_id=?",
-    ).bind(&command.asset_project_id).bind(&command.parent_job_id)
-     .fetch_one(&mut *connection).await
-     .map_err(|error| format!("ASSET_REVISION_NUMBER_ALLOCATION_FAILED: {error}"))?;
+    )
+    .bind(&command.asset_project_id)
+    .bind(&command.parent_job_id)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| format!("ASSET_REVISION_NUMBER_ALLOCATION_FAILED: {error}"))?;
     let title = format!("{} · Revision {}", command.parent_title, next_revision)
-        .chars().take(120).collect::<String>();
+        .chars()
+        .take(120)
+        .collect::<String>();
     sqlx::query(
         "INSERT INTO asset_jobs
          (id,asset_project_id,job_type,title,brief,parameters_json,status,priority,parent_job_id,revision_number,created_at_unix,updated_at_unix)
@@ -2213,19 +2354,27 @@ pub async fn create_asset_revision_in_transaction(
                 "revision_number":next_revision,"sha256":command.source_glb_sha256}),
         ).await.map_err(|error| format!("ASSET_REVISION_AUDIT_FAILED: {error}"))?;
         crate::cross_system_ledger::append_trusted_event_in_transaction(
-            connection, target_id,
+            connection,
+            target_id,
             crate::cross_system_ledger::EventIngestRequest {
-                source:"asset".into(), event_type:"asset.job.revision_created".into(),
-                external_event_id:format!("{}:revision_created",command.id),
-                correlation_id:Some(command.parent_job_id.clone()),
-                actor:Some("asset-workspace".into()),
-                occurred_at_unix:Some(command.timestamp_unix),
-                payload:json!({"asset_project_id":command.asset_project_id,"job_id":command.id,
+                source: "asset".into(),
+                event_type: "asset.job.revision_created".into(),
+                external_event_id: format!("{}:revision_created", command.id),
+                correlation_id: Some(command.parent_job_id.clone()),
+                actor: Some("asset-workspace".into()),
+                occurred_at_unix: Some(command.timestamp_unix),
+                payload: json!({"asset_project_id":command.asset_project_id,"job_id":command.id,
                     "source_job_id":command.parent_job_id,"revision_number":next_revision,
                     "source_glb_sha256":command.source_glb_sha256}),
-                evidence_refs:vec![format!("asset-job:{}",command.parent_job_id),format!("asset-job:{}",command.id)],
-            }, command.timestamp_unix,
-        ).await.map_err(|error| format!("ASSET_REVISION_LEDGER_FAILED: {error}"))?;
+                evidence_refs: vec![
+                    format!("asset-job:{}", command.parent_job_id),
+                    format!("asset-job:{}", command.id),
+                ],
+            },
+            command.timestamp_unix,
+        )
+        .await
+        .map_err(|error| format!("ASSET_REVISION_LEDGER_FAILED: {error}"))?;
     }
     Ok(json!({
         "id":command.id,"source_job_id":command.parent_job_id,"parent_job_id":command.parent_job_id,
@@ -2399,9 +2548,15 @@ pub async fn create_asset_revision(
         timestamp_unix: timestamp,
     };
     let task = crate::workspace::workspace_writer_task("asset.revision.create");
-    let ticket = state.agent_writer.submit_create_asset_revision_task(&task, command)
-        .await.map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
-    let result = ticket.wait().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let ticket = state
+        .agent_writer
+        .submit_create_asset_revision_task(&task, command)
+        .await
+        .map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    let result = ticket
+        .wait()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(response))
@@ -2527,18 +2682,26 @@ pub async fn update_asset_job_priority_in_transaction(
         "UPDATE asset_jobs SET priority=?,updated_at_unix=?
          WHERE id=? AND asset_project_id=? AND status IN ('awaiting_approval','queued')",
     )
-    .bind(command.priority).bind(command.timestamp_unix)
-    .bind(&command.job_id).bind(&command.asset_project_id)
-    .execute(&mut *connection).await
+    .bind(command.priority)
+    .bind(command.timestamp_unix)
+    .bind(&command.job_id)
+    .bind(&command.asset_project_id)
+    .execute(&mut *connection)
+    .await
     .map_err(|error| format!("Asset job priority update failed: {error}"))?;
     if changed.rows_affected() == 0 {
         return Err("ASSET_JOB_PRIORITY_CONFLICT: Only awaiting-approval or queued jobs can be reprioritized".into());
     }
     if let Some(target_id) = command.target_project_id.as_deref() {
         crate::agent_control::record_event_in_transaction(
-            connection, target_id, "asset.job.priority_changed", Some(&command.job_id),
+            connection,
+            target_id,
+            "asset.job.priority_changed",
+            Some(&command.job_id),
             json!({"asset_project_id":command.asset_project_id,"priority":command.priority}),
-        ).await.map_err(|error| format!("Asset priority audit failed: {error}"))?;
+        )
+        .await
+        .map_err(|error| format!("Asset priority audit failed: {error}"))?;
         crate::cross_system_ledger::append_trusted_event_in_transaction(
             connection, target_id,
             crate::cross_system_ledger::EventIngestRequest {
@@ -2554,7 +2717,9 @@ pub async fn update_asset_job_priority_in_transaction(
             command.timestamp_unix,
         ).await.map_err(|error| format!("Asset priority ledger append failed: {error}"))?;
     }
-    Ok(json!({"job_id":command.job_id,"priority":command.priority,"audit_recorded":command.target_project_id.is_some()}))
+    Ok(
+        json!({"job_id":command.job_id,"priority":command.priority,"audit_recorded":command.target_project_id.is_some()}),
+    )
 }
 
 pub async fn update_job_priority(
@@ -2566,7 +2731,10 @@ pub async fn update_job_priority(
     crate::agent_control::require_control_auth(&headers)?;
     let target_project_id = require_asset_project_write(&state, &project_id).await?;
     if !(0..=100).contains(&request.priority) {
-        return Err(err(StatusCode::BAD_REQUEST, "priority must be between 0 and 100"));
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "priority must be between 0 and 100",
+        ));
     }
     let timestamp = now();
     let command = UpdateAssetJobPriorityCommand {
@@ -2578,11 +2746,17 @@ pub async fn update_job_priority(
         event_id: format!("{job_id}:priority:{timestamp}:{}", Uuid::new_v4()),
     };
     let task = crate::workspace::workspace_writer_task("asset.job.priority.update");
-    let ticket = state.agent_writer.submit_update_asset_job_priority_task(&task, command)
-        .await.map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    let ticket = state
+        .agent_writer
+        .submit_update_asset_job_priority_task(&task, command)
+        .await
+        .map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
     let result = ticket.wait().await.map_err(|error| {
-        let status = if error.contains("ASSET_JOB_PRIORITY_CONFLICT") { StatusCode::CONFLICT }
-            else { StatusCode::INTERNAL_SERVER_ERROR };
+        let status = if error.contains("ASSET_JOB_PRIORITY_CONFLICT") {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
         err(status, error)
     })?;
     let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
@@ -2713,17 +2887,27 @@ pub async fn approve_asset_job_in_transaction(
         "UPDATE asset_jobs SET status='queued',updated_at_unix=?
          WHERE id=? AND asset_project_id=? AND status='awaiting_approval'",
     )
-    .bind(command.timestamp_unix).bind(&command.job_id).bind(&command.asset_project_id)
-    .execute(&mut *connection).await
+    .bind(command.timestamp_unix)
+    .bind(&command.job_id)
+    .bind(&command.asset_project_id)
+    .execute(&mut *connection)
+    .await
     .map_err(|error| format!("Asset job approval update failed: {error}"))?;
     if result.rows_affected() == 0 {
-        return Err("ASSET_JOB_APPROVAL_CONFLICT: Job not found or is not awaiting approval".into());
+        return Err(
+            "ASSET_JOB_APPROVAL_CONFLICT: Job not found or is not awaiting approval".into(),
+        );
     }
     if let Some(target_id) = command.target_project_id.as_deref() {
         crate::agent_control::record_event_in_transaction(
-            connection, target_id, "asset.job.approved", Some(&command.job_id),
+            connection,
+            target_id,
+            "asset.job.approved",
+            Some(&command.job_id),
             json!({"asset_project_id":command.asset_project_id,"approval":"explicit_user_action"}),
-        ).await.map_err(|error| format!("Asset job approval audit failed: {error}"))?;
+        )
+        .await
+        .map_err(|error| format!("Asset job approval audit failed: {error}"))?;
         crate::cross_system_ledger::append_trusted_event_in_transaction(
             connection, target_id,
             crate::cross_system_ledger::EventIngestRequest {
@@ -2739,7 +2923,9 @@ pub async fn approve_asset_job_in_transaction(
             command.timestamp_unix,
         ).await.map_err(|error| format!("Asset job approval ledger append failed: {error}"))?;
     }
-    Ok(json!({"id":command.job_id,"status":"queued","audit_recorded":command.target_project_id.is_some()}))
+    Ok(
+        json!({"id":command.job_id,"status":"queued","audit_recorded":command.target_project_id.is_some()}),
+    )
 }
 
 pub async fn approve_job(
@@ -2756,11 +2942,17 @@ pub async fn approve_job(
         timestamp_unix: now(),
     };
     let task = crate::workspace::workspace_writer_task("asset.job.approve");
-    let ticket = state.agent_writer.submit_approve_asset_job_task(&task, command)
-        .await.map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    let ticket = state
+        .agent_writer
+        .submit_approve_asset_job_task(&task, command)
+        .await
+        .map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
     let result = ticket.wait().await.map_err(|error| {
-        let status = if error.contains("ASSET_JOB_APPROVAL_CONFLICT") { StatusCode::CONFLICT }
-            else { StatusCode::INTERNAL_SERVER_ERROR };
+        let status = if error.contains("ASSET_JOB_APPROVAL_CONFLICT") {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
         err(status, error)
     })?;
     let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
@@ -2814,8 +3006,10 @@ pub async fn claim_asset_job_in_transaction(
         "SELECT COUNT(*) FROM asset_agents
          WHERE id=? AND asset_project_id=? AND status IN ('paired','online')",
     )
-    .bind(&command.device_id).bind(&command.asset_project_id)
-    .fetch_one(&mut *connection).await
+    .bind(&command.device_id)
+    .bind(&command.asset_project_id)
+    .fetch_one(&mut *connection)
+    .await
     .map_err(|error| format!("Asset Agent active-state check failed: {error}"))?;
     if active != 1 {
         return Err("ASSET_AGENT_REVOKED: Agent has been revoked".into());
@@ -2837,7 +3031,8 @@ pub async fn claim_asset_job_in_transaction(
     )
     .bind(command.timestamp_unix.saturating_sub(120))
     .bind(command.timestamp_unix.saturating_sub(120))
-    .fetch_all(&mut *connection).await
+    .fetch_all(&mut *connection)
+    .await
     .map_err(|error| format!("Asset host resource telemetry lookup failed: {error}"))?;
     let host_resource_pressure = recent_host_diagnoses.iter().any(|raw| {
         serde_json::from_str::<Value>(raw)
@@ -2854,16 +3049,27 @@ pub async fn claim_asset_job_in_transaction(
         "UPDATE asset_jobs SET status='queued',agent_id=NULL,updated_at_unix=?
          WHERE asset_project_id=? AND status='running' AND updated_at_unix <= ?",
     )
-    .bind(command.timestamp_unix).bind(&command.asset_project_id)
-    .bind(command.timestamp_unix.saturating_sub(ASSET_JOB_LEASE_TTL_SECONDS))
-    .execute(&mut *connection).await
+    .bind(command.timestamp_unix)
+    .bind(&command.asset_project_id)
+    .bind(
+        command
+            .timestamp_unix
+            .saturating_sub(ASSET_JOB_LEASE_TTL_SECONDS),
+    )
+    .execute(&mut *connection)
+    .await
     .map_err(|error| format!("Stale Asset Job lease recovery failed: {error}"))?;
     let active_asset_jobs: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM asset_jobs
          WHERE status='running' AND updated_at_unix > ?",
     )
-    .bind(command.timestamp_unix.saturating_sub(ASSET_JOB_LEASE_TTL_SECONDS))
-    .fetch_one(&mut *connection).await
+    .bind(
+        command
+            .timestamp_unix
+            .saturating_sub(ASSET_JOB_LEASE_TTL_SECONDS),
+    )
+    .fetch_one(&mut *connection)
+    .await
     .map_err(|error| format!("Global Asset Job concurrency check failed: {error}"))?;
     if !global_asset_slot_available(active_asset_jobs) {
         return Ok(json!({
@@ -2885,16 +3091,21 @@ pub async fn claim_asset_job_in_transaction(
          ) AND status='queued'
          RETURNING id,title,brief,job_type,parameters_json",
     )
-    .bind(&command.device_id).bind(command.timestamp_unix)
-    .bind(&command.asset_project_id).bind(command.timestamp_unix)
-    .fetch_optional(&mut *connection).await
+    .bind(&command.device_id)
+    .bind(command.timestamp_unix)
+    .bind(&command.asset_project_id)
+    .bind(command.timestamp_unix)
+    .fetch_optional(&mut *connection)
+    .await
     .map_err(|error| format!("Atomic Asset Job claim failed: {error}"))?;
     if let Some(row) = row {
         let id: String = row.try_get("id").map_err(|error| error.to_string())?;
         let title: String = row.try_get("title").map_err(|error| error.to_string())?;
         let brief: String = row.try_get("brief").map_err(|error| error.to_string())?;
         let job_type: String = row.try_get("job_type").map_err(|error| error.to_string())?;
-        let params: String = row.try_get("parameters_json").map_err(|error| error.to_string())?;
+        let params: String = row
+            .try_get("parameters_json")
+            .map_err(|error| error.to_string())?;
         Ok(json!({"job":{
             "id":id,"title":title,"brief":brief,"job_type":job_type,
             "parameters":serde_json::from_str::<Value>(&params).unwrap_or(json!({}))
@@ -2915,11 +3126,17 @@ pub async fn next_job(
         timestamp_unix: now(),
     };
     let task = crate::workspace::workspace_writer_task("asset.agent.job.claim");
-    let ticket = state.agent_writer.submit_claim_asset_job_task(&task, command)
-        .await.map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    let ticket = state
+        .agent_writer
+        .submit_claim_asset_job_task(&task, command)
+        .await
+        .map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
     let result = ticket.wait().await.map_err(|error| {
-        let status = if error.contains("ASSET_AGENT_REVOKED") { StatusCode::UNAUTHORIZED }
-            else { StatusCode::INTERNAL_SERVER_ERROR };
+        let status = if error.contains("ASSET_AGENT_REVOKED") {
+            StatusCode::UNAUTHORIZED
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
         err(status, error)
     })?;
     let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
@@ -2970,9 +3187,13 @@ pub async fn upload_asset_artifact_in_transaction(
     let previous_path: Option<String> = sqlx::query_scalar(
         "SELECT storage_path FROM asset_artifacts
          WHERE asset_project_id=? AND job_id=? AND filename=?",
-    ).bind(&command.asset_project_id).bind(&command.job_id).bind(&command.filename)
-     .fetch_optional(&mut *connection).await
-     .map_err(|error| format!("ASSET_ARTIFACT_PREVIOUS_PATH_READ_FAILED: {error}"))?;
+    )
+    .bind(&command.asset_project_id)
+    .bind(&command.job_id)
+    .bind(&command.filename)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| format!("ASSET_ARTIFACT_PREVIOUS_PATH_READ_FAILED: {error}"))?;
     sqlx::query(
         "INSERT INTO asset_artifacts(
             id,asset_project_id,job_id,filename,content_type,size_bytes,sha256,storage_path,created_at_unix
@@ -3089,7 +3310,11 @@ pub async fn upload_artifact(
         timestamp_unix: now(),
     };
     let task = crate::workspace::workspace_writer_task("asset.artifact.upload");
-    let ticket = match state.agent_writer.submit_upload_asset_artifact_task(&task, command).await {
+    let ticket = match state
+        .agent_writer
+        .submit_upload_asset_artifact_task(&task, command)
+        .await
+    {
         Ok(ticket) => ticket,
         Err(error) => {
             let _ = tokio::fs::remove_file(&path).await;
@@ -3123,7 +3348,10 @@ pub async fn upload_artifact(
     };
     let metadata: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let previous_path = metadata.get("previous_storage_path").and_then(Value::as_str).map(str::to_owned);
+    let previous_path = metadata
+        .get("previous_storage_path")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
 
     // Retire the previous immutable blob only after the replacement row commits.
     // Never follow a path outside this job's storage directory.
@@ -3364,7 +3592,9 @@ pub async fn report_asset_job_result_in_transaction(
     .fetch_optional(&mut *connection)
     .await
     .map_err(|e| format!("ASSET_JOB_RESULT_DB_ERROR: {e}"))?
-    .ok_or_else(|| "ASSET_JOB_RESULT_NOT_FOUND: Running job not found for this agent".to_string())?;
+    .ok_or_else(|| {
+        "ASSET_JOB_RESULT_NOT_FOUND: Running job not found for this agent".to_string()
+    })?;
     let project_id: String = row.get("asset_project_id");
     let job_type: String = row.get("job_type");
     let previous_status: String = row.get("status");
@@ -3428,7 +3658,10 @@ pub async fn report_asset_job_result_in_transaction(
      .bind(result.to_string()).bind(now()).bind(&job_id).bind(&device_id)
      .execute(&mut *connection).await.map_err(|e| format!("ASSET_JOB_RESULT_DB_ERROR: {e}"))?;
     if changed.rows_affected() == 0 {
-        return Err("ASSET_JOB_RESULT_CONFLICT: Asset job result was already accepted or its lease changed".to_string());
+        return Err(
+            "ASSET_JOB_RESULT_CONFLICT: Asset job result was already accepted or its lease changed"
+                .to_string(),
+        );
     }
 
     let output_summary = if p.output_files.is_empty() {
@@ -3848,7 +4081,9 @@ pub async fn report_job_result(
         failure_feedback,
     };
     let task = crate::workspace::workspace_writer_task("asset.job.result.report");
-    let ticket = state.agent_writer.submit_report_asset_job_result_task(&task, command)
+    let ticket = state
+        .agent_writer
+        .submit_report_asset_job_result_task(&task, command)
         .await
         .map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
     let write_result = ticket.wait().await.map_err(|error| {
@@ -3860,8 +4095,9 @@ pub async fn report_job_result(
             err(StatusCode::INTERNAL_SERVER_ERROR, error)
         }
     })?;
-    let response: Value = serde_json::from_str(write_result.returned_text.as_deref().unwrap_or("{}"))
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let response: Value =
+        serde_json::from_str(write_result.returned_text.as_deref().unwrap_or("{}"))
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(response))
 }
 
@@ -3886,16 +4122,22 @@ pub async fn create_or_retry_asset_promotion_in_transaction(
     let existing = sqlx::query(
         "SELECT id,status,sha256,destination_relative_path FROM asset_promotions
          WHERE job_id=? AND game_project_id=?",
-    ).bind(&command.job_id).bind(&command.game_project_id)
-     .fetch_optional(&mut *connection).await
-     .map_err(|error| format!("ASSET_PROMOTION_LOOKUP_FAILED: {error}"))?;
+    )
+    .bind(&command.job_id)
+    .bind(&command.game_project_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| format!("ASSET_PROMOTION_LOOKUP_FAILED: {error}"))?;
     if let Some(existing) = existing {
         let existing_id: String = existing.get("id");
         let existing_status: String = existing.get("status");
         let existing_digest: String = existing.get("sha256");
         let existing_destination: String = existing.get("destination_relative_path");
         if existing_digest != command.digest {
-            return Err("ASSET_PROMOTION_CONFLICT: Existing promotion references a different GLB digest".into());
+            return Err(
+                "ASSET_PROMOTION_CONFLICT: Existing promotion references a different GLB digest"
+                    .into(),
+            );
         }
         if existing_status == "completed" {
             return Ok(json!({"promotion_id":existing_id,"job_id":command.job_id,
@@ -3909,10 +4151,19 @@ pub async fn create_or_retry_asset_promotion_in_transaction(
                  WHERE agent_id=? AND command_type='promote_asset' AND status IN ('pending','running')",
             ).bind(&command.agent_id).fetch_all(&mut *connection).await
              .map_err(|error| format!("ASSET_PROMOTION_COMMAND_LOOKUP_FAILED: {error}"))?;
-            let pending = commands.iter().any(|row| row.get::<String,_>("payload_json")
-                .parse::<Value>().ok()
-                .and_then(|payload| payload.get("promotion_id").and_then(Value::as_str).map(str::to_owned))
-                .as_deref() == Some(existing_id.as_str()));
+            let pending = commands.iter().any(|row| {
+                row.get::<String, _>("payload_json")
+                    .parse::<Value>()
+                    .ok()
+                    .and_then(|payload| {
+                        payload
+                            .get("promotion_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned)
+                    })
+                    .as_deref()
+                    == Some(existing_id.as_str())
+            });
             if pending {
                 return Ok(json!({"promotion_id":existing_id,"job_id":command.job_id,
                     "game_project_id":command.game_project_id,"status":"queued",
@@ -3920,8 +4171,10 @@ pub async fn create_or_retry_asset_promotion_in_transaction(
                     "idempotent_replay":true}));
             }
         }
-        if !matches!(existing_status.as_str(),"queued"|"failed") {
-            return Err("ASSET_PROMOTION_CONFLICT: Existing promotion has an unsupported state".into());
+        if !matches!(existing_status.as_str(), "queued" | "failed") {
+            return Err(
+                "ASSET_PROMOTION_CONFLICT: Existing promotion has an unsupported state".into(),
+            );
         }
         let retry_payload = json!({
             "promotion_id":existing_id,"game_project_id":command.game_project_id,
@@ -3931,9 +4184,12 @@ pub async fn create_or_retry_asset_promotion_in_transaction(
         sqlx::query(
             "UPDATE asset_promotions SET status='queued',error_text=NULL,updated_at_unix=?
              WHERE id=? AND status IN ('queued','failed')",
-        ).bind(command.timestamp_unix).bind(&existing_id)
-         .execute(&mut *connection).await
-         .map_err(|error| format!("ASSET_PROMOTION_RETRY_UPDATE_FAILED: {error}"))?;
+        )
+        .bind(command.timestamp_unix)
+        .bind(&existing_id)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| format!("ASSET_PROMOTION_RETRY_UPDATE_FAILED: {error}"))?;
         sqlx::query(
             "INSERT INTO asset_agent_commands(id,asset_project_id,agent_id,command_type,payload_json,created_at_unix)
              VALUES(?,?,?,'promote_asset',?,?)",
@@ -3942,23 +4198,34 @@ pub async fn create_or_retry_asset_promotion_in_transaction(
          .execute(&mut *connection).await
          .map_err(|error| format!("ASSET_PROMOTION_RETRY_COMMAND_FAILED: {error}"))?;
         crate::agent_control::record_event_in_transaction(
-            connection,&command.game_project_id,"asset.promotion.retry_requested",
-            Some(&existing_id),json!({"asset_project_id":command.asset_project_id,
+            connection,
+            &command.game_project_id,
+            "asset.promotion.retry_requested",
+            Some(&existing_id),
+            json!({"asset_project_id":command.asset_project_id,
                 "job_id":command.job_id,"sha256":command.digest,
                 "destination_relative_path":existing_destination}),
-        ).await.map_err(|error| format!("ASSET_PROMOTION_RETRY_AUDIT_FAILED: {error}"))?;
+        )
+        .await
+        .map_err(|error| format!("ASSET_PROMOTION_RETRY_AUDIT_FAILED: {error}"))?;
         crate::cross_system_ledger::append_trusted_event_in_transaction(
-            connection,&command.game_project_id,
+            connection,
+            &command.game_project_id,
             crate::cross_system_ledger::EventIngestRequest {
-                source:"asset".into(),event_type:"asset.promotion.retry_requested".into(),
-                external_event_id:format!("{}:retry:{}",existing_id,command.command_id),
-                correlation_id:Some(command.job_id.clone()),actor:Some("asset-workspace".into()),
-                occurred_at_unix:Some(command.timestamp_unix),
-                payload:json!({"promotion_id":existing_id,"job_id":command.job_id,
+                source: "asset".into(),
+                event_type: "asset.promotion.retry_requested".into(),
+                external_event_id: format!("{}:retry:{}", existing_id, command.command_id),
+                correlation_id: Some(command.job_id.clone()),
+                actor: Some("asset-workspace".into()),
+                occurred_at_unix: Some(command.timestamp_unix),
+                payload: json!({"promotion_id":existing_id,"job_id":command.job_id,
                     "sha256":command.digest,"destination_relative_path":existing_destination}),
-                evidence_refs:vec![format!("asset-promotion:{existing_id}")],
-            },command.timestamp_unix,
-        ).await.map_err(|error| format!("ASSET_PROMOTION_RETRY_LEDGER_FAILED: {error}"))?;
+                evidence_refs: vec![format!("asset-promotion:{existing_id}")],
+            },
+            command.timestamp_unix,
+        )
+        .await
+        .map_err(|error| format!("ASSET_PROMOTION_RETRY_LEDGER_FAILED: {error}"))?;
         return Ok(json!({"promotion_id":existing_id,"job_id":command.job_id,
             "game_project_id":command.game_project_id,"status":"queued",
             "destination_relative_path":existing_destination,"sha256":command.digest,
@@ -3980,11 +4247,16 @@ pub async fn create_or_retry_asset_promotion_in_transaction(
      .execute(&mut *connection).await
      .map_err(|error| format!("ASSET_PROMOTION_INSERT_FAILED: {error}"))?;
     crate::agent_control::record_event_in_transaction(
-        connection,&command.game_project_id,"asset.promotion.requested",
-        Some(&command.promotion_id),json!({"asset_project_id":command.asset_project_id,
+        connection,
+        &command.game_project_id,
+        "asset.promotion.requested",
+        Some(&command.promotion_id),
+        json!({"asset_project_id":command.asset_project_id,
             "job_id":command.job_id,"sha256":command.digest,
             "destination_relative_path":command.destination_relative_path}),
-    ).await.map_err(|error| format!("ASSET_PROMOTION_AUDIT_FAILED: {error}"))?;
+    )
+    .await
+    .map_err(|error| format!("ASSET_PROMOTION_AUDIT_FAILED: {error}"))?;
     crate::cross_system_ledger::append_trusted_event_in_transaction(
         connection,&command.game_project_id,
         crate::cross_system_ledger::EventIngestRequest {
@@ -4006,10 +4278,12 @@ pub async fn create_or_retry_asset_promotion_in_transaction(
      .bind(payload.to_string()).bind(command.timestamp_unix)
      .execute(&mut *connection).await
      .map_err(|error| format!("ASSET_PROMOTION_COMMAND_INSERT_FAILED: {error}"))?;
-    Ok(json!({"promotion_id":command.promotion_id,"job_id":command.job_id,
+    Ok(
+        json!({"promotion_id":command.promotion_id,"job_id":command.job_id,
         "game_project_id":command.game_project_id,"status":"queued",
         "destination_relative_path":command.destination_relative_path,
-        "sha256":command.digest,"requires_explicit_user_action":true}))
+        "sha256":command.digest,"requires_explicit_user_action":true}),
+    )
 }
 
 pub async fn promote_asset(
@@ -4139,8 +4413,11 @@ pub async fn promote_asset(
         timestamp_unix: timestamp,
     };
     let task = crate::workspace::workspace_writer_task("asset.promotion.request");
-    let ticket = state.agent_writer.submit_create_or_retry_asset_promotion_task(&task, command)
-        .await.map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    let ticket = state
+        .agent_writer
+        .submit_create_or_retry_asset_promotion_task(&task, command)
+        .await
+        .map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
     let result = ticket.wait().await.map_err(|error| {
         let status = if error.contains("ASSET_PROMOTION_CONFLICT") {
             StatusCode::CONFLICT
@@ -4229,7 +4506,8 @@ pub async fn cancel_job(
         timestamp_unix: now(),
     };
     let task = crate::workspace::workspace_writer_task("asset.job.cancel");
-    let ticket = state.agent_writer
+    let ticket = state
+        .agent_writer
         .submit_cancel_asset_job_task(&task, command)
         .await
         .map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
@@ -4283,8 +4561,10 @@ pub async fn revoke_asset_agent_in_transaction(
         "UPDATE asset_agents SET status='revoked'
          WHERE id=? AND asset_project_id=? AND status!='revoked'",
     )
-    .bind(&command.agent_id).bind(&command.asset_project_id)
-    .execute(&mut *connection).await
+    .bind(&command.agent_id)
+    .bind(&command.asset_project_id)
+    .execute(&mut *connection)
+    .await
     .map_err(|error| format!("Asset Agent revoke update failed: {error}"))?;
     if changed.rows_affected() == 0 {
         return Err("ASSET_AGENT_REVOKE_CONFLICT: Agent not found or already revoked".into());
@@ -4293,17 +4573,23 @@ pub async fn revoke_asset_agent_in_transaction(
         "UPDATE asset_jobs SET status='queued',agent_id=NULL,updated_at_unix=?
          WHERE agent_id=? AND status='running'",
     )
-    .bind(command.timestamp_unix).bind(&command.agent_id)
-    .execute(&mut *connection).await
+    .bind(command.timestamp_unix)
+    .bind(&command.agent_id)
+    .execute(&mut *connection)
+    .await
     .map_err(|error| format!("Revoked Agent Job release failed: {error}"))?
     .rows_affected();
     let failed_commands = sqlx::query(
         "UPDATE asset_agent_commands SET status='failed',result_json=?,completed_at_unix=?
          WHERE agent_id=? AND status IN ('pending','running')",
     )
-    .bind(json!({"success":false,"error":"Agent was revoked before command completion"}).to_string())
-    .bind(command.timestamp_unix).bind(&command.agent_id)
-    .execute(&mut *connection).await
+    .bind(
+        json!({"success":false,"error":"Agent was revoked before command completion"}).to_string(),
+    )
+    .bind(command.timestamp_unix)
+    .bind(&command.agent_id)
+    .execute(&mut *connection)
+    .await
     .map_err(|error| format!("Revoked Agent command failure update failed: {error}"))?
     .rows_affected();
     if let Some(target_id) = command.target_project_id.as_deref() {
@@ -4344,8 +4630,8 @@ pub async fn revoke_agent(
             .fetch_optional(&state.agent_db)
             .await
             .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let asset_project_id = asset_project_id
-        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Agent not found"))?;
+    let asset_project_id =
+        asset_project_id.ok_or_else(|| err(StatusCode::NOT_FOUND, "Agent not found"))?;
     let target_project_id = require_asset_project_write(&state, &asset_project_id).await?;
     let command = RevokeAssetAgentCommand {
         agent_id: agent_id.clone(),
@@ -4354,11 +4640,17 @@ pub async fn revoke_agent(
         timestamp_unix: now(),
     };
     let task = crate::workspace::workspace_writer_task("asset.agent.revoke");
-    let ticket = state.agent_writer.submit_revoke_asset_agent_task(&task, command)
-        .await.map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    let ticket = state
+        .agent_writer
+        .submit_revoke_asset_agent_task(&task, command)
+        .await
+        .map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
     let result = ticket.wait().await.map_err(|error| {
-        let status = if error.contains("ASSET_AGENT_REVOKE_CONFLICT") { StatusCode::NOT_FOUND }
-            else { StatusCode::INTERNAL_SERVER_ERROR };
+        let status = if error.contains("ASSET_AGENT_REVOKE_CONFLICT") {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
         err(status, error)
     })?;
     let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))

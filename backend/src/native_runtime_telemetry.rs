@@ -229,22 +229,72 @@ pub async fn record(
             crate::sqlite_writer::SqliteValue::Text(input.model_fingerprint.clone()),
             crate::sqlite_writer::SqliteValue::Integer(input.process_id),
             crate::sqlite_writer::SqliteValue::Integer(input.observed_at_unix_ms),
-            input.kv_capacity_bytes.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-            input.kv_used_bytes.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-            input.kv_occupied_cells.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-            input.kv_total_cells.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-            input.kv_type_k.clone().map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-            input.kv_type_v.clone().map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-            input.moe_cache_capacity_bytes.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-            input.moe_cache_resident_bytes.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-            input.moe_cache_hits.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-            input.moe_cache_misses.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-            input.moe_cache_evictions.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-            input.moe_cpu_fallbacks.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-            input.moe_transfer_bytes.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-            input.moe_transfer_duration_us.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-            input.moe_prefetch_hits.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-            input.moe_prefetch_misses.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input
+                .kv_capacity_bytes
+                .map(crate::sqlite_writer::SqliteValue::Integer)
+                .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input
+                .kv_used_bytes
+                .map(crate::sqlite_writer::SqliteValue::Integer)
+                .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input
+                .kv_occupied_cells
+                .map(crate::sqlite_writer::SqliteValue::Integer)
+                .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input
+                .kv_total_cells
+                .map(crate::sqlite_writer::SqliteValue::Integer)
+                .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input
+                .kv_type_k
+                .clone()
+                .map(crate::sqlite_writer::SqliteValue::Text)
+                .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input
+                .kv_type_v
+                .clone()
+                .map(crate::sqlite_writer::SqliteValue::Text)
+                .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input
+                .moe_cache_capacity_bytes
+                .map(crate::sqlite_writer::SqliteValue::Integer)
+                .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input
+                .moe_cache_resident_bytes
+                .map(crate::sqlite_writer::SqliteValue::Integer)
+                .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input
+                .moe_cache_hits
+                .map(crate::sqlite_writer::SqliteValue::Integer)
+                .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input
+                .moe_cache_misses
+                .map(crate::sqlite_writer::SqliteValue::Integer)
+                .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input
+                .moe_cache_evictions
+                .map(crate::sqlite_writer::SqliteValue::Integer)
+                .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input
+                .moe_cpu_fallbacks
+                .map(crate::sqlite_writer::SqliteValue::Integer)
+                .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input
+                .moe_transfer_bytes
+                .map(crate::sqlite_writer::SqliteValue::Integer)
+                .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input
+                .moe_transfer_duration_us
+                .map(crate::sqlite_writer::SqliteValue::Integer)
+                .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input
+                .moe_prefetch_hits
+                .map(crate::sqlite_writer::SqliteValue::Integer)
+                .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input
+                .moe_prefetch_misses
+                .map(crate::sqlite_writer::SqliteValue::Integer)
+                .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
             crate::sqlite_writer::SqliteValue::Integer(input.layers.len() as i64),
             crate::sqlite_writer::SqliteValue::Integer(now),
         ],
@@ -274,8 +324,11 @@ pub async fn record(
             ],
         ));
     }
-    state.agent_writer.execute("native-runtime-telemetry-persist", statements)
-        .await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    state
+        .agent_writer
+        .execute("native-runtime-telemetry-persist", statements)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     let inserted: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM native_runtime_telemetry WHERE id=?")
@@ -291,7 +344,6 @@ pub async fn record(
             "observed_at_unix_ms": input.observed_at_unix_ms
         })));
     }
-
 
     Ok(Json(json!({
         "success": true,

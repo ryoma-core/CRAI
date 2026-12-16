@@ -360,22 +360,35 @@ pub(crate) async fn ingest_knowledge_graph_in_writer_transaction(
         || request.relations.is_empty()
         || request.relations.len() > 512
     {
-        return Err("BAD_REQUEST: Graph ingest requires 1..=256 entities and 1..=512 relations".into());
+        return Err(
+            "BAD_REQUEST: Graph ingest requires 1..=256 entities and 1..=512 relations".into(),
+        );
     }
     let mut entity_ids = std::collections::HashMap::<String, String>::new();
     for entity in &request.entities {
         let id = ensure_entity(&mut *connection, entity, now)
-            .await.map_err(|error| format!("BAD_REQUEST: {error}"))?;
+            .await
+            .map_err(|error| format!("BAD_REQUEST: {error}"))?;
         entity_ids.insert(entity.identity_key.trim().to_string(), id);
     }
     let mut inserted = 0usize;
     for relation in &request.relations {
         let subject_id = entity_ids
             .get(relation.subject_identity_key.trim())
-            .ok_or_else(|| format!("BAD_REQUEST: Unknown subject entity key: {}", relation.subject_identity_key))?;
+            .ok_or_else(|| {
+                format!(
+                    "BAD_REQUEST: Unknown subject entity key: {}",
+                    relation.subject_identity_key
+                )
+            })?;
         let object_id = entity_ids
             .get(relation.object_identity_key.trim())
-            .ok_or_else(|| format!("BAD_REQUEST: Unknown object entity key: {}", relation.object_identity_key))?;
+            .ok_or_else(|| {
+                format!(
+                    "BAD_REQUEST: Unknown object entity key: {}",
+                    relation.object_identity_key
+                )
+            })?;
         let predicate = relation.predicate.trim().to_lowercase();
         if !bounded_graph_text(&predicate, 128)
             || relation.source_claim_id.trim().is_empty()
@@ -388,14 +401,21 @@ pub(crate) async fn ingest_knowledge_graph_in_writer_transaction(
         }
         let from = relation.valid_from_unix.unwrap_or(now);
         if !valid_temporal_interval(from, relation.valid_to_unix) {
-            return Err("BAD_REQUEST: Relation valid_to_unix must not precede valid_from_unix".into());
+            return Err(
+                "BAD_REQUEST: Relation valid_to_unix must not precede valid_from_unix".into(),
+            );
         }
         let claim = sqlx::query("SELECT validation_status FROM knowledge_claims WHERE id=?")
             .bind(relation.source_claim_id.trim())
             .fetch_optional(&mut *connection)
             .await
             .map_err(|error| format!("Could not read source claim: {error}"))?
-            .ok_or_else(|| format!("BAD_REQUEST: Source claim not found: {}", relation.source_claim_id))?;
+            .ok_or_else(|| {
+                format!(
+                    "BAD_REQUEST: Source claim not found: {}",
+                    relation.source_claim_id
+                )
+            })?;
         let status: String = claim.get("validation_status");
         let factor = evidence_factor(&status).ok_or_else(|| {
             "CONFLICT: Rejected or unsupported claims cannot support graph relations".to_string()
@@ -431,10 +451,18 @@ async fn ingest_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
     request: GraphIngestRequest,
 ) -> Result<Value, String> {
-    let command = IngestKnowledgeGraphCommand { request, now_unix: now_unix() };
+    let command = IngestKnowledgeGraphCommand {
+        request,
+        now_unix: now_unix(),
+    };
     let task = crate::workspace::workspace_writer_task("knowledge_graph.ingest");
-    let ticket = writer.submit_ingest_knowledge_graph_task(&task, command).await?;
-    let result = ticket.wait().await.map_err(|error| format!("Knowledge Graph ingest: {error}"))?;
+    let ticket = writer
+        .submit_ingest_knowledge_graph_task(&task, command)
+        .await?;
+    let result = ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Knowledge Graph ingest: {error}"))?;
     serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| format!("Decode Knowledge Graph ingest result: {error}"))
 }
@@ -443,16 +471,18 @@ pub async fn ingest(
     State(state): State<Arc<AppState>>,
     Json(request): Json<GraphIngestRequest>,
 ) -> ApiResult {
-    let result = ingest_queued(&state.agent_writer, request).await.map_err(|error| {
-        let (status, message) = if let Some(message) = error.strip_prefix("BAD_REQUEST: ") {
-            (StatusCode::BAD_REQUEST, message.to_owned())
-        } else if let Some(message) = error.strip_prefix("CONFLICT: ") {
-            (StatusCode::CONFLICT, message.to_owned())
-        } else {
-            (StatusCode::INTERNAL_SERVER_ERROR, error)
-        };
-        err(status, message)
-    })?;
+    let result = ingest_queued(&state.agent_writer, request)
+        .await
+        .map_err(|error| {
+            let (status, message) = if let Some(message) = error.strip_prefix("BAD_REQUEST: ") {
+                (StatusCode::BAD_REQUEST, message.to_owned())
+            } else if let Some(message) = error.strip_prefix("CONFLICT: ") {
+                (StatusCode::CONFLICT, message.to_owned())
+            } else {
+                (StatusCode::INTERNAL_SERVER_ERROR, error)
+            };
+            err(status, message)
+        })?;
     Ok(Json(result))
 }
 
@@ -2596,7 +2626,9 @@ mod tests {
 
 #[cfg(test)]
 mod writer_ingest_tests {
-    use super::{GraphEntityInput, GraphIngestRequest, GraphRelationInput, IngestKnowledgeGraphCommand};
+    use super::{
+        GraphEntityInput, GraphIngestRequest, GraphRelationInput, IngestKnowledgeGraphCommand,
+    };
     use crate::sqlite_writer::SqliteWriteQueue;
     use crate::workspace::workspace_writer_task;
     use sqlx::sqlite::SqlitePoolOptions;
@@ -2621,9 +2653,16 @@ mod writer_ingest_tests {
                 alias_key TEXT NOT NULL,created_at_unix INTEGER NOT NULL,
                 UNIQUE(entity_id,alias_key)
             )",
-        ).execute(&pool).await.unwrap();
-        sqlx::query("CREATE TABLE knowledge_claims(id TEXT PRIMARY KEY,validation_status TEXT NOT NULL)")
-            .execute(&pool).await.unwrap();
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "CREATE TABLE knowledge_claims(id TEXT PRIMARY KEY,validation_status TEXT NOT NULL)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         sqlx::query(
             "CREATE TABLE knowledge_graph_relations(
                 id TEXT PRIMARY KEY,subject_entity_id TEXT NOT NULL,predicate TEXT NOT NULL,
@@ -2635,42 +2674,52 @@ mod writer_ingest_tests {
         ).execute(&pool).await.unwrap();
 
         let writer = SqliteWriteQueue::start(pool.clone(), "knowledge-graph-writer-test")
-            .await.unwrap();
+            .await
+            .unwrap();
         let command = IngestKnowledgeGraphCommand {
             request: GraphIngestRequest {
-                entities: vec![
-                    GraphEntityInput {
-                        name: "Active Directory".into(),
-                        entity_type: "technology".into(),
-                        identity_key: "technology:active-directory".into(),
-                        aliases: vec!["AD".into()],
-                    },
-                ],
-                relations: vec![
-                    GraphRelationInput {
-                        subject_identity_key: "technology:active-directory".into(),
-                        predicate: "depends_on".into(),
-                        object_identity_key: "technology:missing".into(),
-                        source_claim_id: "missing-claim".into(),
-                        extraction_confidence: 0.9,
-                        valid_from_unix: None,
-                        valid_to_unix: None,
-                    },
-                ],
+                entities: vec![GraphEntityInput {
+                    name: "Active Directory".into(),
+                    entity_type: "technology".into(),
+                    identity_key: "technology:active-directory".into(),
+                    aliases: vec!["AD".into()],
+                }],
+                relations: vec![GraphRelationInput {
+                    subject_identity_key: "technology:active-directory".into(),
+                    predicate: "depends_on".into(),
+                    object_identity_key: "technology:missing".into(),
+                    source_claim_id: "missing-claim".into(),
+                    extraction_confidence: 0.9,
+                    valid_from_unix: None,
+                    valid_to_unix: None,
+                }],
             },
             now_unix: 1_800_000_000,
         };
         let task = workspace_writer_task("knowledge_graph.ingest");
-        let ticket = writer.submit_ingest_knowledge_graph_task(&task, command).await.unwrap();
+        let ticket = writer
+            .submit_ingest_knowledge_graph_task(&task, command)
+            .await
+            .unwrap();
         let error = ticket.wait().await.unwrap_err();
         assert!(error.contains("Source claim not found"));
         let entities: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM knowledge_graph_entities")
-            .fetch_one(&pool).await.unwrap();
-        let aliases: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM knowledge_graph_entity_aliases")
-            .fetch_one(&pool).await.unwrap();
-        assert_eq!(entities, 0, "entity upsert must roll back with invalid relation input");
-        assert_eq!(aliases, 0, "alias upsert must roll back with invalid relation input");
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let aliases: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM knowledge_graph_entity_aliases")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            entities, 0,
+            "entity upsert must roll back with invalid relation input"
+        );
+        assert_eq!(
+            aliases, 0,
+            "alias upsert must roll back with invalid relation input"
+        );
         writer.shutdown().await.unwrap();
     }
 }
-

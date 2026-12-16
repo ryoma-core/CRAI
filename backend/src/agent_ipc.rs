@@ -26,10 +26,7 @@ pub fn pipe_name_for_actor(actor_id: &str) -> Result<String, String> {
 }
 const FRAME_HEADER_BYTES: usize = 4;
 
-fn task_deadline_remaining(
-    deadline_at_unix_ms: i64,
-    now_unix_ms: i64,
-) -> Result<Duration, String> {
+fn task_deadline_remaining(deadline_at_unix_ms: i64, now_unix_ms: i64) -> Result<Duration, String> {
     let remaining = deadline_at_unix_ms.saturating_sub(now_unix_ms);
     if remaining <= 0 {
         return Err("Task deadline has expired".into());
@@ -118,16 +115,34 @@ impl IpcResponse {
         if self.correlation_id.trim().is_empty() || self.correlation_id.len() > 128 {
             return Err("IPC response correlation_id is invalid".into());
         }
-        if self.task_id.as_ref().is_some_and(|value| value.trim().is_empty() || value.len() > 128) {
+        if self
+            .task_id
+            .as_ref()
+            .is_some_and(|value| value.trim().is_empty() || value.len() > 128)
+        {
             return Err("IPC response task_id is invalid".into());
         }
-        if self.responder_id.as_ref().is_some_and(|value| value.trim().is_empty() || value.len() > 256) {
+        if self
+            .responder_id
+            .as_ref()
+            .is_some_and(|value| value.trim().is_empty() || value.len() > 256)
+        {
             return Err("IPC response responder_id is invalid".into());
         }
-        if self.result.is_some() as u8 + self.result_ref.is_some() as u8 + self.error.is_some() as u8 != 1 {
-            return Err("IPC response must contain exactly one of result, result_ref or error".into());
+        if self.result.is_some() as u8
+            + self.result_ref.is_some() as u8
+            + self.error.is_some() as u8
+            != 1
+        {
+            return Err(
+                "IPC response must contain exactly one of result, result_ref or error".into(),
+            );
         }
-        if self.result_ref.as_ref().is_some_and(|value| value.trim().is_empty() || value.len() > 2048) {
+        if self
+            .result_ref
+            .as_ref()
+            .is_some_and(|value| value.trim().is_empty() || value.len() > 2048)
+        {
             return Err("IPC response result_ref is invalid".into());
         }
         if let Some(result) = self.result.as_ref() {
@@ -143,7 +158,9 @@ impl IpcResponse {
                 return Err("IPC response status_byte must be 0x00 or 0x01".into());
             }
             if (status == 0x01) != (self.error.is_none()) {
-                return Err("IPC response status_byte does not match its result/error state".into());
+                return Err(
+                    "IPC response status_byte does not match its result/error state".into(),
+                );
             }
         }
         Ok(())
@@ -156,13 +173,21 @@ where
     T: for<'de> Deserialize<'de>,
 {
     let mut header = [0u8; FRAME_HEADER_BYTES];
-    reader.read_exact(&mut header).await.map_err(|e| format!("IPC frame header read failed: {e}"))?;
+    reader
+        .read_exact(&mut header)
+        .await
+        .map_err(|e| format!("IPC frame header read failed: {e}"))?;
     let length = u32::from_be_bytes(header) as usize;
     if length == 0 || length > MAX_FRAME_BYTES {
-        return Err(format!("IPC frame length {length} is outside 1..={MAX_FRAME_BYTES}"));
+        return Err(format!(
+            "IPC frame length {length} is outside 1..={MAX_FRAME_BYTES}"
+        ));
     }
     let mut payload = vec![0u8; length];
-    reader.read_exact(&mut payload).await.map_err(|e| format!("IPC frame payload read failed: {e}"))?;
+    reader
+        .read_exact(&mut payload)
+        .await
+        .map_err(|e| format!("IPC frame payload read failed: {e}"))?;
     serde_json::from_slice(&payload).map_err(|e| format!("IPC frame JSON is invalid: {e}"))
 }
 
@@ -171,14 +196,26 @@ where
     W: AsyncWrite + Unpin,
     T: Serialize,
 {
-    let payload = serde_json::to_vec(value).map_err(|e| format!("IPC frame serialization failed: {e}"))?;
+    let payload =
+        serde_json::to_vec(value).map_err(|e| format!("IPC frame serialization failed: {e}"))?;
     if payload.is_empty() || payload.len() > MAX_FRAME_BYTES || payload.len() > u32::MAX as usize {
-        return Err(format!("IPC frame payload exceeds the {} byte limit", MAX_FRAME_BYTES));
+        return Err(format!(
+            "IPC frame payload exceeds the {} byte limit",
+            MAX_FRAME_BYTES
+        ));
     }
-    writer.write_all(&(payload.len() as u32).to_be_bytes()).await
+    writer
+        .write_all(&(payload.len() as u32).to_be_bytes())
+        .await
         .map_err(|e| format!("IPC frame header write failed: {e}"))?;
-    writer.write_all(&payload).await.map_err(|e| format!("IPC frame payload write failed: {e}"))?;
-    writer.flush().await.map_err(|e| format!("IPC frame flush failed: {e}"))
+    writer
+        .write_all(&payload)
+        .await
+        .map_err(|e| format!("IPC frame payload write failed: {e}"))?;
+    writer
+        .flush()
+        .await
+        .map_err(|e| format!("IPC frame flush failed: {e}"))
 }
 
 #[cfg(windows)]
@@ -193,10 +230,7 @@ pub mod windows {
 
     /// Accepts one request per pipe instance and creates the next instance before
     /// handling the current request, allowing multiple clients to queue concurrently.
-    pub async fn serve(
-        pipe_name: &str,
-        handler: TaskHandler,
-    ) -> Result<(), String> {
+    pub async fn serve(pipe_name: &str, handler: TaskHandler) -> Result<(), String> {
         let (_shutdown_sender, shutdown) = watch::channel(false);
         serve_with_shutdown(pipe_name, handler, shutdown).await
     }
@@ -277,7 +311,8 @@ pub mod windows {
                 let result = tokio::time::timeout(
                     Duration::from_secs(30),
                     serve_connection(&mut server, handler),
-                ).await;
+                )
+                .await;
                 match result {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => eprintln!("CRAI Named Pipe request failed: {error}"),
@@ -305,24 +340,20 @@ pub mod windows {
         let expected = request.correlation_id.clone();
         let task_id = request.task.task_id.clone();
         let responder_id = request.task.target_id.clone();
-        let remaining = task_deadline_remaining(
-            request.task.deadline_at_unix_ms,
-            unix_now_ms()?,
-        );
+        let remaining = task_deadline_remaining(request.task.deadline_at_unix_ms, unix_now_ms()?);
         let response = match remaining {
-            Ok(remaining) => {
-                match tokio::time::timeout(remaining, handler(request)).await {
-                    Ok(response) => response,
-                    Err(_) => IpcResponse::failure(
-                        expected.clone(),
-                        crate::task_protocol::TaskError::new(
-                            crate::task_protocol::TaskErrorCode::DeadlineExceeded,
-                            "Task deadline expired while executing the peer request",
-                            false,
-                        ),
-                    ).with_task_metadata(task_id, responder_id),
-                }
-            }
+            Ok(remaining) => match tokio::time::timeout(remaining, handler(request)).await {
+                Ok(response) => response,
+                Err(_) => IpcResponse::failure(
+                    expected.clone(),
+                    crate::task_protocol::TaskError::new(
+                        crate::task_protocol::TaskErrorCode::DeadlineExceeded,
+                        "Task deadline expired while executing the peer request",
+                        false,
+                    ),
+                )
+                .with_task_metadata(task_id, responder_id),
+            },
             Err(error) => IpcResponse::failure(
                 expected.clone(),
                 crate::task_protocol::TaskError::new(
@@ -330,7 +361,8 @@ pub mod windows {
                     error,
                     false,
                 ),
-            ).with_task_metadata(task_id, responder_id),
+            )
+            .with_task_metadata(task_id, responder_id),
         };
         response.validate()?;
         if response.correlation_id != expected {
@@ -369,10 +401,8 @@ pub mod windows {
             return Err("IPC correlation_id does not match Task Envelope".into());
         }
         request.task.validate()?;
-        let deadline_remaining = task_deadline_remaining(
-            request.task.deadline_at_unix_ms,
-            unix_now_ms()?,
-        )?;
+        let deadline_remaining =
+            task_deadline_remaining(request.task.deadline_at_unix_ms, unix_now_ms()?)?;
         let effective_timeout = timeout.min(deadline_remaining);
         let attempts = max_connect_attempts.clamp(1, 5);
         let operation = async {
@@ -380,7 +410,10 @@ pub mod windows {
             let mut client = None;
             for attempt in 0..attempts {
                 match ClientOptions::new().open(pipe_name) {
-                    Ok(pipe) => { client = Some(pipe); break; }
+                    Ok(pipe) => {
+                        client = Some(pipe);
+                        break;
+                    }
                     Err(error) => {
                         last_error = Some(error);
                         if attempt + 1 < attempts {
@@ -390,7 +423,8 @@ pub mod windows {
                 }
             }
             let mut client = client.ok_or_else(|| {
-                let error: io::Error = last_error.unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "pipe unavailable"));
+                let error: io::Error = last_error
+                    .unwrap_or_else(|| io::Error::new(io::ErrorKind::NotFound, "pipe unavailable"));
                 format!("Named Pipe connection failed after {attempts} attempts: {error}")
             })?;
             write_frame(&mut client, request).await?;
@@ -407,7 +441,8 @@ pub mod windows {
             }
             Ok(response)
         };
-        tokio::time::timeout(effective_timeout, operation).await
+        tokio::time::timeout(effective_timeout, operation)
+            .await
             .map_err(|_| "Named Pipe request timed out or task deadline expired".to_string())?
     }
 }
@@ -441,7 +476,9 @@ mod tests {
         let (mut tx, mut rx) = tokio::io::duplex(4096);
         let response = IpcResponse::success("corr-1", serde_json::json!({"accepted":true}));
         let expected = response.clone();
-        let writer = tokio::spawn(async move { write_frame(&mut tx, &response).await.unwrap(); });
+        let writer = tokio::spawn(async move {
+            write_frame(&mut tx, &response).await.unwrap();
+        });
         let actual: IpcResponse = read_frame(&mut rx).await.unwrap();
         writer.await.unwrap();
         assert_eq!(actual, expected);
@@ -450,7 +487,9 @@ mod tests {
     #[tokio::test]
     async fn rejects_oversized_frame_before_allocating_payload() {
         let (mut tx, mut rx) = tokio::io::duplex(16);
-        tx.write_all(&((MAX_FRAME_BYTES as u32) + 1).to_be_bytes()).await.unwrap();
+        tx.write_all(&((MAX_FRAME_BYTES as u32) + 1).to_be_bytes())
+            .await
+            .unwrap();
         let result: Result<serde_json::Value, _> = read_frame(&mut rx).await;
         assert!(result.unwrap_err().contains("outside"));
     }
@@ -506,7 +545,6 @@ mod tests {
         assert!(referenced.validate().is_ok());
     }
 }
-
 
 #[cfg(all(test, windows))]
 mod peer_tests {
@@ -567,20 +605,24 @@ mod peer_tests {
             correlation_id: task.correlation_id.clone(),
             task,
         };
-        let response = windows::request_to_actor(
-            &actor_id,
-            &request,
-            Duration::from_secs(3),
-            5,
-        )
-        .await
-        .unwrap();
+        let response = windows::request_to_actor(&actor_id, &request, Duration::from_secs(3), 5)
+            .await
+            .unwrap();
 
         assert_eq!(response.correlation_id, request.correlation_id);
-        assert_eq!(response.task_id.as_deref(), Some(request.task.task_id.as_str()));
+        assert_eq!(
+            response.task_id.as_deref(),
+            Some(request.task.task_id.as_str())
+        );
         assert_eq!(response.responder_id.as_deref(), Some(actor_id.as_str()));
         assert_eq!(response.status_byte, Some(0x01));
-        assert_eq!(response.result.as_ref().and_then(|value| value["accepted"].as_bool()), Some(true));
+        assert_eq!(
+            response
+                .result
+                .as_ref()
+                .and_then(|value| value["accepted"].as_bool()),
+            Some(true)
+        );
 
         let _ = shutdown_tx.send(true);
         tokio::time::timeout(Duration::from_secs(3), server)
@@ -640,7 +682,8 @@ mod peer_tests {
                     IpcResponse::success(
                         request.correlation_id,
                         json!({"agent":"C","received":request.task.payload}),
-                    ).with_task_metadata(request.task.task_id, responder)
+                    )
+                    .with_task_metadata(request.task.task_id, responder)
                 })
             }
         });
@@ -653,7 +696,8 @@ mod peer_tests {
                     IpcResponse::success(
                         request.correlation_id,
                         json!({"agent":"B","received":request.task.payload}),
-                    ).with_task_metadata(request.task.task_id, responder)
+                    )
+                    .with_task_metadata(request.task.task_id, responder)
                 })
             }
         });
@@ -682,27 +726,35 @@ mod peer_tests {
                         &first_request,
                         Duration::from_secs(4),
                         3,
-                    ).await {
+                    )
+                    .await
+                    {
                         Ok(response) => response,
-                        Err(error) => return IpcResponse::failure(
-                            request.correlation_id,
-                            crate::task_protocol::TaskError::new(
-                                crate::task_protocol::TaskErrorCode::WorkerUnavailable,
-                                format!("Agent A could not delegate to B: {error}"),
-                                true,
-                            ),
-                        ).with_task_metadata(request.task.task_id, responder),
+                        Err(error) => {
+                            return IpcResponse::failure(
+                                request.correlation_id,
+                                crate::task_protocol::TaskError::new(
+                                    crate::task_protocol::TaskErrorCode::WorkerUnavailable,
+                                    format!("Agent A could not delegate to B: {error}"),
+                                    true,
+                                ),
+                            )
+                            .with_task_metadata(request.task.task_id, responder)
+                        }
                     };
                     let b_result = match first_response.result {
                         Some(value) => value,
-                        None => return IpcResponse::failure(
-                            request.correlation_id,
-                            crate::task_protocol::TaskError::new(
-                                crate::task_protocol::TaskErrorCode::ExecutionFailure,
-                                "Agent B returned no inline result",
-                                false,
-                            ),
-                        ).with_task_metadata(request.task.task_id, responder),
+                        None => {
+                            return IpcResponse::failure(
+                                request.correlation_id,
+                                crate::task_protocol::TaskError::new(
+                                    crate::task_protocol::TaskErrorCode::ExecutionFailure,
+                                    "Agent B returned no inline result",
+                                    false,
+                                ),
+                            )
+                            .with_task_metadata(request.task.task_id, responder)
+                        }
                     };
 
                     let second_task = task_for_peer(
@@ -720,16 +772,21 @@ mod peer_tests {
                         &second_request,
                         Duration::from_secs(4),
                         3,
-                    ).await {
+                    )
+                    .await
+                    {
                         Ok(response) => response,
-                        Err(error) => return IpcResponse::failure(
-                            request.correlation_id,
-                            crate::task_protocol::TaskError::new(
-                                crate::task_protocol::TaskErrorCode::WorkerUnavailable,
-                                format!("Agent A could not delegate to C: {error}"),
-                                true,
-                            ),
-                        ).with_task_metadata(request.task.task_id, responder),
+                        Err(error) => {
+                            return IpcResponse::failure(
+                                request.correlation_id,
+                                crate::task_protocol::TaskError::new(
+                                    crate::task_protocol::TaskErrorCode::WorkerUnavailable,
+                                    format!("Agent A could not delegate to C: {error}"),
+                                    true,
+                                ),
+                            )
+                            .with_task_metadata(request.task.task_id, responder)
+                        }
                     };
                     let c_result = second_response.result.unwrap_or(json!({
                         "result_ref":second_response.result_ref,
@@ -742,20 +799,27 @@ mod peer_tests {
                             "agent_b":b_result,
                             "final_result":c_result
                         }),
-                    ).with_task_metadata(request.task.task_id, responder)
+                    )
+                    .with_task_metadata(request.task.task_id, responder)
                 })
             }
         });
 
         let server_c = tokio::spawn(async move {
-            windows::serve_for_actor(&actor_c, handler_c, shutdown_c_rx).await.unwrap();
+            windows::serve_for_actor(&actor_c, handler_c, shutdown_c_rx)
+                .await
+                .unwrap();
         });
         let server_b = tokio::spawn(async move {
-            windows::serve_for_actor(&actor_b, handler_b, shutdown_b_rx).await.unwrap();
+            windows::serve_for_actor(&actor_b, handler_b, shutdown_b_rx)
+                .await
+                .unwrap();
         });
         let server_a_actor_id = actor_a.clone();
         let server_a = tokio::spawn(async move {
-            windows::serve_for_actor(&server_a_actor_id, handler_a, shutdown_a_rx).await.unwrap();
+            windows::serve_for_actor(&server_a_actor_id, handler_a, shutdown_a_rx)
+                .await
+                .unwrap();
         });
 
         let root_task = task_for_peer(
@@ -768,20 +832,23 @@ mod peer_tests {
             correlation_id: root_task.correlation_id.clone(),
             task: root_task,
         };
-        let response = windows::request_to_actor(
-            &actor_a,
-            &root_request,
-            Duration::from_secs(8),
-            5,
-        ).await.unwrap();
+        let response =
+            windows::request_to_actor(&actor_a, &root_request, Duration::from_secs(8), 5)
+                .await
+                .unwrap();
 
         assert_eq!(response.status_byte, Some(0x01));
         assert_eq!(
-            response.result.as_ref().and_then(|value| value["delegation"][2].as_str()),
+            response
+                .result
+                .as_ref()
+                .and_then(|value| value["delegation"][2].as_str()),
             Some("C")
         );
         assert_eq!(
-            response.result.as_ref()
+            response
+                .result
+                .as_ref()
                 .and_then(|value| value["final_result"]["agent"].as_str()),
             Some("C")
         );

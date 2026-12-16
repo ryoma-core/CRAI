@@ -735,10 +735,12 @@ pub async fn ingest_event(
     })?;
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|error| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":format!("System clock is before UNIX epoch: {error}")})),
-        ))?
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":format!("System clock is before UNIX epoch: {error}")})),
+            )
+        })?
         .as_millis()
         .min(i64::MAX as u128) as i64;
     let task = crate::task_protocol::TaskEnvelope {
@@ -762,17 +764,18 @@ pub async fn ingest_event(
         cancel_requested_at_unix_ms: None,
         acknowledged_at_unix_ms: None,
     };
-    let ticket = state.agent_writer.submit_ledger_ingest_task(
-        &task,
-        project_id.clone(),
-        request,
-        received_at,
-    ).await.map_err(|error| {
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error":"Cross-system ledger Writer admission failed","details":error})),
-        )
-    })?;
+    let ticket = state
+        .agent_writer
+        .submit_ledger_ingest_task(&task, project_id.clone(), request, received_at)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(
+                    json!({"error":"Cross-system ledger Writer admission failed","details":error}),
+                ),
+            )
+        })?;
     let result = ticket.wait().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -926,26 +929,30 @@ async fn rebuild_project_projection_via_writer(
         cancel_requested_at_unix_ms: None,
         acknowledged_at_unix_ms: None,
     };
-    let ticket = state.agent_writer
+    let ticket = state
+        .agent_writer
         .submit_projection_rebuild_task(&task, project_id.to_owned())
         .await?;
     let result = ticket.wait().await?;
-    let payload = result.returned_text.as_deref()
+    let payload = result
+        .returned_text
+        .as_deref()
         .ok_or_else(|| "Projection rebuild Writer result is missing".to_owned())?;
     serde_json::from_str::<Value>(payload)
         .map_err(|error| format!("Projection rebuild Writer result is invalid: {error}"))
 }
 
 #[cfg(test)]
-async fn rebuild_project_projection(
-    pool: &SqlitePool,
-    project_id: &str,
-) -> Result<Value, String> {
+async fn rebuild_project_projection(pool: &SqlitePool, project_id: &str) -> Result<Value, String> {
     ensure_projection_schema(pool).await?;
-    let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await
+    let mut transaction = pool
+        .begin_with("BEGIN IMMEDIATE")
+        .await
         .map_err(|error| format!("Projection test transaction begin failed: {error}"))?;
     let report = rebuild_project_projection_in_transaction(&mut *transaction, project_id).await?;
-    transaction.commit().await
+    transaction
+        .commit()
+        .await
         .map_err(|error| format!("Projection test transaction commit failed: {error}"))?;
     Ok(report)
 }
@@ -962,7 +969,6 @@ pub async fn rebuild_projection(
         .map_err(|error| (StatusCode::CONFLICT, Json(json!({"error":error}))))?;
     Ok(Json(report))
 }
-
 
 #[cfg(test)]
 mod projection_checkpoint_tests {
