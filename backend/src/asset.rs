@@ -10,6 +10,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::{Row, SqliteConnection};
+#[cfg(test)]
+use sqlx::SqlitePool;
 use std::{
     env,
     path::PathBuf,
