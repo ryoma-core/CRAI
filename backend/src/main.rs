@@ -7499,7 +7499,7 @@ impl Drop for StreamingAgentSpanGuard {
 }
 
 struct StreamingLlmMetricsGuard {
-    pool: sqlx::SqlitePool,
+    writer: sqlite_writer::SqliteWriteQueue,
     project_id: Option<String>,
     model_id: Option<String>,
     started_at: std::time::Instant,
@@ -7522,7 +7522,7 @@ impl StreamingLlmMetricsGuard {
         let Some(project_id) = self.project_id.clone() else {
             return None;
         };
-        let pool = self.pool.clone();
+        let writer = self.writer.clone();
         let model_id = self.model_id.clone();
         let latency_ms = self.started_at.elapsed().as_secs_f64() * 1000.0;
         let ttft_ms = self.ttft_ms;
@@ -7541,7 +7541,7 @@ impl StreamingLlmMetricsGuard {
         };
         Some(runtime.spawn(async move {
             if let Err(error) = engineering_intelligence::record_llm_runtime_metrics(
-                pool,
+                writer,
                 project_id,
                 model_id,
                 Some(latency_ms),
@@ -9455,7 +9455,7 @@ async fn chat(
     if status.is_success() && payload.get("stream").and_then(Value::as_bool) == Some(true) {
         let upstream = response.bytes_stream();
         let metrics_guard = StreamingLlmMetricsGuard {
-            pool: state.agent_db.clone(),
+            writer: state.agent_writer.clone(),
             project_id: payload
                 .get("project_id")
                 .and_then(Value::as_str)
@@ -9674,7 +9674,7 @@ async fn chat(
     {
         // Keep project_id owned across awaits so this handler future remains Send.
         if let Err(error) = engineering_intelligence::record_llm_runtime_metrics(
-            agent_db.clone(),
+            state.agent_writer.clone(),
             project_id.to_owned(),
             payload
                 .get("model")
