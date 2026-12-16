@@ -1619,7 +1619,8 @@ mod tests {
                 pool.clone(),
                 root.clone(),
                 archive_id.to_owned(),
-                "c1".to_owned()
+                "c1".to_owned(),
+                None,
             )
             .await
             .unwrap(),
@@ -1653,7 +1654,8 @@ mod tests {
             pool.clone(),
             root.clone(),
             archive_id.to_owned(),
-            "c1".to_owned()
+            "c1".to_owned(),
+            None,
         )
         .await
         .is_err());
