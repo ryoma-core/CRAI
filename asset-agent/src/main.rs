@@ -4463,13 +4463,68 @@ async fn run() -> Result<(), String> {
         sleep(Duration::from_secs(5)).await;
     }
 }
+struct CollectorInstanceLock(*mut std::ffi::c_void);
+
+impl Drop for CollectorInstanceLock {
+    fn drop(&mut self) {
+        #[link(name = "Kernel32")]
+        unsafe extern "system" {
+            fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+        }
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+fn acquire_collector_instance_lock() -> Result<CollectorInstanceLock, String> {
+    use std::ptr;
+    #[link(name = "Kernel32")]
+    unsafe extern "system" {
+        fn CreateMutexW(
+            attributes: *mut std::ffi::c_void,
+            initial_owner: i32,
+            name: *const u16,
+        ) -> *mut std::ffi::c_void;
+        fn GetLastError() -> u32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    let name: Vec<u16> = "Local\\CRAI.AssetAgent.Collector.v1"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let handle = unsafe { CreateMutexW(ptr::null_mut(), 1, name.as_ptr()) };
+    if handle.is_null() {
+        return Err(format!("Asset Agent single-instance mutex failed: {}", std::io::Error::last_os_error()));
+    }
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        return Err("CRAI Asset Agent Collector is already running for this Windows session".into());
+    }
+    Ok(CollectorInstanceLock(handle))
+}
+
 #[tokio::main]
 async fn main() {
+    let args: Vec<String> = env::args().collect();
+    let _collector_instance = if args.get(1).map(String::as_str) == Some("run") {
+        match acquire_collector_instance_lock() {
+            Ok(lock) => Some(lock),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+    } else {
+        None
+    };
     if let Err(error) = recover_appcontainer_acl_journal() {
         eprintln!("{error}");
         std::process::exit(1);
     }
-    let args: Vec<String> = env::args().collect();
     let result = match args.get(1).map(String::as_str) {
         Some("pair") => match args.get(2) {
             Some(url) => pair(url).await,
