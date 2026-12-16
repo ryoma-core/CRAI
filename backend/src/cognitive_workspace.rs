@@ -569,7 +569,29 @@ impl WorkspaceManager {
             .map_err(|error| format!("Task Workspace enqueue failed: {error}"))?;
         let status = response.status();
         if status == StatusCode::CONFLICT {
-            return Err(format!("Task {} already exists", task.task_id));
+            let existing_url = self.url(&format!(
+                "{}/{id}",
+                self.index_name(WorkspaceIndex::Metadata)
+            ))?;
+            let existing: Value = self
+                .authenticated(self.client.get(&existing_url))
+                .send()
+                .await
+                .map_err(|error| format!("Task Workspace duplicate lookup failed: {error}"))?
+                .error_for_status()
+                .map_err(|error| format!("Task Workspace duplicate lookup failed: {error}"))?
+                .json()
+                .await
+                .map_err(|error| format!("Task Workspace duplicate response was invalid: {error}"))?;
+            let expected_task = serde_json::to_value(task)
+                .map_err(|error| format!("Task Workspace envelope serialization failed: {error}"))?;
+            if existing.pointer("/_source/task") == Some(&expected_task) {
+                return Ok(());
+            }
+            return Err(format!(
+                "Task {} already exists with a different envelope",
+                task.task_id
+            ));
         }
         if !status.is_success() {
             let payload = response.text().await.unwrap_or_default();
