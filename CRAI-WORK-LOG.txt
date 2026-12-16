@@ -3601,3 +3601,12 @@ Next:
 - Added explicit Partial retrieval handling and preserved its diagnostics in
   the vector-only response instead of leaving the enum match non-exhaustive.
 - Re-run Windows Cargo Check and tests; this repair batch has not yet passed CI.
+
+
+2026-12-17 — Final syntax correction for partial vector retrieval
+------------------------------------------------------------------
+- Added the missing match-arm delimiter for TypedRetrievalOutcome::Partial.
+- Kept the Partial diagnostics in the vector-only API response and report the
+  outcome as partial while preserving available retrieval results.
+- The next Windows run will validate the combined Writer, Agent IPC,
+  Workspace API and retrieval changes.
