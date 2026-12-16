@@ -383,17 +383,18 @@ async fn reconcile_orphan_archive(
     }).unwrap_or(&created_at).to_owned();
     let mut statements = Vec::new();
     statements.push(crate::sqlite_writer::WriteStatement::new(
-        "INSERT INTO cold_archives(id,format_version,codec,relative_path,archive_sha256,payload_sha256,compressed_size_bytes,uncompressed_size_bytes,record_count,status) SELECT ?,?,'zstd',?,?,?,?,?,?,'ready' WHERE NOT EXISTS(SELECT 1 FROM conversations WHERE id=?)",
+        "INSERT INTO cold_archives(id,format_version,codec,relative_path,archive_sha256,payload_sha256,compressed_size_bytes,uncompressed_size_bytes,record_count,status) SELECT ?,?,'zstd',?,?,?,?,?,?,'ready' WHERE NOT EXISTS(SELECT 1 FROM conversations WHERE id=?) AND NOT EXISTS(SELECT 1 FROM cold_archives WHERE id=?)",
         vec![
             crate::sqlite_writer::SqliteValue::Text(archive_id.to_owned()),
             crate::sqlite_writer::SqliteValue::Integer(FORMAT_VERSION),
             crate::sqlite_writer::SqliteValue::Text(relative.to_owned()),
-            crate::sqlite_writer::SqliteValue::Text(archive_hash),
-            crate::sqlite_writer::SqliteValue::Text(payload_hash),
+            crate::sqlite_writer::SqliteValue::Text(archive_hash.clone()),
+            crate::sqlite_writer::SqliteValue::Text(payload_hash.clone()),
             crate::sqlite_writer::SqliteValue::Integer(compressed.len() as i64),
             crate::sqlite_writer::SqliteValue::Integer(payload.len() as i64),
             crate::sqlite_writer::SqliteValue::Integer(records.len() as i64),
             crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
+            crate::sqlite_writer::SqliteValue::Text(archive_id.to_owned()),
         ],
     ).expect_rows_affected(1));
     statements.push(crate::sqlite_writer::WriteStatement::new(
