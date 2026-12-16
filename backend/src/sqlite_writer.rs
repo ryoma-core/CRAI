@@ -185,6 +185,18 @@ struct PersistedRequest {
     request_id: String,
     requester: String,
     statements: Vec<WriteStatement>,
+    #[serde(default)]
+    operation: Option<WriterOperation>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+enum WriterOperation {
+    CrossSystemLedgerAppend {
+        project_id: String,
+        request: crate::cross_system_ledger::EventIngestRequest,
+        received_at_unix: i64,
+    },
 }
 
 #[derive(Default)]
@@ -762,6 +774,7 @@ impl SqliteWriteQueue {
             request_id: request_id.clone(),
             requester,
             statements,
+            operation: None,
         };
         let encoded = serde_json::to_vec(&request)
             .map_err(|error| format!("SQLite write request serialization failed: {error}"))?;
@@ -816,6 +829,67 @@ impl SqliteWriteQueue {
             statements,
         )
         .await
+    }
+
+    /// Submit the trusted cross-system ledger append as a typed durable
+    /// Writer operation. Validation, previous-hash lookup, idempotency check,
+    /// insert and journal completion execute inside the Writer transaction.
+    pub async fn submit_ledger_event_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        project_id: impl Into<String>,
+        request: crate::cross_system_ledger::EventIngestRequest,
+        received_at_unix: i64,
+    ) -> Result<WriteTicket, String> {
+        task.validate()
+            .map_err(|error| format!("Invalid SQLite task envelope: {error}"))?;
+        if task.task_type != "sqlite_writer"
+            || task.target_id != "sqlite_writer.agent"
+            || task.operation != "cross_system_ledger.append"
+            || task.status != crate::task_protocol::TaskStatus::Pending
+        {
+            return Err("Invalid cross-system ledger Writer task contract".into());
+        }
+        let now_unix_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| format!("System clock is before UNIX epoch: {error}"))?
+            .as_millis()
+            .min(i64::MAX as u128) as i64;
+        if task.is_deadline_expired(now_unix_ms) {
+            return Err(format!("SQLite task {} deadline has expired", task.task_id));
+        }
+        let project_id = project_id.into();
+        if project_id.trim().is_empty() || project_id.len() > 128 {
+            return Err("Ledger project ID must contain 1..=128 bytes".into());
+        }
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::CrossSystemLedgerAppend {
+                project_id,
+                request,
+                received_at_unix,
+            }),
+        };
+        let encoded = serde_json::to_vec(&persisted)
+            .map_err(|error| format!("SQLite Writer operation serialization failed: {error}"))?;
+        if encoded.len() > MAX_REQUEST_BYTES {
+            return Err("SQLite Writer operation exceeds the 1 MiB limit".into());
+        }
+        let (accepted_tx, accepted_rx) = oneshot::channel();
+        let (completed_tx, completed_rx) = oneshot::channel();
+        self.sender.send(Enqueue {
+            request: persisted,
+            accepted: accepted_tx,
+            completed: completed_tx,
+        }).await.map_err(|_| "SQLite writer queue is unavailable".to_string())?;
+        accepted_rx.await
+            .map_err(|_| "SQLite writer stopped before acknowledging admission".to_string())??;
+        Ok(WriteTicket {
+            request_id: task.task_id.clone(),
+            completed: completed_rx,
+        })
     }
 
     pub async fn execute(
@@ -921,6 +995,64 @@ async fn process_request_once(
             };
         }
     };
+    if let Some(operation) = request.operation.as_ref() {
+        let operation_result = match operation {
+            WriterOperation::CrossSystemLedgerAppend {
+                project_id,
+                request: event_request,
+                received_at_unix,
+            } => crate::cross_system_ledger::append_trusted_event_in_transaction(
+                &mut *transaction,
+                project_id,
+                event_request.clone(),
+                *received_at_unix,
+            ).await,
+        };
+        let event_result = match operation_result {
+            Ok(value) => value,
+            Err(error) => {
+                let retryable = error.to_ascii_lowercase().contains("database is locked")
+                    || error.to_ascii_lowercase().contains("database is busy")
+                    || error.to_ascii_lowercase().contains("sqlite_busy")
+                    || error.to_ascii_lowercase().contains("sqlite_locked");
+                let message = format!(
+                    "SQLite Writer typed operation {} failed: {error}",
+                    request.request_id
+                );
+                transaction.rollback().await
+                    .map_err(|rollback| format!("{message}; rollback also failed: {rollback}"))?;
+                if retryable {
+                    return Err(format!("SQLITE_RETRYABLE: {message}"));
+                }
+                mark_failed(&mut connection, &request.request_id, &message).await?;
+                return Err(message);
+            }
+        };
+        let rows_affected = if event_result.get("idempotent_replay")
+            .and_then(serde_json::Value::as_bool).unwrap_or(false) { 0 } else { 1 };
+        let result = WriteResult {
+            request_id: request.request_id.clone(),
+            statements_executed: 1,
+            rows_affected,
+            last_insert_rowid: 0,
+            returned_integer: None,
+            returned_text: Some(serde_json::to_string(&event_result)
+                .map_err(|error| error.to_string())?),
+        };
+        let encoded = serde_json::to_string(&result).map_err(|error| error.to_string())?;
+        sqlx::query(
+            "UPDATE crai_write_requests SET status='completed',statements_json='[]',result_json=?,completed_at_unix=unixepoch() WHERE request_id=? AND status='queued'",
+        )
+        .bind(encoded)
+        .bind(&request.request_id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(|error| error.to_string())?;
+        transaction.commit().await.map_err(|error| error.to_string())?;
+        timing.record_transaction(transaction_started.elapsed());
+        return Ok(result);
+    }
+
     let mut rows_affected = 0u64;
     let mut last_insert_rowid = 0i64;
     let mut returned_integer_value = None;
