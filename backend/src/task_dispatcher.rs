@@ -36,15 +36,7 @@ async fn dispatch_task_workspace(
     let payload = request.payload.as_ref().ok_or_else(|| {
         TaskError::new(TaskErrorCode::InvalidEnvelope, "IPC task payload is required", false)
     })?;
-    let required = |name: &str| -> Result<&str, TaskError> {
-        payload.get(name).and_then(Value::as_str).filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| TaskError::new(
-                TaskErrorCode::InvalidEnvelope,
-                format!("IPC payload field {name} is required"),
-                false,
-            ))
-    };
-    let execution_id = required("execution_id")?;
+    let execution_id = required_string(payload, "execution_id")?;
 
     match request.operation.as_str() {
         "enqueue" => {
@@ -60,14 +52,14 @@ async fn dispatch_task_workspace(
             Ok(json!({"accepted": true, "task_id": task.task_id}))
         }
         "claim" => {
-            let worker_id = required("worker_id")?;
+            let worker_id = required_string(payload, "worker_id")?;
             let lease_secs = payload.get("lease_seconds").and_then(Value::as_u64).unwrap_or(60).clamp(1, 3600);
             let task = state.workspace_manager.claim_task(execution_id, worker_id, Duration::from_secs(lease_secs)).await
                 .map_err(|error| TaskError::new(TaskErrorCode::DependencyUnavailable, error, true))?;
             Ok(json!({"task": task}))
         }
         "finish" => {
-            let task_id = required("task_id")?;
+            let task_id = required_string(payload, "task_id")?;
             let worker_id = required("worker_id")?;
             let result = if let Some(error) = payload.get("error").filter(|value| !value.is_null()) {
                 let error: TaskError = serde_json::from_value(error.clone()).map_err(|error| {
@@ -102,4 +94,15 @@ async fn dispatch_task_workspace(
             false,
         )),
     }
+}
+
+#[cfg(windows)]
+fn required_string<'a>(payload: &'a Value, name: &str) -> Result<&'a str, TaskError> {
+    payload.get(name).and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| TaskError::new(
+            TaskErrorCode::InvalidEnvelope,
+            format!("IPC payload field {name} is required"),
+            false,
+        ))
 }
