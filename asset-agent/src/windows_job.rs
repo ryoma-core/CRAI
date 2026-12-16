@@ -787,7 +787,7 @@ mod platform {
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                "$ErrorActionPreference='Stop'; try { $buffer = [byte[]]::new(805306368); [GC]::KeepAlive($buffer); Start-Sleep -Seconds 30 } catch { exit 42 }",
+                "$ErrorActionPreference='Stop'; try { $buffers = [System.Collections.Generic.List[byte[]]]::new(); for ($i = 0; $i -lt 64; $i++) { $buffer = [byte[]]::new(16777216); for ($offset = 0; $offset -lt $buffer.Length; $offset += 4096) { $buffer[$offset] = 1 }; $buffers.Add($buffer) }; [GC]::KeepAlive($buffers); Start-Sleep -Seconds 30 } catch { exit 42 }",
             ]);
             prepare_std(&mut command).expect("prepare suspended memory-limit probe");
             let mut child = command.spawn().expect("spawn suspended memory-limit probe");
