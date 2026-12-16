@@ -990,24 +990,8 @@ impl SqliteWriteQueue {
                 received_at_unix,
             }),
         };
-        let encoded = serde_json::to_vec(&persisted)
-            .map_err(|error| format!("SQLite Writer operation serialization failed: {error}"))?;
-        if encoded.len() > MAX_REQUEST_BYTES {
-            return Err("SQLite Writer operation exceeds the 1 MiB limit".into());
-        }
-        let (accepted_tx, accepted_rx) = oneshot::channel();
-        let (completed_tx, completed_rx) = oneshot::channel();
-        self.sender.send(Enqueue {
-            request: persisted,
-            accepted: accepted_tx,
-            completed: completed_tx,
-        }).await.map_err(|_| "SQLite writer queue is unavailable".to_string())?;
-        accepted_rx.await
-            .map_err(|_| "SQLite writer stopped before acknowledging admission".to_string())??;
-        Ok(WriteTicket {
-            request_id: task.task_id.clone(),
-            completed: completed_rx,
-        })
+        self.enqueue_persisted_request(persisted, Some(admission_deadline))
+            .await
     }
 
     pub async fn execute(
