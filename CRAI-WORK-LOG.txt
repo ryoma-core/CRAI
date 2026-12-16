@@ -2193,3 +2193,36 @@ Remaining Asset runtime operations:
 - upload_artifact (filesystem publication and metadata reconciliation)
 - report_job_result
 - promote_asset (new and retry paths)
+
+
+2026-12-16 — Asset revision creation Writer migration
+----------------------------------------------------
+- Moved revision-number allocation, revision Asset Job insertion, conversation
+  message creation, linked project audit and trusted cross-system ledger append
+  into create_asset_revision_in_transaction.
+- The existing source-job/artifact validation and global job-creation policy
+  remain in the HTTP layer as read/validation work. The serialized revision
+  allocation still uses the Asset Project row update before MAX(revision)+1.
+- Added CreateAssetRevisionCommand, Writer operation, deadline-bounded submit
+  API and Task IPC route asset.revision.create.
+- Preserved response metadata for source GLB path/digest and source Blend
+  availability.
+- Re-fetched Asset, SQLite Writer and Task Dispatcher. Confirmed both
+  complete_command and create_asset_revision production handlers contain no
+  direct transaction acquisition and submit typed Writer tasks; confirmed the
+  revision command/helper/variant/API/dispatch/IPC route are present.
+- Rust fmt/check/tests and Windows runtime validation have NOT been run.
+  P0-1 remains OPEN and source verification is not a test pass.
+
+Commits:
+- d1cd5ab88fc93abec4b66effb063e6f69d07af69 — revision command/helper and
+  handler migration.
+- ad9491ad79ec6e8e880c15f867432c5f69b848e2 — preserve revision response data.
+- 346276e5f29351059d629c10081ba643ea275c85 — typed Writer operation/API.
+- de8344771b49a17427f8202af8c08f9eb1dd5811 — Task IPC route.
+
+Remaining Asset runtime operations:
+- create_job
+- upload_artifact (filesystem publication and metadata reconciliation)
+- report_job_result
+- promote_asset (new and retry paths)
