@@ -2254,7 +2254,9 @@ pub async fn create_query_execution_queued(
     )
     .returning_integer()
     .expect_rows_affected(1);
-    let result = writer.execute("query-execution-create", vec![statement]).await?;
+    let result = writer
+        .execute("query-execution-create", vec![statement])
+        .await?;
     result
         .returned_integer
         .ok_or_else(|| "QueryExecution writer did not return its fencing token".to_string())
