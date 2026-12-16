@@ -1868,3 +1868,57 @@ Verification:
   WriterTransactionGuard remains in those specific paths.
 - No cargo fmt/check/test, conversation ID conflict test, dependency-cycle
   concurrency test, patch recovery test or Windows integration test was run.
+
+2026-12-16 — Workspace individual patch apply correction and batch approval Writer migration
+--------------------------------------------------------------------------------------------
+- Corrected a source-level defect in apply_patch_proposal(): it had constructed a
+  PatchProposalRollbackCommand and submitted workspace.patch_proposal.rollback
+  after replacing the file. It now submits PatchProposalApplyCommand with the
+  actual file hash through workspace.patch_proposal.apply.
+- Added PatchBatchApproveCommand and
+  approve_patch_batch_in_transaction(). Proposal status transitions, batch
+  status transition, repair lineage record and audit event now share the
+  SQLite Writer-owned transaction.
+- Replaced approve_patch_batch()'s handler-owned BEGIN/COMMIT transaction with
+  a deadline-bounded typed Writer task.
+- Added Task IPC dispatcher routes for individual patch apply, individual
+  patch rollback and patch batch approval, all targeting sqlite_writer.agent.
+  The dispatcher deserializes typed commands and returns the Writer's
+  structured result.
+- Preserved the existing filesystem-first apply/rollback behavior and its
+  hash-checked compensation. The DB transaction remains the authoritative
+  atomic boundary for proposal state and audit records; filesystem and SQLite
+  are not claimed to share a transaction.
+
+Changed files:
+- backend/src/workspace.rs
+- backend/src/sqlite_writer.rs
+- backend/src/task_dispatcher.rs
+
+Commits:
+- 7615ae426ea54568f43a9ece7537bc807ad50c9c — correct individual patch apply
+  to use the apply Writer operation.
+- 3263f1287eeaba21ef9b655f31a1d08b709eb8ac — typed Writer operation and
+  transaction helper for patch batch approval.
+- 6d24982f7052c825c15b52bb951baa25d2bf17b1 — add bounded Writer submission API.
+- 662dc3760003ad70b8bcf8177c361122175b0049 — expose patch apply/rollback and
+  batch approval through the Task IPC dispatcher.
+
+Source verification:
+- Re-fetched all three changed source files after the commits.
+- Confirmed individual patch apply, individual patch rollback and patch batch
+  approval handlers contain no direct .begin(), BEGIN IMMEDIATE or
+  lock_transaction() calls and submit typed Writer tasks.
+- Confirmed the Writer enum variants, submission API, transaction execution
+  branches and three Task IPC dispatcher operation arms are present.
+- These are source inspections only. cargo fmt, cargo check, cargo test,
+  Windows runtime tests and IPC multi-process tests were NOT run.
+- All commits use [skip ci]; no Actions pass is claimed.
+
+Remaining Workspace operational write paths:
+- Patch batch creation, batch apply and batch rollback still contain
+  handler-owned multi-statement transactions.
+- Project deletion still coordinates User DB and Agent DB transactions and
+  requires an explicit cross-database saga/compensation contract.
+- Continue the source audit for any remaining direct production Pool writes.
+- P0-1 remains OPEN; no completion claim is made.
