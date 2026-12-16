@@ -522,3 +522,39 @@ mod tests {
             .contains("duplicate dependency"));
     }
 }
+
+#[cfg(test)]
+mod writer_replan_tests {
+    use super::{ReplanProjectCommand, ReplanRequest};
+    use crate::sqlite_writer::SqliteWriteQueue;
+    use crate::workspace::workspace_writer_task;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn missing_project_replan_is_rejected_by_the_writer_operation() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE projects(id TEXT PRIMARY KEY)")
+            .execute(&pool).await.unwrap();
+        let writer = SqliteWriteQueue::start(pool.clone(), "project-replan-writer-test")
+            .await.unwrap();
+        let command = ReplanProjectCommand {
+            project_id: "missing-project".to_owned(),
+            payload: ReplanRequest {
+                expected_revision: 0,
+                trigger_task_id: "task-1".to_owned(),
+                reason: "test replan".to_owned(),
+                updates: Vec::new(),
+            },
+        };
+        let task = workspace_writer_task("project.plan.replan");
+        let ticket = writer.submit_replan_project_task(&task, command).await.unwrap();
+        let error = ticket.wait().await.unwrap_err();
+        assert!(error.contains("NOT_FOUND: Project not found"));
+        writer.shutdown().await.unwrap();
+    }
+}
+
