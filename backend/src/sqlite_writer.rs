@@ -269,6 +269,9 @@ enum WriterOperation {
     WorkspacePatchProposalReject {
         command: crate::workspace::PatchProposalRejectCommand,
     },
+    WorkspaceSaveConversation {
+        command: crate::workspace::SaveConversationCommand,
+    },
 }
 
 #[derive(Default)]
@@ -1415,6 +1418,21 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_save_conversation_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::workspace::SaveConversationCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "workspace.conversation.save")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::WorkspaceSaveConversation { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn execute(
         &self,
         requester: impl Into<String>,
@@ -1431,7 +1449,7 @@ fn validate_typed_writer_task(
     task.validate()
         .map_err(|error| format!("Invalid SQLite Writer task envelope: {error}"))?;
     if task.task_type != "sqlite_writer"
-        || task.target_id != "sqlite_writer.agent"
+        || !matches!(task.target_id.as_str(), "sqlite_writer.agent" | "sqlite_writer.user")
         || task.operation != expected_operation
         || task.status != crate::task_protocol::TaskStatus::Pending
     {
@@ -1684,6 +1702,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::WorkspacePatchProposalReject { command } =>
                 crate::workspace::reject_patch_proposal_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::WorkspaceSaveConversation { command } =>
+                crate::workspace::save_conversation_in_transaction(
                     &mut *transaction, command
                 ).await,
         };
