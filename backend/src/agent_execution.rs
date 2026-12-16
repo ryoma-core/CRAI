@@ -1229,7 +1229,7 @@ pub(crate) async fn persist_agent_role_state_in_writer_transaction(
         command.status.clone(),
         encoded,
         now_unix(),
-        task_id,
+        task_id.clone(),
         command.output.clone(),
     ).await?;
     if let (Some(task_id), Some(dispatch_id), Some(lease_epoch)) = (
