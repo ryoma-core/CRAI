@@ -799,7 +799,37 @@ async fn load_pending(pool: &SqlitePool) -> Result<Vec<PersistedRequest>, sqlx::
         .collect()
 }
 
+const SQLITE_CONTENTION_RETRY_LIMIT: usize = 5;
+
+/// Retry a whole durable write transaction only when SQLite guarantees that
+/// the failed transaction did not commit. The request journal remains queued
+/// until a terminal result is committed with the business writes.
 async fn process_request(
+    pool: &SqlitePool,
+    request: &PersistedRequest,
+    timing: &WriterTiming,
+) -> Result<WriteResult, String> {
+    for attempt in 0..=SQLITE_CONTENTION_RETRY_LIMIT {
+        match process_request_once(pool, request, timing).await {
+            Ok(result) => return Ok(result),
+            Err(error) if error.starts_with("SQLITE_RETRYABLE:") => {
+                let detail = error.trim_start_matches("SQLITE_RETRYABLE:").trim();
+                if attempt == SQLITE_CONTENTION_RETRY_LIMIT {
+                    return Err(format!(
+                        "SQLite write request {} exhausted {} contention retries: {}",
+                        request.request_id, SQLITE_CONTENTION_RETRY_LIMIT, detail
+                    ));
+                }
+                let delay_ms = 20u64.saturating_mul(1u64 << attempt.min(4));
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    unreachable!("bounded SQLite contention retry loop always returns")
+}
+
+async fn process_request_once(
     pool: &SqlitePool,
     request: &PersistedRequest,
     timing: &WriterTiming,
@@ -809,7 +839,15 @@ async fn process_request(
         Ok(connection) => connection,
         Err(error) => {
             timing.record_failure(&error);
-            return Err(format!("SQLite writer connection acquire failed: {error}"));
+            let message = format!("SQLite writer connection acquire failed: {error}");
+            return if matches!(
+                classify_sqlite_error(&error),
+                SqliteFailureClass::PoolTimeout | SqliteFailureClass::SqliteBusy
+            ) {
+                Err(format!("SQLITE_RETRYABLE: {message}"))
+            } else {
+                Err(message)
+            };
         }
     };
     timing.record_acquire(acquire_started.elapsed());
@@ -819,7 +857,17 @@ async fn process_request(
         Err(error) => {
             timing.record_transaction(transaction_started.elapsed());
             timing.record_failure(&error);
-            return Err(format!("SQLite writer transaction begin failed: {error}"));
+            let message = format!("SQLite writer transaction begin failed: {error}");
+            return if matches!(
+                classify_sqlite_error(&error),
+                SqliteFailureClass::PoolTimeout
+                    | SqliteFailureClass::SqliteBusy
+                    | SqliteFailureClass::SqliteLocked
+            ) {
+                Err(format!("SQLITE_RETRYABLE: {message}"))
+            } else {
+                Err(message)
+            };
         }
     };
     let mut rows_affected = 0u64;
@@ -888,6 +936,14 @@ async fn process_request(
                     .rollback()
                     .await
                     .map_err(|rollback| format!("{message}; rollback also failed: {rollback}"))?;
+                if matches!(
+                    classify_sqlite_error(&error),
+                    SqliteFailureClass::PoolTimeout
+                        | SqliteFailureClass::SqliteBusy
+                        | SqliteFailureClass::SqliteLocked
+                ) {
+                    return Err(format!("SQLITE_RETRYABLE: {message}"));
+                }
                 mark_failed(&mut connection, &request.request_id, &message).await?;
                 return Err(message);
             }
