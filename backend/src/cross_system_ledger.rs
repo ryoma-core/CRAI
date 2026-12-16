@@ -732,6 +732,8 @@ pub async fn ingest_event(
         )
     })?;
 
+    // Coordinate the chain-head transaction with queued Agent DB writes.
+    let _writer_guard = state.agent_writer.lock_transaction().await;
     // Reserve SQLite's writer slot before reading the idempotency key or chain head.
     // This serializes concurrent writers across backend processes, so a replay observes
     // the first committed event instead of failing with a deferred read-to-write race.
@@ -1027,6 +1029,7 @@ pub async fn rebuild_projection(
 ) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    let _writer_guard = state.agent_writer.lock_transaction().await;
     let report = rebuild_project_projection(&state.agent_db, &project_id)
         .await
         .map_err(|error| (StatusCode::CONFLICT, Json(json!({"error":error}))))?;
