@@ -2678,7 +2678,9 @@ mod tests {
     async fn file_backed_pools_enable_wal_and_busy_timeout() {
         let temp = TestDatabaseDir::new();
         let path = temp.0.join("wal-verification.db");
-        let pool = open_pool(&path, 2).await.expect("open file-backed SQLite pool");
+        let pool = open_pool(&path, 2)
+            .await
+            .expect("open file-backed SQLite pool");
 
         let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
             .fetch_one(&pool)
@@ -2692,7 +2694,10 @@ mod tests {
         assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
         assert_eq!(busy_timeout, 5_000);
         pool.close().await;
-        assert!(path.exists(), "database file should remain after pool shutdown");
+        assert!(
+            path.exists(),
+            "database file should remain after pool shutdown"
+        );
     }
 
     #[tokio::test]
