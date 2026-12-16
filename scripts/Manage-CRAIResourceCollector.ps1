@@ -48,8 +48,9 @@ switch ($Action) {
         $engine = if (Get-Command pwsh.exe -ErrorAction SilentlyContinue) { 'pwsh.exe' } else { 'powershell.exe' }
         $stdout = Join-Path $logRoot 'resource-collector.stdout.log'
         $stderr = Join-Path $logRoot 'resource-collector.stderr.log'
+        $processNameArguments = ($ProcessNames | ForEach-Object { '"{0}"' -f $_ }) -join ','
         $arguments = '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "{0}" -ProjectId "{1}" -ApiBaseUrl "{2}" -IntervalSeconds {3} -ProcessNames {4}' -f
-            $collectorPath,$ProjectId,$ApiBaseUrl,$IntervalSeconds,($ProcessNames -join ',')
+            $collectorPath,$ProjectId,$ApiBaseUrl,$IntervalSeconds,$processNameArguments
         $child = Start-Process -FilePath $engine -ArgumentList $arguments -WindowStyle Hidden -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
         Start-Sleep -Milliseconds 300
         $child.Refresh()
