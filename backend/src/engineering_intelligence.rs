@@ -1073,7 +1073,7 @@ pub async fn record_resource_sample(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
     headers: HeaderMap,
-    Json(mut p): Json<ResourceSampleInput>,
+    Json(p): Json<ResourceSampleInput>,
 ) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
