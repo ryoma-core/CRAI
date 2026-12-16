@@ -12058,8 +12058,14 @@ mod execution_trace_http_contract_tests {
 
         let user_checkpoint = state.user_writer.checkpoint_wal().await.unwrap();
         let agent_checkpoint = state.agent_writer.checkpoint_wal().await.unwrap();
-        assert_eq!(user_checkpoint.0, 0, "User WAL checkpoint must not remain busy");
-        assert_eq!(agent_checkpoint.0, 0, "Agent WAL checkpoint must not remain busy");
+        assert_eq!(
+            user_checkpoint.0, 0,
+            "User WAL checkpoint must not remain busy"
+        );
+        assert_eq!(
+            agent_checkpoint.0, 0,
+            "Agent WAL checkpoint must not remain busy"
+        );
 
         drop(app);
         drop(state);
