@@ -4914,17 +4914,22 @@ fn dispatch_action(
                         .into(),
                 );
                 }
-                agent_control::require_permission(&state, &project_id, "workspace.write", "project")
-                    .await
-                    .map_err(|(_, Json(error))| {
-                        error
-                            .get("error")
-                            .and_then(Value::as_str)
-                            .unwrap_or(
-                                "workspace.write permission is required to create a Toolchain Job",
-                            )
-                            .to_string()
-                    })?;
+                agent_control::require_permission(
+                    &state,
+                    &project_id,
+                    "workspace.write",
+                    "project",
+                )
+                .await
+                .map_err(|(_, Json(error))| {
+                    error
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or(
+                            "workspace.write permission is required to create a Toolchain Job",
+                        )
+                        .to_string()
+                })?;
                 crate::cross_system_ledger::global_policy::evaluate_job_creation(
                     "toolchain",
                     &job_type,
@@ -5060,17 +5065,20 @@ fn dispatch_action(
                             .into(),
                     );
                 }
-                agent_control::require_permission(&state, &project_id, "workspace.write", "project")
-                    .await
-                    .map_err(|(_, Json(error))| {
-                        error
-                            .get("error")
-                            .and_then(Value::as_str)
-                            .unwrap_or(
-                                "workspace.write permission is required to create a Asset Job",
-                            )
-                            .to_string()
-                    })?;
+                agent_control::require_permission(
+                    &state,
+                    &project_id,
+                    "workspace.write",
+                    "project",
+                )
+                .await
+                .map_err(|(_, Json(error))| {
+                    error
+                        .get("error")
+                        .and_then(Value::as_str)
+                        .unwrap_or("workspace.write permission is required to create a Asset Job")
+                        .to_string()
+                })?;
                 crate::cross_system_ledger::global_policy::evaluate_job_creation(
                     "asset",
                     &job_type,

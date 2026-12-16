@@ -7805,7 +7805,8 @@ async fn chat(
         // Project conversations receive the same task lifecycle and work-package
         // context as the Studio Workflow API. Reading task metadata is covered by
         // the existing project-scoped workspace.read grant.
-        let permission_future = agent_control::require_permission(&state, project_id, "workspace.read", "project");
+        let permission_future =
+            agent_control::require_permission(&state, project_id, "workspace.read", "project");
         assert_send_future(&permission_future);
         permission_future.await?;
         let agent_context_future = studio_workflow::build_agent_work_context(
