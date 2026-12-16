@@ -3325,3 +3325,48 @@ Next:
 - Review typed Writer operation error/result contracts and add focused
   concurrency/rollback tests for the migrated workflows before full Windows
   verification.
+
+
+2026-12-16 — Adaptive Replanning and Knowledge Graph Writer operations
+----------------------------------------------------------------------
+- Added ProjectPlanReplan / Task IPC route project.plan.replan. Expected
+  revision fencing, project/task existence, protected task lifecycle checks,
+  active dispatch lease checks, detail JSON preservation, DAG validation,
+  revision history insertion and project.plan_revised audit are now performed
+  in the shared Agent Writer transaction.
+- Added KnowledgeGraphIngest / Task IPC route knowledge_graph.ingest.
+  Entity/alias resolution, source-claim validation and relation upserts are
+  now one Writer transaction; invalid relation/claim input rolls back all
+  preceding entity inserts from that request.
+- Updated the Project replan endpoint to translate committed Writer outcomes
+  back into the existing NOT_FOUND / CONFLICT HTTP responses. No scheduler
+  dispatch is triggered by replanning, preserving the existing authority
+  boundary.
+- Re-fetched both modules, SQLite Writer and Task Dispatcher. Source checks
+  confirm the production replan and graph ingest helpers contain no direct
+  Pool transaction and both Writer operations/routes are registered.
+- No cargo fmt/check/clippy/tests, concurrent revision/graph ingest races,
+  queue saturation tests or Windows runtime validation executed. Source
+  inspection only; no build/test pass claimed.
+
+Recent commits:
+- 7a9e4561101d5a821b5b02310bfbaf31a93bda7b
+- 5c5cfd7548bf04783eac751176681c2c92d4233d
+- ca6f85f60f7b0771594c04a4ffd2410c99d12c53
+- a0a79482e30a932928df0aad31bbfa9bef332ec5
+- cf791e2ded47ad1977f7bfef262152bbe2574df0
+- 9d4e789553741ad60ea56146639b7322a56719a7
+- adebece134b67de4e90cb0d5a0c3f9ce3247f8bb
+- 28074c84dfe890180419f5506dd067e9ae568da9
+- 384a44458623f3eb50ccf4227192c8a37be35420
+- 91fd6e1244534f397f64368e54240b2cb086b659
+
+Remaining implementation / verification:
+- Continue final direct Pool-write audit and inspect startup DDL/read-only
+  transaction exceptions.
+- Add focused Writer-path regression tests for Project Replan, Knowledge
+  Graph ingest, Compiler Check authorization/results, Workspace deletion,
+  Navigation sync and Agent Execution lifecycle operations.
+- Only after code and tests are ready, run the Windows validation suite:
+  cargo fmt --check, cargo check, clippy, unit/integration tests, and the
+  existing CRAI Tester / E2E harness.
