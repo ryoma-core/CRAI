@@ -143,7 +143,26 @@ pub async fn synchronize_catalog(
     let shutdown = writer.shutdown().await;
     match (result, shutdown) {
         (Ok(value), Ok(())) => Ok(value),
-        (Err(e#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+        (Err(error), _) => Err(error),
+        (Ok(_), Err(error)) => Err(error),
+    }
+}
+
+pub async fn synchronize_catalog_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    knowledge_root: &std::path::Path,
+) -> Result<Value, String> {
+    let command = SynchronizeNavigationCatalogCommand {
+        knowledge_root: knowledge_root.to_string_lossy().into_owned(),
+    };
+    let task = crate::workspace::workspace_writer_task("navigation.catalog.sync");
+    let ticket = writer.submit_synchronize_navigation_catalog_task(&task, command).await?;
+    let result = ticket.wait().await.map_err(|error| format!("Navigation catalog Writer task failed: {error}"))?;
+    serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+        .map_err(|error| format!("Decode Navigation catalog Writer result: {error}"))
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SynchronizeNavigationCatalogCommand {
     pub knowledge_root: String,
 }
