@@ -31,6 +31,7 @@ mod cross_system_ledger;
 mod database;
 mod disk_bm25;
 mod domain_intelligence;
+mod disk_io_pressure;
 mod embedding;
 mod embedding_pipeline;
 mod engineering_intelligence;
@@ -617,7 +618,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.agent_db.clone(),
         state.agent_writer.clone(),
     );
-    cold_archive::spawn_auto_worker(state.user_db.clone(), cold_archive_root.clone());
+    let disk_io = disk_io_pressure::DiskIoPressure::start();
+    cold_archive::spawn_auto_worker(
+        state.user_db.clone(),
+        cold_archive_root.clone(),
+        disk_io,
+    );
     studio_workflow::spawn_persistent_dag_worker(state.clone());
 
     #[cfg(windows)]
