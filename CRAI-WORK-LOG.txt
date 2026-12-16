@@ -718,3 +718,32 @@ Remaining:
 - This hardens the IPC contract but does not implement independent Agent
   process lifecycle, authenticated peer identity, registry discovery or
   chained delegation. P0-8/P0-9 remain open.
+
+2026-12-16 — P0-8 IPC Task deadline enforcement
+----------------------------------------------
+Implemented on master:
+- Named Pipe clients now reject already-expired tasks before connecting.
+- Client-side request timeout is capped by the Task Envelope deadline; a caller
+  cannot keep waiting beyond the task's own deadline.
+- Peer listeners bound handler execution by the remaining task lifetime.
+  If the deadline expires while the handler is running, the transport returns
+  a correlated structured DeadlineExceeded response with task/responder IDs.
+- Added cross-platform unit coverage for remaining-time calculation and
+  already-expired deadlines.
+
+Changed file:
+- backend/src/agent_ipc.rs
+
+Commit:
+- a829b852d286ef513336e1bf9157cc15b82004e5
+
+Verification:
+- Source update committed directly to master.
+- Rust formatting, compilation, unit tests and Windows multi-process tests
+  were NOT run. Cancellation of a timed-out handler is cooperative: handlers
+  must propagate cancellation to nested work and clean up their own resources.
+
+Remaining:
+- This enforces transport-level deadlines but is not full task cancellation
+  propagation, peer registry, chained delegation or independent Agent process
+  lifecycle. P0-8/P0-9 remain open.
