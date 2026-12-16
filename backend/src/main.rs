@@ -1159,6 +1159,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             post(chat).layer(DefaultBodyLimit::max(MAX_CHAT_AND_CONVERSATION_BODY_BYTES)),
         )
         .route(
+            "/api/cognitive/workspaces/{execution_id}/acknowledge",
+            post(acknowledge_cognitive_workspace_delivery),
+        )
+        .route(
             "/api/asset-projects",
             get(asset::list_projects).post(asset::create_project),
         )
@@ -7700,6 +7704,30 @@ mod parent_execution_id_input_tests {
     }
 }
 
+async fn acknowledge_cognitive_workspace_delivery(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(execution_id): axum::extract::Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    match state.workspace_manager
+        .cleanup_execution_after_delivery(&execution_id)
+        .await
+    {
+        Ok(deleted) => Ok(Json(json!({
+            "execution_id": execution_id,
+            "cleanup": "completed",
+            "deleted_records": deleted
+        }))),
+        Err(error) if error.contains("still active") => Err((
+            StatusCode::CONFLICT,
+            Json(json!({ "error": error, "cleanup": "deferred" })),
+        )),
+        Err(error) => Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": error, "cleanup": "deferred" })),
+        )),
+    }
+}
+
 async fn chat(
     State(state): State<Arc<AppState>>,
     Json(mut payload): Json<Value>,
@@ -9838,6 +9866,9 @@ async fn chat(
     // execution-scoped workspace. SQLite conversation/message records remain
     // the durable user-facing history; this record is temporary reasoning context.
     if let Some(execution_id) = query_execution_id.as_deref() {
+        // The frontend acknowledges delivery after it has consumed and stored
+        // the response. Workspace cleanup must not race this HTTP response.
+        body["crai_query_execution_id"] = json!(execution_id);
         let final_answer_text = body
             .pointer("/choices/0/message/content")
             .and_then(Value::as_str)
