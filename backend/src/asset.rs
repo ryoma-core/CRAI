@@ -4094,7 +4094,7 @@ pub async fn cancel_job(
         target_project_id,
         timestamp_unix: now(),
     };
-    let task = crate::workspace::workspace_writer_task_for_asset("asset.job.cancel");
+    let task = crate::workspace::workspace_writer_task("asset.job.cancel");
     let ticket = state.agent_writer
         .submit_cancel_asset_job_task(&task, command)
         .await
