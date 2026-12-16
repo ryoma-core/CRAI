@@ -3584,7 +3584,7 @@ pub async fn report_asset_job_result_in_transaction(
     let verification_failed = command.verification_failed;
     let vision_failed = command.vision_failed;
     let effective_success: bool;
-    let failure_feedback = command.failure_feedback.clone();
+    let mut failure_feedback = command.failure_feedback.clone();
     let row = sqlx::query(
         "SELECT asset_project_id,job_type,title,brief,parameters_json,status
          FROM asset_jobs WHERE id=? AND agent_id=? AND status IN ('running','cancelled')",
