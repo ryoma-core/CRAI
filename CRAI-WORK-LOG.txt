@@ -409,3 +409,20 @@ Next:
 - Do not mark P0-6/P0-8 complete until Windows integration tests exercise
   multiple independently hosted peers, disconnect/reconnect, cancellation,
   correlated results and graceful shutdown.
+
+
+2026-12-16 — Direct peer IPC API and Windows integration test added
+-------------------------------------------------------------------
+- Added per-Agent server startup API serve_for_actor(actor_id, ...).
+- Added request_to_actor(actor_id, ...) so a peer can address another Agent
+  using its stable logical ID; both APIs resolve the same deterministic Named
+  Pipe address. This is direct peer transport, not a forced LLM/Dispatcher
+  relay.
+- Added a Windows-only integration test that starts an independently addressed
+  peer, sends a TaskEnvelope, and verifies task_id, correlation_id, responder,
+  one-byte success status and result.
+- Commit: d370528b3c12cad567b344d0b3a28b2f94307200.
+- Verification: test added but NOT RUN. No push workflow run was returned.
+- Remaining P0-8 gap: this transport API is not yet wired into each production
+  Agent process lifecycle or a peer registry/discovery service. Do not mark
+  peer-to-peer IPC complete.
