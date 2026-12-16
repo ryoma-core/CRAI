@@ -495,3 +495,79 @@ Next:
 - Continue P0-1 by routing production writes, including multi-statement
   cross-system ledger transactions, through a typed durable Writer Task.
 - Do not mark P0-8/P0-9 complete based on this endpoint alone.
+
+
+2026-12-16 — P0-1 typed SQLite Writer transaction path (partial)
+-----------------------------------------------------------------
+Implemented on master:
+- Added a durable typed WriterOperation::CrossSystemLedgerAppend. The
+  operation is serialized into the existing durable Writer request journal,
+  recovered through the same queue after process restart, and executed inside
+  the Writer-owned SQLite transaction.
+- Reused cross_system_ledger::append_trusted_event_in_transaction() inside
+  the Writer transaction so event validation, causation checks, chain-head
+  lookup, idempotency comparison, event insert and Writer journal completion
+  share one SQLite commit boundary.
+- Added Task Protocol validation in submit_ledger_event_task(): task type,
+  target, operation, pending state and deadline are checked before admission.
+- Extended the Windows Task Dispatcher Writer surface to route
+  sqlite_writer.user and sqlite_writer.agent targets, typed ledger append,
+  status and metrics. The ledger operation is only accepted for the Agent DB.
+- Replaced the two production QueryExecution planned / Retrieval completed
+  cross-system ledger transactions in main.rs. They now submit typed durable
+  Writer tasks rather than taking lock_transaction() and calling agent_db.begin()
+  directly.
+- Added an additive intent_sha256 journal column migration. The SQL/operation
+  body is still discarded after terminal completion, while a stable SHA-256
+  intent fingerprint remains to distinguish a legitimate same-ID retry from
+  a different write intent.
+- Added tests for typed ledger append atomicity/idempotent event replay and
+  durable request replay after SQL payload discard.
+
+Changed files:
+- backend/src/sqlite_writer.rs
+- backend/src/cross_system_ledger.rs
+- backend/src/task_dispatcher.rs
+- backend/src/main.rs
+
+Commits:
+- d8b5b523309fdd7875b83f13d943d1035b8555c2 — typed durable ledger Writer op.
+- b00e626d1e277883bb41b0a6c54d1e999f562913 — serializable ledger event DTO.
+- a80a4c40d0fc40505e476b304f3f15849357ea68 — Writer Task Dispatcher routes.
+- 914889458953c427ecf7059dcb27252f2e429a3f — main ledger callsites use Writer.
+- 7f0535d4c91bdb27ccecbb1c69d89578b1f76a70 — recovery fixture updated.
+- c4231a5743b0e0277dcede55b0ad0f3208b706d5 — durable intent fingerprints.
+- 017d4f261177a4f47b26ce41b046417e4bb0830c — idempotency regression test.
+
+Source audit after this batch:
+- The two main.rs production direct ledger transactions were removed.
+- Additional production direct transactions remain in cross_system_ledger::ingest_event,
+  agent_control permission grant/revoke flows, cognitive_memory initialization/
+  migration paths, cold_archive transactions and other modules. Some may be
+  startup-only or test-only, but each must be classified from its full call
+  graph before changing it. P0-1 remains OPEN.
+- A broader source scan found direct transaction/write candidates in
+  agent_control.rs, cognitive_memory.rs, cold_archive.rs, snapshot.rs and
+  studio_workflow.rs. The scan is a candidate inventory, not proof every
+  occurrence is a production bypass; tests and initialization paths must be
+  separated before refactoring.
+
+Verification:
+- Re-fetched the modified files and confirmed the new operation, dispatcher
+  routes, callsite replacements, journal migration and regression test
+  definitions are present.
+- GitHub Actions push workflow lookup for commit
+  017d4f261177a4f47b26ce41b046417e4bb0830c returned no workflow runs.
+- cargo fmt/check/test and Windows runtime tests were NOT run. Do not treat
+  the newly added tests as passed.
+- Existing data is not intentionally rewritten. The Writer journal receives
+  an additive nullable intent_sha256 column; existing rows are preserved.
+
+Next:
+- Run Windows cargo fmt/check/test and repair all compile/test failures.
+- Route authenticated cross_system_ledger.ingest_event through the same typed
+  Writer transaction while preserving the event + audit atomic boundary.
+- Define typed atomic Writer operations for permission grant/revoke, lifecycle,
+  cold archive, snapshot and DAG state transitions. Do not replace them with
+  multiple independent statements if they require one transaction.
+- Continue the complete production write callsite audit and instrumentation.
