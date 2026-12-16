@@ -747,3 +747,30 @@ Remaining:
 - This enforces transport-level deadlines but is not full task cancellation
   propagation, peer registry, chained delegation or independent Agent process
   lifecycle. P0-8/P0-9 remain open.
+
+2026-12-16 — P0-8 IPC response identity binding
+-----------------------------------------------
+Implemented on master:
+- Peer server now rejects handler responses that omit or alter task_id or
+  responder_id.
+- Peer client independently verifies that the returned task_id matches the
+  submitted Task Envelope and responder_id matches the requested target.
+- Correlation ID, task identity and logical target are now checked together
+  before a response is accepted.
+
+Changed file:
+- backend/src/agent_ipc.rs
+
+Commit:
+- b38fdb2420b3e74fc162a2788ccefec73dbcd57b
+
+Verification:
+- Source update committed directly to master.
+- Rust formatting, compilation, unit tests and Windows runtime tests were NOT
+  run. Existing peer integration test exercises the expected metadata shape
+  but remains unexecuted.
+
+Remaining:
+- Logical responder_id matching is correlation validation, not cryptographic
+  peer authentication. Named Pipe ACLs / authenticated process identity and
+  registry-backed endpoint discovery remain outstanding.
