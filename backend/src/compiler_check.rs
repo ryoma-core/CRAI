@@ -6,6 +6,8 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sqlx::{Row, SqliteConnection, SqlitePool};
+#[cfg(test)]
+use sqlx::Connection;
 use std::{
     collections::HashMap,
     env,
