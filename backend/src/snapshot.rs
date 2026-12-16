@@ -1216,18 +1216,21 @@ pub async fn collect_unregistered_blob_files(pool: &sqlx::SqlitePool) -> Result<
     Ok(removed)
 }
 
-pub async fn collect_orphaned_blobs(pool: &sqlx::SqlitePool) -> Result<u64, String> {
-    // Keep the single Agent DB connection for the entire select/delete sequence.
-    // This serializes cleanup against snapshot creation on this pool and prevents
-    // deleting a blob after a concurrent request has attached a new reference.
-    let mut conn = pool.acquire().await.map_err(|error| error.to_string())?;
+pub async fn collect_orphaned_blobs(
+    pool: &sqlx::SqlitePool,
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    storage_lock: &crate::lock_order::TrackedMutex<()>,
+) -> Result<u64, String> {
+    // Serialize filesystem reclamation against snapshot publication. The final
+    // catalog delete is executed by the common Writer and rechecks references.
+    let _guard = storage_lock.lock().await;
     let rows = sqlx::query(
         "SELECT sha256 FROM snapshot_blobs
          WHERE NOT EXISTS (
              SELECT 1 FROM snapshot_files WHERE snapshot_files.blob_sha256 = snapshot_blobs.sha256
          )",
     )
-    .fetch_all(&mut *conn)
+    .fetch_all(pool)
     .await
     .map_err(|error| error.to_string())?;
     let storage = storage_root();
@@ -1244,16 +1247,18 @@ pub async fn collect_orphaned_blobs(pool: &sqlx::SqlitePool) -> Result<u64, Stri
                 ));
             }
         }
-        sqlx::query(
-            "DELETE FROM snapshot_blobs WHERE sha256 = ?
-             AND NOT EXISTS (SELECT 1 FROM snapshot_files WHERE blob_sha256 = ?)",
-        )
-        .bind(&hash)
-        .bind(&hash)
-        .execute(&mut *conn)
-        .await
-        .map_err(|error| error.to_string())?;
-        reclaimed = reclaimed.saturating_add(1);
+        let result = writer.execute(
+            "snapshot-orphan-blob-delete",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "DELETE FROM snapshot_blobs WHERE sha256 = ?
+                 AND NOT EXISTS (SELECT 1 FROM snapshot_files WHERE blob_sha256 = ?)",
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(hash.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(hash),
+                ],
+            )],
+        ).await?;
+        reclaimed = reclaimed.saturating_add(result.rows_affected as u64);
     }
     Ok(reclaimed)
 }
