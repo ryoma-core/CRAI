@@ -2592,3 +2592,32 @@ Next Agent Execution targets:
 - Checkpoint persistence and nested transaction path.
 - Repair strategy/attempt state, Agent Run finalization, cancellation/resume,
   verification attachment and remaining operational transactions.
+
+2026-12-16 — Agent Execution Writer integration: action checkpoint
+------------------------------------------------------------------
+- Added PersistAgentActionCheckpointCommand and
+  persist_agent_action_checkpoint_in_writer_transaction.
+- Moved dispatch lease validation, idempotent action checkpoint insertion,
+  Agent Run action/result JSON update, round completion transition and execution
+  stage/action cursor update into one Writer-owned transaction.
+- Added Writer operation AgentActionCheckpointPersist, deadline-bounded submit
+  API and Task IPC route agent.action_checkpoint.persist.
+- Migrated the production action execution loop to submit checkpoints through
+  state.agent_writer. The handler no longer opens a direct Pool transaction
+  for action checkpoint persistence.
+- Re-fetched Agent Execution, SQLite Writer and Task Dispatcher. Source checks
+  confirm the command, transaction helper, queued wrapper, Writer operation,
+  submit API, IPC route and production call site.
+- No cargo fmt/check/clippy/tests or Windows runtime validation were run.
+  Source-level verification only; Agent Execution and P0-1 remain incomplete.
+
+Commits:
+- 661a52bcdf579ee231f0a25abbaa6cdf45066a07 — checkpoint command/helper and
+  production call-site migration.
+- 40f6e89b0169ea3b75f9979921c9749861148622 — Writer operation and submit API.
+- 59e21dafa07346f96d8c33335119c8c000126c14 — Task IPC route.
+
+Next Agent Execution targets:
+- Repair strategy outcome and repair attempt reservation transactions.
+- Agent Run finalization transaction and cancellation/resume transitions.
+- Verification attachment and remaining dispatch/lease lifecycle writes.
