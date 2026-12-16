@@ -32,10 +32,11 @@ async fn dispatch_task_workspace(
     if request.task_type == "sqlite_writer" {
         return dispatch_sqlite_writer(state, &request).await;
     }
-    if request.task_type != "task_workspace" {
+    let agent_routing = request.task_type == "agent";
+    if request.task_type != "task_workspace" && !agent_routing {
         return Err(TaskError::new(
             TaskErrorCode::UnsupportedProtocol,
-            "IPC task_type must be task_workspace, llm, or sqlite_writer",
+            "IPC task_type must be agent, task_workspace, llm, or sqlite_writer",
             false,
         ));
     }
@@ -53,6 +54,9 @@ async fn dispatch_task_workspace(
             ).map_err(|error| TaskError::new(
                 TaskErrorCode::InvalidEnvelope, format!("IPC task envelope is invalid: {error}"), false
             ))?;
+            if agent_routing && task.target_id.trim().is_empty() {
+                return Err(TaskError::new(TaskErrorCode::InvalidEnvelope, "Agent task requires a target agent ID", false));
+            }
             state.workspace_manager.enqueue_task(execution_id, &task).await
                 .map_err(|error| TaskError::new(TaskErrorCode::PersistenceFailure, error, true))?;
             Ok(json!({"accepted": true, "task_id": task.task_id}))
@@ -60,8 +64,13 @@ async fn dispatch_task_workspace(
         "claim" => {
             let worker_id = required_string(payload, "worker_id")?;
             let lease_secs = payload.get("lease_seconds").and_then(Value::as_u64).unwrap_or(60).clamp(1, 3600);
-            let task = state.workspace_manager.claim_task(execution_id, worker_id, Duration::from_secs(lease_secs)).await
-                .map_err(|error| TaskError::new(TaskErrorCode::DependencyUnavailable, error, true))?;
+            let task = if agent_routing {
+                state.workspace_manager.claim_task_for_target(
+                    execution_id, worker_id, worker_id, Duration::from_secs(lease_secs)
+                ).await
+            } else {
+                state.workspace_manager.claim_task(execution_id, worker_id, Duration::from_secs(lease_secs)).await
+            }.map_err(|error| TaskError::new(TaskErrorCode::DependencyUnavailable, error, true))?;
             Ok(json!({"task": task}))
         }
         "finish" => {
