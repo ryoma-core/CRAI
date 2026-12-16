@@ -613,13 +613,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         workspace_manager: workspace_manager.clone(),
     });
 
-    spawn_knowledge_refresh_scheduler(state.clone());
+    let disk_io = disk_io_pressure::DiskIoPressure::start();
+    spawn_knowledge_refresh_scheduler(state.clone(), disk_io.clone());
     memory_lifecycle::spawn_cleanup_worker_queued(state.user_writer.clone(), state.user_db.clone());
     engineering_intelligence::spawn_experience_evaluation_worker(
         state.agent_db.clone(),
         state.agent_writer.clone(),
     );
-    let disk_io = disk_io_pressure::DiskIoPressure::start();
     cold_archive::spawn_auto_worker(
         state.user_db.clone(),
         state.user_writer.clone(),
@@ -2348,7 +2348,10 @@ async fn list_knowledge_refresh_schedules(
     Ok(Json(json!({ "schedules": schedules })))
 }
 
-fn spawn_knowledge_refresh_scheduler(state: Arc<AppState>) {
+fn spawn_knowledge_refresh_scheduler(
+    state: Arc<AppState>,
+    disk_io: disk_io_pressure::DiskIoPressure,
+) {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(60));
 
@@ -2382,6 +2385,17 @@ fn spawn_knowledge_refresh_scheduler(state: Arc<AppState>) {
 
                 if !matches!(claimed, Ok(result) if result.rows_affected == 1) {
                     continue;
+                }
+
+                loop {
+                    let backoff = disk_io.background_backoff().await;
+                    if backoff.is_zero() {
+                        break;
+                    }
+                    eprintln!(
+                        "Scheduled Knowledge refresh deferred for {backoff:?} due to disk I/O pressure."
+                    );
+                    tokio::time::sleep(backoff).await;
                 }
 
                 let refresh = refresh_knowledge_source(
