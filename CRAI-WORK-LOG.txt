@@ -1238,3 +1238,73 @@ Verification:
   the generated statement batches and production/test fallback split.
 - No cargo fmt/check/test or runtime database test was executed. Do not treat
   this source review as a compile or integration pass.
+
+
+2026-12-16 — P0-1 Cognitive Memory and lifecycle writes
+-------------------------------------------------------
+Moved Cognitive Memory consolidation and lifecycle mutation paths into the
+durable SQLite Writer.
+
+Changes:
+- Cognitive Memory consolidation now submits a typed
+  cognitive_memory.consolidate Writer task. The transaction-scoped helper
+  performs lifecycle evaluation, experience selection, projection pruning,
+  tier/category/node upserts, relation rebuilding and final pruning using the
+  Writer-owned transaction connection.
+- The former handler-level WriterTransactionGuard + direct BEGIN IMMEDIATE
+  transaction has been removed from the consolidation request path.
+- Background experience lifecycle evaluation now submits a typed
+  cognitive_memory.evaluate_pending Writer task. Its transaction helper
+  updates evaluation cursors and appends lifecycle events atomically.
+- Manual lifecycle transitions now use a single conditional INSERT through
+  the durable Writer queue. The INSERT SELECT checks that the source experience
+  still exists; expected_rows_affected=1 preserves not-found behavior.
+- Explicit lifecycle evaluation now submits a typed
+  cognitive_memory.evaluate_one Writer task. The transaction helper reads the
+  current source/provenance, calculates the next state, and appends the
+  lifecycle event without opening a direct pool transaction.
+- Lifecycle evaluation inside consolidation and the background evaluator use
+  the same transaction-scoped implementation, avoiding divergent policy logic.
+- Cognitive Memory source-of-truth deletion was already using the Writer queue;
+  read-only export transactions and schema migration transactions remain
+  separate non-operational paths.
+
+Changed files:
+- backend/src/cognitive_memory.rs
+- backend/src/engineering_intelligence.rs
+- backend/src/sqlite_writer.rs
+
+Commits:
+- ee7e880aa5b3ec45e9c9d33e41708d80e5084f31 — transaction-scoped lifecycle
+  evaluation helper and queued evaluator migration.
+- 4b2c1b66f9b32f352832a6657cbe028a2fa6b5ef — durable Writer task for
+  background lifecycle evaluation.
+- c6d1aeae708e6720c9022c78803c6ed5b2739936 — Cognitive Memory consolidation
+  transaction moved to a Writer-owned helper.
+- e53452687eeb8b1ae6fb7daeef24e2806f7ed7c6 — correct consolidation result
+  JSON construction.
+- b9494070154a37aca7f9b55ab6746b422f98b6da — durable Writer task for memory
+  consolidation.
+- 35e101fece05d0441d933d5cbbfb2d7f93ad89ea — manual and single-experience
+  lifecycle HTTP handlers moved to Writer.
+- 735ca431fe9ad4f1ff631e784a107bc13efc1528 — correct transaction-scoped
+  single-experience lifecycle helper.
+- b284e4c399b736ef6d77f4224e74b0c9aebf0450 — typed Writer operation for
+  single-experience lifecycle evaluation.
+
+Remaining Engineering Intelligence writes:
+- Resource sample persistence still uses WriterTransactionGuard followed by a
+  direct acquired-connection transaction.
+- Acceptance evidence attachment and manual attestation still use direct
+  multi-statement transactions under WriterTransactionGuard.
+- Completion judge still reads and mutates Agent Run state inside a direct
+  transaction under WriterTransactionGuard.
+- These paths remain P0-1 work and must preserve their conditional transitions,
+  provenance checks and audit/ledger invariants when migrated.
+
+Verification:
+- Re-fetched the Cognitive Memory, Engineering Intelligence and Writer source
+  files. Confirmed the four lifecycle/consolidation write paths now use typed
+  or generic durable Writer submission and transaction-scoped helpers.
+- No Rust formatting, compilation, unit tests, concurrency tests or Windows
+  integration tests were run. P0-1 remains OPEN.
