@@ -817,8 +817,9 @@ impl WorkspaceManager {
         }
         let max_docs = max_docs.clamp(1, 5_000);
         let now_ms = unix_time_ms();
+        let now_secs = unix_time();
         let url = self.url(&format!(
-            "{}/_update_by_query?conflicts=proceed&refresh=false&max_docs={max_docs}",
+            "{}/_update_by_query?conflicts=proceed&refresh=true&max_docs={max_docs}",
             self.index_name(WorkspaceIndex::Metadata)
         ))?;
         let response: Value = self
@@ -839,6 +840,14 @@ impl WorkspaceManager {
                                         { "range": { "lease_expires_at_unix_ms": { "lte": now_ms } } }
                                     ]
                                 }
+                            },
+                            {
+                                "bool": {
+                                    "filter": [
+                                        { "term": { "status": "pending" } },
+                                        { "range": { "lease_expires_at_unix": { "lte": now_secs } } }
+                                    ]
+                                }
                             }
                         ],
                         "minimum_should_match": 1
@@ -846,8 +855,8 @@ impl WorkspaceManager {
                 },
                 "script": {
                     "lang": "painless",
-                    "source": "boolean deadline = ctx._source.task.deadline_at_unix_ms <= params.now; boolean exhausted = (ctx._source.status == 'claimed' || ctx._source.status == 'processing') && (ctx._source.lease_expires_at_unix_ms ?: 0) <= params.now && ctx._source.attempt >= ctx._source.task.max_attempts; if (deadline || exhausted) { String code = deadline ? 'deadline_exceeded' : 'lease_expired'; String message = deadline ? 'task deadline expired' : 'task lease expired and retry budget is exhausted'; Map error = ['code': code, 'message': message, 'retryable': false]; ctx._source.status = 'failed'; ctx._source.error = error; ctx._source.finished_at_unix_ms = params.now; ctx._source.lease_owner = null; ctx._source.lease_expires_at_unix_ms = null; ctx._source.task.status = 'failed'; ctx._source.task.error = error; ctx._source.task.lease_owner = null; ctx._source.task.lease_expires_at_unix_ms = null; } else { ctx.op = 'noop'; }",
-                    "params": { "now": now_ms }
+                    "source": "boolean deadline = ctx._source.task.deadline_at_unix_ms <= params.now; boolean leaseExpired = (ctx._source.status == 'claimed' || ctx._source.status == 'processing') && (ctx._source.lease_expires_at_unix_ms ?: 0) <= params.now; boolean workspaceExpired = (ctx._source.lease_expires_at_unix ?: params.now_seconds + 1) <= params.now_seconds; boolean pendingOrphan = workspaceExpired && ctx._source.status == 'pending'; boolean expiredWorkerOrphan = workspaceExpired && leaseExpired; boolean exhausted = leaseExpired && ctx._source.attempt >= ctx._source.task.max_attempts; if (deadline || pendingOrphan || expiredWorkerOrphan || exhausted) { String code = deadline ? 'deadline_exceeded' : ((pendingOrphan || expiredWorkerOrphan) ? 'workspace_expired' : 'lease_expired'); String message = deadline ? 'task deadline expired' : ((pendingOrphan || expiredWorkerOrphan) ? 'execution workspace expired before task completion' : 'task lease expired and retry budget is exhausted'); Map error = ['code': code, 'message': message, 'retryable': false]; ctx._source.status = 'failed'; ctx._source.error = error; ctx._source.finished_at_unix_ms = params.now; ctx._source.lease_owner = null; ctx._source.lease_expires_at_unix_ms = null; ctx._source.task.status = 'failed'; ctx._source.task.error = error; ctx._source.task.lease_owner = null; ctx._source.task.lease_expires_at_unix_ms = null; } else { ctx.op = 'noop'; }",
+                    "params": { "now": now_ms, "now_seconds": now_secs }
                 }
             }))
             .send()
