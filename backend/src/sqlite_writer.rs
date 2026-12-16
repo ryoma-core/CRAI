@@ -407,6 +407,9 @@ enum WriterOperation {
     NavigationCatalogSync {
         command: crate::navigation::SynchronizeNavigationCatalogCommand,
     },
+    WorkspaceProjectDelete {
+        command: crate::workspace::DeleteProjectCommand,
+    },
     WorkspacePatchBatchCreate {
         command: crate::workspace::PatchBatchCreateCommand,
     },
@@ -1892,6 +1895,21 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_delete_project_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::workspace::DeleteProjectCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "workspace.project.delete")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::WorkspaceProjectDelete { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn submit_fail_dispatch_after_resume_claim_miss_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
@@ -2723,6 +2741,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::NavigationCatalogSync { command } =>
                 crate::navigation::synchronize_navigation_catalog_in_writer_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::WorkspaceProjectDelete { command } =>
+                crate::workspace::delete_project_in_writer_transaction(
                     &mut *transaction, command
                 ).await,
             WriterOperation::AssetAgentEnroll { command } =>
