@@ -132,7 +132,7 @@ impl TaskEnvelope {
         if self.created_at_unix_ms <= 0 || self.deadline_at_unix_ms <= self.created_at_unix_ms {
             return Err("task deadline must be later than a valid creation timestamp".into());
         }
-        if self.max_attempts == 0 || self.attempt > self.max_attempts {
+        if self.max_attempts == 0 || self.attempt == 0 || self.attempt > self.max_attempts {
             return Err("task attempt must be within 1..=max_attempts".into());
         }
         if let Some(payload) = self.payload.as_ref() {
@@ -228,6 +228,15 @@ mod tests {
         let mut task = envelope();
         task.payload = Some(Value::String("x".repeat(MAX_INLINE_PAYLOAD_BYTES + 1)));
         assert!(task.validate().unwrap_err().contains("Task Workspace"));
+    }
+
+    #[test]
+    fn rejects_zero_or_excessive_attempt_numbers() {
+        let mut task = envelope();
+        task.attempt = 0;
+        assert!(task.validate().unwrap_err().contains("attempt"));
+        task.attempt = task.max_attempts + 1;
+        assert!(task.validate().unwrap_err().contains("attempt"));
     }
 
     #[test]
