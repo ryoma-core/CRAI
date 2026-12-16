@@ -12565,6 +12565,207 @@ pub struct AttachVerificationRequest {
     check_id: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct AttachAgentRunVerificationCommand {
+    pub project_id: String,
+    pub run_id: String,
+    pub check_id: String,
+    pub attached_at_unix: i64,
+}
+
+pub(crate) async fn attach_agent_run_verification_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: AttachAgentRunVerificationCommand,
+) -> Result<Value, String> {
+    let run = sqlx::query(
+        "SELECT status,result_json,error_text,updated_at_unix,parent_execution_id
+         FROM agent_runs WHERE id=? AND project_id=?",
+    )
+    .bind(command.run_id.clone())
+    .bind(command.project_id.clone())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?
+    .ok_or_else(|| "NOT_FOUND: Agent Run not found".to_string())?;
+    let existing_status: String = run.get("status");
+    let parent_execution_id: Option<String> = run.get("parent_execution_id");
+    if !verification_can_attach(&existing_status) {
+        return Err("CONFLICT: Verification can only be attached after the Agent Run has stopped and all linked Patch Batches have left the approval state".into());
+    }
+    let has_pending_patch = agent_run_has_pending_patch(
+        &mut *connection,
+        command.project_id.clone(),
+        command.run_id.clone(),
+    ).await?;
+    if has_pending_patch {
+        return Err("CONFLICT: Resolve every linked Patch Batch approval before attaching Compiler Check evidence".into());
+    }
+    let raw_results: String = run.get("result_json");
+    let mut results = serde_json::from_str::<Value>(&raw_results).unwrap_or(json!([]));
+    if !results.is_array() {
+        results = json!([]);
+    }
+    if results.as_array().is_some_and(|items| items.iter().any(|item| {
+        item.get("type").and_then(Value::as_str) == Some("controlled_verification")
+            && item.get("check_id").and_then(Value::as_str) == Some(command.check_id.as_str())
+    })) {
+        return Ok(json!({"duplicate":true,"agent_run_status":existing_status}));
+    }
+    let check = sqlx::query(
+        "SELECT command,status,exit_code,timed_out,output_limited,diagnostics_json,error_code,duration_ms,started_at_unix
+         FROM compiler_checks WHERE id=? AND project_id=?",
+    )
+    .bind(command.check_id.clone())
+    .bind(command.project_id.clone())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| format!("Could not load Compiler Check result: {error}"))?
+    .ok_or_else(|| "NOT_FOUND: Compiler Check not found for this project".to_string())?;
+    let run_updated_at: i64 = run.get("updated_at_unix");
+    let check_started_at: i64 = check.get("started_at_unix");
+    if !verification_check_is_fresh(check_started_at, run_updated_at) {
+        return Err("CONFLICT: Compiler Check started before the latest Agent Run or Patch Batch state change. Run a new check and attach that result.".into());
+    }
+    if !claim_verification_check(
+        &mut *connection,
+        command.project_id.clone(),
+        command.run_id.clone(),
+        command.check_id.clone(),
+        command.attached_at_unix,
+    ).await.map_err(|error| error.to_string())? {
+        return Err("CONFLICT: This Compiler Check is already associated with another Agent Run".into());
+    }
+    let check_status: String = check.get("status");
+    let check_command: String = check.get("command");
+    let exit_code: Option<i64> = check.get("exit_code");
+    let timed_out: i64 = check.get("timed_out");
+    let output_limited: i64 = check.get("output_limited");
+    let diagnostics_raw: String = check.get("diagnostics_json");
+    let error_code: Option<String> = check.get("error_code");
+    let duration_ms: i64 = check.get("duration_ms");
+    let diagnostics = serde_json::from_str::<Value>(&diagnostics_raw).unwrap_or(json!([]));
+    let diagnostic_count = diagnostics.as_array().map(Vec::len).unwrap_or(0);
+    let succeeded = compiler_check_succeeded(&check_status, exit_code, timed_out, output_limited);
+    let summary = format!(
+        "{check_command}: passed={succeeded}, status={check_status}, exit_code={exit_code:?}, diagnostics={diagnostic_count}, timed_out={}, output_limited={}, error={}",
+        timed_out != 0, output_limited != 0, error_code.as_deref().unwrap_or("none")
+    );
+    results.as_array_mut().expect("array initialized").push(json!({
+        "type":"controlled_verification",
+        "check_id":command.check_id,
+        "command":check_command,
+        "status":check_status,
+        "passed":succeeded,
+        "exit_code":exit_code,
+        "timed_out":timed_out != 0,
+        "output_limited":output_limited != 0,
+        "diagnostics":diagnostics,
+        "duration_ms":duration_ms,
+        "summary":summary
+    }));
+    let run_status = verification_run_status(&existing_status, succeeded);
+    let existing_error: Option<String> = run.get("error_text");
+    let next_error = if succeeded { existing_error } else { Some(summary.clone()) };
+    let now = command.attached_at_unix;
+    sqlx::query(
+        "UPDATE agent_runs SET status=?,result_json=?,error_text=?,updated_at_unix=?,
+         finished_at_unix=COALESCE(finished_at_unix,?) WHERE id=? AND project_id=?",
+    )
+    .bind(run_status)
+    .bind(results.to_string())
+    .bind(next_error)
+    .bind(now)
+    .bind(now)
+    .bind(command.run_id.clone())
+    .bind(command.project_id.clone())
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
+    let experience_id = Uuid::new_v4().to_string();
+    let confidence = if succeeded { 0.75_f64 } else { 0.85_f64 };
+    sqlx::query(
+        "INSERT INTO agent_experiences(id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix)
+         VALUES(?,?,?,'controlled_verification',?,?,?,?)",
+    )
+    .bind(experience_id)
+    .bind(command.project_id.clone())
+    .bind(command.run_id.clone())
+    .bind(if succeeded { "passed" } else { "failed" })
+    .bind(&summary)
+    .bind(confidence)
+    .bind(now)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
+    let linked_batches = sqlx::query_scalar::<_, String>(
+        "SELECT b.id FROM agent_run_patch_batches l
+         JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
+         WHERE l.project_id=? AND l.run_id=? ORDER BY b.created_at ASC,b.id ASC",
+    )
+    .bind(command.project_id.clone())
+    .bind(command.run_id.clone())
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| format!("Could not load Patch Batches for verification lineage: {error}"))?;
+    for batch_id in linked_batches {
+        crate::semantic_repair_lineage::record_in_transaction(
+            &mut *connection,
+            &command.project_id,
+            None,
+            &batch_id,
+            "verification_attached",
+            "Independent Compiler Check evidence attached to the Agent Run",
+            json!({
+                "run_id":command.run_id,
+                "parent_execution_id":parent_execution_id.clone(),
+                "check_id":command.check_id,
+                "command":check_command,
+                "status":check_status,
+                "passed":succeeded,
+                "exit_code":exit_code,
+                "timed_out":timed_out != 0,
+                "output_limited":output_limited != 0,
+                "diagnostic_count":diagnostic_count
+            }),
+        ).await.map_err(|error| format!("Repair verification lineage recording failed: {error}"))?;
+    }
+    agent_control::record_event_in_transaction_owned(
+        &mut *connection,
+        command.project_id.clone(),
+        "agent_run.verification_attached".to_owned(),
+        Some(command.run_id.clone()),
+        json!({
+            "check_id":command.check_id,"status":check_status,"exit_code":exit_code,
+            "timed_out":timed_out != 0,"output_limited":output_limited != 0,
+            "agent_run_status":run_status
+        }),
+    ).await.map_err(|error| format!("Verification audit failed: {error}"))?;
+    Ok(json!({
+        "duplicate":false,
+        "check_status":check_status,
+        "agent_run_status":run_status,
+        "succeeded":succeeded,
+        "summary":summary,
+        "results":results
+    }))
+}
+
+async fn attach_verification_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    project_id: String,
+    run_id: String,
+    check_id: String,
+) -> Result<Value, String> {
+    let command = AttachAgentRunVerificationCommand {
+        project_id, run_id, check_id, attached_at_unix: now_unix(),
+    };
+    let task = crate::workspace::workspace_writer_task("agent.run.verification.attach");
+    let ticket = writer.submit_attach_agent_run_verification_task(&task, command).await?;
+    let result = ticket.wait().await.map_err(|error| format!("Attach Agent Run verification: {error}"))?;
+    serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+        .map_err(|error| format!("Decode Agent Run verification result: {error}"))
+}
+
 /// Associates an already executed, audited compiler check with an Agent Run.
 /// This endpoint never starts a process and never marks a task verified.
 pub async fn attach_verification(
@@ -12577,215 +12778,34 @@ pub async fn attach_verification(
         return Err(api_error(StatusCode::BAD_REQUEST, "check_id is invalid"));
     }
 
-    let agent_db = state.agent_db.clone();
-    let mut tx_connection = agent_db
-        .acquire()
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let mut tx = (&mut *tx_connection)
-        .begin()
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let run = sqlx::query("SELECT status,result_json,error_text,updated_at_unix,parent_execution_id FROM agent_runs WHERE id=? AND project_id=?")
-        .bind(run_id.clone()).bind(project_id.clone()).fetch_optional(&mut *tx).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Agent Run not found"))?;
-    let existing_status: String = run.get("status");
-    let parent_execution_id: Option<String> = run.get("parent_execution_id");
-    if !verification_can_attach(&existing_status) {
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "Verification can only be attached after the Agent Run has stopped and all linked Patch Batches have left the approval state"
-        ));
-    }
-    let has_pending_patch =
-        agent_run_has_pending_patch(&mut *tx, project_id.clone(), run_id.clone())
-            .await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if has_pending_patch {
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "Resolve every linked Patch Batch approval before attaching Compiler Check evidence",
-        ));
-    }
-
-    let raw_results: String = run.get("result_json");
-    let mut results = serde_json::from_str::<Value>(&raw_results).unwrap_or(json!([]));
-    if !results.is_array() {
-        results = json!([]);
-    }
-    if results.as_array().is_some_and(|items| {
-        items.iter().any(|item| {
-            item.get("type").and_then(Value::as_str) == Some("controlled_verification")
-                && item.get("check_id").and_then(Value::as_str) == Some(payload.check_id.as_str())
-        })
-    }) {
-        let _ = tx.rollback().await;
-        return Ok(Json(json!({
-            "run_id":run_id,"check_id":payload.check_id,
-            "agent_run_status":existing_status,"task_verified":false,
-            "duplicate":true,"message":"This compiler check is already attached to the Agent Run"
-        })));
-    }
-
-    let check = sqlx::query(
-        "SELECT command,status,exit_code,timed_out,output_limited,diagnostics_json,error_code,duration_ms,started_at_unix
-         FROM compiler_checks WHERE id=? AND project_id=?"
-    ).bind(payload.check_id.clone()).fetch_optional(&mut *tx).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Compiler check result is unavailable: {error}")))?
-        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Compiler check not found for this project"))?;
-
-    let run_updated_at: i64 = run.get("updated_at_unix");
-    let check_started_at: i64 = check.get("started_at_unix");
-    if !verification_check_is_fresh(check_started_at, run_updated_at) {
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "Compiler Check started before the latest Agent Run or Patch Batch state change. Run a new check and attach that result."
-        ));
-    }
-
-    if !claim_verification_check(
-        &mut *tx,
+    let attached = attach_verification_queued(
+        &state.agent_writer,
         project_id.clone(),
         run_id.clone(),
         payload.check_id.clone(),
-        now_unix(),
-    )
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    {
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "This Compiler Check is already associated with another Agent Run",
-        ));
-    }
-
-    let check_status: String = check.get("status");
-    let command: String = check.get("command");
-    let exit_code: Option<i64> = check.get("exit_code");
-    let timed_out: i64 = check.get("timed_out");
-    let output_limited: i64 = check.get("output_limited");
-    let diagnostics_raw: String = check.get("diagnostics_json");
-    let error_code: Option<String> = check.get("error_code");
-    let duration_ms: i64 = check.get("duration_ms");
-    let diagnostics = serde_json::from_str::<Value>(&diagnostics_raw).unwrap_or(json!([]));
-    let diagnostic_count = diagnostics.as_array().map(Vec::len).unwrap_or(0);
-    let succeeded = compiler_check_succeeded(&check_status, exit_code, timed_out, output_limited);
-    let summary = format!(
-        "{command}: passed={succeeded}, status={check_status}, exit_code={exit_code:?}, diagnostics={diagnostic_count}, timed_out={}, output_limited={}, error={}",
-        timed_out != 0, output_limited != 0, error_code.as_deref().unwrap_or("none")
-    );
-
-    results
-        .as_array_mut()
-        .expect("array initialized")
-        .push(json!({
-            "type":"controlled_verification",
-            "check_id":payload.check_id,
-            "command":command,
-            "status":check_status,
-            "passed":succeeded,
-            "exit_code":exit_code,
-            "timed_out":timed_out != 0,
-            "output_limited":output_limited != 0,
-            "diagnostics":diagnostics,
-            "duration_ms":duration_ms,
-            "summary":summary
-        }));
-
-    // A successful check must not erase an earlier failed action or a pending
-    // patch approval. It only advances a clean, completed run to user review.
-    let run_status = verification_run_status(&existing_status, succeeded);
-    let existing_error: Option<String> = run.get("error_text");
-    let next_error = if succeeded {
-        existing_error
-    } else {
-        Some(summary.clone())
-    };
-    let now = now_unix();
-    sqlx::query("UPDATE agent_runs SET status=?,result_json=?,error_text=?,updated_at_unix=?,finished_at_unix=COALESCE(finished_at_unix,?) WHERE id=? AND project_id=?")
-        .bind(run_status).bind(results.to_string()).bind(next_error)
-        .bind(now).bind(now).bind(run_id.clone()).bind(project_id.clone())
-        .execute(&mut *tx).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    let experience_id = Uuid::new_v4().to_string();
-    let confidence = if succeeded { 0.75_f64 } else { 0.85_f64 };
-    sqlx::query("INSERT INTO agent_experiences(id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix) VALUES(?,?,?,'controlled_verification',?,?,?,?)")
-        .bind(experience_id).bind(project_id.clone()).bind(run_id.clone()).bind(if succeeded { "passed" } else { "failed" })
-        .bind(&summary).bind(confidence).bind(now)
-        .execute(&mut *tx).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    // Attach the independently executed verification result to every Patch Batch
-    // produced by this Agent Run. The lineage event shares the verification transaction.
-    let linked_batches = sqlx::query_scalar::<_, String>(
-        "SELECT b.id FROM agent_run_patch_batches l
-         JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
-         WHERE l.project_id=? AND l.run_id=? ORDER BY b.created_at ASC,b.id ASC",
-    )
-    .bind(project_id.clone())
-    .bind(run_id.clone())
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(|error| {
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Could not load Patch Batches for verification lineage: {error}"),
-        )
+    ).await.map_err(|error| {
+        let (status, message) = if let Some(message) = error.strip_prefix("NOT_FOUND: ") {
+            (StatusCode::NOT_FOUND, message.to_owned())
+        } else if let Some(message) = error.strip_prefix("CONFLICT: ") {
+            (StatusCode::CONFLICT, message.to_owned())
+        } else {
+            (StatusCode::INTERNAL_SERVER_ERROR, error)
+        };
+        api_error(status, message)
     })?;
-    for batch_id in linked_batches {
-        crate::semantic_repair_lineage::record_in_transaction(
-            &mut *tx,
-            &project_id,
-            None,
-            &batch_id,
-            "verification_attached",
-            "Independent Compiler Check evidence attached to the Agent Run",
-            json!({
-                "run_id":run_id,
-                "parent_execution_id":parent_execution_id.clone(),
-                "check_id":payload.check_id,
-                "command":command,
-                "status":check_status,
-                "passed":succeeded,
-                "exit_code":exit_code,
-                "timed_out":timed_out != 0,
-                "output_limited":output_limited != 0,
-                "diagnostic_count":diagnostic_count
-            }),
-        )
-        .await
-        .map_err(|error| {
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Repair verification lineage recording failed: {error}"),
-            )
-        })?;
+    if attached.get("duplicate").and_then(Value::as_bool) == Some(true) {
+        return Ok(Json(json!({
+            "run_id":run_id,"check_id":payload.check_id,
+            "agent_run_status":attached.get("agent_run_status").and_then(Value::as_str).unwrap_or("unknown"),
+            "task_verified":false,"duplicate":true,
+            "message":"This compiler check is already attached to the Agent Run"
+        })));
     }
-
-    agent_control::record_event_in_transaction_owned(
-        &mut *tx,
-        project_id.clone(),
-        "agent_run.verification_attached".to_owned(),
-        Some(run_id.clone()),
-        json!({
-            "check_id":payload.check_id,"status":check_status,"exit_code":exit_code,
-            "timed_out":timed_out != 0,"output_limited":output_limited != 0,
-            "agent_run_status":run_status
-        }),
-    )
-    .await
-    .map_err(|_| {
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Verification audit failed",
-        )
-    })?;
-    tx.commit()
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
+    let check_status = attached.get("check_status").and_then(Value::as_str).unwrap_or("unknown").to_owned();
+    let run_status = attached.get("agent_run_status").and_then(Value::as_str).unwrap_or("failed").to_owned();
+    let succeeded = attached.get("succeeded").and_then(Value::as_bool).unwrap_or(false);
+    let summary = attached.get("summary").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let mut results = attached.get("results").cloned().unwrap_or_else(|| json!([]));
     // A failed independent Compiler Check triggers a narrowly scoped Patch Batch
     // rollback. The rollback handler re-reads every touched file and refuses to
     // restore any file whose current hash no longer matches the applied hash.
