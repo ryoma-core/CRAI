@@ -319,6 +319,9 @@ impl SqliteWriteQueue {
                 "SQLite write request must contain 1..={MAX_STATEMENTS_PER_REQUEST} statements"
             ));
         }
+        if statements.iter().filter(|statement| statement.returning_integer).count() > 1 {
+            return Err("SQLite write request may return at most one integer value".into());
+        }
         if statements.iter().any(|statement| {
             statement.sql.trim().is_empty()
                 || statement.sql.len() > 16 * 1024
@@ -413,11 +416,11 @@ async fn process_request(
             };
         }
         let execution = if statement.returning_integer {
-            query.fetch_one(&mut *transaction).await.map(|row| {
-                row.try_get::<i64, _>(0)
-                    .map(|value| (1u64, 0i64, Some(value)))
-            }).map_err(|error| error)
-            .and_then(|value| value)
+            query
+                .fetch_one(&mut *transaction)
+                .await
+                .and_then(|row| row.try_get::<i64, _>(0))
+                .map(|value| (1u64, 0i64, Some(value)))
         } else {
             query.execute(&mut *transaction).await.map(|result| {
                 (result.rows_affected(), result.last_insert_rowid(), None)
