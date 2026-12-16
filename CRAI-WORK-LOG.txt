@@ -2818,3 +2818,51 @@ Next Agent Execution targets:
   controlled extraction with explicit result-state round-trip tests before
   migration. No build/tests were run.
 
+
+
+2026-12-16 — Agent Execution Writer integration: runtime capacity lease lifecycle
+---------------------------------------------------------------------------------
+- Re-read the latest work-log state and current Master sources before editing.
+- Migrated production runtime capacity lease claim, renewal and release writes
+  to the existing per-database SQLite Writer queue using trusted compile-time
+  WriteStatement values carried by the shared TaskEnvelope protocol.
+- Claim now expires stale leases and conditionally inserts a new endpoint lease
+  in one Writer transaction. The capacity count and insert are therefore
+  serialized together; the returned lease identity is read in the same
+  transaction. Capacity exhaustion returns None without turning a zero-row
+  INSERT into a RowNotFound failure.
+- Renewal now updates only a still-live lease and checks the resulting lease
+  state in the same Writer transaction. A missing/expired lease is reported
+  as lost, causing the existing request cancellation path to engage.
+- Release now submits a Writer task from AgentRuntimePoolPermit::drop. The
+  lease continues to expire by TTL if the runtime is already shutting down.
+- Runtime candidate selection and the RuntimeManager failover endpoint now
+  pass state.agent_writer into lease admission and permit renewal/release.
+- Legacy Pool-backed capacity helpers and permit constructors are retained
+  only under cfg(test) for existing regression fixtures. Production permit
+  construction always supplies the shared Writer.
+- Follow-up source review found and corrected two important edge cases:
+  zero-row conditional claim/renewal statements must not use fetch_one directly;
+  and the renewal SELECT's empty-string sentinel must be interpreted as false.
+  A local SQLite in-memory SQL exercise verified first claim, capacity
+  exhaustion, renewal and release semantics.
+- Re-fetched backend/src/agent_execution.rs from Master after each change.
+  Source-level checks confirm production selector/failover call sites use the
+  Writer path and legacy Pool claim helpers are cfg(test)-only.
+- No cargo fmt, cargo check, clippy, Rust unit/integration tests, queue
+  saturation/recovery tests, multi-process capacity race tests, or Windows
+  runtime tests were executed. This is source-level plus isolated SQL
+  semantics verification only. No build/test pass is claimed.
+
+Commits:
+- c6b9375194698f6d6db6420bb2c474f29f5e213e — runtime capacity lease Writer integration refinement.
+- cd7a0cc27b5007e0eadf416cacff99eed46c41f3 — runtime capacity lease Writer integration refinement.
+- 287703f7ecd767c434fea9278e867dd9a63a60cf — runtime capacity lease Writer integration refinement.
+- 0abab045d74ea6ee8d268e3c63fe5900d2a17d7d — runtime capacity lease Writer integration refinement.
+
+Next Agent Execution targets:
+- Agent Run finalization transaction, using an explicit result-state
+  round-trip design rather than mechanical extraction.
+- Verification attachment and remaining dispatch lifecycle writes.
+- Agent Action / response persistence and remaining production direct Pool
+  transactions, with test-only fixtures classified separately.
