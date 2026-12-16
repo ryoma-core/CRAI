@@ -1647,7 +1647,7 @@ pub async fn claim_ready_tasks_in_transaction(
         .map_err(|error| format!("DAG claim transaction failed: {error}"))?;
         agent_control::record_event_in_transaction_owned(
             &mut *connection,
-            project_id.clone(),
+            command.project_id.clone(),
             "agent_task.dispatched".to_owned(),
             Some(task_id.clone()),
             json!({"dispatch_id":dispatch_id,"parent_execution_id":parent_execution_id,"agent_role":role,"attempt":next_attempt,"lease_expires_at_unix":expires})
