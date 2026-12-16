@@ -753,8 +753,9 @@ mod peer_tests {
         let server_b = tokio::spawn(async move {
             windows::serve_for_actor(&actor_b, handler_b, shutdown_b_rx).await.unwrap();
         });
+        let server_a_actor_id = actor_a.clone();
         let server_a = tokio::spawn(async move {
-            windows::serve_for_actor(&actor_a, handler_a, shutdown_a_rx).await.unwrap();
+            windows::serve_for_actor(&server_a_actor_id, handler_a, shutdown_a_rx).await.unwrap();
         });
 
         let root_task = task_for_peer(
