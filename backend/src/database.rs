@@ -2675,6 +2675,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn file_backed_pools_enable_wal_and_busy_timeout() {
+        let temp = TestDatabaseDir::new();
+        let path = temp.0.join("wal-verification.db");
+        let pool = open_pool(&path, 2).await.expect("open file-backed SQLite pool");
+
+        let journal_mode: String = sqlx::query_scalar("PRAGMA journal_mode")
+            .fetch_one(&pool)
+            .await
+            .expect("read journal mode");
+        let busy_timeout: i64 = sqlx::query_scalar("PRAGMA busy_timeout")
+            .fetch_one(&pool)
+            .await
+            .expect("read busy timeout");
+
+        assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+        assert_eq!(busy_timeout, 5_000);
+        pool.close().await;
+        assert!(path.exists(), "database file should remain after pool shutdown");
+    }
+
+    #[tokio::test]
     async fn query_execution_and_retrieval_run_are_independently_persisted_and_linked() {
         let temp = TestDatabaseDir::new();
         let user_path = temp.0.join("crai_user.db");
