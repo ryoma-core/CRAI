@@ -18,15 +18,49 @@ $collectorPath = Join-Path $PSScriptRoot 'Collect-CRAIResourceTelemetry.ps1'
 New-Item -ItemType Directory -Path $stateRoot,$logRoot -Force | Out-Null
 
 function Get-CollectorProcess {
-    if (-not (Test-Path -LiteralPath $statePath)) { return $null }
-    $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
-    $process = Get-Process -Id ([int]$state.process_id) -ErrorAction SilentlyContinue
-    if ($null -eq $process) { return $null }
-    $command = Get-CimInstance Win32_Process -Filter ('ProcessId={0}' -f [int]$state.process_id) -ErrorAction SilentlyContinue
-    if ($null -eq $command -or $command.CommandLine -notlike ('*' + [IO.Path]::GetFileName($collectorPath) + '*')) {
-        throw 'Stored PID is active but does not identify the CRAI telemetry collector; refusing to manage it.'
+    # The state file is a convenience, not the source of process identity. A
+    # crash between Start-Process and writing the file must not launch a second
+    # collector on the next Start/Logon invocation.
+    $state = $null
+    if (Test-Path -LiteralPath $statePath) {
+        $state = Get-Content -LiteralPath $statePath -Raw | ConvertFrom-Json
+        $process = Get-Process -Id ([int]$state.process_id) -ErrorAction SilentlyContinue
+        if ($null -ne $process) {
+            $command = Get-CimInstance Win32_Process -Filter ('ProcessId={0}' -f [int]$state.process_id) -ErrorAction SilentlyContinue
+            if ($null -eq $command -or $command.CommandLine -notlike ('*' + [IO.Path]::GetFileName($collectorPath) + '*')) {
+                throw 'Stored PID is active but does not identify the CRAI telemetry collector; refusing to manage it.'
+            }
+            return [pscustomobject]@{ Process=$process; State=$state }
+        }
+        # Stale PID state is removed only after checking for an orphaned
+        # collector below. PIDs can be reused by unrelated Windows processes.
     }
-    return [pscustomobject]@{ Process=$process; State=$state }
+
+    $escapedPath = [Regex]::Escape([IO.Path]::GetFullPath($collectorPath))
+    $candidates = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+        Where-Object {
+            $_.Name -in @('pwsh.exe','powershell.exe') -and
+            $_.CommandLine -match ('(?i)-File\s+["'']?' + $escapedPath + '(["'']?\s|$)')
+        })
+    if ($candidates.Count -gt 1) {
+        throw ('Found {0} CRAI collector processes without an unambiguous owner state; refusing to start or stop any of them.' -f $candidates.Count)
+    }
+    if ($candidates.Count -eq 1) {
+        $candidate = $candidates[0]
+        $process = Get-Process -Id ([int]$candidate.ProcessId) -ErrorAction SilentlyContinue
+        if ($null -eq $process) { return $null }
+        $projectMatch = [Regex]::Match($candidate.CommandLine,'(?i)-ProjectId\s+["'']?([^\s"'']+)')
+        $projectId = if ($projectMatch.Success) { $projectMatch.Groups[1].Value } else { $null }
+        $recoveredState = [pscustomobject]@{
+            process_id = [int]$candidate.ProcessId
+            project_id = $projectId
+            started_at = $null
+            recovered_from_process_table = $true
+        }
+        return [pscustomobject]@{ Process=$process; State=$recoveredState }
+    }
+    Remove-Item -LiteralPath $statePath -Force -ErrorAction SilentlyContinue
+    return $null
 }
 
 switch ($Action) {
