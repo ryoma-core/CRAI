@@ -238,8 +238,8 @@ pub async fn store_retrieval_items(
 }
 
 /// Persist bounded Working Memory evidence through the User DB writer.
-/// Requests are split into atomic batches because the writer caps a request at
-/// 32 statements; every batch remains idempotent on (run_id, source_kind, source_id).
+/// Requests are split into bounded atomic batches to keep queue latency predictable;
+/// every batch remains idempotent on (run_id, source_kind, source_id).
 pub async fn store_retrieval_items_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
     run_id: String,
