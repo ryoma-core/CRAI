@@ -11126,7 +11126,7 @@ async fn search_knowledge_vector_only(
         retriever::TypedRetrievalOutcome::Success | retriever::TypedRetrievalOutcome::Empty => {
             retrieval.results
         }
-        retriever::TypedRetrievalOutcome::Partial(_) => retrieval.results
+        retriever::TypedRetrievalOutcome::Partial(_) => retrieval.results,
         retriever::TypedRetrievalOutcome::Timeout => {
             return Err((
                 StatusCode::GATEWAY_TIMEOUT,
