@@ -2547,3 +2547,48 @@ Next Agent Execution targets:
 - Repair strategy/attempt state and Agent Run finalization.
 - Dispatch lease assertions, chat response persistence, verification
   attachment, cancellation/resume transitions and resume-claim recovery.
+
+2026-12-16 — Agent Execution Writer integration: round plans and repair append
+------------------------------------------------------------------------------
+- Continued from the current Master Execution Checklist after re-reading this
+  log and the latest Agent Execution / Writer / Dispatcher sources.
+- Added PersistAgentRoundPlanCommand and
+  persist_agent_round_plan_in_writer_transaction. The run action-list update,
+  optional feedback update, existing-plan conflict check and round-plan insert
+  now share the Writer-owned transaction with the existing dispatch lease
+  guard.
+- Added AppendAgentRoundTwoActionsCommand and
+  append_agent_round_two_actions_in_writer_transaction. The completed-round
+  precondition, persisted count validation, total action budget enforcement,
+  Agent Run action-list update and round-2 plan update are atomic.
+- Added typed Writer operations, deadline-bounded submit APIs and Task IPC
+  routes:
+  - agent.round_plan.persist
+  - agent.round_two_actions.append
+- Migrated all production round-plan call sites and the production repair
+  append call site to agent_writer. The former pool-based functions are
+  retained under cfg(test) only.
+- Re-fetched Agent Execution, SQLite Writer and Task Dispatcher. Source checks
+  confirm both command types/helpers, Writer variants, submit APIs and IPC
+  routes. Five production round-plan submissions and two production append
+  submissions are present; the only old function definitions are cfg(test)
+  fixtures.
+- No cargo fmt/check/clippy/tests or Windows runtime tests were run. This is
+  source-level verification only. Agent Execution remains incomplete and all
+  Master checklist statuses remain unchanged.
+
+Commits:
+- 0d282d3ba1ee6811687707dcf02ef7c41c851ea0 — round-plan/append commands and
+  transaction helpers.
+- 6f47500d8a86081d9e1f8dfb868080e3607a4053 — Writer operations and submit APIs.
+- 96f2e696829d7f4b2706d045ae520ef3dd21570b — Task IPC routes.
+- 6d9463f4fec5758fd42d2241951ac92245a470df — route remaining production
+  round-plan and append call sites through Writer.
+- b7a070974b463857e3ace8c6ba749d3292ec53df — route final production round-plan
+  call site through Writer.
+
+Next Agent Execution targets:
+- Runtime capacity lease claim, renewal and release writes.
+- Checkpoint persistence and nested transaction path.
+- Repair strategy/attempt state, Agent Run finalization, cancellation/resume,
+  verification attachment and remaining operational transactions.
