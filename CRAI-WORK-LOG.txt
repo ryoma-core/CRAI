@@ -1081,3 +1081,88 @@ Verification:
   Elasticsearch integration or Windows E2E execution was available.
 - P1 Workspace Cleanup E2E remains OPEN pending real Elasticsearch and Windows
   validation.
+
+
+2026-12-16 — P0-1 Agent Control write-path migration
+-----------------------------------------------------
+Migrated Agent Control's project and system permission mutation paths into
+typed durable SQLite Writer operations.
+
+Project permission paths now use:
+- agent_control.grant.create
+- agent_control.grant.revoke
+- agent_control.permission.consume
+
+System permission paths now use:
+- agent_control.system.grant.create
+- agent_control.system.grant.revoke
+- agent_control.system.permission.consume
+
+Implementation:
+- Added serializable typed command records for project grant create/revoke,
+  project permission consume, system grant create/revoke and system permission
+  consume.
+- Added transaction-scoped Agent Control functions. The Writer owns the
+  transaction and invokes the helpers using its transaction connection.
+- Project grant mutation + project audit hash-chain append + trusted
+  cross-system ledger append remain one SQLite transaction.
+- One-time project grant consumption + audit append + trusted ledger event
+  remain one SQLite transaction. The expiry check now occurs at Writer
+  execution time, not before a potentially delayed queue admission.
+- System grant mutation + system permission audit hash-chain append remain one
+  SQLite transaction. System permission usage audit is also Writer-owned.
+- HTTP handlers now create validated TaskEnvelope requests and submit them to
+  the durable Writer queue. They no longer acquire WriterTransactionGuard and
+  then open a direct SqlitePool transaction.
+- WriterOperation persists each typed command with the durable request
+  journal, and the operation result is committed with the journal completion.
+  A retry with the same task/request ID reuses the durable result rather than
+  consuming a one-time grant twice.
+- Domain error codes are preserved through the Writer error wrapper and mapped
+  back to the existing HTTP status semantics (404, 403, 409). Other Writer
+  failures remain server errors.
+- Legacy append_audit helpers are retained only for existing unit tests.
+- Read-only grant/audit listing paths remain direct reads and are not routed
+  through the Writer.
+
+Changed files:
+- backend/src/agent_control.rs
+- backend/src/sqlite_writer.rs
+
+Commits:
+- eb5aee984b9d1d1e5fe6e6c7c17b21568d554fa8 — project grant/permission
+  transaction helpers and typed HTTP submissions.
+- 7278986a29aceca6dda6683fb4350dae926baa59 — typed Writer operations and
+  durable submission APIs.
+- 0351f7e74722844d8c5b18710f37eccc3e18d99c — corrected typed operation match.
+- f0218987e34795dc6ac92ef9fef4ff7a571db571 — domain error mapping.
+- 22179dd82500a88212e90a58ae58f512a528ca84 — system permission transaction
+  helpers and typed HTTP submissions.
+- a0be9f2cdb96e6eae32f03507b65837e19d0eb58 — system permission Writer variants.
+- 7e21e6b8158b22bbd74bab8f26b46a5379a1854a — remove obsolete transaction
+  import after removing direct pool transactions.
+- 02463ba3917798629db19001d277bb9d0ab06bf3 — evaluate grant expiry at Writer
+  execution time.
+- 0d179a1cb7c400128def997647e9c64335ac2d97 — keep legacy audit append helpers
+  test-only.
+
+Source audit:
+- Agent Control now has no direct .begin(), BEGIN IMMEDIATE, Writer
+  lock_transaction(), or require_permission_with_pool path.
+- Grant/audit listing remains read-only.
+- P0-1 is still OPEN overall: other modules and the independent Writer Agent
+  process boundary remain incomplete.
+
+Verification:
+- Re-fetched Agent Control, SQLite Writer and Task Dispatcher sources after
+  implementation. Verified all six typed operations have WriterOperation
+  variants, submit APIs and transaction execution branches.
+- No cargo fmt/check/test or Windows runtime test was executed. This is source
+  inspection, not a compile/test pass.
+- The typed operations are currently submitted to the Backend-owned durable
+  Writer queue. They are not yet executed by an independently hosted Writer
+  Agent process over Named Pipe IPC.
+- Required tests: grant create/revoke atomic rollback; permission denial;
+  one-time grant concurrent consume (exactly one success); replay same
+  request_id after commit; audit hash-chain continuity; ledger event
+  atomicity; queue saturation/deadline and Windows shutdown.
