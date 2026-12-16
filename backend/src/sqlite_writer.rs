@@ -390,8 +390,26 @@ impl SqliteWriteQueue {
 
     /// Persists admission before returning the ticket. Sending to a full
     /// bounded channel waits, providing backpressure instead of dropping work.
+    /// Generate an operation ID before attempting admission. Callers that may be
+    /// cancelled while awaiting admission can retain this ID and query status().
+    pub fn new_request_id() -> String {
+        Uuid::new_v4().to_string()
+    }
+
     pub async fn submit(
         &self,
+        requester: impl Into<String>,
+        statements: Vec<WriteStatement>,
+    ) -> Result<WriteTicket, String> {
+        self.submit_with_request_id(Self::new_request_id(), requester, statements)
+            .await
+    }
+
+    /// Submit with a caller-owned ID so cancellation cannot make an admitted
+    /// request untraceable. Reuse the same ID only when retrying the same intent.
+    pub async fn submit_with_request_id(
+        &self,
+        request_id: impl Into<String>,
         requester: impl Into<String>,
         statements: Vec<WriteStatement>,
     ) -> Result<WriteTicket, String> {
@@ -415,12 +433,16 @@ impl SqliteWriteQueue {
         }) {
             return Err("SQLite write statements must be single, bounded SQL statements".into());
         }
+
+        let request_id = request_id.into();
+        if request_id.trim().is_empty() || request_id.len() > 128 {
+            return Err("SQLite write request ID must contain 1..=128 bytes".into());
+        }
         let requester = requester.into();
         if requester.trim().is_empty() || requester.len() > 128 {
             return Err("SQLite write requester must contain 1..=128 bytes".into());
         }
 
-        let request_id = Uuid::new_v4().to_string();
         let request = PersistedRequest {
             request_id: request_id.clone(),
             requester,
