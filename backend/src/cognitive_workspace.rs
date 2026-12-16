@@ -550,7 +550,12 @@ impl WorkspaceManager {
             .ok_or_else(|| format!("No active workspace for execution {execution_id}"))?;
         let metadata_id = workspace_metadata_record_id(&workspace_id, execution_id);
         let admission_id = Uuid::new_v4().to_string();
-        self.reserve_task_admission(&metadata_id, &admission_id).await?;
+        if let Err(error) = self.reserve_task_admission(&metadata_id, &admission_id).await {
+            // The reservation request may have reached Elasticsearch even if
+            // its response was lost. A token-specific release is idempotent.
+            let _ = self.release_task_admission(&metadata_id, &admission_id).await;
+            return Err(error);
+        }
 
         // The admission reservation and Closing Fence are serialized by one
         // Elasticsearch document update. Cleanup cannot pass the fence while
@@ -671,7 +676,10 @@ impl WorkspaceManager {
             .map_err(|error| format!("Workspace task admission release failed: {error}"))?
             .json().await
             .map_err(|error| format!("Workspace admission release response was invalid: {error}"))?;
-        if response.get("result").and_then(Value::as_str) != Some("updated") {
+        if !matches!(
+            response.get("result").and_then(Value::as_str),
+            Some("updated" | "noop")
+        ) {
             return Err("Workspace metadata disappeared before admission could be released".into());
         }
         Ok(())
@@ -929,7 +937,7 @@ impl WorkspaceManager {
             "record_kind": "agent_task", "source_id": task_id
         }));
         let index = self.index_name(WorkspaceIndex::Metadata);
-        let url = self.url(&format!("{index}/_update/{id}?retry_on_conflict=3&refresh=false"))?;
+        let url = self.url(&format!("{index}/_update/{id}?retry_on_conflict=3&refresh=true"))?;
         let (status, value, error) = match result {
             Ok(value) => ("succeeded", Some(value), None),
             Err(error) if error.code == crate::task_protocol::TaskErrorCode::Cancelled => {
@@ -1718,6 +1726,17 @@ mod tests {
             "content": "updated version"
         });
         assert_eq!(first, workspace_record_id("workspace-a", &updated));
+    }
+
+    #[test]
+    fn workspace_metadata_ids_are_stable_and_execution_scoped() {
+        let first = workspace_metadata_record_id("workspace-a", "execution-1");
+        let same = workspace_metadata_record_id("workspace-a", "execution-1");
+        let other_execution = workspace_metadata_record_id("workspace-a", "execution-2");
+        let other_workspace = workspace_metadata_record_id("workspace-b", "execution-1");
+        assert_eq!(first, same);
+        assert_ne!(first, other_execution);
+        assert_ne!(first, other_workspace);
     }
 
     #[test]
