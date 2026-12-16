@@ -838,3 +838,17 @@ Remaining:
 - Queue admission is now deadline-bounded for Task-based operations, but
   cancellation propagation during execution, queue recovery fault injection,
   and independent Writer Agent process hosting remain open.
+
+2026-12-16 — P0-3 typed Writer deadline binding correction
+---------------------------------------------------------
+- Follow-up source inspection found the deadline variable had not been
+  propagated into both typed ledger submission methods during the initial
+  enqueue refactor.
+- Added the missing bounded admission deadline to the typed ledger append and
+  ingest methods. All three Task-based Writer submission paths now pass an
+  explicit deadline to enqueue_persisted_request().
+- Commits:
+  - 84dbf23d13fcd1373649970673a862320a2d88a0 — ingest deadline binding.
+  - eaac88d14106a4cc4de0c1a6342c8d9253aad707 — append deadline binding.
+- Verification: source re-fetched and checked for three deadline guards and
+  three corresponding deadline values. Compilation and tests remain NOT RUN.
