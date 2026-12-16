@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
-    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
+    io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     pin::Pin,
     time::{Duration, Instant},
@@ -840,9 +840,38 @@ impl EmbeddingStore {
                         |error| format!("Embedding store temp file creation failed: {error}"),
                     )?);
 
-                // HashMap avoids one tree node allocation per embedding during
-                // multi-million-record cache restoration. Sort lightweight references
-                // at serialization time to preserve the deterministic JSONL order.
+                if let Some(source) = self.lazy_source.as_ref() {
+                    let file = std::fs::File::open(&source.path).map_err(|error| {
+                        format!("On-demand embedding source open failed: {error}")
+                    })?;
+                    let reader = BufReader::new(file);
+                    for (line_index, line) in reader.lines().enumerate() {
+                        let line = line.map_err(|error| {
+                            format!("On-demand embedding source read failed at line {}: {error}", line_index + 1)
+                        })?;
+                        if line.trim().is_empty() {
+                            continue;
+                        }
+                        let mut record: EmbeddingRecord = serde_json::from_str(&line).map_err(|error| {
+                            format!("On-demand embedding source became invalid at line {}: {error}", line_index + 1)
+                        })?;
+                        if !source.offsets.contains_key(&record.chunk_id)
+                            || self.records.contains_key(&record.chunk_id)
+                        {
+                            continue;
+                        }
+                        if source.compatible_model_id.as_deref() == Some(record.model_id.as_str()) {
+                            record.model_id = self.model_id.clone();
+                        }
+                        serde_json::to_writer(&mut writer, &record)
+                            .map_err(|error| format!("Embedding serialization failed: {error}"))?;
+                        writer.write_all(b"\\n")
+                            .map_err(|error| format!("Embedding store write failed: {error}"))?;
+                    }
+                }
+
+                // Resident overlay records are bounded to generated/checkpoint vectors.
+                // The base JSONL vectors above are streamed instead of retained in RAM.
                 let mut ordered: Vec<_> = self.records.values().collect();
                 ordered.sort_unstable_by(|left, right| left.chunk_id.cmp(&right.chunk_id));
                 for record in ordered {
