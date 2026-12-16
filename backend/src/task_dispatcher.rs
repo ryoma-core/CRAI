@@ -400,6 +400,38 @@ async fn dispatch_sqlite_writer(
             serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
                 .map_err(|error| TaskError::new(TaskErrorCode::Internal, error.to_string(), false))
         }
+        "agent.round_plan.persist" if request.target_id == "sqlite_writer.agent" => {
+            let command: crate::agent_execution::PersistAgentRoundPlanCommand =
+                serde_json::from_value(payload.get("command").cloned().ok_or_else(|| {
+                    TaskError::new(TaskErrorCode::InvalidEnvelope, "Agent round-plan persistence requires payload.command", false)
+                })?).map_err(|error| TaskError::new(
+                    TaskErrorCode::InvalidEnvelope, format!("Agent round-plan command is invalid: {error}"), false
+                ))?;
+            let ticket = writer.submit_persist_agent_round_plan_task(request, command).await
+                .map_err(|error| TaskError::new(
+                    if error.contains("deadline") { TaskErrorCode::DeadlineExceeded } else { TaskErrorCode::QueueFull },
+                    error, true
+                ))?;
+            let result = ticket.wait().await.map_err(|error| TaskError::new(TaskErrorCode::PersistenceFailure, error, true))?;
+            serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+                .map_err(|error| TaskError::new(TaskErrorCode::Internal, error.to_string(), false))
+        }
+        "agent.round_two_actions.append" if request.target_id == "sqlite_writer.agent" => {
+            let command: crate::agent_execution::AppendAgentRoundTwoActionsCommand =
+                serde_json::from_value(payload.get("command").cloned().ok_or_else(|| {
+                    TaskError::new(TaskErrorCode::InvalidEnvelope, "Agent round-two action append requires payload.command", false)
+                })?).map_err(|error| TaskError::new(
+                    TaskErrorCode::InvalidEnvelope, format!("Agent round-two append command is invalid: {error}"), false
+                ))?;
+            let ticket = writer.submit_append_agent_round_two_actions_task(request, command).await
+                .map_err(|error| TaskError::new(
+                    if error.contains("deadline") { TaskErrorCode::DeadlineExceeded } else { TaskErrorCode::QueueFull },
+                    error, true
+                ))?;
+            let result = ticket.wait().await.map_err(|error| TaskError::new(TaskErrorCode::PersistenceFailure, error, true))?;
+            serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+                .map_err(|error| TaskError::new(TaskErrorCode::Internal, error.to_string(), false))
+        }
         "agent.execution.stage.set" if request.target_id == "sqlite_writer.agent" => {
             let command: crate::agent_execution::SetAgentExecutionStageCommand =
                 serde_json::from_value(payload.get("command").cloned().ok_or_else(|| {
