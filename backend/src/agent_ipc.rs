@@ -352,7 +352,7 @@ pub mod windows {
                         false,
                     ),
                 )
-                .with_task_metadata(task_id, responder_id),
+                .with_task_metadata(&task_id, &responder_id),
             },
             Err(error) => IpcResponse::failure(
                 expected.clone(),
@@ -362,7 +362,7 @@ pub mod windows {
                     false,
                 ),
             )
-            .with_task_metadata(task_id, responder_id),
+            .with_task_metadata(&task_id, &responder_id),
         };
         response.validate()?;
         if response.correlation_id != expected {
