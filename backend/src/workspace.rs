@@ -1574,15 +1574,9 @@ pub async fn connect_project(
     let root_path = canonical_path.to_string_lossy().to_string();
     let _lifecycle_guard = state.project_lifecycle_lock.lock().await;
 
-    let _agent_writer_guard = state.agent_writer.lock_transaction().await;
-    let mut tx = state
-        .agent_db
-        .begin()
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let project_exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
         .bind(&id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&state.agent_db)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if project_exists == 0 {
@@ -1593,7 +1587,7 @@ pub async fn connect_project(
     )
     .bind(&root_path)
     .bind(&id)
-    .fetch_one(&mut *tx)
+    .fetch_one(&state.agent_db)
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if duplicate > 0 {
@@ -1602,15 +1596,16 @@ pub async fn connect_project(
             "This directory is already registered to another project",
         ));
     }
-    sqlx::query("UPDATE projects SET root_path = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-        .bind(&root_path)
-        .bind(&id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    tx.commit()
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    state.agent_writer.execute(
+        "workspace.connect_project_root",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "UPDATE projects SET root_path = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(root_path.clone()),
+                crate::sqlite_writer::SqliteValue::Text(id.clone()),
+            ],
+        ).expect_rows_affected(1)],
+    ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     // Every connected project must have exactly one durable, project-owned
     // archive conversation. The lifecycle lock makes this check-and-create
