@@ -287,6 +287,12 @@ enum WriterOperation {
     WorkspacePatchBatchApprove {
         command: crate::workspace::PatchBatchApproveCommand,
     },
+    WorkspacePatchBatchApply {
+        command: crate::workspace::PatchBatchApplyCommand,
+    },
+    WorkspacePatchBatchRollback {
+        command: crate::workspace::PatchBatchRollbackCommand,
+    },
     WorkspacePatchBatchCreate {
         command: crate::workspace::PatchBatchCreateCommand,
     },
@@ -1532,6 +1538,36 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_patch_batch_apply_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::workspace::PatchBatchApplyCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "workspace.patch_batch.apply")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::WorkspacePatchBatchApply { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
+    pub async fn submit_patch_batch_rollback_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::workspace::PatchBatchRollbackCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "workspace.patch_batch.rollback")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::WorkspacePatchBatchRollback { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn submit_patch_batch_create_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
@@ -1847,6 +1883,14 @@ async fn process_request_once(
                 ).await,
             WriterOperation::WorkspacePatchBatchApprove { command } =>
                 crate::workspace::approve_patch_batch_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::WorkspacePatchBatchApply { command } =>
+                crate::workspace::apply_patch_batch_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::WorkspacePatchBatchRollback { command } =>
+                crate::workspace::rollback_patch_batch_in_transaction(
                     &mut *transaction, command
                 ).await,
             WriterOperation::WorkspacePatchBatchCreate { command } =>
