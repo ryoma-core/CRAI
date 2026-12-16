@@ -4,7 +4,7 @@ use axum::{
     http::StatusCode,
     Json,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
 use sqlx::{Row, SqliteConnection, SqlitePool};
@@ -214,7 +214,7 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-#[derive(Debug, Deserialize)]
+#derive(Debug, Deserialize, Serialize)]
 pub struct GraphEntityInput {
     pub name: String,
     pub entity_type: String,
@@ -222,7 +222,7 @@ pub struct GraphEntityInput {
     #[serde(default)]
     pub aliases: Vec<String>,
 }
-#[derive(Debug, Deserialize)]
+#derive(Debug, Deserialize, Serialize)]
 pub struct GraphRelationInput {
     pub subject_identity_key: String,
     pub predicate: String,
@@ -232,7 +232,7 @@ pub struct GraphRelationInput {
     pub valid_from_unix: Option<i64>,
     pub valid_to_unix: Option<i64>,
 }
-#[derive(Debug, Deserialize)]
+#derive(Debug, Deserialize, Serialize)]
 pub struct GraphIngestRequest {
     pub entities: Vec<GraphEntityInput>,
     pub relations: Vec<GraphRelationInput>,
@@ -343,61 +343,39 @@ async fn ensure_entity(
     Ok(entity_id)
 }
 
-pub async fn ingest(
-    State(state): State<Arc<AppState>>,
-    Json(request): Json<GraphIngestRequest>,
-) -> ApiResult {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct IngestKnowledgeGraphCommand {
+    pub request: GraphIngestRequest,
+    pub now_unix: i64,
+}
+
+pub(crate) async fn ingest_knowledge_graph_in_writer_transaction(
+    connection: &mut SqliteConnection,
+    command: IngestKnowledgeGraphCommand,
+) -> Result<Value, String> {
+    let request = command.request;
+    let now = command.now_unix;
     if request.entities.is_empty()
         || request.entities.len() > 256
         || request.relations.is_empty()
         || request.relations.len() > 512
     {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Graph ingest requires 1..=256 entities and 1..=512 relations",
-        ));
+        return Err("BAD_REQUEST: Graph ingest requires 1..=256 entities and 1..=512 relations".into());
     }
-    let now = now_unix();
-    // Keep graph ingestion atomic while coordinating it with queued Agent DB writes.
-    let _writer_guard = state.agent_writer.lock_transaction().await;
-    // Reserve SQLite's writer slot before entity/alias reads. Concurrent graph
-    // ingests must not race while upgrading a deferred read transaction to a writer.
-    let mut tx = state
-        .agent_db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let mut entity_ids = std::collections::HashMap::<String, String>::new();
     for entity in &request.entities {
-        let id = ensure_entity(&mut *tx, entity, now)
-            .await
-            .map_err(|e| err(StatusCode::BAD_REQUEST, e))?;
+        let id = ensure_entity(&mut *connection, entity, now)
+            .await.map_err(|error| format!("BAD_REQUEST: {error}"))?;
         entity_ids.insert(entity.identity_key.trim().to_string(), id);
     }
     let mut inserted = 0usize;
     for relation in &request.relations {
         let subject_id = entity_ids
             .get(relation.subject_identity_key.trim())
-            .ok_or_else(|| {
-                err(
-                    StatusCode::BAD_REQUEST,
-                    format!(
-                        "Unknown subject entity key: {}",
-                        relation.subject_identity_key
-                    ),
-                )
-            })?;
+            .ok_or_else(|| format!("BAD_REQUEST: Unknown subject entity key: {}", relation.subject_identity_key))?;
         let object_id = entity_ids
             .get(relation.object_identity_key.trim())
-            .ok_or_else(|| {
-                err(
-                    StatusCode::BAD_REQUEST,
-                    format!(
-                        "Unknown object entity key: {}",
-                        relation.object_identity_key
-                    ),
-                )
-            })?;
+            .ok_or_else(|| format!("BAD_REQUEST: Unknown object entity key: {}", relation.object_identity_key))?;
         let predicate = relation.predicate.trim().to_lowercase();
         if !bounded_graph_text(&predicate, 128)
             || relation.source_claim_id.trim().is_empty()
@@ -406,35 +384,21 @@ pub async fn ingest(
             || !relation.extraction_confidence.is_finite()
             || !(0.0..=1.0).contains(&relation.extraction_confidence)
         {
-            return Err(err(
-                StatusCode::BAD_REQUEST,
-                "Relation predicate, source claim, or extraction confidence is invalid",
-            ));
+            return Err("BAD_REQUEST: Relation predicate, source claim, or extraction confidence is invalid".into());
         }
         let from = relation.valid_from_unix.unwrap_or(now);
         if !valid_temporal_interval(from, relation.valid_to_unix) {
-            return Err(err(
-                StatusCode::BAD_REQUEST,
-                "Relation valid_to_unix must not precede valid_from_unix",
-            ));
+            return Err("BAD_REQUEST: Relation valid_to_unix must not precede valid_from_unix".into());
         }
         let claim = sqlx::query("SELECT validation_status FROM knowledge_claims WHERE id=?")
             .bind(relation.source_claim_id.trim())
-            .fetch_optional(&mut *tx)
+            .fetch_optional(&mut *connection)
             .await
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
-            .ok_or_else(|| {
-                err(
-                    StatusCode::BAD_REQUEST,
-                    format!("Source claim not found: {}", relation.source_claim_id),
-                )
-            })?;
+            .map_err(|error| format!("Could not read source claim: {error}"))?
+            .ok_or_else(|| format!("BAD_REQUEST: Source claim not found: {}", relation.source_claim_id))?;
         let status: String = claim.get("validation_status");
         let factor = evidence_factor(&status).ok_or_else(|| {
-            err(
-                StatusCode::CONFLICT,
-                "Rejected or unsupported claims cannot support graph relations",
-            )
+            "CONFLICT: Rejected or unsupported claims cannot support graph relations".to_string()
         })?;
         let confidence = (relation.extraction_confidence * factor).clamp(0.0, 1.0);
         let result = sqlx::query(
@@ -451,19 +415,45 @@ pub async fn ingest(
         .bind(Uuid::new_v4().to_string()).bind(subject_id).bind(predicate).bind(object_id)
         .bind(&relation.source_claim_id).bind(relation.extraction_confidence).bind(confidence)
         .bind(from).bind(relation.valid_to_unix).bind(now)
-        .execute(&mut *tx).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
         inserted += result.rows_affected() as usize;
     }
-    tx.commit()
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(Json(json!({
+    Ok(json!({
         "written_relations": inserted,
         "entity_count": entity_ids.len(),
         "identity_policy": "caller-supplied stable identity_key; display-name equality never merges entities",
         "confidence_policy": "extraction_confidence multiplied by claim-validation factor",
         "temporal_policy": "valid-time interval plus immutable observed-at timestamp"
-    })))
+    }))
+}
+
+async fn ingest_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    request: GraphIngestRequest,
+) -> Result<Value, String> {
+    let command = IngestKnowledgeGraphCommand { request, now_unix: now_unix() };
+    let task = crate::workspace::workspace_writer_task("knowledge_graph.ingest");
+    let ticket = writer.submit_ingest_knowledge_graph_task(&task, command).await?;
+    let result = ticket.wait().await.map_err(|error| format!("Knowledge Graph ingest: {error}"))?;
+    serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+        .map_err(|error| format!("Decode Knowledge Graph ingest result: {error}"))
+}
+
+pub async fn ingest(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<GraphIngestRequest>,
+) -> ApiResult {
+    let result = ingest_queued(&state.agent_writer, request).await.map_err(|error| {
+        let (status, message) = if let Some(message) = error.strip_prefix("BAD_REQUEST: ") {
+            (StatusCode::BAD_REQUEST, message.to_owned())
+        } else if let Some(message) = error.strip_prefix("CONFLICT: ") {
+            (StatusCode::CONFLICT, message.to_owned())
+        } else {
+            (StatusCode::INTERNAL_SERVER_ERROR, error)
+        };
+        err(status, message)
+    })?;
+    Ok(Json(result))
 }
 
 #[derive(Debug, Deserialize)]
