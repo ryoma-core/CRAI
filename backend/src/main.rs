@@ -557,7 +557,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::io::Error::other(format!("Cold Archive initialization failed: {error}"))
         })?;
     asset_research::recover_interrupted_jobs(&agent_writer).await?;
-    match memory_lifecycle::reconcile_terminal_runs_queued(&user_writer, &databases.user).await {
+    match memory_lifecycle::reconcile_terminal_runs_queued(&user_writer).await {
         Ok(reclaimed) if reclaimed > 0 => {
             println!("Working Memory recovery: {reclaimed} terminal run(s) reclaimed.");
         }
@@ -7993,6 +7993,7 @@ async fn chat(
         );
         project_context.push('\n');
         let experience_context = agent_execution::build_project_experience_context(
+            state.agent_writer.clone(),
             state.agent_db.clone(),
             project_id.to_owned(),
             user_query.clone().unwrap_or_default(),
@@ -8608,6 +8609,7 @@ async fn chat(
                 state.archive_root.clone(),
                 archive_query,
                 5,
+                Some(&state.user_writer),
             )
             .await
             {
