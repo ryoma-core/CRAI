@@ -785,6 +785,55 @@ pub fn record_event_as(
         ))
     }
 }
+/// Prepare the audit-chain insert for inclusion in a larger atomic Writer request.
+/// The prior hash is revalidated by the INSERT itself so callers can safely combine
+/// this statement with their domain mutation.
+pub async fn audit_event_write_statement(
+    pool: &SqlitePool,
+    project_id: &str,
+    event_type: &str,
+    resource_id: Option<&str>,
+    actor: &str,
+    details: Value,
+) -> Result<crate::sqlite_writer::WriteStatement, String> {
+    let actor = actor.trim();
+    if actor.is_empty() || actor.len() > 128 {
+        return Err("Audit actor must contain 1..=128 bytes".into());
+    }
+    let previous: Option<String> = sqlx::query_scalar(
+        "SELECT event_hash FROM project_execution_audit WHERE project_id=? ORDER BY rowid DESC LIMIT 1",
+    )
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    let created_at = now();
+    let id = Uuid::new_v4().to_string();
+    let details_json = details.to_string();
+    let event_hash = audit_event_hash_v2(
+        &id, project_id, event_type, resource_id, actor, previous.as_deref(),
+        created_at, &details_json,
+    );
+    Ok(crate::sqlite_writer::WriteStatement::new(
+        "INSERT INTO project_execution_audit(id,project_id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix) SELECT ?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT event_hash FROM project_execution_audit WHERE project_id=? ORDER BY rowid DESC LIMIT 1),'')=?",
+        vec![
+            crate::sqlite_writer::SqliteValue::Text(id),
+            crate::sqlite_writer::SqliteValue::Text(project_id.to_owned()),
+            crate::sqlite_writer::SqliteValue::Text(event_type.to_owned()),
+            resource_id.map(|value| crate::sqlite_writer::SqliteValue::Text(value.to_owned()))
+                .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            crate::sqlite_writer::SqliteValue::Text(actor.to_owned()),
+            crate::sqlite_writer::SqliteValue::Text(details_json),
+            previous.clone().map(crate::sqlite_writer::SqliteValue::Text)
+                .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            crate::sqlite_writer::SqliteValue::Text(event_hash),
+            crate::sqlite_writer::SqliteValue::Integer(created_at),
+            crate::sqlite_writer::SqliteValue::Text(project_id.to_owned()),
+            crate::sqlite_writer::SqliteValue::Text(previous.unwrap_or_default()),
+        ],
+    ).expect_rows_affected(1))
+}
+
 pub async fn list_audit(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
