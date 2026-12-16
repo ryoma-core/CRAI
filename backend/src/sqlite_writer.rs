@@ -377,6 +377,9 @@ enum WriterOperation {
     AgentRoundProgressPersist {
         command: crate::agent_execution::UpdateAgentRoundProgressCommand,
     },
+    AgentDispatchResumeReacquire {
+        command: crate::agent_execution::ReacquireAgentDispatchForResumeCommand,
+    },
     WorkspacePatchBatchCreate {
         command: crate::workspace::PatchBatchCreateCommand,
     },
@@ -1712,6 +1715,21 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_reacquire_agent_dispatch_for_resume_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::agent_execution::ReacquireAgentDispatchForResumeCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "agent.dispatch.resume.reacquire")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::AgentDispatchResumeReacquire { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn submit_fail_dispatch_after_resume_claim_miss_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
@@ -2503,6 +2521,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::AgentRoundProgressPersist { command } =>
                 crate::agent_execution::update_agent_round_progress_in_writer_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::AgentDispatchResumeReacquire { command } =>
+                crate::agent_execution::reacquire_agent_dispatch_for_resume_in_writer_transaction(
                     &mut *transaction, command
                 ).await,
             WriterOperation::AssetAgentEnroll { command } =>
