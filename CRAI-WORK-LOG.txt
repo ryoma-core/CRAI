@@ -3026,3 +3026,58 @@ Next Agent Execution targets:
   queue or changing the persisted experience/consolidation data.
 - Continue through remaining production direct writes and dispatch lifecycle
   transitions; preserve existing test-only Pool fixtures.
+
+
+2026-12-16 — Agent Execution Writer integration: span + Experience + arbitration
+--------------------------------------------------------------------------------
+- Migrated the Agent LLM invocation span-to-run association to typed Writer
+  operation AgentRunSpanLink / Task IPC route agent.run.span.link. The
+  existing latest-unlinked-span selection and dispatch owner/epoch match are
+  preserved; no matching span remains a non-fatal telemetry warning.
+- Moved Agent Experience revision tracking schema creation, revision trigger
+  installation, legacy revision seeding and consolidation snapshot refresh
+  into AgentExperienceConsolidationRefresh / Task IPC route
+  agent.experience.consolidation.refresh.
+- Preserved the unchanged-snapshot fast path as a read-only Pool query. It
+  returns the cached snapshot without waiting for the Writer reservation.
+  Dirty snapshots recheck revision state inside the Writer transaction and
+  update the bounded 5,000-row consolidation atomically.
+- Retained the former Pool-based consolidation implementation under cfg(test)
+  for existing regression fixtures. Production project-experience context
+  now supplies state.agent_writer.
+- Migrated Agent Experience embedding-cluster cache upserts to
+  AgentExperienceEmbeddingCachePersist / Task IPC route
+  agent.experience.embedding_cache.persist. Cache reads remain read-only Pool
+  queries; only the persistence write enters the Writer.
+- Migrated human arbitration label insertion and its trusted cross-system
+  ledger append to AgentArbitrationLabelSubmit / Task IPC route
+  agent.arbitration.label.submit. Label and ledger event now commit atomically.
+- Re-fetched Agent Execution, SQLite Writer and Task Dispatcher. Source checks
+  confirm the new Writer operations, submit APIs and IPC routes. Remaining
+  explicit BEGIN/BEGIN IMMEDIATE sites in Agent Execution are all in
+  cfg(test) legacy fixtures or test modules; production transaction paths
+  migrated in this pass no longer begin transactions through the Pool.
+- No cargo fmt/check/clippy/tests, queue saturation/recovery, concurrent
+  consolidation races or Windows runtime validation were executed. The
+  existing tests still exercise the legacy Pool fixtures; Writer-path tests
+  for these new operations remain to be added/run. No build/test pass claimed.
+
+Recent commits:
+- 7012e8c3e6be85d45213ee83c965ef3391858b44
+- a57f2bc72295105866a1bbd862e5c1867aae2613
+- 2874788083d102451ec915ed377f753c70e83ac3
+- 3c85200b3e7ddbc914b034a6f15b29be5fbadc2a
+- 4414ea66ef6e1ab24d8e55bf9f946df8d01f8ad4
+- b0277917866f866f3a4038f3f21a03652e797545
+- 3943230682d604f53247b5548ccf63e6705b778e
+- 085a1da7bfde776aae494dc6876d6c2f0bf87ce1
+- b7db77bf4e9c5764f6bae61f7f6cbd9e8594512a
+- b61de3a201daf1f28c01e5b72c10f94a860246d7
+
+Next Agent Execution targets:
+- Audit remaining production single-statement writes that still call Pool
+  execute directly; distinguish read-only queries and test-only helpers.
+- Verify all Agent Execution Task IPC routes are registered and every typed
+  Writer operation has a focused rollback/idempotency test.
+- Add Writer-path tests for the migrated finalization, verification,
+  experience consolidation, arbitration, stale recovery, and dispatch flows.
