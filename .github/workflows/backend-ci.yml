@@ -3,6 +3,10 @@ name: CRAI CI
 # Temporarily manual-only while the Task Communication Architecture work is in progress.
 # Restore push and pull_request triggers after the consolidated implementation is ready.
 on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
   workflow_dispatch:
 
 permissions:
@@ -41,6 +45,59 @@ jobs:
 
       - name: Backend Clippy diagnostics
         run: cargo clippy --manifest-path backend/Cargo.toml --all-targets --locked --message-format=short -- -W clippy::all
+
+      - name: Start Elasticsearch for Cognitive Workspace E2E
+        shell: pwsh
+        run: |
+          $version = '9.6.0'
+          $installRoot = Join-Path $env:RUNNER_TEMP 'crai-elasticsearch'
+          & "$env:GITHUB_WORKSPACE/scripts/Install-CraiElasticsearch.ps1" -Version $version -InstallRoot $installRoot
+
+          $esHome = Join-Path $installRoot "elasticsearch-$version"
+          $esBatch = Join-Path $esHome 'bin/elasticsearch.bat'
+          if (-not (Test-Path -LiteralPath $esBatch -PathType Leaf)) {
+            throw "Elasticsearch launcher was not installed: $esBatch"
+          }
+
+          $stdout = Join-Path $env:RUNNER_TEMP 'crai-elasticsearch.stdout.log'
+          $stderr = Join-Path $env:RUNNER_TEMP 'crai-elasticsearch.stderr.log'
+          $arguments = '/c "{0}"' -f $esBatch
+          $process = Start-Process -FilePath $env:ComSpec -ArgumentList $arguments -WorkingDirectory $esHome -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+
+          @(
+            'CRAI_ELASTICSEARCH_URL=http://127.0.0.1:9200'
+            'CRAI_ELASTICSEARCH_REQUIRED=true'
+            'CRAI_ELASTICSEARCH_INDEX_PREFIX=crai-workspace-ci-v1'
+            'CRAI_COGNITIVE_WORKSPACE_TTL_SECS=21600'
+          ) | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
+
+          $ready = $false
+          for ($attempt = 0; $attempt -lt 120; $attempt++) {
+            if ($process.HasExited) {
+              if (Test-Path -LiteralPath $stdout) { Get-Content -LiteralPath $stdout -Tail 80 }
+              if (Test-Path -LiteralPath $stderr) { Get-Content -LiteralPath $stderr -Tail 80 }
+              throw "Elasticsearch exited before becoming healthy (exit code $($process.ExitCode))."
+            }
+            try {
+              $health = Invoke-RestMethod -Method Get -Uri 'http://127.0.0.1:9200/_cluster/health' -TimeoutSec 3
+              if ($health.number_of_nodes -ge 1 -and $health.status -in @('yellow', 'green')) {
+                $ready = $true
+                break
+              }
+            }
+            catch {
+              # Elasticsearch is still starting. Keep polling within the bounded startup window.
+            }
+            Start-Sleep -Seconds 2
+          }
+
+          if (-not $ready) {
+            if (Test-Path -LiteralPath $stdout) { Get-Content -LiteralPath $stdout -Tail 120 }
+            if (Test-Path -LiteralPath $stderr) { Get-Content -LiteralPath $stderr -Tail 120 }
+            throw 'Elasticsearch did not become healthy within 240 seconds.'
+          }
+
+          Write-Host "Elasticsearch $version is healthy: $($health.status), nodes=$($health.number_of_nodes)."
 
       - name: Backend tests
         run: cargo test --manifest-path backend/Cargo.toml --all-targets --locked
