@@ -217,10 +217,10 @@ fn configured_embedding_provider() -> Option<Arc<dyn EmbeddingProvider>> {
     ) {
         Ok(provider) => {
             let provider: Arc<dyn EmbeddingProvider> = Arc::new(provider);
-            Some(Arc::new(embedding::CachedEmbeddingProvider::from_environment(
-                provider,
-            )))
-        },
+            Some(Arc::new(
+                embedding::CachedEmbeddingProvider::from_environment(provider),
+            ))
+        }
         Err(error) => {
             eprintln!("Embedding provider configuration invalid; BM25 remains active: {error}");
             None
