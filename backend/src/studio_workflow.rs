@@ -2461,15 +2461,17 @@ pub async fn stop_dag_scheduler(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
-    let updated = sqlx::query(
-        "UPDATE agent_project_dag_schedulers SET enabled=0,updated_at_unix=?
-         WHERE project_id=?",
-    )
-    .bind(now)
-    .bind(project_id.clone())
-    .execute(&state.agent_db)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let updated = state.agent_writer.execute(
+        "studio_workflow.stop_dag_scheduler",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "UPDATE agent_project_dag_schedulers SET enabled=0,updated_at_unix=?
+             WHERE project_id=?",
+            vec![
+                crate::sqlite_writer::SqliteValue::Integer(now),
+                crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+            ],
+        )],
+    ).await.map_err(|error| api_error(StatusCode::SERVICE_UNAVAILABLE, error))?;
     let active_dispatches: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM agent_task_dispatches WHERE project_id=?
          AND status IN ('claimed','running')",
