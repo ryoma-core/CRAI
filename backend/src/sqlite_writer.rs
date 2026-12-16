@@ -1125,6 +1125,9 @@ async fn process_request_once(
                             "source": event_request.source,
                             "event_type": event_request.event_type,
                             "external_event_id": event_request.external_event_id,
+                            "correlation_id": event_request.correlation_id,
+                            "causation_id": appended.get("causation_id"),
+                            "event_hash": appended.get("event_hash"),
                             "evidence_count": event_request.evidence_refs.len()
                         }),
                     ).await.map_err(|error| format!("Cross-system ingest audit append failed: {error}"))?;
