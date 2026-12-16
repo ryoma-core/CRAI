@@ -1342,7 +1342,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            if let Err(error) = tokio::signal::ctrl_c().await {
+                eprintln!("CRAI shutdown signal listener failed: {error}");
+            }
+        })
+        .await?;
+
+    // Stop new HTTP work first, then drain both durable write queues and
+    // checkpoint their WAL files before releasing the Windows file handles.
+    let user_checkpoint = state
+        .user_writer
+        .shutdown()
+        .await
+        .map_err(std::io::Error::other)?;
+    let agent_checkpoint = state
+        .agent_writer
+        .shutdown()
+        .await
+        .map_err(std::io::Error::other)?;
+    println!(
+        "SQLite shutdown complete: User WAL frames={}/{}, Agent WAL frames={}/{}",
+        user_checkpoint.2,
+        user_checkpoint.1,
+        agent_checkpoint.2,
+        agent_checkpoint.1
+    );
+    state.user_db.close().await;
+    state.agent_db.close().await;
 
     Ok(())
 }
