@@ -224,6 +224,9 @@ enum WriterOperation {
     CognitiveMemoryEvaluatePending {
         limit: i64,
     },
+    CognitiveMemoryConsolidate {
+        command: crate::cognitive_memory::MemoryConsolidationCommand,
+    },
 }
 
 #[derive(Default)]
@@ -1123,6 +1126,24 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_cognitive_memory_consolidate_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::cognitive_memory::MemoryConsolidationCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "cognitive_memory.consolidate")?;
+        if !(1..=500).contains(&command.limit) {
+            return Err("Cognitive consolidation limit must be between 1 and 500".into());
+        }
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::CognitiveMemoryConsolidate { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn execute(
         &self,
         requester: impl Into<String>,
@@ -1334,6 +1355,10 @@ async fn process_request_once(
                 ).await.map(|evaluated| serde_json::json!({ "evaluated": evaluated }))
                     .map_err(|error| format!("Cognitive lifecycle evaluation failed: {error}"))
             },
+            WriterOperation::CognitiveMemoryConsolidate { command } =>
+                crate::cognitive_memory::consolidate_memories_in_transaction(
+                    &mut *transaction, command
+                ).await,
         };
         let event_result = match operation_result {
             Ok(value) => value,
