@@ -332,6 +332,9 @@ enum WriterOperation {
     AssetJobResultReport {
         command: crate::asset::ReportAssetJobResultCommand,
     },
+    AgentRoleStatePersist {
+        command: crate::agent_execution::PersistAgentRoleStateCommand,
+    },
     WorkspacePatchBatchCreate {
         command: crate::workspace::PatchBatchCreateCommand,
     },
@@ -1607,6 +1610,21 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_persist_agent_role_state_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::agent_execution::PersistAgentRoleStateCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "agent.role_state.persist")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::AgentRoleStatePersist { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn submit_report_asset_job_result_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
@@ -2173,6 +2191,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::AssetJobResultReport { command } =>
                 crate::asset::report_asset_job_result_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::AgentRoleStatePersist { command } =>
+                crate::agent_execution::persist_agent_role_state_in_writer_transaction(
                     &mut *transaction, command
                 ).await,
             WriterOperation::AssetAgentEnroll { command } =>
