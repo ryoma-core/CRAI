@@ -233,6 +233,9 @@ enum WriterOperation {
     EngineeringResourceSampleRecord {
         command: crate::engineering_intelligence::ResourceSampleRecordCommand,
     },
+    EngineeringManualAcceptanceEvidence {
+        command: crate::engineering_intelligence::ManualAcceptanceEvidenceCommand,
+    },
 }
 
 #[derive(Default)]
@@ -1184,6 +1187,21 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_manual_acceptance_evidence_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::engineering_intelligence::ManualAcceptanceEvidenceCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "engineering.acceptance.manual_evidence")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::EngineeringManualAcceptanceEvidence { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn execute(
         &self,
         requester: impl Into<String>,
@@ -1405,6 +1423,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::EngineeringResourceSampleRecord { command } =>
                 crate::engineering_intelligence::record_resource_sample_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::EngineeringManualAcceptanceEvidence { command } =>
+                crate::engineering_intelligence::attach_manual_acceptance_evidence_in_transaction(
                     &mut *transaction, command
                 ).await,
         };
