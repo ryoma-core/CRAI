@@ -24,8 +24,12 @@ const WORKSPACE_INDEX_KINDS: [WorkspaceIndex; 7] = [
     WorkspaceIndex::Relationships,
     WorkspaceIndex::Metadata,
 ];
-const MAX_BULK_BATCH: usize = 500;
+const MAX_BULK_BATCH: usize = 100;
+const MAX_RECORDS_PER_WRITE: usize = 500;
+const MAX_RECORD_BYTES: usize = 256 * 1024;
+const MAX_BULK_REQUEST_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SEARCH_SIZE: usize = 50;
+const MAX_QUERY_BYTES: usize = 4 * 1024;
 
 #[derive(Debug, Clone, Copy)]
 pub enum WorkspaceIndex {
@@ -322,8 +326,11 @@ impl WorkspaceManager {
         if records.is_empty() || !self.is_enabled() {
             return Ok(0);
         }
+        validate_workspace_records(&records)?;
         let index = self.index_name(kind);
-        let url = self.url("_bulk?refresh=wait_for")?;
+        // Avoid blocking every Agent write on an Elasticsearch refresh. The
+        // shared index refresh interval provides bounded search visibility.
+        let url = self.url("_bulk?refresh=false")?;
         let mut indexed = 0usize;
         for batch in records.chunks(MAX_BULK_BATCH) {
             let mut body = String::new();
@@ -392,6 +399,9 @@ impl WorkspaceManager {
         if !self.is_enabled() || query.trim().is_empty() {
             return Ok(Vec::new());
         }
+        if query.len() > MAX_QUERY_BYTES {
+            return Err(format!("Workspace search query exceeds {MAX_QUERY_BYTES} bytes"));
+        }
         let url = self.url(&format!("{}/_search", self.index_name(kind)))?;
         let response = self
             .authenticated(self.client.post(&url))
@@ -446,7 +456,17 @@ impl WorkspaceManager {
             .authenticated(self.client.post(&url))
             .json(&json!({
                 "size": 1,
-                "query": { "term": { "execution_id": execution_id } },
+                "track_total_hits": false,
+                "sort": [{ "created_at_unix": { "order": "desc" } }],
+                "query": {
+                    "bool": {
+                        "filter": [
+                            { "term": { "execution_id": execution_id } },
+                            { "term": { "record_kind": "workspace_created" } },
+                            { "range": { "lease_expires_at_unix": { "gt": unix_time() } } }
+                        ]
+                    }
+                },
                 "_source": ["workspace_id"]
             }))
             .send()
@@ -503,6 +523,9 @@ impl WorkspaceManager {
     ) -> Result<Vec<Value>, String> {
         if !self.is_enabled() || query.trim().is_empty() {
             return Ok(Vec::new());
+        }
+        if query.len() > MAX_QUERY_BYTES {
+            return Err(format!("Workspace context query exceeds {MAX_QUERY_BYTES} bytes"));
         }
         let Some(workspace_id) = self.find_workspace_id(execution_id).await? else {
             return Ok(Vec::new());
@@ -761,6 +784,34 @@ impl Drop for WorkspaceLease {
     }
 }
 
+fn validate_workspace_records(records: &[Value]) -> Result<(), String> {
+    if records.len() > MAX_RECORDS_PER_WRITE {
+        return Err(format!(
+            "Workspace write contains {} records; maximum is {MAX_RECORDS_PER_WRITE}",
+            records.len()
+        ));
+    }
+    let mut total_bytes = 0usize;
+    for record in records {
+        let encoded = serde_json::to_vec(record)
+            .map_err(|error| format!("Workspace record serialization failed: {error}"))?;
+        if encoded.len() > MAX_RECORD_BYTES {
+            return Err(format!(
+                "Workspace record is {} bytes; maximum is {MAX_RECORD_BYTES}",
+                encoded.len()
+            ));
+        }
+        total_bytes = total_bytes.saturating_add(encoded.len());
+        if total_bytes > MAX_BULK_REQUEST_BYTES {
+            return Err(format!(
+                "Workspace write exceeds the {} MiB request budget",
+                MAX_BULK_REQUEST_BYTES / (1024 * 1024)
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn workspace_record_id(workspace_id: &str, record: &Value) -> String {
     let record_kind = record.get("record_kind").and_then(Value::as_str);
     let source_id = record.get("source_id").and_then(Value::as_str);
@@ -822,6 +873,13 @@ fn unix_time() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_write_budget_rejects_oversized_batches_and_records() {
+        assert!(validate_workspace_records(&vec![json!({"content":"x"}); MAX_RECORDS_PER_WRITE]).is_ok());
+        assert!(validate_workspace_records(&vec![json!({"content":"x"}); MAX_RECORDS_PER_WRITE + 1]).is_err());
+        assert!(validate_workspace_records(&[json!({"content":"x".repeat(MAX_RECORD_BYTES)})]).is_err());
+    }
 
     #[test]
     fn workspace_indices_are_shared_and_stable() {
