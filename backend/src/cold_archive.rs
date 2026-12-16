@@ -1192,6 +1192,7 @@ pub(crate) async fn search_archives(
             pool.clone(),
             root.clone(),
             archive_id.clone(),
+            writer,
         )
         .await
         {
