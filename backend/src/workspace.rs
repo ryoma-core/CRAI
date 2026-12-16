@@ -477,10 +477,13 @@ async fn acquire_patch_lock(
 }
 
 async fn release_patch_lock(state: &AppState, patch_id: &str) {
-    let _ = sqlx::query("DELETE FROM project_patch_locks WHERE proposal_id = ?")
-        .bind(patch_id)
-        .execute(&state.agent_db)
-        .await;
+    let _ = state.agent_writer.execute(
+        "workspace.release_patch_lock",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "DELETE FROM project_patch_locks WHERE proposal_id = ?",
+            vec![crate::sqlite_writer::SqliteValue::Text(patch_id.to_owned())],
+        )],
+    ).await;
 }
 
 pub async fn apply_patch_proposal(
@@ -1670,17 +1673,17 @@ pub async fn update_project(
     }
 
     let _lifecycle_guard = state.project_lifecycle_lock.lock().await;
-    let result = sqlx::query(
-        "UPDATE projects
-         SET name = ?, description = ?, updated_at = CURRENT_TIMESTAMP
-         WHERE id = ?",
-    )
-    .bind(name)
-    .bind(&payload.description)
-    .bind(&id)
-    .execute(&state.agent_db)
-    .await
-    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let result = state.agent_writer.execute(
+        "workspace.update_project",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "UPDATE projects SET name=?, description=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(name),
+                crate::sqlite_writer::SqliteValue::Text(payload.description.clone()),
+                crate::sqlite_writer::SqliteValue::Text(id.clone()),
+            ],
+        )],
+    ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     if result.rows_affected() == 0 {
         return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
@@ -2183,11 +2186,13 @@ pub async fn delete_conversation(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let result = sqlx::query("DELETE FROM conversations WHERE id = ? AND project_id IS NULL")
-        .bind(&id)
-        .execute(&state.user_db)
-        .await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let result = state.user_writer.execute(
+        "workspace.delete_conversation",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "DELETE FROM conversations WHERE id=? AND project_id IS NULL",
+            vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
+        )],
+    ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     if result.rows_affected() == 0 {
         return Err(api_error(StatusCode::NOT_FOUND, "Conversation not found"));
@@ -2200,15 +2205,13 @@ pub async fn archive_conversation(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let result = sqlx::query(
-        "UPDATE conversations
-         SET is_archived = 1, updated_at = CURRENT_TIMESTAMP
-         WHERE id = ?",
-    )
-    .bind(&id)
-    .execute(&state.user_db)
-    .await
-    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let result = state.user_writer.execute(
+        "workspace.archive_conversation",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "UPDATE conversations SET is_archived=1, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
+        )],
+    ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     if result.rows_affected() == 0 {
         return Err(api_error(StatusCode::NOT_FOUND, "Conversation not found"));
@@ -2253,11 +2256,13 @@ pub async fn restore_archive(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let result = sqlx::query(RESTORE_ARCHIVE_SQL)
-        .bind(&id)
-        .execute(&state.user_db)
-        .await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let result = state.user_writer.execute(
+        "workspace.restore_archive",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            RESTORE_ARCHIVE_SQL,
+            vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
+        )],
+    ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     if result.rows_affected() == 0 {
         return Err(api_error(
@@ -2276,14 +2281,13 @@ pub async fn delete_archive(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let result = sqlx::query(
-        "DELETE FROM conversations
-         WHERE id = ? AND is_archived = 1 AND project_id IS NULL",
-    )
-    .bind(&id)
-    .execute(&state.user_db)
-    .await
-    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let result = state.user_writer.execute(
+        "workspace.delete_archive",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "DELETE FROM conversations WHERE id=? AND is_archived=1 AND project_id IS NULL",
+            vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
+        )],
+    ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     if result.rows_affected() == 0 {
         return Err(api_error(
