@@ -2014,32 +2014,29 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     continue;
                 }
             };
-            if let Err(error) = sqlx::query(
-                "UPDATE agent_project_dag_schedulers SET enabled=0,updated_at_unix=?
-                 WHERE enabled=1 AND NOT EXISTS (
-                    SELECT 1 FROM project_tasks
-                    WHERE project_tasks.project_id=agent_project_dag_schedulers.project_id
-                      AND project_tasks.status IN ('planned','in_progress')
-                 )
-                 AND NOT EXISTS (
-                    SELECT 1 FROM agent_task_dispatches
-                    WHERE agent_task_dispatches.project_id=agent_project_dag_schedulers.project_id
-                      AND agent_task_dispatches.status='failed'
-                      AND agent_task_dispatches.agent_run_id IS NOT NULL
-                      AND agent_task_dispatches.attempt<7
-                 )",
-            )
-            .bind(
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs() as i64,
-            )
-            .execute(&mut *scan_connection)
-            .await
-            {
-                // Scheduler deactivation is housekeeping, but a failed write must
-                // be visible so operators can distinguish stale metadata from no work.
+            let deactivation_now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs() as i64;
+            if let Err(error) = state.agent_writer.execute(
+                "dag-worker-deactivate-idle-schedulers",
+                vec![crate::sqlite_writer::WriteStatement::new(
+                    "UPDATE agent_project_dag_schedulers SET enabled=0,updated_at_unix=?
+                     WHERE enabled=1 AND NOT EXISTS (
+                        SELECT 1 FROM project_tasks
+                        WHERE project_tasks.project_id=agent_project_dag_schedulers.project_id
+                          AND project_tasks.status IN ('planned','in_progress')
+                     )
+                     AND NOT EXISTS (
+                        SELECT 1 FROM agent_task_dispatches
+                        WHERE agent_task_dispatches.project_id=agent_project_dag_schedulers.project_id
+                          AND agent_task_dispatches.status='failed'
+                          AND agent_task_dispatches.agent_run_id IS NOT NULL
+                          AND agent_task_dispatches.attempt<7
+                     )",
+                    vec![crate::sqlite_writer::SqliteValue::Integer(deactivation_now)],
+                )],
+            ).await {
                 eprintln!("Persistent DAG worker could not deactivate idle schedulers: {error}");
             }
             let projects = sqlx::query_as::<_, (String, i64)>(
