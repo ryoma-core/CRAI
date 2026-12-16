@@ -97,12 +97,60 @@ use serde_json::{json, Value};
 use sha2::Digest;
 use sqlx::Connection;
 use std::path::{Path, PathBuf};
-use std::{env, sync::Arc, time::Duration};
+use std::{
+    env,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 use tokio::io::AsyncReadExt;
 use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 
 fn assert_send_future<F: std::future::Future + Send>(_: &F) {}
+
+static WINDOWS_SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(windows)]
+unsafe extern "system" fn windows_console_control_handler(control_type: u32) -> i32 {
+    if matches!(control_type, 0 | 1 | 2 | 5 | 6) {
+        WINDOWS_SHUTDOWN_REQUESTED.store(true, Ordering::Release);
+        1
+    } else {
+        0
+    }
+}
+
+#[cfg(windows)]
+async fn shutdown_signal() {
+    type HandlerRoutine = Option<unsafe extern "system" fn(u32) -> i32>;
+
+    #[link(name = "Kernel32")]
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(handler: HandlerRoutine, add: i32) -> i32;
+    }
+
+    let registered = unsafe {
+        SetConsoleCtrlHandler(Some(windows_console_control_handler), 1)
+    };
+    if registered == 0 {
+        eprintln!(
+            "Windows console shutdown handler registration failed: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+
+    while !WINDOWS_SHUTDOWN_REQUESTED.load(Ordering::Acquire) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[cfg(not(windows))]
+async fn shutdown_signal() {
+    std::future::pending::<()>().await;
+}
 
 const MAX_CHAT_AND_CONVERSATION_BODY_BYTES: usize = 16 * 1024 * 1024;
 const PROJECT_MANIFEST_CONTEXT_LIMIT: usize = 32 * 1024;
@@ -1343,11 +1391,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            if let Err(error) = tokio::signal::ctrl_c().await {
-                eprintln!("CRAI shutdown signal listener failed: {error}");
-            }
-        })
+        .with_graceful_shutdown(shutdown_signal())
         .await?;
 
     // Stop new HTTP work first, then drain both durable write queues and
