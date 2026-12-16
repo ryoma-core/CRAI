@@ -1827,11 +1827,14 @@ pub async fn delete_project(
         // committed. Retry the idempotent User DB cleanup and verify the final
         // state instead of blindly reporting a failed delete with an orphaned
         // project archive.
-        match sqlx::query("DELETE FROM conversations WHERE project_id = ?")
-            .bind(&id)
-            .execute(&state.user_db)
-            .await
-        {
+        drop(_user_writer_guard);
+        match state.user_writer.execute(
+            "workspace.reconcile_project_archive_cleanup",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "DELETE FROM conversations WHERE project_id = ?",
+                vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
+            )],
+        ).await {
             Ok(_) => cleanup_warnings.push(format!(
                 "User DB commit returned an error; fallback cleanup was applied: {commit_error}"
             )),
