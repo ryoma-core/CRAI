@@ -3825,6 +3825,153 @@ pub async fn report_job_result(
     })))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateOrRetryAssetPromotionCommand {
+    pub asset_project_id: String,
+    pub job_id: String,
+    pub game_project_id: String,
+    pub agent_id: String,
+    pub promotion_id: String,
+    pub command_id: String,
+    pub digest: String,
+    pub destination_relative_path: String,
+    pub artifact_url: String,
+    pub timestamp_unix: i64,
+}
+
+pub async fn create_or_retry_asset_promotion_in_transaction(
+    connection: &mut SqliteConnection,
+    command: &CreateOrRetryAssetPromotionCommand,
+) -> Result<Value, String> {
+    let existing = sqlx::query(
+        "SELECT id,status,sha256,destination_relative_path FROM asset_promotions
+         WHERE job_id=? AND game_project_id=?",
+    ).bind(&command.job_id).bind(&command.game_project_id)
+     .fetch_optional(&mut *connection).await
+     .map_err(|error| format!("ASSET_PROMOTION_LOOKUP_FAILED: {error}"))?;
+    if let Some(existing) = existing {
+        let existing_id: String = existing.get("id");
+        let existing_status: String = existing.get("status");
+        let existing_digest: String = existing.get("sha256");
+        let existing_destination: String = existing.get("destination_relative_path");
+        if existing_digest != command.digest {
+            return Err("ASSET_PROMOTION_CONFLICT: Existing promotion references a different GLB digest".into());
+        }
+        if existing_status == "completed" {
+            return Ok(json!({"promotion_id":existing_id,"job_id":command.job_id,
+                "game_project_id":command.game_project_id,"status":"completed",
+                "destination_relative_path":existing_destination,"sha256":command.digest,
+                "idempotent_replay":true}));
+        }
+        if existing_status == "queued" {
+            let commands = sqlx::query(
+                "SELECT payload_json FROM asset_agent_commands
+                 WHERE agent_id=? AND command_type='promote_asset' AND status IN ('pending','running')",
+            ).bind(&command.agent_id).fetch_all(&mut *connection).await
+             .map_err(|error| format!("ASSET_PROMOTION_COMMAND_LOOKUP_FAILED: {error}"))?;
+            let pending = commands.iter().any(|row| row.get::<String,_>("payload_json")
+                .parse::<Value>().ok()
+                .and_then(|payload| payload.get("promotion_id").and_then(Value::as_str).map(str::to_owned))
+                .as_deref() == Some(existing_id.as_str()));
+            if pending {
+                return Ok(json!({"promotion_id":existing_id,"job_id":command.job_id,
+                    "game_project_id":command.game_project_id,"status":"queued",
+                    "destination_relative_path":existing_destination,"sha256":command.digest,
+                    "idempotent_replay":true}));
+            }
+        }
+        if !matches!(existing_status.as_str(),"queued"|"failed") {
+            return Err("ASSET_PROMOTION_CONFLICT: Existing promotion has an unsupported state".into());
+        }
+        let retry_payload = json!({
+            "promotion_id":existing_id,"game_project_id":command.game_project_id,
+            "artifact_url":command.artifact_url,"sha256":command.digest,
+            "destination_relative_path":existing_destination,"job_id":command.job_id
+        });
+        sqlx::query(
+            "UPDATE asset_promotions SET status='queued',error_text=NULL,updated_at_unix=?
+             WHERE id=? AND status IN ('queued','failed')",
+        ).bind(command.timestamp_unix).bind(&existing_id)
+         .execute(&mut *connection).await
+         .map_err(|error| format!("ASSET_PROMOTION_RETRY_UPDATE_FAILED: {error}"))?;
+        sqlx::query(
+            "INSERT INTO asset_agent_commands(id,asset_project_id,agent_id,command_type,payload_json,created_at_unix)
+             VALUES(?,?,?,'promote_asset',?,?)",
+        ).bind(&command.command_id).bind(&command.asset_project_id).bind(&command.agent_id)
+         .bind(retry_payload.to_string()).bind(command.timestamp_unix)
+         .execute(&mut *connection).await
+         .map_err(|error| format!("ASSET_PROMOTION_RETRY_COMMAND_FAILED: {error}"))?;
+        crate::agent_control::record_event_in_transaction(
+            connection,&command.game_project_id,"asset.promotion.retry_requested",
+            Some(&existing_id),json!({"asset_project_id":command.asset_project_id,
+                "job_id":command.job_id,"sha256":command.digest,
+                "destination_relative_path":existing_destination}),
+        ).await.map_err(|error| format!("ASSET_PROMOTION_RETRY_AUDIT_FAILED: {error}"))?;
+        crate::cross_system_ledger::append_trusted_event_in_transaction(
+            connection,&command.game_project_id,
+            crate::cross_system_ledger::EventIngestRequest {
+                source:"asset".into(),event_type:"asset.promotion.retry_requested".into(),
+                external_event_id:format!("{}:retry:{}",existing_id,command.command_id),
+                correlation_id:Some(command.job_id.clone()),actor:Some("asset-workspace".into()),
+                occurred_at_unix:Some(command.timestamp_unix),
+                payload:json!({"promotion_id":existing_id,"job_id":command.job_id,
+                    "sha256":command.digest,"destination_relative_path":existing_destination}),
+                evidence_refs:vec![format!("asset-promotion:{existing_id}")],
+            },command.timestamp_unix,
+        ).await.map_err(|error| format!("ASSET_PROMOTION_RETRY_LEDGER_FAILED: {error}"))?;
+        return Ok(json!({"promotion_id":existing_id,"job_id":command.job_id,
+            "game_project_id":command.game_project_id,"status":"queued",
+            "destination_relative_path":existing_destination,"sha256":command.digest,
+            "retry_scheduled":existing_status=="failed"}));
+    }
+
+    let payload = json!({
+        "promotion_id":command.promotion_id,"game_project_id":command.game_project_id,
+        "artifact_url":command.artifact_url,"sha256":command.digest,
+        "destination_relative_path":command.destination_relative_path,"job_id":command.job_id
+    });
+    sqlx::query(
+        "INSERT INTO asset_promotions(id,asset_project_id,game_project_id,job_id,agent_id,sha256,destination_relative_path,status,created_at_unix,updated_at_unix)
+         VALUES(?,?,?,?,?,?,?,'queued',?,?)",
+    ).bind(&command.promotion_id).bind(&command.asset_project_id)
+     .bind(&command.game_project_id).bind(&command.job_id).bind(&command.agent_id)
+     .bind(&command.digest).bind(&command.destination_relative_path)
+     .bind(command.timestamp_unix).bind(command.timestamp_unix)
+     .execute(&mut *connection).await
+     .map_err(|error| format!("ASSET_PROMOTION_INSERT_FAILED: {error}"))?;
+    crate::agent_control::record_event_in_transaction(
+        connection,&command.game_project_id,"asset.promotion.requested",
+        Some(&command.promotion_id),json!({"asset_project_id":command.asset_project_id,
+            "job_id":command.job_id,"sha256":command.digest,
+            "destination_relative_path":command.destination_relative_path}),
+    ).await.map_err(|error| format!("ASSET_PROMOTION_AUDIT_FAILED: {error}"))?;
+    crate::cross_system_ledger::append_trusted_event_in_transaction(
+        connection,&command.game_project_id,
+        crate::cross_system_ledger::EventIngestRequest {
+            source:"asset".into(),event_type:"asset.promotion.requested".into(),
+            external_event_id:format!("{}:requested",command.promotion_id),
+            correlation_id:Some(command.job_id.clone()),actor:Some("asset-workspace".into()),
+            occurred_at_unix:Some(command.timestamp_unix),
+            payload:json!({"asset_project_id":command.asset_project_id,
+                "promotion_id":command.promotion_id,"job_id":command.job_id,
+                "sha256":command.digest,"destination_relative_path":command.destination_relative_path}),
+            evidence_refs:vec![format!("asset-job:{}",command.job_id),
+                format!("asset-promotion:{}",command.promotion_id)],
+        },command.timestamp_unix,
+    ).await.map_err(|error| format!("ASSET_PROMOTION_LEDGER_FAILED: {error}"))?;
+    sqlx::query(
+        "INSERT INTO asset_agent_commands(id,asset_project_id,agent_id,command_type,payload_json,created_at_unix)
+         VALUES(?,?,?,'promote_asset',?,?)",
+    ).bind(&command.command_id).bind(&command.asset_project_id).bind(&command.agent_id)
+     .bind(payload.to_string()).bind(command.timestamp_unix)
+     .execute(&mut *connection).await
+     .map_err(|error| format!("ASSET_PROMOTION_COMMAND_INSERT_FAILED: {error}"))?;
+    Ok(json!({"promotion_id":command.promotion_id,"job_id":command.job_id,
+        "game_project_id":command.game_project_id,"status":"queued",
+        "destination_relative_path":command.destination_relative_path,
+        "sha256":command.digest,"requires_explicit_user_action":true}))
+}
+
 pub async fn promote_asset(
     State(state): State<Arc<AppState>>,
     Path((project_id, job_id)): Path<(String, String)>,
@@ -3936,192 +4083,35 @@ pub async fn promote_asset(
             "The Agent that owns the Game Project directory is offline",
         ));
     }
-    let existing = sqlx::query(
-        "SELECT id,status,sha256,destination_relative_path FROM asset_promotions WHERE job_id=? AND game_project_id=?"
-    ).bind(&job_id).bind(&game_project_id).fetch_optional(&state.agent_db).await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    if let Some(existing) = existing {
-        let existing_id: String = existing.get("id");
-        let existing_status: String = existing.get("status");
-        let existing_digest: String = existing.get("sha256");
-        let existing_destination: String = existing.get("destination_relative_path");
-        if existing_digest != digest {
-            return Err(err(
-                StatusCode::CONFLICT,
-                "Existing promotion record references a different GLB digest",
-            ));
-        }
-        if existing_status == "completed" {
-            return Ok(Json(json!({
-                "promotion_id":existing_id,"job_id":job_id,"game_project_id":game_project_id,
-                "status":"completed","destination_relative_path":existing_destination,
-                "sha256":digest,"idempotent_replay":true
-            })));
-        }
-        if existing_status == "queued" {
-            let commands=sqlx::query(
-                "SELECT payload_json FROM asset_agent_commands
-                 WHERE agent_id=? AND command_type='promote_asset' AND status IN ('pending','running')"
-            ).bind(&agent_id).fetch_all(&state.agent_db).await
-                .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-            let pending = commands.iter().any(|row| {
-                row.get::<String, _>("payload_json")
-                    .parse::<Value>()
-                    .ok()
-                    .and_then(|payload| {
-                        payload
-                            .get("promotion_id")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                    })
-                    .as_deref()
-                    == Some(existing_id.as_str())
-            });
-            if pending {
-                return Ok(Json(json!({
-                    "promotion_id":existing_id,"job_id":job_id,"game_project_id":game_project_id,
-                    "status":"queued","destination_relative_path":existing_destination,
-                    "sha256":digest,"idempotent_replay":true
-                })));
-            }
-        }
-        if !matches!(existing_status.as_str(), "queued" | "failed") {
-            return Err(err(
-                StatusCode::CONFLICT,
-                "Existing promotion has an unsupported state",
-            ));
-        }
-        // A failed command or a queued record without an active command can be
-        // retried only by this explicit user action. The Agent publishes with
-        // no-overwrite semantics, so replay remains safe.
-        let retry_command_id = Uuid::new_v4().to_string();
-        let retry_payload = json!({
-            "promotion_id":existing_id,"game_project_id":game_project_id,
-            "artifact_url":format!("/api/asset-projects/{project_id}/jobs/{job_id}/artifacts/asset.glb"),
-            "sha256":digest,"destination_relative_path":existing_destination,"job_id":job_id
-        });
-        let _writer_guard = state.agent_writer.lock_transaction().await;
-        let mut retry_tx = state
-            .agent_db
-            .begin()
-            .await
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        sqlx::query(
-            "UPDATE asset_promotions SET status='queued',error_text=NULL,updated_at_unix=?
-             WHERE id=? AND status IN ('queued','failed')",
-        )
-        .bind(now())
-        .bind(&existing_id)
-        .execute(&mut *retry_tx)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        sqlx::query(
-            "INSERT INTO asset_agent_commands(id,asset_project_id,agent_id,command_type,payload_json,created_at_unix)
-             VALUES(?,?,?,'promote_asset',?,?)"
-        ).bind(&retry_command_id).bind(&project_id).bind(&agent_id).bind(retry_payload.to_string()).bind(now())
-         .execute(&mut *retry_tx).await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        crate::agent_control::record_event_in_transaction(
-            &mut *retry_tx,
-            &game_project_id,
-            "asset.promotion.retry_requested",
-            Some(&existing_id),
-            json!({"asset_project_id":project_id,"job_id":job_id,"sha256":digest,"destination_relative_path":existing_destination}),
-        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        crate::cross_system_ledger::append_trusted_event_in_transaction(
-            &mut *retry_tx,
-            &game_project_id,
-            crate::cross_system_ledger::EventIngestRequest {
-                source:"asset".into(),
-                event_type:"asset.promotion.retry_requested".into(),
-                external_event_id:format!("{existing_id}:retry:{retry_command_id}"),
-                correlation_id:Some(job_id.clone()),
-                actor:Some("asset-workspace".into()),
-                occurred_at_unix:Some(now()),
-                payload:json!({"promotion_id":existing_id,"job_id":job_id,"sha256":digest,"destination_relative_path":existing_destination}),
-                evidence_refs:vec![format!("asset-promotion:{existing_id}")],
-            },
-            now(),
-        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        retry_tx
-            .commit()
-            .await
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        return Ok(Json(json!({
-            "promotion_id":existing_id,"job_id":job_id,"game_project_id":game_project_id,
-            "status":"queued","destination_relative_path":existing_destination,
-            "sha256":digest,"retry_scheduled":existing_status=="failed"
-        })));
-    }
     let promotion_id = Uuid::new_v4().to_string();
     let destination = format!("Assets/CRAI/{job_id}/asset.glb");
     let timestamp = now();
-    let command_id = Uuid::new_v4().to_string();
-    let command_payload = json!({
-        "promotion_id":promotion_id,
-        "game_project_id":game_project_id,
-        "artifact_url":format!("/api/asset-projects/{project_id}/jobs/{job_id}/artifacts/asset.glb"),
-        "sha256":digest,
-        "destination_relative_path":destination,
-        "job_id":job_id
-    });
-    let _writer_guard = state.agent_writer.lock_transaction().await;
-    let mut tx = state
-        .agent_db
-        .begin()
-        .await
+    let command = CreateOrRetryAssetPromotionCommand {
+        asset_project_id: project_id.clone(),
+        job_id: job_id.clone(),
+        game_project_id: game_project_id.clone(),
+        agent_id: agent_id.clone(),
+        promotion_id,
+        command_id: Uuid::new_v4().to_string(),
+        digest: digest.clone(),
+        destination_relative_path: destination,
+        artifact_url: format!("/api/asset-projects/{project_id}/jobs/{job_id}/artifacts/asset.glb"),
+        timestamp_unix: timestamp,
+    };
+    let task = crate::workspace::workspace_writer_task("asset.promotion.request");
+    let ticket = state.agent_writer.submit_create_or_retry_asset_promotion_task(&task, command)
+        .await.map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    let result = ticket.wait().await.map_err(|error| {
+        let status = if error.contains("ASSET_PROMOTION_CONFLICT") {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
+        err(status, error)
+    })?;
+    let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    sqlx::query(
-        "INSERT INTO asset_promotions(id,asset_project_id,game_project_id,job_id,agent_id,sha256,destination_relative_path,status,created_at_unix,updated_at_unix)
-         VALUES(?,?,?,?,?,?,?,'queued',?,?)"
-    ).bind(&promotion_id).bind(&project_id).bind(&game_project_id).bind(&job_id).bind(&agent_id)
-     .bind(&digest).bind(&destination).bind(timestamp).bind(timestamp)
-     .execute(&mut *tx).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    crate::agent_control::record_event_in_transaction(
-        &mut *tx,
-        &game_project_id,
-        "asset.promotion.requested",
-        Some(&promotion_id),
-        json!({
-            "asset_project_id": project_id,
-            "job_id": job_id,
-            "sha256": digest,
-            "destination_relative_path": destination
-        }),
-    )
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    crate::cross_system_ledger::append_trusted_event_in_transaction(
-        &mut *tx,
-        &game_project_id,
-        crate::cross_system_ledger::EventIngestRequest {
-            source:"asset".into(),
-            event_type:"asset.promotion.requested".into(),
-            external_event_id:format!("{promotion_id}:requested"),
-            correlation_id:Some(job_id.clone()),
-            actor:Some("asset-workspace".into()),
-            occurred_at_unix:Some(timestamp),
-            payload:json!({"asset_project_id":project_id,"promotion_id":promotion_id,"job_id":job_id,"sha256":digest,"destination_relative_path":destination}),
-            evidence_refs:vec![format!("asset-job:{job_id}"),format!("asset-promotion:{promotion_id}")],
-        },
-        timestamp,
-    ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    sqlx::query(
-        "INSERT INTO asset_agent_commands(id,asset_project_id,agent_id,command_type,payload_json,created_at_unix)
-         VALUES(?,?,?,'promote_asset',?,?)"
-    ).bind(&command_id).bind(&project_id).bind(&agent_id).bind(command_payload.to_string()).bind(timestamp)
-     .execute(&mut *tx).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    tx.commit()
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(json!({
-        "promotion_id":promotion_id,
-        "job_id":job_id,
-        "game_project_id":game_project_id,
-        "status":"queued",
-        "destination_relative_path":destination,
-        "sha256":digest,
-        "requires_explicit_user_action":true
-    })))
+    Ok(Json(response))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
