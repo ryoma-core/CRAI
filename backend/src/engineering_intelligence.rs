@@ -334,7 +334,7 @@ fn now_unix_ms() -> i64 {
         .min(i64::MAX as u128) as i64
 }
 
-pub async fn start_agent_execution_span(
+pub async fn start_agent_execution_span_queued(
     writer: crate::sqlite_writer::SqliteWriteQueue,
     project_id: String,
     task_id: String,
@@ -406,7 +406,7 @@ pub async fn start_agent_execution_span(
     Ok(span_id)
 }
 
-pub async fn finish_agent_execution_span(
+pub async fn finish_agent_execution_span_queued(
     writer: crate::sqlite_writer::SqliteWriteQueue,
     span_id: String,
     dispatch_id: String,
@@ -455,6 +455,59 @@ pub async fn finish_agent_execution_span(
         )],
     ).await?;
     Ok(result.rows_affected == 1)
+}
+
+#[cfg(test)]
+pub async fn start_agent_execution_span(
+    pool: SqlitePool,
+    project_id: String,
+    task_id: String,
+    dispatch_id: String,
+    agent_run_id: Option<String>,
+    span_kind: String,
+    agent_role: String,
+    lease_owner: String,
+    lease_epoch: i64,
+) -> Result<String, String> {
+    let writer = crate::sqlite_writer::SqliteWriteQueue::start(pool, "agent-span-test")
+        .await.map_err(|error| error.to_string())?;
+    let result = start_agent_execution_span_queued(
+        writer.clone(), project_id, task_id, dispatch_id, agent_run_id,
+        span_kind, agent_role, lease_owner, lease_epoch,
+    ).await;
+    let shutdown = writer.shutdown().await;
+    if let Err(error) = shutdown {
+        return Err(match result {
+            Ok(_) => format!("Agent span Writer shutdown failed: {error}"),
+            Err(operation_error) => format!("{operation_error}; Writer shutdown failed: {error}"),
+        });
+    }
+    result
+}
+
+#[cfg(test)]
+pub async fn finish_agent_execution_span(
+    pool: SqlitePool,
+    span_id: String,
+    dispatch_id: String,
+    lease_owner: String,
+    lease_epoch: i64,
+    status: String,
+    failure_stage: Option<String>,
+) -> Result<bool, String> {
+    let writer = crate::sqlite_writer::SqliteWriteQueue::start(pool, "agent-span-test")
+        .await.map_err(|error| error.to_string())?;
+    let result = finish_agent_execution_span_queued(
+        writer.clone(), span_id, dispatch_id, lease_owner, lease_epoch, status, failure_stage,
+    ).await;
+    let shutdown = writer.shutdown().await;
+    if let Err(error) = shutdown {
+        return Err(match result {
+            Ok(_) => format!("Agent span Writer shutdown failed: {error}"),
+            Err(operation_error) => format!("{operation_error}; Writer shutdown failed: {error}"),
+        });
+    }
+    result
 }
 
 #[derive(Deserialize)]
