@@ -2281,3 +2281,34 @@ Commits:
 Remaining Asset runtime operations:
 - report_job_result
 - promote_asset (new and retry paths)
+
+
+2026-12-16 — Asset promotion lifecycle Writer migration
+------------------------------------------------------
+- Moved promotion idempotency lookup, digest conflict check, queued-command
+  replay detection, retry state transition, Agent command insertion, Audit and
+  trusted Cross-System Ledger events into
+  create_or_retry_asset_promotion_in_transaction.
+- New promotion creation and explicit retry now share one typed Writer task,
+  so concurrent duplicate requests serialize against the same SQLite Writer
+  transaction rather than racing between handler-side lookup and insertion.
+- Kept control authorization and preflight validation (succeeded job, linked
+  Game Project, artifact digest/size, registered directory and online Agent)
+  in the handler as read-only checks. The transaction rechecks the existing
+  promotion state and digest before mutation.
+- Added CreateOrRetryAssetPromotionCommand, Writer operation, submit API and
+  Task IPC route asset.promotion.request.
+- Re-fetched Asset, SQLite Writer and Task Dispatcher. Confirmed promote_asset
+  has no direct transaction acquisition and uses the typed Writer task;
+  helper/variant/API/dispatch/route are present.
+- No Rust fmt/check/tests or concurrent Windows runtime validation have been
+  run. P0-1 remains OPEN.
+
+Commits:
+- 4ea7ff296d4819b5a33264d543081b6ca196fafd — promotion transaction helper and
+  handler migration.
+- b0f15204630c65d7b23f3e778175d4c431c219cf — typed Writer operation/API.
+- d7bef2a7206611528f50e2c236a8e8d04b9844ec — Task IPC route.
+
+Remaining Asset runtime operations:
+- report_job_result (completion state, QA rework, conversation, audit/ledger).
