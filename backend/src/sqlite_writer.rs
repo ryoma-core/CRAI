@@ -1228,8 +1228,7 @@ async fn process_request_once(
                     ).await.map_err(|error| format!("Cross-system ingest audit append failed: {error}"))?;
                 }
                 Ok(appended)
-
-            },
+            }.await,
             WriterOperation::AgentControlGrantCreate { command } =>
                 crate::agent_control::apply_grant_create_in_transaction(
                     &mut *transaction, command
@@ -1241,7 +1240,7 @@ async fn process_request_once(
             WriterOperation::AgentControlPermissionConsume { command } =>
                 crate::agent_control::apply_permission_consume_in_transaction(
                     &mut *transaction, command
-                ).await            }.await
+                ).await,
         };
         let event_result = match operation_result {
             Ok(value) => value,
