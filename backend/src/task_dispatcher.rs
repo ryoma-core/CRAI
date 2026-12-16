@@ -26,10 +26,13 @@ async fn dispatch_task_workspace(
     state: &AppState,
     request: TaskEnvelope,
 ) -> Result<Value, TaskError> {
+    if request.task_type == "llm" {
+        return dispatch_llm(state, &request).await;
+    }
     if request.task_type != "task_workspace" {
         return Err(TaskError::new(
             TaskErrorCode::UnsupportedProtocol,
-            "IPC task_type must be task_workspace",
+            "IPC task_type must be task_workspace or llm",
             false,
         ));
     }
@@ -111,6 +114,80 @@ async fn dispatch_task_workspace(
             false,
         )),
     }
+}
+
+#[cfg(windows)]
+async fn dispatch_llm(state: &AppState, request: &TaskEnvelope) -> Result<Value, TaskError> {
+    if request.operation != "complete" {
+        return Err(TaskError::new(
+            TaskErrorCode::UnsupportedProtocol,
+            "LLM IPC operation must be complete",
+            false,
+        ));
+    }
+    let payload = request.payload.as_ref().ok_or_else(|| {
+        TaskError::new(TaskErrorCode::InvalidEnvelope, "LLM payload is required", false)
+    })?;
+    if !payload.is_object() || !payload.get("messages").is_some_and(Value::is_array) {
+        return Err(TaskError::new(
+            TaskErrorCode::InvalidEnvelope,
+            "LLM payload must contain a messages array",
+            false,
+        ));
+    }
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis().min(i64::MAX as u128) as i64)
+        .unwrap_or_default();
+    let remaining_ms = request.deadline_at_unix_ms.saturating_sub(now_ms);
+    if remaining_ms <= 0 {
+        return Err(TaskError::new(TaskErrorCode::DeadlineExceeded, "LLM task deadline expired", false));
+    }
+    let operation = async {
+        let lease = state.runtime_manager
+            .lease_for_request(
+                crate::runtime_manager::RuntimeProfile::General,
+                crate::runtime_manager::RuntimeRequestClass::AgentExecution,
+            )
+            .await
+            .map_err(|error| TaskError::new(TaskErrorCode::WorkerUnavailable, error, true))?;
+        let request_payload = state.runtime_manager.with_model(payload.clone(), &lease);
+        let response = state.client
+            .post(format!("{}/v1/chat/completions", state.runtime_url))
+            .json(&request_payload)
+            .send()
+            .await
+            .map_err(|error| TaskError::new(TaskErrorCode::DependencyUnavailable, error.to_string(), true))?;
+        let status = response.status();
+        if !status.is_success() {
+            return Err(TaskError::new(
+                TaskErrorCode::DependencyUnavailable,
+                format!("LLM runtime returned HTTP {}", status.as_u16()),
+                true,
+            ));
+        }
+        if response.content_length().is_some_and(|length| length > agent_ipc::MAX_FRAME_BYTES as u64) {
+            return Err(TaskError::new(
+                TaskErrorCode::ExecutionFailure,
+                "LLM response exceeds the IPC frame limit",
+                false,
+            ));
+        }
+        let body = response.bytes().await
+            .map_err(|error| TaskError::new(TaskErrorCode::DependencyUnavailable, error.to_string(), true))?;
+        if body.len() > agent_ipc::MAX_FRAME_BYTES {
+            return Err(TaskError::new(
+                TaskErrorCode::ExecutionFailure,
+                "LLM response exceeds the IPC frame limit",
+                false,
+            ));
+        }
+        serde_json::from_slice(&body)
+            .map_err(|error| TaskError::new(TaskErrorCode::ExecutionFailure, format!("LLM response JSON is invalid: {error}"), true))
+    };
+    tokio::time::timeout(Duration::from_millis(remaining_ms as u64), operation)
+        .await
+        .map_err(|_| TaskError::new(TaskErrorCode::DeadlineExceeded, "LLM task deadline expired during execution", true))?
 }
 
 #[cfg(windows)]
