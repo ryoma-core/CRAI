@@ -401,6 +401,30 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|error| {
             std::io::Error::other(format!("Agent DB writer initialization failed: {error}"))
         })?;
+
+    // Fail startup unless both independent database journals are queryable.
+    // This catches schema/bootstrap regressions before the HTTP server accepts work.
+    let user_writer_metrics = user_writer
+        .metrics()
+        .await
+        .map_err(|error| std::io::Error::other(format!("User DB writer validation failed: {error}")))?;
+    let agent_writer_metrics = agent_writer
+        .metrics()
+        .await
+        .map_err(|error| std::io::Error::other(format!("Agent DB writer validation failed: {error}")))?;
+    if user_writer_metrics.database_name != "user"
+        || agent_writer_metrics.database_name != "agent"
+    {
+        return Err(std::io::Error::other(
+            "SQLite writer database identity validation failed",
+        )
+        .into());
+    }
+    println!(
+        "SQLite writers initialized: User queue capacity={}, Agent queue capacity={}",
+        user_writer_metrics.queue_capacity, agent_writer_metrics.queue_capacity
+    );
+
     // Runtime URL
     let runtime_url =
         env::var("CRAI_RUNTIME_URL").unwrap_or_else(|_| "http://127.0.0.1:8081".to_string());
