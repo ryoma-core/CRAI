@@ -109,6 +109,7 @@ pub async fn create_patch_proposal(
         patch_engine::create_proposal(&payload.path, &current, payload.proposed_content.as_bytes())
             .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
     let id = Uuid::new_v4().to_string();
+    let _agent_writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
@@ -201,6 +202,7 @@ pub async fn approve_patch_proposal(
     agent_control::require_permission(&state, &project_id, "workspace.write", &path).await?;
     // Approval and its audit event are one durable operation. Never expose an
     // approved patch when the corresponding audit record could not be committed.
+    let _agent_writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
@@ -261,6 +263,7 @@ pub async fn reject_patch_proposal(
 
     // Rejection, linked run transitions, learning record, and audit event must
     // commit together. A failed audit write must leave the proposal unchanged.
+    let _agent_writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
@@ -546,6 +549,7 @@ pub async fn apply_patch_proposal(
         return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
     }
     let transaction_result: Result<(), String> = async {
+        let _agent_writer_guard = state.agent_writer.lock_transaction().await;
         let mut tx_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
         let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
         let update = sqlx::query("UPDATE project_patch_proposals SET status = 'applied', applied_sha256 = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'approved'")
@@ -643,6 +647,7 @@ pub async fn rollback_patch_proposal(
         return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
     }
     let transaction_result: Result<(), String> = async {
+        let _agent_writer_guard = state.agent_writer.lock_transaction().await;
         let mut tx_connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
         let mut tx = (&mut *tx_connection).begin().await.map_err(|error| error.to_string())?;
         let update = sqlx::query("UPDATE project_patch_proposals SET status = 'rolled_back', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'applied' AND applied_sha256 = ?")
@@ -1013,6 +1018,7 @@ pub async fn create_project_task(
 
     let id = Uuid::new_v4().to_string();
     let details = payload.details.map(|value| value.to_string());
+    let _agent_writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
@@ -1119,6 +1125,7 @@ pub async fn update_project_task(
         }
     }
 
+    let _agent_writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
@@ -1336,6 +1343,7 @@ pub async fn create_project(
     // The project row and its archive live in separate SQLite databases. Keep
     // lifecycle operations serialized until both sides have been initialized.
     let _lifecycle_guard = state.project_lifecycle_lock.lock().await;
+    let _agent_writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
@@ -1559,6 +1567,7 @@ pub async fn connect_project(
     let root_path = canonical_path.to_string_lossy().to_string();
     let _lifecycle_guard = state.project_lifecycle_lock.lock().await;
 
+    let _agent_writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
@@ -1725,6 +1734,7 @@ pub async fn delete_project(
     // Keep the User DB detachment uncommitted until the Agent DB deletion
     // succeeds. If the Agent DB operation fails, dropping this transaction
     // preserves the original conversation-to-project links.
+    let _user_writer_guard = state.user_writer.lock_transaction().await;
     let mut user_tx = state
         .user_db
         .begin()
@@ -1742,6 +1752,7 @@ pub async fn delete_project(
     // Check active file mutations and delete the project in one Agent DB
     // transaction. This prevents a patch apply/rollback from acquiring a lock
     // between the check and the cascading project delete.
+    let _agent_writer_guard = state.agent_writer.lock_transaction().await;
     let mut agent_tx = state
         .agent_db
         .begin()
@@ -1920,6 +1931,7 @@ pub async fn save_conversation(
     // Prevent project deletion from racing the cross-database ownership check
     // and the User DB conversation commit.
     let _lifecycle_guard = state.project_lifecycle_lock.lock().await;
+    let _user_writer_guard = state.user_writer.lock_transaction().await;
     let mut tx = state
         .user_db
         .begin()
@@ -2821,6 +2833,7 @@ pub async fn schedule_project_task(
         ));
     }
 
+    let _agent_writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
@@ -3248,6 +3261,7 @@ pub async fn recover_patch_lock(
         return Err(api_error(StatusCode::CONFLICT, "File content diverged from both stored original and proposed hashes; manual recovery required"));
     };
 
+    let _agent_writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
@@ -3598,6 +3612,7 @@ pub async fn create_patch_batch(
 
     let mut total_bytes = 0usize;
     let batch_id = Uuid::new_v4().to_string();
+    let _agent_writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
@@ -4143,6 +4158,7 @@ pub async fn rollback_patch_batch(
 
     // Use the pool-owned transaction so rollback cleanup can reacquire the
     // single-connection Agent DB pool after the transaction is finished.
+    let _agent_writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = match state.agent_db.begin().await {
         Ok(tx) => tx,
         Err(error) => {
@@ -4289,6 +4305,7 @@ pub async fn approve_patch_batch(
     Path((project_id, batch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    let _agent_writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
@@ -4588,6 +4605,7 @@ pub async fn apply_patch_batch(
     // separate PoolConnection while also releasing locks through the pool can
     // deadlock a single-connection Agent DB pool, and makes explicit drop
     // ordering fragile on the transaction-begin error path.
+    let _agent_writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = match state.agent_db.begin().await {
         Ok(tx) => tx,
         Err(error) => {
