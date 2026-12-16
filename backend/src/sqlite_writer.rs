@@ -344,6 +344,9 @@ enum WriterOperation {
     AgentRoundTwoActionsAppend {
         command: crate::agent_execution::AppendAgentRoundTwoActionsCommand,
     },
+    AgentActionCheckpointPersist {
+        command: crate::agent_execution::PersistAgentActionCheckpointCommand,
+    },
     WorkspacePatchBatchCreate {
         command: crate::workspace::PatchBatchCreateCommand,
     },
@@ -1619,6 +1622,21 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_persist_agent_action_checkpoint_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::agent_execution::PersistAgentActionCheckpointCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "agent.action_checkpoint.persist")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::AgentActionCheckpointPersist { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn submit_persist_agent_round_plan_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
@@ -2261,6 +2279,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::AgentRoundTwoActionsAppend { command } =>
                 crate::agent_execution::append_agent_round_two_actions_in_writer_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::AgentActionCheckpointPersist { command } =>
+                crate::agent_execution::persist_agent_action_checkpoint_in_writer_transaction(
                     &mut *transaction, command
                 ).await,
             WriterOperation::AssetAgentEnroll { command } =>
