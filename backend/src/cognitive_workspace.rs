@@ -608,6 +608,29 @@ impl WorkspaceManager {
         worker_id: &str,
         lease: Duration,
     ) -> Result<Option<crate::task_protocol::TaskEnvelope>, String> {
+        self.claim_task_inner(execution_id, worker_id, None, lease).await
+    }
+
+    pub async fn claim_task_for_target(
+        &self,
+        execution_id: &str,
+        worker_id: &str,
+        target_id: &str,
+        lease: Duration,
+    ) -> Result<Option<crate::task_protocol::TaskEnvelope>, String> {
+        if target_id.trim().is_empty() || target_id.len() > crate::task_protocol::MAX_ACTOR_ID_BYTES {
+            return Err("Task Workspace target ID is invalid".into());
+        }
+        self.claim_task_inner(execution_id, worker_id, Some(target_id), lease).await
+    }
+
+    async fn claim_task_inner(
+        &self,
+        execution_id: &str,
+        worker_id: &str,
+        target_id: Option<&str>,
+        lease: Duration,
+    ) -> Result<Option<crate::task_protocol::TaskEnvelope>, String> {
         if worker_id.trim().is_empty()
             || worker_id.len() > crate::task_protocol::MAX_ACTOR_ID_BYTES
         {
@@ -622,33 +645,39 @@ impl WorkspaceManager {
         let index = self.index_name(WorkspaceIndex::Metadata);
         let search_url = self.url(&format!("{index}/_search"))?;
         let now_ms = unix_time_ms();
-        let candidates: Value = self.authenticated(self.client.post(&search_url))
-            .json(&json!({
-                "size": 32,
-                "sort": [{ "created_at_unix": "asc" }, { "source_id": "asc" }],
-                "_source": ["task", "status"],
-                "query": {
-                    "bool": {
-                        "filter": [
-                            { "term": { "workspace_id": workspace_id } },
-                            { "term": { "execution_id": execution_id } },
-                            { "term": { "record_kind": "agent_task" } }
-                        ],
-                        "should": [
-                            { "term": { "status": "pending" } },
-                            {
-                                "bool": {
-                                    "filter": [
-                                        { "terms": { "status": ["claimed", "processing"] } },
-                                        { "range": { "lease_expires_at_unix_ms": { "lte": now_ms } } }
-                                    ]
-                                }
+        let mut claim_query = json!({
+            "size": 32,
+            "sort": [{ "created_at_unix": "asc" }, { "source_id": "asc" }],
+            "_source": ["task", "status"],
+            "query": {
+                "bool": {
+                    "filter": [
+                        { "term": { "workspace_id": workspace_id } },
+                        { "term": { "execution_id": execution_id } },
+                        { "term": { "record_kind": "agent_task" } }
+                    ],
+                    "should": [
+                        { "term": { "status": "pending" } },
+                        {
+                            "bool": {
+                                "filter": [
+                                    { "terms": { "status": ["claimed", "processing"] } },
+                                    { "range": { "lease_expires_at_unix_ms": { "lte": now_ms } } }
+                                ]
                             }
-                        ],
-                        "minimum_should_match": 1
-                    }
+                        }
+                    ],
+                    "minimum_should_match": 1
                 }
-            }))
+            }
+        });
+        if let Some(target_id) = target_id {
+            claim_query["query"]["bool"]["filter"].as_array_mut()
+                .ok_or_else(|| "Task Workspace claim filter is invalid".to_string())?
+                .push(json!({"term":{"task.target_id":target_id}}));
+        }
+        let candidates: Value = self.authenticated(self.client.post(&search_url))
+            .json(&claim_query)
             .send().await
             .map_err(|error| format!("Task Workspace claim search failed: {error}"))?
             .error_for_status()
