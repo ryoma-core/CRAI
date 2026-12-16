@@ -4162,6 +4162,71 @@ pub async fn job_cancel_status(
     ))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RevokeAssetAgentCommand {
+    pub agent_id: String,
+    pub asset_project_id: String,
+    pub target_project_id: Option<String>,
+    pub timestamp_unix: i64,
+}
+
+pub async fn revoke_asset_agent_in_transaction(
+    connection: &mut SqliteConnection,
+    command: &RevokeAssetAgentCommand,
+) -> Result<Value, String> {
+    let changed = sqlx::query(
+        "UPDATE asset_agents SET status='revoked'
+         WHERE id=? AND asset_project_id=? AND status!='revoked'",
+    )
+    .bind(&command.agent_id).bind(&command.asset_project_id)
+    .execute(&mut *connection).await
+    .map_err(|error| format!("Asset Agent revoke update failed: {error}"))?;
+    if changed.rows_affected() == 0 {
+        return Err("ASSET_AGENT_REVOKE_CONFLICT: Agent not found or already revoked".into());
+    }
+    let released_jobs = sqlx::query(
+        "UPDATE asset_jobs SET status='queued',agent_id=NULL,updated_at_unix=?
+         WHERE agent_id=? AND status='running'",
+    )
+    .bind(command.timestamp_unix).bind(&command.agent_id)
+    .execute(&mut *connection).await
+    .map_err(|error| format!("Revoked Agent Job release failed: {error}"))?
+    .rows_affected();
+    let failed_commands = sqlx::query(
+        "UPDATE asset_agent_commands SET status='failed',result_json=?,completed_at_unix=?
+         WHERE agent_id=? AND status IN ('pending','running')",
+    )
+    .bind(json!({"success":false,"error":"Agent was revoked before command completion"}).to_string())
+    .bind(command.timestamp_unix).bind(&command.agent_id)
+    .execute(&mut *connection).await
+    .map_err(|error| format!("Revoked Agent command failure update failed: {error}"))?
+    .rows_affected();
+    if let Some(target_id) = command.target_project_id.as_deref() {
+        crate::agent_control::record_event_in_transaction(
+            connection, target_id, "asset.agent.revoked", Some(&command.agent_id),
+            json!({"asset_project_id":command.asset_project_id,"released_jobs":released_jobs,"failed_commands":failed_commands}),
+        ).await.map_err(|error| format!("Asset Agent revoke audit failed: {error}"))?;
+        crate::cross_system_ledger::append_trusted_event_in_transaction(
+            connection, target_id,
+            crate::cross_system_ledger::EventIngestRequest {
+                source:"asset".into(),
+                event_type:"asset.agent.revoked".into(),
+                external_event_id:format!("{}:revoked:{}",command.agent_id,command.timestamp_unix),
+                correlation_id:Some(command.asset_project_id.clone()),
+                actor:Some("asset-workspace".into()),
+                occurred_at_unix:Some(command.timestamp_unix),
+                payload:json!({"asset_project_id":command.asset_project_id,"agent_id":command.agent_id,"released_jobs":released_jobs,"failed_commands":failed_commands}),
+                evidence_refs:vec![format!("asset-agent:{}",command.agent_id)],
+            },
+            command.timestamp_unix,
+        ).await.map_err(|error| format!("Asset Agent revoke ledger append failed: {error}"))?;
+    }
+    Ok(json!({
+        "agent_id":command.agent_id,"status":"revoked",
+        "released_jobs":released_jobs,"failed_commands":failed_commands
+    }))
+}
+
 pub async fn revoke_agent(
     State(state): State<Arc<AppState>>,
     Path(agent_id): Path<String>,
@@ -4174,99 +4239,26 @@ pub async fn revoke_agent(
             .fetch_optional(&state.agent_db)
             .await
             .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let asset_project_id =
-        asset_project_id.ok_or_else(|| err(StatusCode::NOT_FOUND, "Agent not found"))?;
+    let asset_project_id = asset_project_id
+        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Agent not found"))?;
     let target_project_id = require_asset_project_write(&state, &asset_project_id).await?;
-    let timestamp = now();
-    let mut tx = state
-        .agent_db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
+    let command = RevokeAssetAgentCommand {
+        agent_id: agent_id.clone(),
+        asset_project_id,
+        target_project_id,
+        timestamp_unix: now(),
+    };
+    let task = crate::workspace::workspace_writer_task("asset.agent.revoke");
+    let ticket = state.agent_writer.submit_revoke_asset_agent_task(&task, command)
+        .await.map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    let result = ticket.wait().await.map_err(|error| {
+        let status = if error.contains("ASSET_AGENT_REVOKE_CONFLICT") { StatusCode::NOT_FOUND }
+            else { StatusCode::INTERNAL_SERVER_ERROR };
+        err(status, error)
+    })?;
+    let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let changed = sqlx::query(
-        "UPDATE asset_agents SET status='revoked'
-         WHERE id=? AND status!='revoked'",
-    )
-    .bind(&agent_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if changed.rows_affected() == 0 {
-        return Err(err(
-            StatusCode::NOT_FOUND,
-            "Agent not found or already revoked",
-        ));
-    }
-
-    // A revoked Agent can no longer upload results or complete commands.
-    // Release its running Jobs for another paired Agent and fail commands
-    // that are bound to its local machine instead of leaving them stranded.
-    let released_jobs = sqlx::query(
-        "UPDATE asset_jobs
-         SET status='queued',agent_id=NULL,updated_at_unix=?
-         WHERE agent_id=? AND status='running'",
-    )
-    .bind(timestamp)
-    .bind(&agent_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    .rows_affected();
-    let failed_commands = sqlx::query(
-        "UPDATE asset_agent_commands
-         SET status='failed',
-             result_json=?,
-             completed_at_unix=?
-         WHERE agent_id=? AND status IN ('pending','running')",
-    )
-    .bind(
-        json!({
-            "success":false,
-            "error":"Agent was revoked before command completion"
-        })
-        .to_string(),
-    )
-    .bind(timestamp)
-    .bind(&agent_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    .rows_affected();
-
-    if let Some(target_id) = target_project_id.as_deref() {
-        crate::agent_control::record_event_in_transaction(
-            &mut *tx,
-            target_id,
-            "asset.agent.revoked",
-            Some(&agent_id),
-            json!({"asset_project_id":asset_project_id,"released_jobs":released_jobs,"failed_commands":failed_commands}),
-        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        crate::cross_system_ledger::append_trusted_event_in_transaction(
-            &mut *tx,
-            target_id,
-            crate::cross_system_ledger::EventIngestRequest {
-                source:"asset".into(),
-                event_type:"asset.agent.revoked".into(),
-                external_event_id:format!("{agent_id}:revoked:{timestamp}"),
-                correlation_id:Some(asset_project_id.clone()),
-                actor:Some("asset-workspace".into()),
-                occurred_at_unix:Some(timestamp),
-                payload:json!({"asset_project_id":asset_project_id,"agent_id":agent_id,"released_jobs":released_jobs,"failed_commands":failed_commands}),
-                evidence_refs:vec![format!("asset-agent:{agent_id}")],
-            },
-            timestamp,
-        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    }
-
-    tx.commit()
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(json!({
-        "agent_id":agent_id,
-        "status":"revoked",
-        "released_jobs":released_jobs,
-        "failed_commands":failed_commands
-    })))
+    Ok(Json(response))
 }
 
 #[cfg(test)]
