@@ -11615,6 +11615,58 @@ async fn create_agent_run_queued(
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct LinkAgentRunSpanCommand {
+    pub project_id: String,
+    pub run_id: String,
+    pub dispatch_id: String,
+    pub lease_owner: String,
+    pub lease_epoch: i64,
+}
+
+pub(crate) async fn link_agent_run_span_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: LinkAgentRunSpanCommand,
+) -> Result<Value, String> {
+    let linked = sqlx::query(
+        "UPDATE agent_execution_spans SET agent_run_id=?
+         WHERE span_id=(
+             SELECT span_id FROM agent_execution_spans
+             WHERE project_id=? AND dispatch_id=? AND lease_owner=? AND lease_epoch=?
+               AND span_kind='agent_llm_invocation' AND agent_run_id IS NULL
+             ORDER BY started_at_unix_ms DESC LIMIT 1
+         ) AND agent_run_id IS NULL",
+    )
+    .bind(command.run_id)
+    .bind(command.project_id)
+    .bind(command.dispatch_id)
+    .bind(command.lease_owner)
+    .bind(command.lease_epoch)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
+    Ok(json!({"linked":linked.rows_affected()==1}))
+}
+
+async fn link_agent_run_span_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    project_id: String,
+    run_id: String,
+    dispatch_id: String,
+    lease_owner: String,
+    lease_epoch: i64,
+) -> Result<bool, String> {
+    let command = LinkAgentRunSpanCommand {
+        project_id, run_id, dispatch_id, lease_owner, lease_epoch,
+    };
+    let task = crate::workspace::workspace_writer_task("agent.run.span.link");
+    let ticket = writer.submit_link_agent_run_span_task(&task, command).await?;
+    let result = ticket.wait().await.map_err(|error| format!("Link Agent Run execution span: {error}"))?;
+    let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+        .map_err(|error| format!("Decode Agent Run span link result: {error}"))?;
+    Ok(payload.get("linked").and_then(Value::as_bool).unwrap_or(false))
+}
+
 pub async fn process_chat_response(
     state: Arc<AppState>,
     project_id: String,
@@ -11799,29 +11851,15 @@ pub async fn process_chat_response(
             .get("crai_task_lease_epoch")
             .and_then(Value::as_i64),
     ) {
-        let mut span_connection = state
-            .agent_db
-            .acquire()
-            .await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        let linked = sqlx::query(
-            "UPDATE agent_execution_spans SET agent_run_id=?
-             WHERE span_id=(
-                 SELECT span_id FROM agent_execution_spans
-                 WHERE project_id=? AND dispatch_id=? AND lease_owner=? AND lease_epoch=?
-                   AND span_kind='agent_llm_invocation' AND agent_run_id IS NULL
-                 ORDER BY started_at_unix_ms DESC LIMIT 1
-             ) AND agent_run_id IS NULL",
-        )
-        .bind(run_id.clone())
-        .bind(project_id.clone())
-        .bind(dispatch_id.to_owned())
-        .bind(owner.to_owned())
-        .bind(epoch)
-        .execute(&mut *span_connection)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        if linked.rows_affected() != 1 {
+        let linked = link_agent_run_span_queued(
+            &state.agent_writer,
+            project_id.clone(),
+            run_id.clone(),
+            dispatch_id,
+            owner,
+            epoch,
+        ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if !linked {
             eprintln!(
                 "No unlinked LLM invocation span matched Agent Run {run_id} and its dispatch lease"
             );
