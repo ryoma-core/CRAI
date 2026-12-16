@@ -311,6 +311,9 @@ enum WriterOperation {
     AssetAgentRevoke {
         command: crate::asset::RevokeAssetAgentCommand,
     },
+    AssetAgentEnroll {
+        command: crate::asset::EnrollAssetAgentCommand,
+    },
     WorkspacePatchBatchCreate {
         command: crate::workspace::PatchBatchCreateCommand,
     },
@@ -1586,6 +1589,21 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_enroll_asset_agent_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::asset::EnrollAssetAgentCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "asset.agent.enroll")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::AssetAgentEnroll { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn submit_revoke_asset_agent_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
@@ -2023,6 +2041,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::AssetAgentRevoke { command } =>
                 crate::asset::revoke_asset_agent_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::AssetAgentEnroll { command } =>
+                crate::asset::enroll_asset_agent_in_transaction(
                     &mut *transaction, command
                 ).await,
             WriterOperation::WorkspacePatchBatchCreate { command } =>
