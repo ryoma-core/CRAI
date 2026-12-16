@@ -5215,3 +5215,21 @@ mod credential_protection_platform_tests {
         assert!(unprotect_config_payload(b"ciphertext").is_err());
     }
 }
+
+#[cfg(test)]
+mod collector_instance_tests {
+    use super::acquire_collector_instance_lock;
+
+    #[test]
+    fn collector_mutex_rejects_duplicates_and_releases_after_exit() {
+        let first = acquire_collector_instance_lock()
+            .expect("first collector must acquire the instance mutex");
+        let duplicate = acquire_collector_instance_lock();
+        assert!(duplicate.is_err(), "a second collector must be rejected");
+        drop(first);
+        assert!(
+            acquire_collector_instance_lock().is_ok(),
+            "the mutex must be released when the collector exits"
+        );
+    }
+}
