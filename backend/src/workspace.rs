@@ -1537,7 +1537,7 @@ pub async fn create_project_task(
     }
 
     let id = Uuid::new_v4().to_string();
-    let details_json = payload.details.map(|value| value.to_string());
+    let details_json = payload.details.as_ref().map(|value| value.to_string());
     state
         .agent_writer
         .execute(
@@ -1768,7 +1768,6 @@ pub async fn create_project(
         "creation_warning": if creation_warnings.is_empty() { None } else { Some(creation_warnings.join("; ")) }
     })))
 }
-}
 
 pub async fn get_patch_proposal(
     State(state): State<Arc<AppState>>,
@@ -1870,7 +1869,8 @@ pub async fn list_project_memory(
             })
         })
         .collect();
-    Ok(Json(json!({"project_id":project_id,"items":items,"total":items.len()})))
+    let total = items.len();
+    Ok(Json(json!({"project_id":project_id,"items":items,"total":total})))
 }
 
 pub async fn list_project_changes(
