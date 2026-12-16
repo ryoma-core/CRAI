@@ -395,6 +395,9 @@ enum WriterOperation {
     AgentExperienceConsolidationRefresh {
         command: crate::agent_execution::RefreshProjectExperienceConsolidationCommand,
     },
+    AgentExperienceEmbeddingCachePersist {
+        command: crate::agent_execution::PersistExperienceEmbeddingConsolidationCommand,
+    },
     WorkspacePatchBatchCreate {
         command: crate::workspace::PatchBatchCreateCommand,
     },
@@ -1820,6 +1823,21 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_persist_experience_embedding_consolidation_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::agent_execution::PersistExperienceEmbeddingConsolidationCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "agent.experience.embedding_cache.persist")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::AgentExperienceEmbeddingCachePersist { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn submit_fail_dispatch_after_resume_claim_miss_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
@@ -2635,6 +2653,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::AgentExperienceConsolidationRefresh { command } =>
                 crate::agent_execution::refresh_project_experience_consolidation_in_writer_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::AgentExperienceEmbeddingCachePersist { command } =>
+                crate::agent_execution::persist_experience_embedding_consolidation_in_writer_transaction(
                     &mut *transaction, command
                 ).await,
             WriterOperation::AssetAgentEnroll { command } =>
