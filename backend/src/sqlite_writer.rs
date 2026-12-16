@@ -1050,7 +1050,11 @@ mod tests {
             if status.status == "completed" {
                 break;
             }
-            assert_ne!(status.status, "failed", "request failed: {:?}", status.error);
+            assert_ne!(
+                status.status, "failed",
+                "request failed: {:?}",
+                status.error
+            );
             assert!(tokio::time::Instant::now() < deadline);
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
@@ -1105,7 +1109,10 @@ mod tests {
                 .await
         });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert!(!second.is_finished(), "second request should wait for the worker");
+        assert!(
+            !second.is_finished(),
+            "second request should wait for the worker"
+        );
 
         let third_writer = writer.clone();
         let third = tokio::spawn(async move {
@@ -1120,7 +1127,10 @@ mod tests {
                 .await
         });
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert!(!third.is_finished(), "full bounded queue must apply backpressure");
+        assert!(
+            !third.is_finished(),
+            "full bounded queue must apply backpressure"
+        );
 
         drop(guard);
         first.wait().await.unwrap();
@@ -1134,5 +1144,4 @@ mod tests {
         assert_eq!(values, vec!["first", "second", "third"]);
         pool.close().await;
     }
-
 }
