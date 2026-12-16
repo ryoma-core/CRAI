@@ -1784,7 +1784,7 @@ async fn claim_ready_tasks_impl(
     // The scheduler only starts work after the explicit claim API call.
     let launched_count = claimed.len();
     if let Err(error) = crate::engineering_intelligence::record_scheduler_observation(
-        agent_db.clone(),
+        &state.agent_writer,
         project_id.clone(),
         requested,
         effective_parallelism,
