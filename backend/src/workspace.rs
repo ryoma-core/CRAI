@@ -707,15 +707,14 @@ pub async fn apply_patch_proposal(
         return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
     }
     let transaction_result: Result<(), String> = async {
-        let command = PatchProposalRollbackCommand {
+        let command = PatchProposalApplyCommand {
             project_id: project_id.clone(),
             patch_id: patch_id.clone(),
-            applied_hash: applied_hash.clone().unwrap_or_default(),
-            restored_hash: restored_hash.clone(),
+            applied_hash: actual_hash.clone(),
         };
-        let task = workspace_writer_task("workspace.patch_proposal.rollback");
+        let task = workspace_writer_task("workspace.patch_proposal.apply");
         let ticket = state.agent_writer
-            .submit_patch_proposal_rollback_task(&task, command)
+            .submit_patch_proposal_apply_task(&task, command)
             .await?;
         ticket.wait().await?;
         Ok(())
