@@ -353,6 +353,9 @@ enum WriterOperation {
     AgentRepairAttemptClaim {
         command: crate::agent_execution::ClaimAgentRepairAttemptCommand,
     },
+    AgentDispatchLeaseAssert {
+        command: crate::agent_execution::AssertAgentDispatchLeaseCommand,
+    },
     WorkspacePatchBatchCreate {
         command: crate::workspace::PatchBatchCreateCommand,
     },
@@ -1628,6 +1631,21 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_assert_agent_dispatch_lease_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::agent_execution::AssertAgentDispatchLeaseCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "agent.dispatch_lease.assert")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::AgentDispatchLeaseAssert { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn submit_claim_agent_repair_attempt_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
@@ -2327,6 +2345,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::AgentRepairAttemptClaim { command } =>
                 crate::agent_execution::claim_agent_repair_attempt_in_writer_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::AgentDispatchLeaseAssert { command } =>
+                crate::agent_execution::assert_agent_dispatch_lease_in_writer_transaction(
                     &mut *transaction, command
                 ).await,
             WriterOperation::AssetAgentEnroll { command } =>
