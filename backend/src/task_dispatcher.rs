@@ -420,8 +420,8 @@ async fn dispatch_sqlite_writer(
                 result.returned_text.as_deref().unwrap_or("{}"),
             )
             .map_err(|error| TaskError::new(TaskErrorCode::Internal, error.to_string(), false))?;
-            let projection = match crate::cross_system_ledger::rebuild_project_projection(
-                &state.agent_db,
+            let projection = match crate::cross_system_ledger::rebuild_project_projection_via_writer(
+                &state,
                 required_string(payload, "project_id")?,
             )
             .await
