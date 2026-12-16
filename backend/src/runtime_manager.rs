@@ -274,9 +274,8 @@ impl ModelStatusCache {
     }
 
     fn insert(&mut self, key: ModelStatusKey, status: String, now: Instant) {
-        self.entries.retain(|_, entry| {
-            now.duration_since(entry.checked_at) < MODEL_STATUS_CACHE_TTL
-        });
+        self.entries
+            .retain(|_, entry| now.duration_since(entry.checked_at) < MODEL_STATUS_CACHE_TTL);
         if !self.entries.contains_key(&key) && self.entries.len() >= self.capacity {
             if let Some(oldest_key) = self
                 .entries
@@ -1588,10 +1587,7 @@ mod tests {
         let key = ("http://runtime.test".to_string(), "model-a".to_string());
         cache.insert(key.clone(), "loaded".into(), now);
 
-        assert_eq!(
-            cache.get(&key, now + super::MODEL_STATUS_CACHE_TTL),
-            None
-        );
+        assert_eq!(cache.get(&key, now + super::MODEL_STATUS_CACHE_TTL), None);
         assert!(cache.entries.is_empty());
     }
 
