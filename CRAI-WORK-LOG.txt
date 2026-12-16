@@ -571,3 +571,51 @@ Next:
   cold archive, snapshot and DAG state transitions. Do not replace them with
   multiple independent statements if they require one transaction.
 - Continue the complete production write callsite audit and instrumentation.
+
+
+2026-12-16 — External cross-system ledger ingest routed through Writer (partial P0-1)
+------------------------------------------------------------------------------------
+Implemented on master:
+- Added WriterOperation::CrossSystemLedgerIngest and
+  submit_ledger_ingest_task(). The event append and
+  project_execution_audit append now execute in the same Writer-owned SQLite
+  transaction. Idempotent event replay does not create a duplicate audit row.
+- Replaced cross_system_ledger::ingest_event's direct BEGIN IMMEDIATE /
+  INSERT / audit append / COMMIT transaction with a TaskEnvelope-backed
+  durable Writer request. Authentication and project permission checks remain
+  in the HTTP handler; payload validation is performed before admission and
+  repeated by the trusted ledger append inside the Writer transaction.
+- Projection rebuilding remains a post-commit consumer. A projection failure
+  is reported as pending and does not undo the committed append-only event.
+- Extended Task Dispatcher with cross_system_ledger.ingest handling, including
+  projection consumption after Writer completion.
+- Added backfill of intent_sha256 for legacy queued Writer journal records
+  before recovery begins, preserving retry identity during upgrade.
+- Expanded typed Writer regression coverage to include event+audit atomic
+  ingestion and idempotent replay without duplicate audit events.
+
+Changed files:
+- backend/src/sqlite_writer.rs
+- backend/src/cross_system_ledger.rs
+- backend/src/task_dispatcher.rs
+- backend/src/main.rs (Tokio main attribute placement corrected after helper insertion)
+
+Commits:
+- a0b105cc68f0c91df5a80284da72d9ab662b5920 — typed external ledger ingest.
+- 40c2cae46e8231ddfa23653f1b6fd222c837b15c — keep audit failures in Writer rollback path.
+- cc6256ac2989135753aa5074ab52d1775307f483 — Task Dispatcher ingest route.
+- c87ead55cafe5b0c9fdc0f08868fd3608670defd — HTTP ingest handler routed through Writer.
+- 5d6cea24318668d4447f371d3163990a43573e25 — preserve audit causality metadata.
+- 180180130562ab8be10132d9e60f6865bc489b26 — backfill queued legacy intent fingerprints.
+- 47c0a67be43546988b93319b78fe6cbbd36afebe — restore #[tokio::main] placement.
+- 18a103ff292a3d2a0980be12a25d1253c0a550df — add ingest/audit idempotency test.
+
+Verification:
+- Re-fetched the modified source and inspected the Writer operation, dispatcher
+  route and HTTP handler. The added tests have NOT been run.
+- No Windows cargo fmt/check/test or runtime verification is available from
+  this session. No successful Actions run is claimed.
+- The main QueryExecution/Retrieval ledger events and external authenticated
+  ledger ingest now use the Writer queue. Permission grant/revoke, other
+  multi-statement lifecycle operations, snapshot, cold archive, cognitive
+  memory and DAG paths remain under audit; P0-1 is still OPEN.
