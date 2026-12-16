@@ -9,6 +9,20 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub const DEFAULT_PIPE_NAME: &str = r"\\.\pipe\crai-agent-ipc";
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
+
+/// Derive a stable, collision-resistant local pipe address for a logical Agent.
+/// Actor IDs are hashed rather than copied into the OS pipe namespace.
+pub fn pipe_name_for_actor(actor_id: &str) -> Result<String, String> {
+    if actor_id.trim().is_empty() || actor_id.len() > 256 {
+        return Err("Agent actor_id must be non-empty and at most 256 bytes".into());
+    }
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in actor_id.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    Ok(format!(r"\\.\pipe\crai-agent-{hash:016x}"))
+}
 const FRAME_HEADER_BYTES: usize = 4;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -152,7 +166,7 @@ pub mod windows {
     /// Accepts one request per pipe instance and creates the next instance before
     /// handling the current request, allowing multiple clients to queue concurrently.
     pub async fn serve(
-        pipe_name: &'static str,
+        pipe_name: &str,
         handler: TaskHandler,
     ) -> Result<(), String> {
         let (_shutdown_sender, shutdown) = watch::channel(false);
@@ -162,7 +176,7 @@ pub mod windows {
     /// Run the listener until its owner signals shutdown. A connected client
     /// cannot pin shutdown indefinitely: each request has a bounded lifetime.
     pub async fn serve_with_shutdown(
-        pipe_name: &'static str,
+        pipe_name: &str,
         handler: TaskHandler,
         mut shutdown: watch::Receiver<bool>,
     ) -> Result<(), String> {
@@ -258,6 +272,17 @@ pub mod windows {
         write_frame(pipe, &response).await
     }
 
+    /// Address a peer directly by its stable logical Agent ID.
+    pub async fn request_to_actor(
+        actor_id: &str,
+        request: &IpcRequest,
+        timeout: Duration,
+        max_connect_attempts: usize,
+    ) -> Result<IpcResponse, String> {
+        let pipe_name = super::pipe_name_for_actor(actor_id)?;
+        request(&pipe_name, request, timeout, max_connect_attempts).await
+    }
+
     /// Opens a fresh pipe for each request. Transient connection failures are
     /// retried with bounded exponential backoff; correlation is checked before
     /// returning so a stale response can never satisfy another request.
@@ -306,6 +331,16 @@ pub mod windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn actor_pipe_names_are_stable_and_do_not_expose_actor_ids() {
+        let first = pipe_name_for_actor("agent-search").unwrap();
+        let second = pipe_name_for_actor("agent-search").unwrap();
+        assert_eq!(first, second);
+        assert!(first.starts_with(r"\\.\pipe\crai-agent-"));
+        assert!(!first.contains("agent-search"));
+        assert!(pipe_name_for_actor("").is_err());
+    }
 
     #[tokio::test]
     async fn framed_json_round_trips_and_preserves_correlation() {
