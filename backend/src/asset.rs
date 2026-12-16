@@ -2161,6 +2161,8 @@ pub struct CreateAssetRevisionCommand {
     pub parameters_json: String,
     pub target_project_id: Option<String>,
     pub source_glb_sha256: String,
+    pub source_glb: String,
+    pub source_blend_available: bool,
     pub timestamp_unix: i64,
 }
 
@@ -2220,6 +2222,8 @@ pub async fn create_asset_revision_in_transaction(
     Ok(json!({
         "id":command.id,"source_job_id":command.parent_job_id,"parent_job_id":command.parent_job_id,
         "revision_number":next_revision,"job_type":command.job_type,
+        "source_glb":command.source_glb,"source_glb_sha256":command.source_glb_sha256,
+        "source_blend_available":command.source_blend_available,
         "status":"awaiting_approval","requires_explicit_approval":true
     }))
 }
@@ -2382,6 +2386,8 @@ pub async fn create_asset_revision(
         parameters_json: parameters.to_string(),
         target_project_id,
         source_glb_sha256: source_digest.clone(),
+        source_glb: expected_glb.clone(),
+        source_blend_available: has_blend,
         timestamp_unix: timestamp,
     };
     let task = crate::workspace::workspace_writer_task("asset.revision.create");
