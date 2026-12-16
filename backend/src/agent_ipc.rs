@@ -105,9 +105,28 @@ pub mod windows {
         mut shutdown: watch::Receiver<bool>,
     ) -> Result<(), String> {
         let mut first_instance = true;
-        loop {
+        let mut connections = tokio::task::JoinSet::new();
+        'listener: loop {
             if *shutdown.borrow() {
-                return Ok(());
+                break;
+            }
+            while let Some(result) = connections.try_join_next() {
+                if let Err(error) = result {
+                    eprintln!("CRAI Named Pipe connection task failed: {error}");
+                }
+            }
+            if connections.len() >= 64 {
+                tokio::select! {
+                    changed = shutdown.changed() => {
+                        if changed.is_err() || *shutdown.borrow() { break 'listener; }
+                    }
+                    result = connections.join_next() => {
+                        if let Some(Err(error)) = result {
+                            eprintln!("CRAI Named Pipe connection task failed: {error}");
+                        }
+                    }
+                }
+                continue;
             }
             let mut server = match ServerOptions::new()
                 .first_pipe_instance(first_instance)
@@ -119,7 +138,7 @@ pub mod windows {
                     tokio::select! {
                         _ = tokio::time::sleep(Duration::from_millis(500)) => {},
                         changed = shutdown.changed() => {
-                            if changed.is_err() || *shutdown.borrow() { return Ok(()); }
+                            if changed.is_err() || *shutdown.borrow() { break 'listener; }
                         }
                     }
                     continue;
@@ -129,7 +148,7 @@ pub mod windows {
             let connected = tokio::select! {
                 result = server.connect() => result,
                 changed = shutdown.changed() => {
-                    if changed.is_err() || *shutdown.borrow() { return Ok(()); }
+                    if changed.is_err() || *shutdown.borrow() { break 'listener; }
                     continue;
                 }
             };
@@ -139,7 +158,7 @@ pub mod windows {
                 continue;
             }
             let handler = handler.clone();
-            tokio::spawn(async move {
+            connections.spawn(async move {
                 let result = tokio::time::timeout(
                     Duration::from_secs(30),
                     serve_connection(&mut server, handler),
@@ -151,6 +170,12 @@ pub mod windows {
                 }
             });
         }
+        while let Some(result) = connections.join_next().await {
+            if let Err(error) = result {
+                eprintln!("CRAI Named Pipe connection shutdown failed: {error}");
+            }
+        }
+        Ok(())
     }
 
     async fn serve_connection(
