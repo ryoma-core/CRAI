@@ -308,8 +308,12 @@ impl WorkspaceManager {
                 &execution_id,
                 vec![json!({
                     "record_kind": "workspace_created",
+                    "source_id": execution_id,
                     "title": "Ephemeral Cognitive Workspace",
                     "content": "Execution-scoped temporary workspace",
+                    "workspace_state": "active",
+                    "active_task_admissions": 0,
+                    "cleanup_requested": false,
                     "metadata": { "state": "active" }
                 })],
             )
@@ -543,60 +547,128 @@ impl WorkspaceManager {
         }
         let workspace_id = self.find_workspace_id(execution_id).await?
             .ok_or_else(|| format!("No active workspace for execution {execution_id}"))?;
-        let mut record = json!({
-            "record_kind": "agent_task",
-            "source_id": task.task_id,
-            "execution_id": execution_id,
-            "task": task,
-            "status": "pending",
-            "attempt": task.attempt,
-            "lease_owner": null,
-            "lease_expires_at_unix_ms": null,
-            "result": null,
-            "error": null,
-            "acknowledged_at_unix_ms": null,
-            "delete_after_unix": null
-        });
-        let object = record.as_object_mut()
-            .ok_or_else(|| "Task Workspace record must be a JSON object".to_string())?;
-        object.insert("workspace_id".into(), json!(workspace_id));
-        let now = unix_time();
-        object.insert("created_at_unix".into(), json!(now));
-        object.insert("lease_expires_at_unix".into(), json!(lease_expires_at(now, self.ttl)));
-        let id = workspace_record_id(&workspace_id, &record);
-        let url = self.url(&format!("{}/_create/{}?refresh=false",
-            self.index_name(WorkspaceIndex::Metadata), id))?;
-        let response = self.authenticated(self.client.put(&url)).json(&record).send().await
-            .map_err(|error| format!("Task Workspace enqueue failed: {error}"))?;
-        let status = response.status();
-        if status == StatusCode::CONFLICT {
-            let existing_url = self.url(&format!(
-                "{}/{id}",
-                self.index_name(WorkspaceIndex::Metadata)
-            ))?;
-            let existing: Value = self
-                .authenticated(self.client.get(&existing_url))
-                .send()
-                .await
-                .map_err(|error| format!("Task Workspace duplicate lookup failed: {error}"))?
-                .error_for_status()
-                .map_err(|error| format!("Task Workspace duplicate lookup failed: {error}"))?
-                .json()
-                .await
-                .map_err(|error| format!("Task Workspace duplicate response was invalid: {error}"))?;
-            let expected_task = serde_json::to_value(task)
-                .map_err(|error| format!("Task Workspace envelope serialization failed: {error}"))?;
-            if existing.pointer("/_source/task") == Some(&expected_task) {
-                return Ok(());
+        let metadata_id = workspace_metadata_record_id(&workspace_id, execution_id);
+        self.reserve_task_admission(&metadata_id).await?;
+
+        // The admission reservation and Closing Fence are serialized by one
+        // Elasticsearch document update. Cleanup cannot pass the fence while
+        // this reservation is outstanding.
+        let enqueue_result = async {
+            let mut record = json!({
+                "record_kind": "agent_task",
+                "source_id": task.task_id,
+                "execution_id": execution_id,
+                "task": task,
+                "status": "pending",
+                "attempt": task.attempt,
+                "lease_owner": null,
+                "lease_expires_at_unix_ms": null,
+                "result": null,
+                "error": null,
+                "acknowledged_at_unix_ms": null,
+                "delete_after_unix": null
+            });
+            let object = record.as_object_mut()
+                .ok_or_else(|| "Task Workspace record must be a JSON object".to_string())?;
+            object.insert("workspace_id".into(), json!(workspace_id));
+            let now = unix_time();
+            object.insert("created_at_unix".into(), json!(now));
+            object.insert("lease_expires_at_unix".into(), json!(lease_expires_at(now, self.ttl)));
+            let id = workspace_record_id(&workspace_id, &record);
+            let url = self.url(&format!("{}/_create/{}?refresh=true",
+                self.index_name(WorkspaceIndex::Metadata), id))?;
+            let response = self.authenticated(self.client.put(&url)).json(&record).send().await
+                .map_err(|error| format!("Task Workspace enqueue failed: {error}"))?;
+            let status = response.status();
+            if status == StatusCode::CONFLICT {
+                let existing_url = self.url(&format!(
+                    "{}/_doc/{id}",
+                    self.index_name(WorkspaceIndex::Metadata)
+                ))?;
+                let existing: Value = self.authenticated(self.client.get(&existing_url))
+                    .send().await
+                    .map_err(|error| format!("Task Workspace duplicate lookup failed: {error}"))?
+                    .error_for_status()
+                    .map_err(|error| format!("Task Workspace duplicate lookup failed: {error}"))?
+                    .json().await
+                    .map_err(|error| format!("Task Workspace duplicate response was invalid: {error}"))?;
+                let expected_task = serde_json::to_value(task)
+                    .map_err(|error| format!("Task Workspace envelope serialization failed: {error}"))?;
+                if existing.pointer("/_source/task") == Some(&expected_task) {
+                    return Ok(());
+                }
+                return Err(format!(
+                    "Task {} already exists with a different envelope",
+                    task.task_id
+                ));
             }
-            return Err(format!(
-                "Task {} already exists with a different envelope",
-                task.task_id
-            ));
+            if !status.is_success() {
+                let payload = response.text().await.unwrap_or_default();
+                return Err(format!("Task Workspace enqueue failed: HTTP {status}: {payload}"));
+            }
+            Ok(())
+        }.await;
+
+        // Always release the reservation, including duplicate and failed
+        // creates. If delivery ACK raced with this enqueue, release activates
+        // the deferred Closing Fence and the finalizer checks the created task.
+        let release_result = self.release_task_admission(&metadata_id).await;
+        if let Err(release_error) = release_result {
+            return Err(match enqueue_result {
+                Ok(()) => format!("Task was enqueued but admission release failed: {release_error}"),
+                Err(enqueue_error) => format!("{enqueue_error}; admission release also failed: {release_error}"),
+            });
         }
-        if !status.is_success() {
-            let payload = response.text().await.unwrap_or_default();
-            return Err(format!("Task Workspace enqueue failed: HTTP {status}: {payload}"));
+        if let Err(error) = self.try_complete_deferred_cleanup(&workspace_id, execution_id).await {
+            eprintln!("Deferred Workspace cleanup check failed for {execution_id}: {error}");
+        }
+        enqueue_result
+    }
+
+    async fn reserve_task_admission(&self, metadata_id: &str) -> Result<(), String> {
+        let url = self.url(&format!(
+            "{}/_update/{metadata_id}?retry_on_conflict=10&refresh=true",
+            self.index_name(WorkspaceIndex::Metadata)
+        ))?;
+        let response: Value = self.authenticated(self.client.post(&url))
+            .json(&json!({
+                "script": {
+                    "lang": "painless",
+                    "source": "if (ctx._source.workspace_state == 'active' && !(ctx._source.cleanup_requested ?: false)) { ctx._source.active_task_admissions = (ctx._source.active_task_admissions ?: 0) + 1; } else { ctx.op = 'noop'; }"
+                }
+            }))
+            .send().await
+            .map_err(|error| format!("Workspace task admission reservation failed: {error}"))?
+            .error_for_status()
+            .map_err(|error| format!("Workspace task admission reservation failed: {error}"))?
+            .json().await
+            .map_err(|error| format!("Workspace admission response was invalid: {error}"))?;
+        if response.get("result").and_then(Value::as_str) != Some("updated") {
+            return Err("Workspace is closing and no longer accepts new Agent tasks".into());
+        }
+        Ok(())
+    }
+
+    async fn release_task_admission(&self, metadata_id: &str) -> Result<(), String> {
+        let url = self.url(&format!(
+            "{}/_update/{metadata_id}?retry_on_conflict=10&refresh=true",
+            self.index_name(WorkspaceIndex::Metadata)
+        ))?;
+        let response: Value = self.authenticated(self.client.post(&url))
+            .json(&json!({
+                "script": {
+                    "lang": "painless",
+                    "source": "int current = ctx._source.active_task_admissions ?: 0; ctx._source.active_task_admissions = Math.max(0, current - 1); if ((ctx._source.cleanup_requested ?: false) && ctx._source.active_task_admissions == 0) { ctx._source.workspace_state = 'closing'; }"
+                }
+            }))
+            .send().await
+            .map_err(|error| format!("Workspace task admission release failed: {error}"))?
+            .error_for_status()
+            .map_err(|error| format!("Workspace task admission release failed: {error}"))?
+            .json().await
+            .map_err(|error| format!("Workspace admission release response was invalid: {error}"))?;
+        if response.get("result").and_then(Value::as_str) != Some("updated") {
+            return Err("Workspace metadata disappeared before admission could be released".into());
         }
         Ok(())
     }
@@ -878,7 +950,13 @@ impl WorkspaceManager {
             .map_err(|error| format!("Task Workspace result update failed: {error}"))?
             .json().await
             .map_err(|error| format!("Task Workspace result response was invalid: {error}"))?;
-        Ok(response.get("result").and_then(Value::as_str) == Some("updated"))
+        let updated = response.get("result").and_then(Value::as_str) == Some("updated");
+        if updated {
+            if let Err(error) = self.try_complete_deferred_cleanup(&workspace_id, execution_id).await {
+                eprintln!("Deferred Workspace cleanup after task completion failed for {execution_id}: {error}");
+            }
+        }
+        Ok(updated)
     }
 
     /// Retain acknowledged results for an explicit audit window before cleanup.
@@ -962,6 +1040,58 @@ impl WorkspaceManager {
         let Some(workspace_id) = self.find_workspace_id(execution_id).await? else {
             return Ok(0);
         };
+        let metadata_id = workspace_metadata_record_id(&workspace_id, execution_id);
+        let fence_url = self.url(&format!(
+            "{}/_update/{metadata_id}?retry_on_conflict=10&refresh=true",
+            self.index_name(WorkspaceIndex::Metadata)
+        ))?;
+        let fence: Value = self.authenticated(self.client.post(&fence_url))
+            .json(&json!({
+                "script": {
+                    "lang": "painless",
+                    "source": "ctx._source.cleanup_requested = true; if ((ctx._source.active_task_admissions ?: 0) == 0) { ctx._source.workspace_state = 'closing'; }"
+                }
+            }))
+            .send().await
+            .map_err(|error| format!("Workspace cleanup fence failed: {error}"))?
+            .error_for_status()
+            .map_err(|error| format!("Workspace cleanup fence failed: {error}"))?
+            .json().await
+            .map_err(|error| format!("Workspace cleanup fence response was invalid: {error}"))?;
+        if fence.get("result").and_then(Value::as_str) != Some("updated") {
+            return Ok(0);
+        }
+        self.try_complete_deferred_cleanup(&workspace_id, execution_id).await
+    }
+
+    /// Complete a delivery cleanup only after all enqueue reservations have
+    /// drained and every Agent task is terminal. The metadata document's
+    /// Closing state rejects future admissions before this count is evaluated.
+    async fn try_complete_deferred_cleanup(
+        &self,
+        workspace_id: &str,
+        execution_id: &str,
+    ) -> Result<usize, String> {
+        let metadata_id = workspace_metadata_record_id(workspace_id, execution_id);
+        let metadata_url = self.url(&format!(
+            "{}/_doc/{metadata_id}",
+            self.index_name(WorkspaceIndex::Metadata)
+        ))?;
+        let metadata: Value = self.authenticated(self.client.get(&metadata_url))
+            .send().await
+            .map_err(|error| format!("Workspace cleanup metadata lookup failed: {error}"))?
+            .error_for_status()
+            .map_err(|error| format!("Workspace cleanup metadata lookup failed: {error}"))?
+            .json().await
+            .map_err(|error| format!("Workspace cleanup metadata was invalid: {error}"))?;
+        let source = metadata.get("_source").unwrap_or(&metadata);
+        if source.get("cleanup_requested").and_then(Value::as_bool) != Some(true)
+            || source.get("workspace_state").and_then(Value::as_str) != Some("closing")
+            || source.get("active_task_admissions").and_then(Value::as_u64).unwrap_or(0) != 0
+        {
+            return Ok(0);
+        }
+
         let count_url = self.url(&format!(
             "{}/_count",
             self.index_name(WorkspaceIndex::Metadata)
@@ -971,7 +1101,7 @@ impl WorkspaceManager {
                 "query": {
                     "bool": {
                         "filter": [
-                            { "term": { "workspace_id": workspace_id.clone() } },
+                            { "term": { "workspace_id": workspace_id } },
                             { "term": { "record_kind": "agent_task" } },
                             { "terms": { "status": ["pending", "claimed", "processing"] } }
                         ]
@@ -986,11 +1116,9 @@ impl WorkspaceManager {
             .map_err(|error| format!("Workspace active-task response was invalid: {error}"))?;
         let active = count.get("count").and_then(Value::as_u64).unwrap_or(0);
         if active > 0 {
-            return Err(format!(
-                "Workspace cleanup deferred: {active} Agent task(s) are still active"
-            ));
+            return Ok(0);
         }
-        self.delete_workspace(&workspace_id).await
+        self.delete_workspace(workspace_id).await
     }
 
     pub async fn index_for_execution(
@@ -1461,6 +1589,13 @@ fn validate_workspace_records(records: &[Value]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn workspace_metadata_record_id(workspace_id: &str, execution_id: &str) -> String {
+    workspace_record_id(workspace_id, &json!({
+        "record_kind": "workspace_created",
+        "source_id": execution_id
+    }))
 }
 
 fn workspace_record_id(workspace_id: &str, record: &Value) -> String {
