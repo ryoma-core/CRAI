@@ -26,6 +26,25 @@ pub fn pipe_name_for_actor(actor_id: &str) -> Result<String, String> {
 }
 const FRAME_HEADER_BYTES: usize = 4;
 
+fn task_deadline_remaining(
+    deadline_at_unix_ms: i64,
+    now_unix_ms: i64,
+) -> Result<Duration, String> {
+    let remaining = deadline_at_unix_ms.saturating_sub(now_unix_ms);
+    if remaining <= 0 {
+        return Err("Task deadline has expired".into());
+    }
+    Ok(Duration::from_millis(remaining as u64))
+}
+
+fn unix_now_ms() -> Result<i64, String> {
+    let millis = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| format!("System clock is before UNIX epoch: {error}"))?
+        .as_millis();
+    Ok(millis.min(i64::MAX as u128) as i64)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct IpcRequest {
     pub correlation_id: String,
@@ -284,7 +303,35 @@ pub mod windows {
         }
         request.task.validate()?;
         let expected = request.correlation_id.clone();
-        let response = handler(request).await;
+        let task_id = request.task.task_id.clone();
+        let responder_id = request.task.target_id.clone();
+        let remaining = task_deadline_remaining(
+            request.task.deadline_at_unix_ms,
+            unix_now_ms()?,
+        );
+        let response = match remaining {
+            Ok(remaining) => {
+                match tokio::time::timeout(remaining, handler(request)).await {
+                    Ok(response) => response,
+                    Err(_) => IpcResponse::failure(
+                        expected.clone(),
+                        crate::task_protocol::TaskError::new(
+                            crate::task_protocol::TaskErrorCode::DeadlineExceeded,
+                            "Task deadline expired while executing the peer request",
+                            false,
+                        ),
+                    ).with_task_metadata(task_id, responder_id),
+                }
+            }
+            Err(error) => IpcResponse::failure(
+                expected.clone(),
+                crate::task_protocol::TaskError::new(
+                    crate::task_protocol::TaskErrorCode::DeadlineExceeded,
+                    error,
+                    false,
+                ),
+            ).with_task_metadata(task_id, responder_id),
+        };
         response.validate()?;
         if response.correlation_id != expected {
             return Err("IPC handler returned a mismatched correlation_id".into());
@@ -316,6 +363,11 @@ pub mod windows {
             return Err("IPC correlation_id does not match Task Envelope".into());
         }
         request.task.validate()?;
+        let deadline_remaining = task_deadline_remaining(
+            request.task.deadline_at_unix_ms,
+            unix_now_ms()?,
+        )?;
+        let effective_timeout = timeout.min(deadline_remaining);
         let attempts = max_connect_attempts.clamp(1, 5);
         let operation = async {
             let mut last_error = None;
@@ -343,14 +395,24 @@ pub mod windows {
             }
             Ok(response)
         };
-        tokio::time::timeout(timeout, operation).await
-            .map_err(|_| "Named Pipe request timed out".to_string())?
+        tokio::time::timeout(effective_timeout, operation).await
+            .map_err(|_| "Named Pipe request timed out or task deadline expired".to_string())?
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_deadline_bounds_ipc_wait_and_rejects_expired_tasks() {
+        assert_eq!(
+            task_deadline_remaining(5_000, 2_000).unwrap(),
+            Duration::from_millis(3_000)
+        );
+        assert!(task_deadline_remaining(2_000, 2_000).is_err());
+        assert!(task_deadline_remaining(1_000, 2_000).is_err());
+    }
 
     #[test]
     fn actor_pipe_names_are_stable_and_do_not_expose_actor_ids() {
