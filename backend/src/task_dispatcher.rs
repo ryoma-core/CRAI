@@ -58,7 +58,7 @@ async fn dispatch_task_workspace(
         let owner = status.get("task").and_then(|task| task.get("requester_id"))
             .and_then(Value::as_str);
         if owner != Some(request.requester_id.as_str()) {
-            return Err(TaskError::new(TaskErrorCode::InvalidEnvelope, "Agent task is owned by another IPC requester", false));
+            return Err(TaskError::new(TaskErrorCode::Conflict, "Agent task is owned by another IPC requester", false));
         }
     }
 
