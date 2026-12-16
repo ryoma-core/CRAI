@@ -1,0 +1,256 @@
+//! Versioned task contract shared by CRAI Agents, LLM dispatchers, and persistence workers.
+//!
+//! The envelope carries routing and lifecycle metadata. Large task inputs and outputs
+//! should live in Elasticsearch Task Workspace and be referenced by `payload_ref`;
+//! inline payloads are reserved for small control messages.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+pub const TASK_PROTOCOL_VERSION: &str = "crai-task/1.0.0";
+pub const MAX_TASK_ID_BYTES: usize = 128;
+pub const MAX_ACTOR_ID_BYTES: usize = 256;
+pub const MAX_OPERATION_BYTES: usize = 128;
+pub const MAX_INLINE_PAYLOAD_BYTES: usize = 64 * 1024;
+pub const MAX_ERROR_MESSAGE_BYTES: usize = 2 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStatus {
+    Pending,
+    Claimed,
+    Processing,
+    Succeeded,
+    Failed,
+    Cancelled,
+    Acknowledged,
+}
+
+impl TaskStatus {
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Succeeded | Self::Failed | Self::Cancelled | Self::Acknowledged)
+    }
+
+    pub fn can_transition_to(self, next: Self) -> bool {
+        use TaskStatus::*;
+        matches!(
+            (self, next),
+            (Pending, Claimed | Cancelled | Failed)
+                | (Claimed, Processing | Pending | Cancelled | Failed)
+                | (Processing, Succeeded | Failed | Cancelled | Pending)
+                | (Succeeded, Acknowledged)
+                | (Failed, Acknowledged)
+                | (Cancelled, Acknowledged)
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskErrorCode {
+    InvalidEnvelope,
+    UnsupportedProtocol,
+    NotFound,
+    AlreadyClaimed,
+    LeaseExpired,
+    DeadlineExceeded,
+    Cancelled,
+    QueueFull,
+    WorkerUnavailable,
+    DependencyUnavailable,
+    Timeout,
+    Conflict,
+    PersistenceFailure,
+    ExecutionFailure,
+    Internal,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TaskError {
+    pub code: TaskErrorCode,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retryable: Option<bool>,
+}
+
+impl TaskError {
+    pub fn new(code: TaskErrorCode, message: impl Into<String>, retryable: bool) -> Self {
+        let message: String = message.into().chars().take(MAX_ERROR_MESSAGE_BYTES).collect();
+        Self { code, message, retryable: Some(retryable) }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TaskEnvelope {
+    #[serde(default = "default_protocol_version")]
+    pub protocol_version: String,
+    pub task_id: String,
+    pub correlation_id: String,
+    pub requester_id: String,
+    pub target_id: String,
+    pub task_type: String,
+    pub operation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_ref: Option<String>,
+    pub status: TaskStatus,
+    pub created_at_unix_ms: i64,
+    pub deadline_at_unix_ms: i64,
+    #[serde(default)]
+    pub attempt: u32,
+    #[serde(default = "default_max_attempts")]
+    pub max_attempts: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lease_expires_at_unix_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<TaskError>,
+}
+
+fn default_protocol_version() -> String { TASK_PROTOCOL_VERSION.to_owned() }
+fn default_max_attempts() -> u32 { 3 }
+
+impl TaskEnvelope {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.protocol_version != TASK_PROTOCOL_VERSION {
+            return Err(format!("unsupported task protocol version: {}", self.protocol_version));
+        }
+        for (field, value, max) in [
+            ("task_id", self.task_id.as_str(), MAX_TASK_ID_BYTES),
+            ("correlation_id", self.correlation_id.as_str(), MAX_TASK_ID_BYTES),
+            ("requester_id", self.requester_id.as_str(), MAX_ACTOR_ID_BYTES),
+            ("target_id", self.target_id.as_str(), MAX_ACTOR_ID_BYTES),
+            ("task_type", self.task_type.as_str(), MAX_OPERATION_BYTES),
+            ("operation", self.operation.as_str(), MAX_OPERATION_BYTES),
+        ] {
+            if value.trim().is_empty() || value.len() > max {
+                return Err(format!("{field} must be non-empty and at most {max} bytes"));
+            }
+        }
+        if self.created_at_unix_ms <= 0 || self.deadline_at_unix_ms <= self.created_at_unix_ms {
+            return Err("task deadline must be later than a valid creation timestamp".into());
+        }
+        if self.max_attempts == 0 || self.attempt > self.max_attempts {
+            return Err("task attempt must be within 1..=max_attempts".into());
+        }
+        if let Some(payload) = self.payload.as_ref() {
+            if serde_json::to_vec(payload).map_err(|error| error.to_string())?.len() > MAX_INLINE_PAYLOAD_BYTES {
+                return Err("inline task payload exceeds 64 KiB; store it in Task Workspace and pass payload_ref".into());
+            }
+        }
+        if self.payload_ref.as_ref().is_some_and(|value| value.trim().is_empty() || value.len() > 2048) {
+            return Err("payload_ref must be non-empty and at most 2048 bytes".into());
+        }
+        if self.status == TaskStatus::Claimed || self.status == TaskStatus::Processing {
+            if self.lease_owner.as_deref().is_none_or(str::is_empty)
+                || self.lease_expires_at_unix_ms.is_none_or(|expiry| expiry <= self.created_at_unix_ms)
+            {
+                return Err("claimed or processing tasks require a lease owner and expiry".into());
+            }
+        }
+        if let Some(error) = &self.error {
+            if error.message.len() > MAX_ERROR_MESSAGE_BYTES {
+                return Err("task error message exceeds 2048 bytes".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn transition(&mut self, next: TaskStatus) -> Result<(), String> {
+        if !self.status.can_transition_to(next) {
+            return Err(format!("invalid task status transition: {:?} -> {:?}", self.status, next));
+        }
+        self.status = next;
+        if !matches!(next, TaskStatus::Claimed | TaskStatus::Processing) {
+            self.lease_owner = None;
+            self.lease_expires_at_unix_ms = None;
+        }
+        Ok(())
+    }
+
+    pub fn is_deadline_expired(&self, now_unix_ms: i64) -> bool {
+        now_unix_ms >= self.deadline_at_unix_ms
+    }
+
+    pub fn is_lease_expired(&self, now_unix_ms: i64) -> bool {
+        self.lease_expires_at_unix_ms.is_some_and(|expiry| now_unix_ms >= expiry)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn envelope() -> TaskEnvelope {
+        TaskEnvelope {
+            protocol_version: TASK_PROTOCOL_VERSION.into(),
+            task_id: "task-1".into(),
+            correlation_id: "corr-1".into(),
+            requester_id: "agent-architect".into(),
+            target_id: "agent-developer".into(),
+            task_type: "code_change".into(),
+            operation: "implement".into(),
+            payload: Some(serde_json::json!({"summary":"small control payload"})),
+            payload_ref: None,
+            status: TaskStatus::Pending,
+            created_at_unix_ms: 1_000,
+            deadline_at_unix_ms: 10_000,
+            attempt: 1,
+            max_attempts: 3,
+            lease_owner: None,
+            lease_expires_at_unix_ms: None,
+            error: None,
+        }
+    }
+
+    #[test]
+    fn validates_versioned_task_envelope() {
+        assert!(envelope().validate().is_ok());
+        let mut invalid = envelope();
+        invalid.protocol_version = "crai-task/2.0.0".into();
+        assert!(invalid.validate().unwrap_err().contains("unsupported"));
+    }
+
+    #[test]
+    fn enforces_lease_fields_for_claimed_tasks() {
+        let mut task = envelope();
+        task.status = TaskStatus::Claimed;
+        assert!(task.validate().unwrap_err().contains("lease owner"));
+        task.lease_owner = Some("worker-1".into());
+        task.lease_expires_at_unix_ms = Some(5_000);
+        assert!(task.validate().is_ok());
+    }
+
+    #[test]
+    fn enforces_small_inline_payloads() {
+        let mut task = envelope();
+        task.payload = Some(Value::String("x".repeat(MAX_INLINE_PAYLOAD_BYTES + 1)));
+        assert!(task.validate().unwrap_err().contains("Task Workspace"));
+    }
+
+    #[test]
+    fn validates_lifecycle_and_clears_lease_on_terminal_transition() {
+        let mut task = envelope();
+        task.transition(TaskStatus::Claimed).unwrap_err();
+        task.status = TaskStatus::Claimed;
+        task.lease_owner = Some("worker-1".into());
+        task.lease_expires_at_unix_ms = Some(5_000);
+        task.transition(TaskStatus::Processing).unwrap();
+        task.transition(TaskStatus::Succeeded).unwrap();
+        assert!(task.status.is_terminal());
+        assert!(task.lease_owner.is_none());
+        assert!(task.transition(TaskStatus::Processing).is_err());
+        task.transition(TaskStatus::Acknowledged).unwrap();
+    }
+
+    #[test]
+    fn distinguishes_deadline_and_lease_expiry() {
+        let mut task = envelope();
+        task.lease_expires_at_unix_ms = Some(2_000);
+        assert!(!task.is_deadline_expired(2_000));
+        assert!(task.is_lease_expired(2_000));
+        assert!(task.is_deadline_expired(10_000));
+    }
+}
