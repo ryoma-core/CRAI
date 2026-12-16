@@ -272,10 +272,10 @@ fn configured_secondary_embedding_provider() -> Option<Arc<dyn EmbeddingProvider
                 inner: Arc::new(provider),
                 model_id: model_identity,
             });
-            Some(Arc::new(embedding::CachedEmbeddingProvider::from_environment(
-                provider,
-            )))
-        },
+            Some(Arc::new(
+                embedding::CachedEmbeddingProvider::from_environment(provider),
+            ))
+        }
         Err(error) => {
             eprintln!("Secondary embedding provider configuration invalid; secondary ANN remains inactive: {error}");
             None
