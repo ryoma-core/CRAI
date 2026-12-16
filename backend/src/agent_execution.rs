@@ -5164,88 +5164,106 @@ fn describe_action(action: &AgentAction) -> String {
     }
 }
 
-fn persist_action_experiences(
-    pool: sqlx::SqlitePool,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct AgentActionExperienceRecord {
+    pub action_type: String,
+    pub outcome: String,
+    pub summary: String,
+    pub confidence: f64,
+    pub created_at_unix: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PersistAgentActionExperiencesCommand {
+    pub project_id: String,
+    pub run_id: String,
+    pub records: Vec<AgentActionExperienceRecord>,
+}
+
+pub(crate) async fn persist_agent_action_experiences_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: PersistAgentActionExperiencesCommand,
+) -> Result<Value, String> {
+    if command.records.len() > MAX_TOTAL_ACTIONS {
+        return Err("Agent Action experience batch exceeds the run action limit".into());
+    }
+    let mut persisted = 0usize;
+    for (index, record) in command.records.into_iter().enumerate() {
+        let id = format!("{}:action:{index}", command.run_id);
+        sqlx::query(
+            "INSERT INTO agent_experiences(id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix)
+             VALUES(?,?,?,?,?,?,?,?)
+             ON CONFLICT(id) DO UPDATE SET
+                action_type=excluded.action_type,outcome=excluded.outcome,summary=excluded.summary,
+                confidence=excluded.confidence,created_at_unix=excluded.created_at_unix",
+        )
+        .bind(id)
+        .bind(command.project_id.clone())
+        .bind(command.run_id.clone())
+        .bind(record.action_type)
+        .bind(record.outcome)
+        .bind(record.summary)
+        .bind(record.confidence)
+        .bind(record.created_at_unix)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| error.to_string())?;
+        persisted += 1;
+    }
+    Ok(json!({"persisted":persisted}))
+}
+
+async fn persist_action_experiences_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
     project_id: String,
     run_id: String,
     actions: Vec<AgentAction>,
     results: Vec<Value>,
-) -> impl std::future::Future<Output = ()> + Send + 'static {
-    async move {
-        for index in 0..actions.len() {
-            let action = actions[index].clone();
-            let Ok(mut connection) = pool.acquire().await else {
-                continue;
-            };
-            let result = results
-                .iter()
-                .rev()
-                .find(|item| item.get("index").and_then(Value::as_u64) == Some(index as u64))
-                .cloned()
-                .unwrap_or_else(|| json!({"status":"unknown"}));
-            let outcome = result
-                .pointer("/result/toolchain_execution/status")
-                .and_then(Value::as_str)
-                .or_else(|| result.pointer("/result/status").and_then(Value::as_str))
-                .or_else(|| result.get("status").and_then(Value::as_str))
-                .unwrap_or("unknown")
-                .to_owned();
-            let detail = describe_action(&action);
-            let summary = if outcome == "failed" || outcome == "rejected" {
-                let error = result
-                    .get("error")
-                    .and_then(Value::as_str)
-                    .unwrap_or("Action failed without a diagnostic");
-                format!(
-                    "{detail} failed: {}",
-                    error.chars().take(600).collect::<String>()
-                )
-            } else if outcome == "recovered" {
-                format!("{detail}; a previous failure was recovered during Agent Run resume")
-            } else {
-                match &action {
-                    AgentAction::ProposePatchBatch { .. } => {
-                        let batch_id = result
-                            .pointer("/result/batch_id")
-                            .and_then(Value::as_str)
-                            .unwrap_or("unknown");
-                        format!("{detail}; batch_id={batch_id}; user approval is still required")
-                    }
-                    AgentAction::RequestVerification { .. } => {
-                        format!("{detail}; no process was executed")
-                    }
-                    _ => format!("{detail}; action status={outcome}"),
+) -> Result<(), String> {
+    let mut records = Vec::with_capacity(actions.len());
+    for (index, action) in actions.iter().enumerate() {
+        let result = results.iter().rev()
+            .find(|item| item.get("index").and_then(Value::as_u64)==Some(index as u64))
+            .cloned().unwrap_or_else(|| json!({"status":"unknown"}));
+        let outcome = result.pointer("/result/toolchain_execution/status")
+            .and_then(Value::as_str)
+            .or_else(|| result.pointer("/result/status").and_then(Value::as_str))
+            .or_else(|| result.get("status").and_then(Value::as_str))
+            .unwrap_or("unknown").to_owned();
+        let detail = describe_action(action);
+        let summary = if outcome=="failed" || outcome=="rejected" {
+            let error=result.get("error").and_then(Value::as_str)
+                .unwrap_or("Action failed without a diagnostic");
+            format!("{detail} failed: {}",error.chars().take(600).collect::<String>())
+        } else if outcome=="recovered" {
+            format!("{detail}; a previous failure was recovered during Agent Run resume")
+        } else {
+            match action {
+                AgentAction::ProposePatchBatch { .. } => {
+                    let batch_id=result.pointer("/result/batch_id").and_then(Value::as_str).unwrap_or("unknown");
+                    format!("{detail}; batch_id={batch_id}; user approval is still required")
                 }
-            };
-            let id = format!("{run_id}:action:{index}");
-            let confidence = if outcome == "completed" || outcome == "recovered" {
-                0.65_f64
-            } else if outcome == "failed" {
-                0.85_f64
-            } else {
-                0.5_f64
-            };
-            let action_type = action_name(&action).to_owned();
-            let _ = sqlx::query(
-                "INSERT INTO agent_experiences(id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix)
-                 VALUES(?,?,?,?,?,?,?,?)
-                 ON CONFLICT(id) DO UPDATE SET
-                    action_type=excluded.action_type,outcome=excluded.outcome,summary=excluded.summary,
-                    confidence=excluded.confidence,created_at_unix=excluded.created_at_unix"
-            )
-            .bind(id)
-            .bind(project_id.clone())
-            .bind(run_id.clone())
-            .bind(action_type)
-            .bind(outcome)
-            .bind(summary)
-            .bind(confidence)
-            .bind(now_unix())
-            .execute(&mut *connection)
-            .await;
-        }
+                AgentAction::RequestVerification { .. } => format!("{detail}; no process was executed"),
+                _ => format!("{detail}; action status={outcome}"),
+            }
+        };
+        let confidence = if outcome=="completed" || outcome=="recovered" {0.65}
+            else if outcome=="failed" {0.85} else {0.5};
+        records.push(AgentActionExperienceRecord {
+            action_type: action_name(action).to_owned(),
+            outcome,
+            summary,
+            confidence,
+            created_at_unix: now_unix(),
+        });
     }
+    let command = PersistAgentActionExperiencesCommand { project_id, run_id, records };
+    let task = crate::workspace::workspace_writer_task("agent.action.experiences.persist");
+    let ticket = writer.submit_persist_agent_action_experiences_task(&task, command).await?;
+    ticket.wait().await.map_err(|error| format!("Persist Agent Action experiences: {error}"))?;
+    Ok(())
 }
+
 
 fn query_terms(query: &str) -> Vec<String> {
     query
@@ -12773,14 +12791,15 @@ pub async fn process_chat_response(
     .err();
     response["choices"][0]["message"]["content"] = json!(final_answer);
 
-    persist_action_experiences(
-        state.agent_db.clone(),
+    if let Err(error) = persist_action_experiences_queued(
+        &state.agent_writer,
         project_id.to_owned(),
         run_id.clone(),
         actions.clone(),
         results.clone(),
-    )
-    .await;
+    ).await {
+        eprintln!("Agent Action experience persistence failed for run {run_id}: {error}");
+    }
 
     if let Some(span) = orchestration_span.as_mut() {
         let span_status = if cancelled {
