@@ -132,7 +132,24 @@ async fn flush_navigation_chunk_batch(
 /// Reconcile the metadata-only Navigation catalog with the currently published
 /// Knowledge Generation and the latest project/workspace/asset projections.
 /// Source payloads remain in their owning stores; this table only stores locators.
+#[cfg(test)]
 pub async fn synchronize_catalog(
+    pool: &SqlitePool,
+    knowledge_root: &std::path::Path,
+) -> Result<Value, String> {
+    synchronize_catalog_inner(pool, knowledge_root).await
+}
+
+pub async fn synchronize_catalog_queued(
+    pool: &SqlitePool,
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    knowledge_root: &std::path::Path,
+) -> Result<Value, String> {
+    let _writer_guard = writer.lock_transaction().await;
+    synchronize_catalog_inner(pool, knowledge_root).await
+}
+
+async fn synchronize_catalog_inner(
     pool: &SqlitePool,
     knowledge_root: &std::path::Path,
 ) -> Result<Value, String> {
