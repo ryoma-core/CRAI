@@ -1666,18 +1666,37 @@ mod elasticsearch_workspace_e2e_tests {
             "exactly one concurrent worker may own a Task Workspace lease"
         );
         let claimed = claims.into_iter().flatten().next().unwrap();
-        let owner = claimed.lease_owner.clone().unwrap();
-        assert!(manager
+        let stale_owner = claimed.lease_owner.clone().unwrap();
+        assert_eq!(claimed.attempt, 1, "the initial claim is attempt one");
+        manager.refresh_index(WorkspaceIndex::Metadata).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        let retried = manager
+            .claim_task(&execution_id, "worker-retry", Duration::from_secs(30))
+            .await
+            .unwrap()
+            .expect("an expired lease with retry budget should be reclaimed");
+        assert_eq!(retried.attempt, 2, "lease recovery must increment the attempt");
+        assert!(!manager
             .finish_task(
                 &execution_id,
                 &claimed.task_id,
-                &owner,
+                &stale_owner,
+                Ok(json!({"summary":"stale result"})),
+            )
+            .await
+            .unwrap(), "a stale lease owner must be fenced out");
+        let retry_owner = retried.lease_owner.clone().unwrap();
+        assert!(manager
+            .finish_task(
+                &execution_id,
+                &retried.task_id,
+                &retry_owner,
                 Ok(json!({"summary":"navigation evidence resolved"})),
             )
             .await
             .unwrap());
         assert!(manager
-            .acknowledge_task(&execution_id, &claimed.task_id, Duration::ZERO)
+            .acknowledge_task(&execution_id, &retried.task_id, Duration::ZERO)
             .await
             .unwrap());
         assert!(
