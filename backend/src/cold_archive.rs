@@ -1571,7 +1571,7 @@ pub async fn restore(
     restore_conversation(state.user_db.clone(),state.archive_root.clone(),archive_id.clone(),conversation_id.clone(),Some(state.user_writer.clone())).await
         .map(|count|Json(json!({"restored":true,"archive_id":archive_id,"conversation_id":conversation_id,"message_count":count})))
         .map_err(|e|{
-            let status=if e.contains("already exists")||e.contains("already restored"){StatusCode::CONFLICT}
+            let status=if e.contains("already exists")||e.contains("already restored")||e.contains("restore conflict")||e.contains("UNIQUE constraint"){StatusCode::CONFLICT}
                 else if e.contains("not found")||e.contains("not part"){StatusCode::NOT_FOUND}
                 else{StatusCode::INTERNAL_SERVER_ERROR};
             api_error(status,e)
