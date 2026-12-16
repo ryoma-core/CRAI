@@ -338,6 +338,12 @@ enum WriterOperation {
     AgentExecutionStageSet {
         command: crate::agent_execution::SetAgentExecutionStageCommand,
     },
+    AgentRoundPlanPersist {
+        command: crate::agent_execution::PersistAgentRoundPlanCommand,
+    },
+    AgentRoundTwoActionsAppend {
+        command: crate::agent_execution::AppendAgentRoundTwoActionsCommand,
+    },
     WorkspacePatchBatchCreate {
         command: crate::workspace::PatchBatchCreateCommand,
     },
@@ -1613,6 +1619,36 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_persist_agent_round_plan_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::agent_execution::PersistAgentRoundPlanCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "agent.round_plan.persist")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::AgentRoundPlanPersist { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
+    pub async fn submit_append_agent_round_two_actions_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::agent_execution::AppendAgentRoundTwoActionsCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "agent.round_two_actions.append")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::AgentRoundTwoActionsAppend { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn submit_set_agent_execution_stage_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
@@ -2217,6 +2253,14 @@ async fn process_request_once(
                 ).await,
             WriterOperation::AgentExecutionStageSet { command } =>
                 crate::agent_execution::set_agent_execution_stage_in_writer_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::AgentRoundPlanPersist { command } =>
+                crate::agent_execution::persist_agent_round_plan_in_writer_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::AgentRoundTwoActionsAppend { command } =>
+                crate::agent_execution::append_agent_round_two_actions_in_writer_transaction(
                     &mut *transaction, command
                 ).await,
             WriterOperation::AssetAgentEnroll { command } =>
