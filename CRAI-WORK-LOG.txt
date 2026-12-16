@@ -1,390 +1,365 @@
-CRAI WORK LOG
-=============
-
-Purpose
--------
-This file is the single chronological record of repository maintenance and
-engineering work performed by the assistant. New entries should be appended
-here rather than creating separate assistant progress TXT files.
+CRAI ENGINEERING DIRECTIVE & WORK PLAN
+========================================
 
 Repository: ryoma-core/CRAI
 Primary branch: master
+Platform target: Windows
+Document role: Single authoritative engineering directive and chronological work log.
+Last reset: 2026-12-16
 
-2026-12-14 - Repository privacy cleanup
----------------------------------------
-Completed on master:
-- Removed WINDOWS-TEST-LATEST.log because it contained workstation identifiers,
-  local user information, and local filesystem paths.
-- Removed OCI-TEST-LATEST.log because it exposed server and environment details.
-- Generalized README.md development-environment guidance.
-- Removed personal workstation paths and hardware configuration details from
-  the README.
-- Replaced stale workstation-specific wording with repository-focused guidance.
+======================================================================
+0. NON-NEGOTIABLE ARCHITECTURE NOTICE
+======================================================================
 
-Commits:
-- 27c54287df123a632f6600a3c79730d1f92e5f9d
-  chore(security): remove local workstation details and diagnostic logs
-- 1e13aa187e0415802f6d950035a44254adaab07b
-  docs: remove stale workstation-specific README wording
+CRAI is a cooperative, peer-to-peer Agent system. It is NOT a design in
+which every Agent must send all work through the LLM or a central Dispatcher.
+Agents are independently executable workers and may directly request work
+from other Agents, receive results, and delegate follow-up work.
 
-Additional branch cleanup already performed:
-- On codex/fix-rust-async-contracts, removed WINDOWS-TEST-LATEST.log and
-  OCI-TEST-LATEST.log.
-- Commits:
-  62334aac530fdce075926fc5ac5ce8f123ba22f0
-  bb730f8bc05b6382f4fb74d6638611188803e727
+The LLM is a planner/coordinator and a peer in the same task protocol. It is
+not a mandatory relay for every Agent-to-Agent interaction.
 
-Branch inventory observed on 2026-12-14
----------------------------------------
-The repository currently has these branches:
-- ChatGPT
-- backup/master-before-chatgpt-merge-20261117
-- codex/fix-rust-async-contracts
-- feat/dual-database-project-memory
-- feature/graphics-harness-foundation
-- feature/knowledge-benchmark-harness
-- feature/phase-1-evaluation-harness
-- fix/embedding-checkpoint-path-migration
-- fix/embedding-legacy-runtime
-- fix/project-workspace-creation-form
-- fix/runtime-model-metadata
-- fix/workspace-engineering-hardening
-- master
+The architecture has four distinct responsibilities:
 
-master is the designated primary branch.
-The other branches have NOT been deleted in this session. The available
-GitHub connection exposed branch search and ref-update operations but did not
-expose a branch-delete operation. Do not claim that branch cleanup is complete.
+1. Socket IPC: direct request/response and notification transport between
+   Agents, LLM Runtime, Dispatcher/Registry, and the SQLite Writer Agent.
+2. Common Task Protocol: the stable contract for task identity, routing,
+   status, deadlines, cancellation, retries, errors, ACK and compatibility.
+3. Elasticsearch Task/Cognitive Workspace: shared, durable-enough task
+   metadata, payloads, references, intermediate results, leases and temporary
+   cognitive material. It is not the SQLite source of truth and is not by
+   itself a transactional message queue.
+4. SQLite Writer Agent: the only operational execution path allowed to
+   commit SQLite writes. All production write requests must arrive through
+   the common Task Layer and be executed by this single logical writer.
 
-Outstanding privacy caveat
---------------------------
-Deleting files from the current tree does not remove their contents from
-historical commits. Full Git history review and, if required, history
-rewriting/force-push have not been performed. Public commit metadata may also
-retain author email addresses.
+Windows Named Pipes are the initial local Socket IPC transport. The transport
+must remain replaceable without changing Task Protocol semantics. TCP sockets
+may be considered later if deployment topology requires them. Do not build a
+shared-memory ring buffer before measurements demonstrate a real bottleneck.
 
-Logging convention
-------------------
-Append future work as a dated entry. Record:
-- scope and files changed
-- reason for the change
-- tests/checks actually run and their exact outcomes
-- commit SHA(s)
-- known failures, limitations, and follow-up work
+Agent-to-Agent, Agent-to-LLM, LLM-to-Agent and Agent-to-Writer communication
+must use the same request/response contract. A peer can call another peer
+directly. Dispatcher/Registry provides discovery, registration, routing
+assistance and lifecycle supervision; it must not become a compulsory
+application-level message relay.
 
-Never mark work complete unless the corresponding repository state or test
-result has been verified.
+IPC frames carry bounded control data, correlation/task identifiers, status,
+and payload references. Large documents, vectors, evidence bundles and task
+payloads are stored in Elasticsearch and referenced by ID. Do not copy large
+payloads through IPC frames.
 
+A compact one-byte result status is permitted (0x01 = success, 0x00 = failure),
+but it is not the complete protocol. Correlation ID, task ID, error code,
+deadline/cancellation outcome and result/payload reference remain explicit
+fields in the versioned envelope/response.
 
-2026-12-14 - Branch reconciliation inventory
---------------------------------------------
-Rechecked master against the remaining branches using GitHub compare data.
+======================================================================
+1. DATA OWNERSHIP AND LIFECYCLE
+======================================================================
 
-Branches with no commits ahead of master (already fully behind):
-- backup/master-before-chatgpt-merge-20261117
-- feat/dual-database-project-memory
-- feature/phase-1-evaluation-harness
-- fix/project-workspace-creation-form
+SQLite
+------
+- Remains the source of truth for durable CRAI application state.
+- All operational SQLite writes go through one logical SQLite Writer Agent.
+- No other Agent, LLM process, runtime worker or service may independently
+  execute production INSERT/UPDATE/DELETE/DDL/transaction commits.
+- Reads may use approved read paths, but must be instrumented and must not
+  bypass consistency/locking contracts where a write transaction is active.
+- Writer owns write serialization, transaction boundaries, durable request
+  idempotency, retry classification, commit outcome and orderly shutdown.
+- Do not solve contention by blindly increasing Pool size.
+- Preserve existing User/Agent DB and all existing data.
 
-Branches with unique commits or file changes still requiring review:
-- ChatGPT: one net-added large diagnostic/planning TXT file; not merged because
-  the repository now uses CRAI-WORK-LOG.txt as the single assistant work log.
-- codex/fix-rust-async-contracts: Rust ownership/Send/SQLx changes plus removal
-  of two diagnostic logs. Existing PR #1 is open and draft.
-- feature/graphics-harness-foundation: graphics harness docs/catalog. PR #2 opened.
-- feature/knowledge-benchmark-harness: knowledge benchmark docs and script. PR #3 opened.
-- fix/embedding-checkpoint-path-migration: embedding checkpoint migration code
-  and regression test. PR #4 opened.
-- fix/embedding-legacy-runtime: legacy embedding runtime code. PR #5 opened.
-- fix/runtime-model-metadata: backend/frontend runtime model metadata. PR #6 opened.
-- fix/workspace-engineering-hardening: workspace patch batch and frontend hardening,
-  tests/docs. PR #7 opened.
+Elasticsearch
+-------------
+- Is the shared Task Workspace and Cognitive Workspace.
+- Stores task envelopes/metadata, payload documents or references, claims,
+  leases, intermediate outputs, result metadata, evidence and temporary
+  working material.
+- Uses shared indices with logical partitioning fields such as workspace_id,
+  execution_id, agent_id, requester_id, target_id, task_id and record_kind.
+- Do not create an index per Agent or per request.
+- Must implement application-level atomic claim semantics, lease expiry,
+  retry/reclaim, ACK and idempotency. Elasticsearch alone does not make
+  SQLite commit and ES state transition atomic.
+- Terminal and orphan records are cleaned according to ACK retention and TTL.
 
-All PRs #1-#7 remain unmerged and must not be treated as integrated.
-GitHub reported mergeable=false at PR creation time. No merge was attempted.
-Workspace branch's own test plan explicitly records that its tests were NOT RUN.
+Embedding source and cache
+-------------------------
+- Existing Knowledge Generation / Embedding JSONL artifacts remain the
+  authoritative persistent source. Do not bulk-migrate, rewrite, delete or
+  regenerate existing Item/Chunk/Generation data as part of cache work.
+- Do not eagerly decode millions of vectors into a process-wide HashMap.
+- On cache miss, load only the requested vector(s) from the existing source.
+- Materialize/cache the requested vector in a shared Elasticsearch Embedding
+  Cache using a deterministic key containing at least model_id,
+  generation_id and chunk_id, plus dimensions and expiry metadata.
+- Cache hits should retrieve from Elasticsearch. Callers hold only bounded,
+  short-lived vector buffers and release them after consumption.
+- Coalesce concurrent requests for the same key and prevent duplicate source
+  reads/materialization.
+- Apply TTL, bounded cleanup and stale model/generation invalidation.
+- Define explicit behavior for ES timeout/unavailability, source read failure,
+  malformed vectors and cache misses. Never silently return a false success.
+- Measure RAM/working set, disk I/O, cache hit rate and retrieval latency.
+  ES caching is not assumed to reduce RAM or I/O until measurements prove it.
 
-Shell script review on master:
-- test.sh: keep; main validation pipeline.
-- check-backend.sh: backend check/test convenience entry point; redundant in part,
-  but deletion deferred until script usage is conclusively checked.
-- scripts/collect-crai-resource-telemetry.sh: keep; telemetry collector wrapper.
-- start-ui-oci.sh: keep; OCI frontend preview launcher.
-- update.sh: keep for now; it performs a hard reset to origin/master and may be
-  used for OCI deployment updates. It is destructive and should be replaced or
-  guarded before removal.
-No shell scripts were deleted in this pass because usage and deployment impact
-have not yet been proven safe.
+======================================================================
+2. COMMON TASK PROTOCOL CONTRACT
+======================================================================
 
-PR links:
-- #1 https://github.com/ryoma-core/CRAI/pull/1
-- #2 https://github.com/ryoma-core/CRAI/pull/2
-- #3 https://github.com/ryoma-core/CRAI/pull/3
-- #4 https://github.com/ryoma-core/CRAI/pull/4
-- #5 https://github.com/ryoma-core/CRAI/pull/5
-- #6 https://github.com/ryoma-core/CRAI/pull/6
-- #7 https://github.com/ryoma-core/CRAI/pull/7
+Every request/response must have a versioned, transport-independent envelope.
 
+Minimum request fields:
+- protocol_version
+- task_id (globally unique and idempotency key)
+- correlation_id
+- requester_id
+- target_id / target capability
+- task_type
+- created_at
+- deadline_at
+- cancellation token/reference
+- attempt / retry policy
+- payload_inline (small bounded metadata only) OR payload_ref
+- workspace_id / execution_id where applicable
+- trace/context metadata with bounded size
 
-2026-12-14 - PowerShell inventory
---------------------------------
-Master contains 66 PowerShell scripts. Reviewed the top-level entry points and
-their responsibilities, plus the existing repository-wide PowerShell parser.
+Minimum response fields:
+- protocol_version
+- task_id
+- correlation_id
+- responder_id
+- terminal/non-terminal status
+- compact status byte where useful
+- structured error_code and safe error detail
+- result_inline (small bounded response only) OR result_ref
+- completed_at
+- retryable flag / retry_after where applicable
 
-Removed:
-- Test-UpdateCRAI.ps1: standalone single-file syntax checker. Its purpose is
-  superseded by scripts/Test-CraiPowerShellSyntax.ps1, which parses every
-  PowerShell script in the repository and is already integrated into test.sh.
-  No in-repository references to Test-UpdateCRAI.ps1 were found.
+Required lifecycle:
+CREATED -> PERSISTED -> CLAIMED -> RUNNING -> SUCCEEDED | FAILED |
+CANCELLED | EXPIRED
 
-Retained:
-- Update-CRAI.ps1: primary Windows updater and test orchestrator.
-- test.ps1: compatibility/convenience wrapper for Update-CRAI.ps1 -Test All.
-- Check-Backend.ps1: focused backend-only validation path.
-- CRAI.ps1 and scripts/Sync-CRAIKnowledge.ps1: knowledge sync entry point.
-- frontend/crai-web.ps1: Windows frontend dev-server lifecycle control.
-- scripts/Test-CraiPowerShellSyntax.ps1: repository-wide syntax validation.
-- Domain-specific asset-agent, runtime, knowledge, evaluation, benchmark,
-  orchestration and E2E scripts: retained because they expose distinct workflows.
+- Claim must be atomic; two Agents must never own the same active lease.
+- Lease renewal must be bounded and tied to worker identity.
+- Expired leases are reclaimable and increment attempt count.
+- Retry only retryable failures and respect deadline/attempt limits.
+- Cancellation must propagate to the executing peer and be acknowledged.
+- Requester must receive a correlated response or a bounded timeout/error.
+- ACK is explicit. Result retention and cleanup begin only after the configured
+  ACK/retention policy permits it.
+- Duplicate task_id requests must return/reconcile the original outcome and
+  must not repeat side effects.
+- Protocol changes require version compatibility tests and safe rejection of
+  unsupported versions.
 
-Deletion commit: c02b3e63c174a4ff6a3286d9aecb01187ff97d26
-No other PowerShell files were deleted. A full usage audit is still needed before
-removing specialized evaluation and operational scripts.
+SQLite-specific idempotency:
+- A task_id must be recorded with the business write outcome in a way that
+  makes retries safe across process restarts.
+- Since ES and SQLite do not share a transaction, the Writer must reconcile
+  SQLite's durable request journal with ES task state after crashes.
+- Never infer failure merely because the IPC connection closed after commit.
 
+======================================================================
+3. IMPLEMENTATION WORK PLAN
+======================================================================
 
-2026-12-14 - Outstanding branch integration pass
------------------------------------------------
-Repository default branch was confirmed as master by the user.
+P0 — REQUIRED FOUNDATION
 
-Successfully squash-merged:
-- PR #2 feature/graphics-harness-foundation
-  Merge commit: af3ab240adcb6cc2ac6e27b5fb472171e1400d6a
-- PR #3 feature/knowledge-benchmark-harness
-  Merge commit: dce0f474f0782322240cbaa9fc6ea3ad030c96ba
+P0-1 SQLite Single Writer integration
+- Inventory every production SQLite write/transaction callsite.
+- Route every operational write through the common Task Layer and Writer
+  Agent. Remove or make inaccessible direct production write paths.
+- Keep tests/migrations explicitly classified; do not misclassify production
+  writes as test-only.
+- Writer is one logical execution path, even if internal bounded channels
+  are used for admission and scheduling.
+- Verify direct writes are absent with a source audit and runtime instrumentation.
 
-The two PRs were draft PRs; they were explicitly marked ready before merge.
-Both merges were accepted by GitHub.
+P0-2 Complete database instrumentation
+- Instrument every production Pool acquire, query/execute, transaction begin,
+  commit and rollback path.
+- Distinguish PoolTimeout, SQLITE_BUSY, SQLITE_LOCKED, constraint errors and
+  other failures using structured categories.
+- Record count, latency, retry count, queue wait, transaction duration and
+  failure category without logging secrets or payload contents.
+- Add coverage/source audit to detect uninstrumented DB access paths.
 
-Remaining PR/branch review:
-- PR #1 codex/fix-rust-async-contracts: 15 commits ahead, 417 behind current master; patch includes two diagnostic-log deletions and three Rust source changes. It is heavily diverged and must be ported selectively, not merged wholesale.
-- PR #4 fix/embedding-checkpoint-path-migration: 3 commits ahead, 4369 behind; branch versions of embedding.rs and embedding_pipeline.rs are substantially older than current master. Port the checkpoint model-alias behavior selectively after compatibility review and tests.
-- PR #5 fix/embedding-legacy-runtime: 2 commits ahead, 5269 behind; branch main.rs/retriever.rs are old snapshots (1205/476 lines vs current master 11600/1872 lines). Do not replace current files.
-- PR #6 fix/runtime-model-metadata: 6 commits ahead, 4423 behind; branch main.rs and App.tsx are older snapshots. Port only the live runtime metadata behavior if current APIs still lack it.
-- PR #7 fix/workspace-engineering-hardening: 17 commits ahead, 4904 behind; branch workspace.rs and ProjectEngineeringPanel.tsx are older snapshots. Its own test plan explicitly states tests/build were NOT RUN / NOT VERIFIED due CI quota. Do not merge wholesale; reimplement or cherry-pick reviewed hunks into current code and run tests.
+P0-3 Queue saturation and recovery
+- Bounded admission with explicit backpressure and caller timeout behavior.
+- Cancellation before claim, during execution and after commit must have
+  deterministic outcomes.
+- Atomic claim, lease renewal/expiry, retry, dead-letter/terminal failure,
+  duplicate request reconciliation and startup recovery.
+- Test queue full, worker crash, requester disconnect, lease expiry, retry
+  exhaustion, duplicate submissions and recovery after restart.
 
-The previous mergeability flags were not proof of integration. Current comparison confirms major historical divergence for PRs #1 and #4-#7. No wholesale merge was attempted for these branches to avoid replacing current code with older snapshots or importing unverified code.
+P0-4 Windows handle and shutdown correctness
+- Define shutdown order: stop new admissions -> stop/notify peers -> drain or
+  cancel in-flight tasks by policy -> stop Writer -> checkpoint WAL -> close
+  all SQLite pools/connections -> release file handles.
+- Verify Named Pipe instances and client handles close on success, failure,
+  timeout and process shutdown.
+- Verify DB files can be renamed/deleted immediately after graceful shutdown.
+- Do not delete live DB/WAL files to force cleanup.
 
-At this point PRs #1, #4, #5, #6, #7 remain open and unmerged. No branches were deleted. The four behind-only branches remain deletion candidates after verification. ChatGPT branch remains separately unreviewed.
+P0-5 Long-running concurrent load
+- Run multiple Agent and LLM peers concurrently with Writer saturation.
+- Inject requester disconnects, Agent crashes, Writer restart, ES outage and
+  SQLite contention.
+- Verify no lost tasks, duplicate durable effects, indefinite waits or
+  unbounded queue/memory growth.
+- Record throughput, p50/p95/p99 latency, retries, queue depth and integrity.
 
+P0-6 Common Task Protocol
+- Implement versioned envelopes, state machine, error taxonomy, deadline,
+  cancellation, ACK, retry and result references.
+- Add serialization, malformed frame, oversized payload, version mismatch,
+  state-transition and compatibility tests.
 
-2026-12-14 - Second integration verification
---------------------------------------------
-Verified current master after the PR #2/#3 merges.
+P0-7 Elasticsearch Task Workspace
+- Shared-index schema and logical Agent/Workspace isolation.
+- Payload/result references, atomic claim, lease owner/expiry, heartbeat,
+  retry count, terminal state, ACK retention and TTL cleanup.
+- Concurrency tests proving only one active claimant wins.
+- Reconciliation between ES task records and SQLite Writer journal.
 
-Already present in current master (therefore closed the stale, divergent PRs rather than merging old snapshots):
-- PR #4 checkpoint model-path migration: current embedding.rs already exposes load_with_model_alias; current embedding_pipeline.rs already restores checkpoints across model-ID directories only after verifying both model files are byte-identical by SHA-256. Current implementation includes deterministic directory/file traversal and streaming restore logic beyond the old branch patch.
-- PR #5 legacy embedding runtime: current main.rs already stores/configures the embedding provider and current retriever.rs already has load_latest_with_provider plus primary/secondary provider support.
-- PR #6 runtime model metadata: current backend main.rs reads llama.cpp /props and exposes model metadata, memory telemetry and runtime profile; current frontend App.tsx displays live model metadata.
-- PR #7 workspace hardening: current workspace.rs already has batch apply preflight, rollback state verification, DB patch locks, allowed task transitions, lock contention tests, and Windows symlink escape coverage. Current main.rs has the Patch Batch HTTP contract test. Current frontend ProjectEngineeringPanel.tsx has project-switch guards and ambiguous mutation reconciliation. This implementation is newer/more extensive than the stale branch snapshot.
-PRs #4, #5, #6, #7 were closed as superseded, not merged.
+P0-8 Windows Socket IPC
+- Named Pipe server/client lifecycle, bounded framing, protocol version,
+  request correlation, concurrent connections, reconnect and cancellation.
+- Handle peer crash, half-closed/disconnected pipe, malformed/oversized frame,
+  server restart and graceful shutdown.
+- Transport carries references for large payloads, never unbounded blobs.
 
-PR #1 remains open and unmerged. Its branch contains targeted ownership/Send adjustments in agent_execution.rs and agent_control.rs. The current master already has the Send + 'static future contract for require_permission_with_pool and the audit append helpers, but it does not have all of the branch's owned-Arc parameter conversions in agent_execution.rs. These remaining hunks require a current-master-specific port and tests; the entire old branch must not be merged because it is 417 commits behind and its source snapshot is substantially older.
+P0-9 Peer Dispatcher and LLM integration
+- Agent registration/capability discovery and direct peer-to-peer requests.
+- Agent-to-Agent, Agent-to-LLM, LLM-to-Agent and Agent-to-Writer use one
+  protocol and correlation model.
+- Dispatcher resolves peers and can supervise lifecycle, but direct peer
+  communication must not be forced through LLM or a central relay.
+- Demonstrate chained delegation: Agent A requests B, receives result, then
+  requests C and returns a correlated aggregate result.
 
-CI:
-- Push workflow after PR #3 merge: run 49194343822, conclusion failure across four jobs.
-- Attempted rerun of failed jobs; GitHub accepted the rerun request, but no new run/result was yet visible at audit time.
-- Job-log retrieval returned a GitHub BlobNotFound error, so exact failing step output is unavailable. No claim of passing CI is made.
+P1 — RETRIEVAL, MEMORY AND OPERATIONS
 
-Remaining branch inventory:
-- Four behind-only branches have no unique commits/diff: backup/master-before-chatgpt-merge-20261117, feat/dual-database-project-memory, feature/phase-1-evaluation-harness, fix/project-workspace-creation-form.
-- ChatGPT branch still has unique history but its net diff is only CRAI_RUST_FAILURE_ANALYSIS_AND_NEXT_PLAN.txt (2770 lines), which conflicts with the user's one-work-log-file preference. It was not merged.
-- No branches have been deleted. Branch-delete operation is unavailable in the connected GitHub tool set.
+P1-1 Retrieval E2E: distinguish Empty, Timeout, Failure and Partial; propagate
+      exact outcomes and cancellation to parent Agent/LLM.
+P1-2 Navigation E2E: real relationship traversal, resolve and correctness.
+P1-3 Provenance E2E: evidence source identity survives every Agent hop and
+      reaches the final answer.
+P1-4 Memory Budget: enforce global and per-cache budgets with measurable
+      eviction and safe priority under memory pressure.
+P1-5 Cache Lifecycle: validate TTL, LRU, request coalescing, concurrency,
+      expiration and failure behavior.
+P1-6 Embedding: Elasticsearch on-demand cache over preserved JSONL source;
+      eliminate/strictly bound eager full-vector HashMap loading; release
+      transient vectors after use.
+P1-7 Workspace Cleanup E2E: cleanup after success, failure, cancellation,
+      lease expiry and abrupt process termination.
+P1-8 Collector: Windows installation, autostart, restart and duplicate-process
+      prevention.
+P1-9 HDD I/O: measure per-process/path bytes, latency and queue pressure;
+      throttle background work while protecting interactive retrieval.
+P1-10 Task Workspace Cleanup: ACK retention, TTL, orphan reclaim and bulk
+       cleanup load validation.
 
+======================================================================
+4. REQUIRED ENGINEERING SEQUENCE
+======================================================================
 
---------------------------------------------
-2026-12-14 master integration continuation
---------------------------------------------
-- Ported current-master-specific owned async contracts from PR #1 into backend/src/agent_execution.rs.
-- Converted semantic inspection helpers to own Arc<AppState> and String inputs where the Send execution future requires owned data.
-- Converted request_agent_run_cancel to return impl Future + Send + 'static while preserving its transaction and audit rollback behavior.
-- Updated verification helper inputs and associated call sites/tests to use owned String values.
-- Removed the obsolete GitLab API uploader from test.sh. Test logs remain local; GitHub Actions owns CI reporting. No GitLab token is needed.
-- Retained check-backend.sh as a focused local backend check, test.sh as the comprehensive pipeline, scripts/collect-crai-resource-telemetry.sh and start-ui-oci.sh as specialized helpers, and update.sh pending a deployment-safety review. No shell script was deleted because current references/operational role have not yet been conclusively disproven.
-- Code commits: 11abd025a93be0e29cc8fbd4415186517c213b4f and 302bd2d5d7eaba289955e9c81e35f2d6a4abddb9. These commits were made with [skip ci], so they have not yet received CI validation. A non-skipped documentation commit will trigger validation.
+Do not implement isolated optimizations that contradict this architecture.
+Work in dependency order:
 
+1. Audit current code and classify existing implementations vs missing pieces.
+2. Finalize Task Protocol and lifecycle contracts.
+3. Finalize Elasticsearch Task Workspace schema and claim/recovery semantics.
+4. Finalize Named Pipe IPC transport and peer request/response.
+5. Integrate peer registry/dispatcher and LLM as protocol peers.
+6. Route all SQLite writes through the Writer Agent/common Task Layer.
+7. Complete instrumentation, backpressure, cancellation and recovery.
+8. Complete Windows shutdown/handle tests and long-running concurrency tests.
+9. Implement Elasticsearch-backed on-demand Embedding Cache while preserving
+   JSONL/Generation source data.
+10. Complete Retrieval/Navigation/Provenance, memory and HDD I/O E2E validation.
 
---------------------------------------------
-2026-12-14 Actions baseline cross-check
---------------------------------------------
-Verified GitHub Actions runs against exact commit SHAs:
-- Run #218 (48748784959), commit 1af715afaed37f06727843a1c6ccb998569dd344: SUCCESS. Backend format/check/Clippy/tests/release, Frontend lint/production build, Asset Agent Windows format/check/Clippy/tests/release, and Game E2E SDK format/check/Clippy/tests/release all passed.
-- Run #219 (48750241633), commit c13259510ac5199c3e8f1baa5ec722cbc3613954: SUCCESS. The same four jobs and their relevant validation steps passed.
-- Earlier Run #120 (48570366771), commit 12c4e81c1731141ece2424fbe4f2a25f6086a429: SUCCESS for Frontend and Backend jobs, including Backend format/check/Clippy/tests/release.
-- Latest current-master log commit e7c38e719e11906ff5ffe20f6706654aacac7fbf produced run #362 (49196860204): FAILURE in all four jobs. GitHub returned no step records for those jobs, so the failure cause cannot be attributed to source compilation from the available evidence.
-- PR #2 head 061425710cd52048136a28cb8d15cd05de489e03 had pull_request run #352 FAILURE; PR #3 head 261be8f28939f433c35974ed410a0ea3097c067a had pull_request run #353 FAILURE. Their later squash merges are already on master, but the post-merge validation is not green.
-- PR #1 head bb730f8bc05b6382f4fb74d6638611188803e727 and PR #4-#7 head commits have no workflow run returned for push or pull_request events. Do not label those branch snapshots CI-validated.
-- Integration policy: treat #218/#219 as known-good validation baselines, then inspect every subsequent delta against those commits and current master. A branch's absence of a CI run is not evidence of success. Preserve current-master implementations when they supersede older branch snapshots; selectively port only missing behavior and re-run all four jobs.
+A dependency may be implemented in parallel only when its contract is stable
+and the parallel work cannot create competing protocols or duplicate queues.
 
+======================================================================
+5. SAFETY, SCOPE AND ACCEPTANCE RULES
+======================================================================
 
---------------------------------------------
-2026-12-14 full branch integration audit
---------------------------------------------
-- Re-compared all 12 non-master branches against current master. The seven previously identified ahead/diverged branches were reviewed by current path and PR patch evidence.
-- PR #1 codex/fix-rust-async-contracts: the meaningful owned-input conversions in agent_execution.rs are already present in current master (Arc<AppState>/String signatures for semantic inspection and project-root/file helpers; owned verification helper inputs). The cancellation helper has the owned Send + 'static future contract in current master. agent_control.rs already exposes the Send + 'static permission future and owned audit append helpers. cross_system_ledger.rs has a newer current-master implementation; the PR's remaining diff is predominantly reformatting/ownership cleanup, not a missing behavior. The PR's diagnostic log deletions are already reflected. No additional PR #1 source hunk was found that can safely be applied as a net-new change.
-- PR #2 graphics harness and PR #3 knowledge benchmark were previously squash-merged. Their current master content is retained; no duplicate merge attempted.
-- PR #4 checkpoint migration: current master has load_with_model_alias and SHA-256-verified cross-model checkpoint restore. Old branch snapshot is superseded.
-- PR #5 legacy embedding runtime: current master has provider-aware runtime configuration and retriever provider support. Old branch snapshot is superseded.
-- PR #6 runtime model metadata: current master has runtime /props metadata and frontend display. Old branch snapshot is superseded.
-- PR #7 workspace hardening: current master contains batch preflight/rollback checks, DB patch locks, task transition API data, and frontend project-switch/mutation reconciliation. Old branch snapshot is superseded; its own branch test plan was unverified.
-- Four behind-only branches have no unique file diff: backup/master-before-chatgpt-merge-20261117, feat/dual-database-project-memory, feature/phase-1-evaluation-harness, fix/project-workspace-creation-form. No content to port.
-- ChatGPT branch contains only a separate 2,770-line analysis/plan TXT. It was not imported because the project work-log policy is to maintain CRAI-WORK-LOG.txt as the single work log; no executable source behavior was identified in that branch diff.
-- Result: no additional safe code integration was identified from the outstanding branch diffs. This is a source-diff audit, not a claim that the whole product is complete or CI-green.
-- Validation remains outstanding: current master is 247 commits ahead of successful baseline c13259510ac5199c3e8f1baa5ec722cbc3613954. Prior run #362 failed all four jobs but exposed no step records. The current owned-future changes were made with [skip ci], so a complete successful Actions run on the current master is still required.
-- Branch deletion remains unavailable through the connected GitHub action set. No branch was deleted, and no PR was closed as part of this audit.
+- Windows is the supported execution/build/test target for this work.
+- Do not spend implementation effort on Linux server compatibility.
+- Preserve all existing User/Agent DB and Knowledge Item/Chunk/Generation data.
+- No destructive migration, DB reset, mass re-embedding or index rebuild
+  without explicit evidence, backup and a separately approved plan.
+- No per-Agent/per-request Elasticsearch index proliferation.
+- No unbounded in-memory task queue, vector map, payload cache or IPC frame.
+- No second independent SQLite write queue competing with the common Task Layer.
+- No central LLM relay requirement for peer-to-peer Agent communication.
+- Do not close GitHub Issues based on code presence alone.
+- Separate implemented, compiled, tested and runtime-verified status.
+- Never claim a test passed unless its exact command/run and result are known.
+- Commit directly to master as requested; do not create branches unless asked.
+- Keep this file as the single chronological work log. Update it after each
+  verified implementation batch with changed files, rationale, test outcomes,
+  commit SHA and remaining blockers.
 
+Acceptance requires Windows evidence, not architecture diagrams alone:
+- no production SQLite write bypass;
+- all DB access paths accounted for by instrumentation;
+- task delivery/recovery/idempotency tests pass;
+- peer-to-peer IPC and LLM integration tests pass;
+- Writer and all DB/pipe handles close cleanly;
+- long-running concurrent test shows no lost/duplicated durable work;
+- Embedding cache preserves source data and demonstrates bounded RAM;
+- Retrieval quality/provenance and latency remain acceptable.
 
+======================================================================
+6. BASELINE STATUS AT PLAN CREATION (2026-12-16)
+======================================================================
 
---------------------------------------------
-2026-12-14 final outstanding branch reconciliation
---------------------------------------------
-Fresh GitHub inventory at master HEAD 83319cf67583eab20c0aa66d8d9658fce2d765d3:
-- Remaining branches: ChatGPT, codex/fix-rust-async-contracts,
-  fix/embedding-checkpoint-path-migration, fix/embedding-legacy-runtime,
-  fix/runtime-model-metadata, fix/workspace-engineering-hardening, master.
-- The four previously behind-only branches and the two merged PR #2/#3 branches
-  are no longer present in the branch inventory.
-- PR #1 was re-reviewed against current master and closed as superseded.
-  Current master contains the useful owned-input and Send + 'static contracts
-  in agent_execution.rs and agent_control.rs; cross_system_ledger.rs on master
-  is newer. The branch's remaining net diff is older-snapshot churn and log
-  removals already reflected on master. No source changes were cherry-picked
-  or merged from this stale branch.
-- PRs #4-#7 remain closed as superseded. Fresh comparisons confirm they are
-  3/2/6/17 commits ahead respectively but 4379/5279/4433/4914 commits behind;
-  their changed files are older snapshots of embedding, runtime metadata, and
-  workspace functionality already superseded by current master. No wholesale
-  merges or source overwrites were performed.
-- ChatGPT branch still contains only CRAI_RUST_FAILURE_ANALYSIS_AND_NEXT_PLAN.txt
-  (2770 lines, 116387 characters) as its net file change. Its investigation
-  rules and findings are historical context, not executable code. The current
-  CRAI-WORK-LOG.txt already contains the actionable ownership/Send/SQLx
-  investigation guidance and evidence boundaries. The large duplicate TXT was
-  therefore not imported, preserving the single-work-log policy.
-- Result: no outstanding branch contains a safe, verified source change that
-  is absent from master. Remaining work is CI diagnosis/validation, not branch
-  code integration. No branch was deleted; branch deletion is not exposed by
-  the connected GitHub actions.
+Known existing foundations from the current master source review:
+- backend/src/task_protocol.rs exists with task envelope/state/error types.
+- backend/src/agent_ipc.rs exists with Windows Named Pipe framing/server work.
+- backend/src/cognitive_workspace.rs exists with Elasticsearch execution
+  workspace and task enqueue/claim/recovery/cleanup foundations.
+- backend/src/sqlite_writer.rs exists with bounded local writer queue, durable
+  request journal, retry handling, WAL checkpoint and partial instrumentation.
+- backend/src/embedding.rs contains a process-local CachedEmbeddingProvider
+  using HashMap/LRU/TTL/coalescing and a JSONL on-demand store. This is NOT yet
+  the required Elasticsearch-backed Embedding Cache architecture.
+- GitHub Issue #12 contains the P0/P1 tracking matrix.
+- GitHub Issue #13 tracks global/per-cache memory budgets.
+- GitHub Issue #14 tracks Elasticsearch-backed on-demand Embedding Cache.
 
-CI validation at reconciliation:
-- Master commit 83319cf67583eab20c0aa66d8d9658fce2d765d3 has push workflow
-  run 49198560272, conclusion FAILURE across Frontend, Game E2E SDK,
-  Asset Agent, and Backend jobs.
-- GitHub returned BlobNotFound when retrieving job logs. The exact failing
-  steps and causes are therefore unavailable. Do not infer that all four
-  source components independently failed; this may be a workflow/artifact
-  retrieval issue, but that remains unproven.
-- A new non-skip work-log commit will trigger another CI run. The resulting
-  run must be inspected, and any inaccessible logs must be diagnosed before
-  claiming validation success.
+Known incomplete/unverified areas:
+- Production SQLite write paths outside the Writer must be audited and routed.
+- DB instrumentation completeness has not been proven.
+- Existing IPC is not yet proven to support full peer-to-peer production
+  request/response and all lifecycle cases.
+- Dispatcher/LLM integration is not proven end-to-end.
+- Elasticsearch task atomic claim, leases, ACK and recovery need full tests.
+- Windows build/test and long-running concurrency evidence are not yet complete.
+- Embedding Cache is still process-local in the current implementation.
+- No claim is made that the above tests currently pass.
 
+======================================================================
+7. ACTIVE EXECUTION LOG
+======================================================================
 
---------------------------------------------
-2026-12-14 refreshed GitHub branch integration audit
---------------------------------------------
-Repository: ryoma-core/CRAI
-Master HEAD before this log update: 161199d2c263e8abce4e9938d972e55b6663ab62
-
-Fresh inventory:
-- Branches: master plus ChatGPT, codex/fix-rust-async-contracts,
-  fix/embedding-checkpoint-path-migration, fix/embedding-legacy-runtime,
-  fix/runtime-model-metadata, fix/workspace-engineering-hardening.
-- Open pull requests: none.
-- Current branch comparisons (master...branch):
-  * ChatGPT: ahead 37 / behind 5285; one added file, CRAI_RUST_FAILURE_ANALYSIS_AND_NEXT_PLAN.txt.
-  * codex/fix-rust-async-contracts: ahead 15 / behind 428; three Rust files changed plus two historical log removals.
-  * fix/embedding-checkpoint-path-migration: ahead 3 / behind 4380; embedding.rs and embedding_pipeline.rs.
-  * fix/embedding-legacy-runtime: ahead 2 / behind 5280; main.rs and retriever.rs.
-  * fix/runtime-model-metadata: ahead 6 / behind 4434; README.md, main.rs, ASSET_GENERATION_ENGINE.md, App.tsx.
-  * fix/workspace-engineering-hardening: ahead 17 / behind 4915; Cargo manifests, workspace backend, main.rs, and ProjectEngineeringPanel.tsx.
-
-File-level verification:
-- codex/fix-rust-async-contracts: checked agent_control.rs, agent_execution.rs,
-  and cross_system_ledger.rs. The owned async audit helper (including
-  record_event_in_transaction_as), Send-compatible contracts, and newer ledger
-  implementation are present in master. No branch-only executable behavior
-  suitable for porting was identified.
-- fix/embedding-checkpoint-path-migration: master contains the branch's
-  checkpoint load/save/cleanup and model-alias behavior, plus newer durable
-  save_records, HashMap-backed storage, RAM/VRAM batch governors, and expanded
-  validation. The branch is an older snapshot, not a missing feature patch.
-- fix/embedding-legacy-runtime: its runtime configuration and retriever
-  foundations are present in master; master retriever includes newer
-  generation-aware behavior. No safe branch-only code was identified.
-- fix/runtime-model-metadata: runtime model metadata and frontend runtime
-  integration are present in the newer master implementation. No safe
-  branch-only behavior was identified.
-- fix/workspace-engineering-hardening: the master backend/frontend contain
-  newer workspace patch, rollback, permission-grant, task, DAG, and UI flows.
-  The branch is an older snapshot and must not overwrite master.
-- ChatGPT: only the historical 2770-line analysis TXT is unique. It is not
-  executable code and is not imported, preserving CRAI-WORK-LOG.txt as the
-  single work log.
-
-Integration outcome:
-- No outstanding branch has a verified executable source change missing from
-  master. No branch merge or cherry-pick is appropriate; all candidate source
-  changes are already represented by newer master implementations.
-- No branches were deleted. Branch deletion is not exposed by the available
-  GitHub connector actions. Do not report branch cleanup as complete.
-- No source files were modified during this audit. This result is a branch
-  reconciliation finding, not a claim that CRAI implementation is complete.
-
-CI evidence:
-- Master HEAD 161199d2c263e8abce4e9938d972e55b6663ab62 has push workflow
-  run 49200989509 (run #365), completed FAILURE.
-- All four jobs report FAILURE: Asset Agent Windows, Backend Windows,
-  Game E2E SDK, and Frontend production build.
-- Both job-step retrieval and job-log retrieval are unavailable; GitHub returns
-  BlobNotFound (404) for each job and the job payload has no step summaries.
-  Exact failing commands and root causes cannot be established from this run.
-- CI is NOT green. The next engineering task is to restore accessible workflow
-  diagnostics or reproduce each job locally/through another authorized runner,
-  then fix evidenced failures and rerun the full matrix.
-
-
---------------------------------------------
-2026-12-14 master Actions retry
---------------------------------------------
-- Requested rerun of failed jobs for workflow run #365 (run ID 49200989509)
-  on master source commit 161199d2c263e8abce4e9938d972e55b6663ab62.
-- GitHub accepted the rerun request (success=true). The retry is now in progress.
-- Retry attempt has exposed step summaries again. At the latest observation:
-  * Frontend: setup, checkout, Node install, and dependency install succeeded;
-    Frontend lint was running.
-  * Backend Windows, Asset Agent Windows, Game E2E SDK: setup, checkout,
-    and stable Rust installation succeeded; Cargo cache steps were running.
-- No conclusion is available yet. Wait for all four jobs to complete, then
-  inspect failed step summaries and retrieve logs from the new attempt.
-- This retry validates the source commit above; the only later master commit
-  is a work-log-only [skip ci] update, with no source changes.
-
-
---------------------------------------------
-2026-12-14 Backend formatting failure
---------------------------------------------
-- Re-run of workflow #365 (run ID 49200989509) completed: Frontend, Asset Agent Windows, and Game E2E SDK jobs passed.
-- Backend Windows job failed at `cargo fmt --manifest-path backend/Cargo.toml --all -- --check`.
-- Rustfmt reported formatting-only diffs in backend/src/agent_execution.rs and backend/src/execution_trace.rs; Backend cargo check, Clippy, tests, and release build were skipped because formatting failed.
-- Applied only the exact rustfmt layout changes reported by the runner. No behavior or logic changes intended.
-- Pending validation: rerun Backend formatting, then cargo check, Clippy, tests, and release build on master.
-
-
---------------------------------------------
-2026-12-14 Backend Clippy compile failure
---------------------------------------------
-- Workflow #366 (run ID 49207243683) passed Frontend, Asset Agent Windows, and Game E2E SDK jobs.
-- Backend Rust formatting and cargo check passed; Clippy failed while compiling the backend test target.
-- Compiler diagnostic: E0308 at backend/src/agent_execution.rs:16907, arguments to agent_run_has_pending_patch were incorrect.
-- Root cause confirmed from the function signature: project_id and run_id are String, but the final test assertion passed string slices.
-- Corrected the test call to pass owned String values using to_owned(); no production behavior changed.
-- Fix committed directly to master as 569808e1596cae8fba4a7f09c752947a2965e5a1. Awaiting CI validation.
+2026-12-16 — Architecture directive reset
+-----------------------------------------
+- Replaced the previous chronological work-log contents with this single
+  authoritative architecture notice, implementation plan and acceptance
+  contract, as requested.
+- Explicitly recorded direct Agent-to-Agent Socket IPC, shared Task Protocol,
+  Elasticsearch Task Workspace, single SQLite Writer Agent and Elasticsearch
+  on-demand Embedding Cache over preserved JSONL source data.
+- This documentation update does not itself implement or validate the plan.
+- Next implementation action: audit Task Protocol, IPC, Workspace and all
+  production SQLite write callsites; then implement in dependency order.
+- Tests run for this documentation-only change: none.
