@@ -436,6 +436,7 @@ async fn renew_distributed_admission_lease(
     }
 }
 
+#[cfg(test)]
 async fn acquire_distributed_admission(
     pool: &SqlitePool,
     endpoint_key: &str,
@@ -454,6 +455,7 @@ async fn acquire_distributed_admission(
     .await
 }
 
+#[cfg(test)]
 async fn acquire_distributed_admission_with_priority(
     pool: &SqlitePool,
     endpoint_key: &str,
@@ -1117,6 +1119,9 @@ impl RuntimeManager {
         self.queued_requests.fetch_add(1, Ordering::AcqRel);
         let queue_waiter = RuntimeQueueWaiter(self.queued_requests.clone());
         let distributed_admission = if let Some(pool) = self.admission_store.as_ref() {
+            let writer = self.admission_writer.as_ref().ok_or_else(|| {
+                "Shared runtime admission requires the Agent DB SQLite writer".to_string()
+            })?;
             let local_limit = self.effective_in_flight_limit();
             let shared_limit = shared_resource_admission_limit(pool, self.max_in_flight).await;
             Some(
@@ -1127,7 +1132,7 @@ impl RuntimeManager {
                     queue_deadline.saturating_duration_since(tokio::time::Instant::now()),
                     priority,
                     &self.admission_schema,
-                    self.admission_writer.clone(),
+                    Some(writer.clone()),
                 )
                 .await?,
             )
