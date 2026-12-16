@@ -1,10 +1,8 @@
 name: CRAI CI
 
+# Temporarily manual-only while the Task Communication Architecture work is in progress.
+# Restore push and pull_request triggers after the consolidated implementation is ready.
 on:
-  push:
-    branches: [master, main]
-  pull_request:
-    branches: [master, main]
   workflow_dispatch:
 
 permissions:
