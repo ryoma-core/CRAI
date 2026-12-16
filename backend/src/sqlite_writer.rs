@@ -146,7 +146,7 @@ impl SqliteWriteQueue {
             .unwrap_or(DEFAULT_QUEUE_CAPACITY);
         sqlx::raw_sql(
             r#"
-            CREATE TABLE IF NOT EXISTS sqlite_write_requests (
+            CREATE TABLE IF NOT EXISTS crai_write_requests (
                 sequence INTEGER PRIMARY KEY AUTOINCREMENT,
                 request_id TEXT NOT NULL UNIQUE,
                 requester TEXT NOT NULL,
@@ -157,8 +157,8 @@ impl SqliteWriteQueue {
                 created_at_unix INTEGER NOT NULL DEFAULT (unixepoch()),
                 completed_at_unix INTEGER
             );
-            CREATE INDEX IF NOT EXISTS idx_sqlite_write_requests_pending
-                ON sqlite_write_requests(status, sequence);
+            CREATE INDEX IF NOT EXISTS idx_crai_write_requests_pending
+                ON crai_write_requests(status, sequence);
             "#,
         )
         .execute(&pool)
@@ -207,7 +207,7 @@ impl SqliteWriteQueue {
                 };
 
                 let inserted = sqlx::query(
-                    "INSERT INTO sqlite_write_requests(request_id,requester,statements_json,status) VALUES(?,?,?,'queued')",
+                    "INSERT INTO crai_write_requests(request_id,requester,statements_json,status) VALUES(?,?,?,'queued')",
                 )
                 .bind(&envelope.request.request_id)
                 .bind(&envelope.request.requester)
@@ -258,7 +258,7 @@ impl SqliteWriteQueue {
                 COALESCE(SUM(CASE WHEN status='queued' THEN 1 ELSE 0 END),0) AS queued,
                 COALESCE(SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END),0) AS completed,
                 COALESCE(SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END),0) AS failed
-             FROM sqlite_write_requests",
+             FROM crai_write_requests",
         )
         .fetch_one(&self.pool)
         .await
@@ -284,7 +284,7 @@ impl SqliteWriteQueue {
     /// process restart. Terminal records are retained for a bounded period.
     pub async fn status(&self, request_id: &str) -> Result<Option<WriteRequestStatus>, String> {
         let row = sqlx::query(
-            "SELECT status,result_json,error_text FROM sqlite_write_requests WHERE request_id=?",
+            "SELECT status,result_json,error_text FROM crai_write_requests WHERE request_id=?",
         )
         .bind(request_id)
         .fetch_optional(&self.pool)
@@ -383,7 +383,7 @@ impl SqliteWriteQueue {
 
 async fn load_pending(pool: &SqlitePool) -> Result<Vec<PersistedRequest>, sqlx::Error> {
     let rows: Vec<SqliteRow> = sqlx::query(
-        "SELECT request_id,requester,statements_json FROM sqlite_write_requests WHERE status='queued' ORDER BY sequence",
+        "SELECT request_id,requester,statements_json FROM crai_write_requests WHERE status='queued' ORDER BY sequence",
     )
     .fetch_all(pool)
     .await?;
@@ -486,7 +486,7 @@ async fn process_request(
     };
     let encoded = serde_json::to_string(&result).map_err(|error| error.to_string())?;
     sqlx::query(
-        "UPDATE sqlite_write_requests SET status='completed',statements_json='[]',result_json=?,completed_at_unix=unixepoch() WHERE request_id=? AND status='queued'",
+        "UPDATE crai_write_requests SET status='completed',statements_json='[]',result_json=?,completed_at_unix=unixepoch() WHERE request_id=? AND status='queued'",
     )
     .bind(encoded)
     .bind(&request.request_id)
@@ -502,12 +502,12 @@ async fn process_request(
 
 async fn prune_terminal_requests(pool: &SqlitePool) -> Result<(), String> {
     sqlx::query(
-        "DELETE FROM sqlite_write_requests
+        "DELETE FROM crai_write_requests
          WHERE status IN ('completed','failed')
            AND (
              completed_at_unix < unixepoch() - 604800
              OR sequence NOT IN (
-               SELECT sequence FROM sqlite_write_requests
+               SELECT sequence FROM crai_write_requests
                WHERE status IN ('completed','failed')
                ORDER BY sequence DESC LIMIT 10000
              )
@@ -521,7 +521,7 @@ async fn prune_terminal_requests(pool: &SqlitePool) -> Result<(), String> {
 
 async fn mark_failed(pool: &SqlitePool, request_id: &str, error: &str) -> Result<(), String> {
     sqlx::query(
-        "UPDATE sqlite_write_requests SET status='failed',statements_json='[]',error_text=?,completed_at_unix=unixepoch() WHERE request_id=? AND status='queued'",
+        "UPDATE crai_write_requests SET status='failed',statements_json='[]',error_text=?,completed_at_unix=unixepoch() WHERE request_id=? AND status='queued'",
     )
     .bind(error.chars().take(2048).collect::<String>())
     .bind(request_id)
@@ -548,6 +548,25 @@ mod tests {
             .unwrap();
         let writer = SqliteWriteQueue::start(pool.clone(), "test").await.unwrap();
         (pool, writer)
+    }
+
+    #[tokio::test]
+    async fn writer_initializes_application_owned_journal_schema() {
+        let (pool, _writer) = queue().await;
+        let objects: Vec<(String, String)> = sqlx::query_as(
+            "SELECT type, name FROM sqlite_master WHERE name LIKE '%write_requests%' ORDER BY type, name",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(objects.iter().any(|(kind, name)| {
+            kind == "table" && name == "crai_write_requests"
+        }));
+        assert!(objects.iter().any(|(kind, name)| {
+            kind == "index" && name == "idx_crai_write_requests_pending"
+        }));
+        assert!(!objects.iter().any(|(_, name)| name.starts_with("sqlite_")));
+        pool.close().await;
     }
 
     #[tokio::test]
@@ -714,7 +733,7 @@ mod tests {
         assert_eq!(status.status, "completed");
         assert_eq!(status.result.unwrap().rows_affected, 1);
         let stored_payload: String = sqlx::query_scalar(
-            "SELECT statements_json FROM sqlite_write_requests WHERE request_id=?",
+            "SELECT statements_json FROM crai_write_requests WHERE request_id=?",
         )
         .bind(&request_id)
         .fetch_one(&pool)
@@ -780,7 +799,7 @@ mod tests {
             .unwrap();
         assert_eq!(value, "after-error");
         let status: String = sqlx::query_scalar(
-            "SELECT status FROM sqlite_write_requests ORDER BY sequence LIMIT 1",
+            "SELECT status FROM crai_write_requests ORDER BY sequence LIMIT 1",
         )
         .fetch_one(&pool)
         .await
