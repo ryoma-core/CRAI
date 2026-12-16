@@ -1744,3 +1744,47 @@ Verification:
 - P0-1 remains OPEN. Independent Writer Agent process separation, exhaustive
   DB Acquire/Query/Transaction instrumentation and remaining startup/legacy
   maintenance write paths still require completion and validation.
+
+
+2026-12-16 — Runtime Admission lease acquisition Writer migration
+-----------------------------------------------------------------
+- Added typed runtime.admission.attempt Writer operation.
+- The Writer transaction now expires stale leases/waiters, selects the
+  priority-aging queue head, validates/updates persisted capacity, claims a
+  shared slot, and removes the admitted waiter atomically.
+- Lease expiry timestamps are generated inside the Writer transaction rather
+  than before queue admission, preventing a delayed Writer task from publishing
+  an already-aged lease.
+- Waiter registration, waiter cleanup, lease renewal, explicit release and
+  Drop fallback already use Writer submission. Their direct SqlitePool paths
+  are now cfg(test)-only; a production runtime with a missing Writer fails
+  closed (Drop relies on TTL recovery if the Writer is unexpectedly absent).
+- Runtime admission schema creation and priority/enqueued_at migration now use
+  Writer.execute. Schema migration reads pragma_table_info through a read-only
+  pool query, then applies ALTER/backfill statements as one Writer request.
+- The former production WriterTransactionGuard + direct BEGIN IMMEDIATE
+  acquisition path is now retained only in test fallback code.
+
+Changed files:
+- backend/src/runtime_manager.rs
+- backend/src/sqlite_writer.rs
+
+Commits:
+- c8d507fb766ab4f4cc24147179d7f938a94d75c1 — runtime admission transaction
+  helper and typed submission path.
+- 6d6b7b93975241a4a61577aafc792743590d1b98 — typed Writer operation.
+- 8388160e36f6b78d863a887f74df76c2ad72a5c2 — schema migration through Writer.
+- 2f80da21181611a1a550af8a098e68d6555b95f1 — direct pool fallbacks restricted
+  to tests.
+- a82fabb4db375d9429a44b9e09201c764799a427 — schema creation fallbacks
+  restricted to tests.
+- 75d1ebc0598e6131ebefcc9525c5a99fb8f8b7f6 — lease timestamps evaluated
+  inside the Writer transaction.
+
+Verification:
+- Re-fetched Runtime Manager and Writer sources. Confirmed production lease
+  acquisition, schema creation/migration, waiter registration/cleanup, renewal
+  and release submit through Writer.
+- Remaining BEGIN IMMEDIATE and direct pool writes are test-only fallbacks.
+- No cargo fmt/check/test, multi-process fairness test, crash recovery test or
+  Windows runtime validation was run.
