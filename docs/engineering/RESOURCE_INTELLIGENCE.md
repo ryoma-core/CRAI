@@ -120,6 +120,25 @@ Use `-Once` for one sample. `-ProcessNames` can override the default process lis
 
 The Windows collector requires the CIM performance providers and optionally `nvidia-smi.exe`. Unsupported metrics are submitted as NULL. Do not commit the control token or write it to logs.
 
+### Windows collector lifecycle
+
+Use the lifecycle manager to start, inspect, and stop the hidden collector process without manually managing a PowerShell window:
+
+```powershell
+$env:CRAI_CONTROL_TOKEN = '<control-token>'
+.\scripts\Manage-CRAIResourceCollector.ps1 -Action Start -ProjectId '<project-id>'
+.\scripts\Manage-CRAIResourceCollector.ps1 -Action Status
+.\scripts\Manage-CRAIResourceCollector.ps1 -Action Stop
+```
+
+To start it automatically at the current Windows user's interactive logon:
+
+```powershell
+.\scripts\Manage-CRAIResourceCollector.ps1 -Action InstallLogonTask -ProjectId '<project-id>'
+```
+
+Remove the logon task with `-Action UninstallLogonTask`. The task runs as the current interactive user and reads `CRAI_CONTROL_TOKEN` from that user's environment; the token is not written to the task definition, PID state file, or collector command line. Configure the token as a user environment variable if the scheduled task must access it after logon. The manager stores only PID/project metadata under `%LOCALAPPDATA%\\CRAI\\state` and stdout/stderr logs under `%LOCALAPPDATA%\\CRAI\\logs`. The collector retries transient sampling or HTTP ingest failures at the configured interval.
+
 ## Linux / OCI collector
 
 Requires Python 3.10+. Run on the OCI host where possible, so the sample represents host resources rather than a container's restricted view:
