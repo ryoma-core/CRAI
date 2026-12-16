@@ -342,11 +342,10 @@ impl SqliteWriteQueue {
         .map_err(|error| format!("SQLite writer barrier failed before WAL checkpoint: {error}"))?;
 
         let acquire_started = Instant::now();
-        let mut connection = self
-            .pool
-            .acquire()
-            .await
-            .map_err(|error| format!("SQLite WAL checkpoint connection acquire failed: {error}"))?;
+        let mut connection =
+            self.pool.acquire().await.map_err(|error| {
+                format!("SQLite WAL checkpoint connection acquire failed: {error}")
+            })?;
         self.timing.record_acquire(acquire_started.elapsed());
 
         let query_started = Instant::now();
