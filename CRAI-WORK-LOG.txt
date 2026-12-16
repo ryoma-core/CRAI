@@ -2764,3 +2764,39 @@ Next Agent Execution targets:
 - Runtime capacity lease claim, renewal and release writes.
 - Agent Run finalization transaction.
 - Verification attachment and remaining dispatch lifecycle writes.
+
+2026-12-16 — Agent Execution Writer integration: resume cleanup + feedback
+----------------------------------------------------------------------------
+- Completed the resume-failure compensation Writer operation:
+  dispatch owner/epoch/expiry validation, dispatch failure transition and linked
+  Project Task failure update are atomic. A task mismatch returns an error so
+  the Writer rolls back the dispatch update.
+- The resume-recovery stage update now uses the fenced execution-stage Writer
+  operation; the remaining direct call to the test-only Pool stage helper was
+  removed from the production resume handler.
+- Added PersistAgentRunFeedbackCommand and
+  persist_agent_run_feedback_in_writer_transaction. Agent Run tool-feedback
+  updates now execute through the Writer and retain the running-state
+  precondition.
+- Migrated all eight production feedback persistence call sites to agent_writer.
+  The legacy Pool helper is cfg(test)-only.
+- Added Writer operation AgentRunFeedbackPersist, submit API and Task IPC route
+  agent.run.feedback.persist.
+- Re-fetched Agent Execution, SQLite Writer and Task Dispatcher. Source checks
+  confirm resume cleanup and feedback commands/helpers/operations/APIs/routes
+  and production call sites. The only remaining legacy feedback function is
+  cfg(test).
+- No cargo fmt/check/clippy/tests or Windows runtime validation were executed.
+  Source-level verification only; Agent Execution remains incomplete.
+
+Commits:
+- be0d0225611e1fa24a915e7a29f5225031dd6428 — resume cleanup work-log record.
+- 8bd752f6b9eed92d874308e284b66dac3f27f72d — feedback command/helper and
+  production call-site migration.
+- 3bda90836616429fe6341300ff9b224dc9251298 — Writer operation and submit API.
+- 47f92fbe8b3784cd3dfd476250cdc395cfdc3838 — Task IPC route.
+
+Next Agent Execution targets:
+- Runtime capacity lease claim, renewal and release writes.
+- Agent Run finalization transaction.
+- Verification attachment and remaining dispatch lifecycle writes.
