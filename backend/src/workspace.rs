@@ -4311,141 +4311,49 @@ pub async fn rollback_patch_batch(
         ));
     }
 
-    // Use the pool-owned transaction so rollback cleanup can reacquire the
-    // single-connection Agent DB pool after the transaction is finished.
-    let _agent_writer_guard = state.agent_writer.lock_transaction().await;
-    let mut tx = match state.agent_db.begin().await {
-        Ok(tx) => tx,
-        Err(error) => {
+    let command = PatchBatchRollbackCommand {
+        project_id: project_id.clone(),
+        batch_id: batch_id.clone(),
+        patches: files.iter().map(|item| PatchBatchRollbackRecord {
+            id: item.id.clone(),
+            path: item.path.clone(),
+            applied_hash: item.applied_hash.clone(),
+            original_hash: item.original_hash.clone(),
+        }).collect(),
+    };
+    let task = workspace_writer_task("workspace.patch_batch.rollback");
+    let writer_result = match state.agent_writer.submit_patch_batch_rollback_task(&task, command).await {
+        Ok(ticket) => ticket.wait().await.map(|result| result.returned_text.unwrap_or_else(|| "{}".into())),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = writer_result {
+        // A Writer commit error can be ambiguous. Read the durable marker before
+        // compensating files, so a committed rollback is never undone blindly.
+        let committed = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM project_patch_batch_rollbacks
+             WHERE batch_id=? AND project_id=? AND status='rolled_back'",
+        )
+        .bind(&batch_id).bind(&project_id)
+        .fetch_one(&state.agent_db).await.unwrap_or(0) > 0;
+        if !committed {
+            let mut compensation_errors = Vec::new();
             for restored_index in restored.iter().rev() {
                 let item = &files[*restored_index];
-                if let Ok(current) = tokio::fs::read(&item.file).await {
-                    if patch_engine::sha256_hex(&current) == item.original_hash {
-                        let _ = atomic_replace(&item.file, item.proposed.as_bytes()).await;
+                match tokio::fs::read(&item.file).await {
+                    Ok(current) if patch_engine::sha256_hex(&current) == item.original_hash => {
+                        if let Err(restore_error) = atomic_replace(&item.file, item.proposed.as_bytes()).await {
+                            compensation_errors.push(format!("{}: {}", item.path, restore_error));
+                        }
                     }
+                    Ok(current) if patch_engine::sha256_hex(&current) == item.applied_hash => {}
+                    _ => compensation_errors.push(format!("{}: content changed; compensation refused", item.path)),
                 }
             }
-            for held in &locked {
-                release_patch_lock(&state, held).await;
-            }
-            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
+            for held in &locked { release_patch_lock(&state, held).await; }
+            let suffix = if compensation_errors.is_empty() { String::new() }
+                else { format!("; compensation issues: {}", compensation_errors.join(", ")) };
+            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Rollback state commit failed: {error}{suffix}")));
         }
-    };
-    let mut db_error: Option<String> = None;
-    for item in &files {
-        match sqlx::query("UPDATE project_patch_proposals SET status='rolled_back',updated_at=CURRENT_TIMESTAMP WHERE id=? AND project_id=? AND status='applied' AND applied_sha256=?")
-            .bind(&item.id).bind(&project_id).bind(&item.applied_hash).execute(&mut *tx).await {
-            Ok(result) if result.rows_affected()==1=>{},
-            Ok(_)=>{db_error=Some(format!("Patch state changed during rollback: {}",item.path));break;},
-            Err(error)=>{db_error=Some(error.to_string());break;}
-        }
-    }
-    if db_error.is_none() {
-        let files_json = json!(files
-            .iter()
-            .map(|item| json!({"path":item.path,"restored_sha256":item.original_hash}))
-            .collect::<Vec<_>>())
-        .to_string();
-        if let Err(error)=sqlx::query("INSERT INTO project_patch_batch_rollbacks(batch_id,project_id,status,files_json) VALUES(?,?,'rolled_back',?)")
-            .bind(&batch_id).bind(&project_id).bind(files_json).execute(&mut *tx).await {
-            db_error=Some(error.to_string());
-        }
-    }
-    if db_error.is_none() {
-        if let Err(error)=crate::semantic_repair_lineage::record_in_transaction(
-            &mut *tx,&project_id,None,&batch_id,"rolled_back",
-            "Applied Patch Batch was rolled back after hash-checked restoration",
-            json!({"file_count":files.len(),"paths":files.iter().map(|item|item.path.clone()).collect::<Vec<_>>()})
-        ).await { db_error=Some(format!("Repair lineage rollback recording failed: {error}")); }
-    }
-    if db_error.is_none() {
-        if let Err(error)=agent_control::record_event_in_transaction(&mut tx,&project_id,"patch_batch.rolled_back",Some(&batch_id),
-            json!({"file_count":files.len(),"paths":files.iter().map(|item|item.path.clone()).collect::<Vec<_>>()})).await {
-            db_error=Some(format!("Patch batch rollback audit recording failed: {error}"));
-        }
-    }
-    #[cfg(test)]
-    if db_error.is_none() {
-        let should_fail = {
-            let mut fault = PATCH_ROLLBACK_AUDIT_FAILURE
-                .lock()
-                .expect("rollback audit fault mutex poisoned");
-            if fault.as_deref() == Some(batch_id.as_str()) {
-                *fault = None;
-                true
-            } else {
-                false
-            }
-        };
-        if should_fail {
-            db_error = Some("Injected rollback audit persistence failure".into());
-        }
-    }
-
-    if let Some(error) = db_error {
-        tx.rollback().await.ok();
-        let mut compensation_errors = Vec::new();
-        for restored_index in restored.iter().rev() {
-            let item = &files[*restored_index];
-            match tokio::fs::read(&item.file).await {
-                Ok(current) if patch_engine::sha256_hex(&current) == item.original_hash => {
-                    if let Err(restore_error) =
-                        atomic_replace(&item.file, item.proposed.as_bytes()).await
-                    {
-                        compensation_errors.push(format!("{}: {}", item.path, restore_error));
-                    }
-                }
-                Ok(current) if patch_engine::sha256_hex(&current) == item.applied_hash => {}
-                _ => compensation_errors.push(format!(
-                    "{}: content changed; compensation refused",
-                    item.path
-                )),
-            }
-        }
-        for held in &locked {
-            release_patch_lock(&state, held).await;
-        }
-        let suffix = if compensation_errors.is_empty() {
-            String::new()
-        } else {
-            format!("; compensation issues: {}", compensation_errors.join(", "))
-        };
-        return Err(api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("{error}{suffix}"),
-        ));
-    }
-    if let Err(error) = tx.commit().await {
-        let mut compensation_errors = Vec::new();
-        for restored_index in restored.iter().rev() {
-            let item = &files[*restored_index];
-            match tokio::fs::read(&item.file).await {
-                Ok(current) if patch_engine::sha256_hex(&current) == item.original_hash => {
-                    if let Err(restore_error) =
-                        atomic_replace(&item.file, item.proposed.as_bytes()).await
-                    {
-                        compensation_errors.push(format!("{}: {}", item.path, restore_error));
-                    }
-                }
-                Ok(current) if patch_engine::sha256_hex(&current) == item.applied_hash => {}
-                _ => compensation_errors.push(format!(
-                    "{}: content changed; compensation refused",
-                    item.path
-                )),
-            }
-        }
-        for held in &locked {
-            release_patch_lock(&state, held).await;
-        }
-        let suffix = if compensation_errors.is_empty() {
-            String::new()
-        } else {
-            format!("; compensation issues: {}", compensation_errors.join(", "))
-        };
-        return Err(api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Rollback state commit failed: {error}{suffix}"),
-        ));
     }
     for held in &locked {
         release_patch_lock(&state, held).await;
@@ -4701,189 +4609,45 @@ pub async fn apply_patch_batch(
         ));
     }
 
-    // Let SQLx own the pooled connection for the transaction. Holding a
-    // separate PoolConnection while also releasing locks through the pool can
-    // deadlock a single-connection Agent DB pool, and makes explicit drop
-    // ordering fragile on the transaction-begin error path.
-    let _agent_writer_guard = state.agent_writer.lock_transaction().await;
-    let mut tx = match state.agent_db.begin().await {
-        Ok(tx) => tx,
-        Err(error) => {
-            for patch in prepared.iter().rev() {
-                if let Ok(current) = tokio::fs::read(&patch.file).await {
-                    if patch_engine::sha256_hex(&current) == patch.proposed_hash {
-                        let _ = atomic_replace(&patch.file, patch.original.as_bytes()).await;
-                    }
-                }
-            }
-            for held in &locked {
-                release_patch_lock(&state, held).await;
-            }
-            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
-        }
+    let command = PatchBatchApplyCommand {
+        project_id: project_id.clone(),
+        batch_id: batch_id.clone(),
+        patches: prepared.iter().map(|patch| PatchBatchApplyRecord {
+            id: patch.id.clone(),
+            path: patch.path.clone(),
+            expected_hash: patch.expected.clone(),
+            proposed_hash: patch.proposed_hash.clone(),
+        }).collect(),
     };
-    let mut db_error = None;
-    for patch in &prepared {
-        let result = sqlx::query("UPDATE project_patch_proposals SET status = 'applied', applied_sha256 = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'approved' AND expected_sha256 = ?")
-            .bind(&patch.proposed_hash).bind(&patch.id).bind(&project_id).bind(&patch.expected)
-            .execute(&mut *tx).await;
-        match result {
-            Ok(result) if result.rows_affected() == 1 => {}
-            Ok(_) => {
-                db_error = Some(format!(
-                    "Patch state changed during batch apply: {}",
-                    patch.path
-                ));
-                break;
-            }
-            Err(error) => {
-                db_error = Some(error.to_string());
-                break;
-            }
-        }
-    }
-    if db_error.is_none() {
-        match sqlx::query("UPDATE project_patch_batches SET status = 'applied', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'approved'")
-            .bind(&batch_id).bind(&project_id).execute(&mut *tx).await {
-            Ok(result) if result.rows_affected() == 1 => {}
-            Ok(_) => db_error = Some("Patch batch state changed during apply".to_string()),
-            Err(error) => db_error = Some(error.to_string()),
-        }
-    }
-    if db_error.is_none() {
-        let update_linked_runs = sqlx::query(
-            "UPDATE agent_runs
-             SET status=CASE
-                 WHEN EXISTS(
-                     SELECT 1 FROM agent_run_patch_batches l
-                     JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
-                     WHERE l.project_id=agent_runs.project_id AND l.run_id=agent_runs.id AND b.status IN ('proposed','approved')
-                 ) THEN 'awaiting_approval'
-                 WHEN EXISTS(
-                     SELECT 1 FROM agent_run_patch_batches l
-                     JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
-                     WHERE l.project_id=agent_runs.project_id AND l.run_id=agent_runs.id AND b.status='applied'
-                 ) THEN 'awaiting_user_verification'
-                 ELSE 'failed'
-             END,
-             updated_at_unix=CAST(strftime('%s','now') AS INTEGER),
-             finished_at_unix=CAST(strftime('%s','now') AS INTEGER)
-             WHERE project_id=? AND id IN (
-                 SELECT run_id FROM agent_run_patch_batches WHERE project_id=? AND batch_id=?
-             ) AND status IN ('awaiting_approval','failed','completed')"
-        ).bind(&project_id).bind(&project_id).bind(&batch_id)
-            .execute(&mut *tx).await;
-        if let Err(error) = update_linked_runs {
-            db_error = Some(error.to_string());
-        }
-    }
-    if db_error.is_none() {
-        // Older Agent DB schemas may not contain acceptance evidence storage yet.
-        // In that case there can be no persisted acceptance links to invalidate.
-        // Once the table exists, invalidate prior pass results in the same transaction.
-        let acceptance_table_exists = sqlx::query_scalar::<_, i64>(
-            "SELECT EXISTS(
-                SELECT 1 FROM sqlite_master
-                WHERE type='table' AND name='acceptance_test_links'
-            )",
+    let task = workspace_writer_task("workspace.patch_batch.apply");
+    let writer_result = match state.agent_writer.submit_patch_batch_apply_task(&task, command).await {
+        Ok(ticket) => ticket.wait().await.map(|result| result.returned_text.unwrap_or_else(|| "{}".into())),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = writer_result {
+        // Resolve an ambiguous Writer commit before restoring filesystem bytes.
+        let committed = sqlx::query_scalar::<_, i64>(
+            "SELECT COUNT(*) FROM project_patch_batches WHERE id=? AND project_id=? AND status='applied'",
         )
-        .fetch_one(&mut *tx)
-        .await;
-        match acceptance_table_exists {
-            Ok(1) => {
-                let stale_acceptance = sqlx::query(
-                    "UPDATE acceptance_test_links
-                     SET status='stale',updated_at_unix=CAST(strftime('%s','now') AS INTEGER)
-                     WHERE project_id=? AND task_id=(
-                         SELECT task_id FROM project_patch_batches WHERE id=? AND project_id=?
-                     ) AND status='passed'",
-                )
-                .bind(&project_id)
-                .bind(&batch_id)
-                .bind(&project_id)
-                .execute(&mut *tx)
-                .await;
-                if let Err(error) = stale_acceptance {
-                    db_error = Some(format!("Acceptance evidence invalidation failed: {error}"));
-                }
-            }
-            Ok(_) => {}
-            Err(error) => {
-                db_error = Some(format!("Acceptance evidence schema check failed: {error}"));
-            }
-        }
-    }
-    if db_error.is_none() {
-        if let Err(error)=crate::semantic_repair_lineage::record_in_transaction(
-            &mut *tx,&project_id,None,&batch_id,"applied",
-            "Patch Batch applied and every file passed independent post-write hash verification",
-            json!({"file_count":prepared.len(),"paths":prepared.iter().map(|patch|patch.path.clone()).collect::<Vec<_>>()})
-        ).await { db_error=Some(format!("Repair lineage apply recording failed: {error}")); }
-    }
-    if db_error.is_none() {
-        if let Err(error) = agent_control::record_event_in_transaction(
-            &mut tx, &project_id, "patch_batch.applied", Some(&batch_id),
-            json!({"file_count":prepared.len(),"paths":prepared.iter().map(|patch|patch.path.clone()).collect::<Vec<_>>()})
-        ).await {
-            db_error = Some(format!("Patch batch audit recording failed: {error}"));
-        }
-    }
-    if let Some(error) = db_error {
-        tx.rollback().await.ok();
-        let mut rollback_errors = Vec::new();
-        for patch in prepared.iter().rev() {
-            match tokio::fs::read(&patch.file).await {
-                Ok(current) if patch_engine::sha256_hex(&current) == patch.proposed_hash => {
-                    if let Err(restore_error) =
-                        atomic_replace(&patch.file, patch.original.as_bytes()).await
-                    {
-                        rollback_errors.push(format!("{}: {}", patch.path, restore_error));
+        .bind(&batch_id).bind(&project_id)
+        .fetch_one(&state.agent_db).await.unwrap_or(0) > 0;
+        if !committed {
+            let mut rollback_errors = Vec::new();
+            for patch in prepared.iter().rev() {
+                match tokio::fs::read(&patch.file).await {
+                    Ok(current) if patch_engine::sha256_hex(&current) == patch.proposed_hash => {
+                        if let Err(restore_error) = atomic_replace(&patch.file, patch.original.as_bytes()).await {
+                            rollback_errors.push(format!("{}: {}", patch.path, restore_error));
+                        }
                     }
+                    _ => rollback_errors.push(format!("{}: content changed; restore refused", patch.path)),
                 }
-                _ => rollback_errors
-                    .push(format!("{}: content changed; restore refused", patch.path)),
             }
+            for held in &locked { release_patch_lock(&state, held).await; }
+            let suffix = if rollback_errors.is_empty() { String::new() }
+                else { format!("; rollback issues: {}", rollback_errors.join(", ")) };
+            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("{error}{suffix}")));
         }
-        for held in &locked {
-            release_patch_lock(&state, held).await;
-        }
-        let suffix = if rollback_errors.is_empty() {
-            String::new()
-        } else {
-            format!("; rollback issues: {}", rollback_errors.join(", "))
-        };
-        return Err(api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("{error}{suffix}"),
-        ));
-    }
-    if let Err(error) = tx.commit().await {
-        let mut rollback_errors = Vec::new();
-        for patch in prepared.iter().rev() {
-            match tokio::fs::read(&patch.file).await {
-                Ok(current) if patch_engine::sha256_hex(&current) == patch.proposed_hash => {
-                    if let Err(restore_error) =
-                        atomic_replace(&patch.file, patch.original.as_bytes()).await
-                    {
-                        rollback_errors.push(format!("{}: {}", patch.path, restore_error));
-                    }
-                }
-                _ => rollback_errors
-                    .push(format!("{}: content changed; restore refused", patch.path)),
-            }
-        }
-        for held in &locked {
-            release_patch_lock(&state, held).await;
-        }
-        let suffix = if rollback_errors.is_empty() {
-            String::new()
-        } else {
-            format!("; rollback issues: {}", rollback_errors.join(", "))
-        };
-        return Err(api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Batch status commit failed: {error}{suffix}"),
-        ));
     }
     for held in &locked {
         release_patch_lock(&state, held).await;
