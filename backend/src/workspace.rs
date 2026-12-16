@@ -834,7 +834,7 @@ pub struct SaveConversation {
     pub messages: Vec<SaveMessage>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SaveMessage {
     pub id: Option<String>,
     pub role: String,
@@ -1599,145 +1599,63 @@ pub async fn delete_project(
     })))
 }
 
-pub async fn save_conversation(
-    State(state): State<Arc<AppState>>,
-    Json(payload): Json<SaveConversation>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let title = payload.title.trim();
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SaveConversationCommand {
+    pub id: String,
+    pub project_id: Option<String>,
+    pub title: String,
+    pub is_archived: bool,
+    pub messages: Vec<SaveMessage>,
+}
 
-    if title.is_empty() || payload.messages.is_empty() {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "Title and at least one message are required",
-        ));
-    }
-
-    if payload
-        .messages
-        .iter()
-        .any(|m| !matches!(m.role.as_str(), "user" | "assistant" | "system"))
-    {
-        return Err(api_error(StatusCode::BAD_REQUEST, "Invalid message role"));
-    }
-
-    // Validate all metadata before opening the replacement transaction. This keeps
-    // malformed envelopes from deleting/replacing a previously saved conversation.
-    for message in &payload.messages {
-        if let Some(envelope) = message.evidence_envelope.as_ref() {
-            if message.role != "assistant" {
-                return Err(api_error(
-                    StatusCode::BAD_REQUEST,
-                    "Evidence Envelope metadata is only valid on assistant messages",
-                ));
-            }
-            crate::evidence_envelope::validate_envelope(envelope)
-                .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
-        }
-    }
-
-    let mut message_ids = HashSet::with_capacity(payload.messages.len());
-    for message in &payload.messages {
-        if let Some(message_id) = message.id.as_deref() {
-            if message_id.trim().is_empty()
-                || message_id.len() > 128
-                || !message_ids.insert(message_id)
-            {
-                return Err(api_error(
-                    StatusCode::BAD_REQUEST,
-                    "Message IDs must be non-empty, unique, and at most 128 bytes",
-                ));
-            }
-        }
-    }
-
-    let id = payload
-        .id
-        .clone()
-        .unwrap_or_else(|| Uuid::new_v4().to_string());
-
-    // Prevent project deletion from racing the cross-database ownership check
-    // and the User DB conversation commit.
-    let _lifecycle_guard = state.project_lifecycle_lock.lock().await;
-    let _user_writer_guard = state.user_writer.lock_transaction().await;
-    let mut tx = state
-        .user_db
-        .begin()
-        .await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-
-    if let Some(project_id) = &payload.project_id {
-        let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
-            .bind(project_id)
-            .fetch_one(&state.agent_db)
-            .await
-            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-
-        if exists == 0 {
-            return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
-        }
-    }
-
-    // Project conversations are always archive-owned, even if an older or
-    // malformed client omits is_archived or explicitly sends false.
-    let is_archived =
-        project_conversation_is_archived(payload.project_id.as_deref(), payload.is_archived);
-
+pub async fn save_conversation_in_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &SaveConversationCommand,
+) -> Result<Value, String> {
     let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM conversations WHERE id = ?")
-        .bind(&id)
-        .fetch_one(&mut *tx)
+        .bind(&command.id)
+        .fetch_one(&mut *connection)
         .await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-
+        .map_err(|error| format!("Conversation lookup failed: {error}"))?;
     if exists > 0 {
         let existing_project_id: Option<String> =
             sqlx::query_scalar("SELECT project_id FROM conversations WHERE id = ?")
-                .bind(&id)
-                .fetch_one(&mut *tx)
+                .bind(&command.id)
+                .fetch_one(&mut *connection)
                 .await
-                .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        if existing_project_id != payload.project_id {
-            return Err(api_error(
-                StatusCode::CONFLICT,
-                "A conversation cannot be detached from or reassigned to its project",
-            ));
+                .map_err(|error| format!("Conversation ownership lookup failed: {error}"))?;
+        if existing_project_id != command.project_id {
+            return Err("CONVERSATION_PROJECT_CONFLICT: A conversation cannot be detached from or reassigned to its project".into());
         }
-
         sqlx::query(
             "UPDATE conversations
              SET project_id = ?, title = ?, is_archived = ?,
                  updated_at = CURRENT_TIMESTAMP
              WHERE id = ?",
         )
-        .bind(&payload.project_id)
-        .bind(title)
-        .bind(is_archived)
-        .bind(&id)
-        .execute(&mut *tx)
+        .bind(&command.project_id)
+        .bind(&command.title)
+        .bind(command.is_archived)
+        .bind(&command.id)
+        .execute(&mut *connection)
         .await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-
-        // Preserve stable Message rows. Execution records reference these IDs as
-        // audit anchors, so a conversation save must never delete/recreate them.
+        .map_err(|error| format!("Conversation update failed: {error}"))?;
     } else {
         sqlx::query(
             "INSERT INTO conversations (id, project_id, title, is_archived)
              VALUES (?, ?, ?, ?)",
         )
-        .bind(&id)
-        .bind(&payload.project_id)
-        .bind(title)
-        .bind(is_archived)
-        .execute(&mut *tx)
+        .bind(&command.id)
+        .bind(&command.project_id)
+        .bind(&command.title)
+        .bind(command.is_archived)
+        .execute(&mut *connection)
         .await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|error| format!("Conversation insert failed: {error}"))?;
     }
 
-    for message in &payload.messages {
-        let message_id = message
-            .id
-            .clone()
-            .unwrap_or_else(|| Uuid::new_v4().to_string());
-
+    for message in &command.messages {
+        let message_id = message.id.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
         let persisted = sqlx::query(
             "INSERT INTO messages (id, conversation_id, role, content, evidence_envelope_json)
              VALUES (?, ?, ?, ?, ?)
@@ -1751,73 +1669,135 @@ pub async fn save_conversation(
                  OR messages.evidence_envelope_json IS NOT excluded.evidence_envelope_json)",
         )
         .bind(&message_id)
-        .bind(&id)
+        .bind(&command.id)
         .bind(&message.role)
         .bind(&message.content)
         .bind(message.evidence_envelope.as_ref().map(Value::to_string))
-        .execute(&mut *tx)
+        .execute(&mut *connection)
         .await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|error| format!("Message persistence failed: {error}"))?;
         if persisted.rows_affected() == 0 {
-            // Zero rows means either the stable row was unchanged or its ID belongs
-            // to another conversation. Distinguish these cases without rewriting it.
             let same_conversation: i64 = sqlx::query_scalar(
                 "SELECT COUNT(*) FROM messages WHERE id=? AND conversation_id=?",
             )
             .bind(&message_id)
-            .bind(&id)
-            .fetch_one(&mut *tx)
+            .bind(&command.id)
+            .fetch_one(&mut *connection)
             .await
-            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            .map_err(|error| format!("Message ownership check failed: {error}"))?;
             if same_conversation != 1 {
-                return Err(api_error(
-                    StatusCode::CONFLICT,
-                    "Message ID is already owned by another conversation",
-                ));
+                return Err("MESSAGE_OWNER_CONFLICT: Message ID is already owned by another conversation".into());
             }
         }
-
         if let Some(envelope) = message.evidence_envelope.as_ref() {
             let query_execution_id = envelope.get("query_execution_id").and_then(Value::as_str);
             let retrieval_run_id = envelope.get("retrieval_run_id").and_then(Value::as_str);
             match (query_execution_id, retrieval_run_id) {
                 (Some(query_id), Some(retrieval_id)) if message.role == "assistant" => {
                     let linked = crate::database::link_execution_records_to_message(
-                        &mut *tx,
+                        &mut *connection,
                         &message_id,
                         query_id,
                         retrieval_id,
                     )
                     .await
-                    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+                    .map_err(|error| format!("Evidence execution link failed: {error}"))?;
                     if !linked {
-                        return Err(api_error(
-                            StatusCode::CONFLICT,
-                            "Evidence Envelope references an unknown or mismatched QueryExecution/RetrievalRun",
-                        ));
+                        return Err("EVIDENCE_LINK_CONFLICT: Evidence Envelope references an unknown or mismatched QueryExecution/RetrievalRun".into());
                     }
                 }
                 (None, None) => {}
-                _ => {
-                    return Err(api_error(
-                        StatusCode::BAD_REQUEST,
-                        "Evidence Envelope must link both execution IDs on an assistant message",
-                    ));
-                }
+                _ => return Err("EVIDENCE_LINK_CONFLICT: Evidence Envelope must link both execution IDs on an assistant message".into()),
             }
         }
     }
-
-    tx.commit()
-        .await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-
-    Ok(Json(json!({
-        "id": id,
-        "saved": true,
-        "message_count": payload.messages.len()
-    })))
+    Ok(json!({
+        "id":command.id,
+        "saved":true,
+        "message_count":command.messages.len()
+    }))
 }
+
+pub async fn save_conversation(
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<SaveConversation>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let title = payload.title.trim();
+    if title.is_empty() || payload.messages.is_empty() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Title and at least one message are required",
+        ));
+    }
+    if payload.messages.iter().any(|message| !matches!(message.role.as_str(), "user" | "assistant" | "system")) {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Invalid message role"));
+    }
+    for message in &payload.messages {
+        if let Some(envelope) = message.evidence_envelope.as_ref() {
+            if message.role != "assistant" {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "Evidence Envelope metadata is only valid on assistant messages",
+                ));
+            }
+            crate::evidence_envelope::validate_envelope(envelope)
+                .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
+        }
+    }
+    let mut message_ids = HashSet::with_capacity(payload.messages.len());
+    for message in &payload.messages {
+        if let Some(message_id) = message.id.as_deref() {
+            if message_id.trim().is_empty() || message_id.len() > 128 || !message_ids.insert(message_id) {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "Message IDs must be non-empty, unique, and at most 128 bytes",
+                ));
+            }
+        }
+    }
+    let id = payload.id.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
+    // Hold the project lifecycle lock across the Agent DB ownership check and
+    // the User Writer commit so project deletion cannot race conversation save.
+    let _lifecycle_guard = state.project_lifecycle_lock.lock().await;
+    if let Some(project_id) = payload.project_id.as_ref() {
+        let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
+            .bind(project_id)
+            .fetch_one(&state.agent_db)
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if exists == 0 {
+            return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+        }
+    }
+    let is_archived = project_conversation_is_archived(
+        payload.project_id.as_deref(),
+        payload.is_archived,
+    );
+    let command = SaveConversationCommand {
+        id,
+        project_id: payload.project_id,
+        title: title.to_owned(),
+        is_archived,
+        messages: payload.messages,
+    };
+    let task = workspace_writer_task("workspace.conversation.save");
+    let ticket = state.user_writer
+        .submit_save_conversation_task(&task, command)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let result = ticket.wait().await.map_err(|error| {
+        if error.contains("CONVERSATION_PROJECT_CONFLICT:")
+            || error.contains("MESSAGE_OWNER_CONFLICT:")
+            || error.contains("EVIDENCE_LINK_CONFLICT:")
+        {
+            api_error(StatusCode::CONFLICT, error)
+        } else {
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, error)
+        }
+    })?;
+    Ok(Json(workspace_writer_result(result)?))
+}
+
 
 pub async fn list_conversations(
     State(state): State<Arc<AppState>>,
