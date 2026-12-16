@@ -525,7 +525,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     println!("CRAI User Database initialized: {user_database_path}");
     println!("CRAI Agent Database initialized: {agent_database_path}");
-    match snapshot::collect_orphaned_blobs(&databases.agent).await {
+    let user_writer = sqlite_writer::SqliteWriteQueue::start(databases.user.clone(), "user")
+        .await
+        .map_err(|error| {
+            std::io::Error::other(format!("User DB writer initialization failed: {error}"))
+        })?;
+    let agent_writer = sqlite_writer::SqliteWriteQueue::start(databases.agent.clone(), "agent")
+        .await
+        .map_err(|error| {
+            std::io::Error::other(format!("Agent DB writer initialization failed: {error}"))
+        })?;
+    let snapshot_storage_lock = lock_order::TrackedMutex::new("snapshot_storage", ());
+    match snapshot::collect_orphaned_blobs(
+        &databases.agent,
+        &agent_writer,
+        &snapshot_storage_lock,
+    ).await {
         Ok(reclaimed) if reclaimed > 0 => {
             println!("Snapshot storage cleanup: {reclaimed} orphaned blobs reclaimed.")
         }
@@ -540,16 +555,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(error) => eprintln!("Unregistered Snapshot blob cleanup deferred: {error}"),
     }
 
-    let user_writer = sqlite_writer::SqliteWriteQueue::start(databases.user.clone(), "user")
-        .await
-        .map_err(|error| {
-            std::io::Error::other(format!("User DB writer initialization failed: {error}"))
-        })?;
-    let agent_writer = sqlite_writer::SqliteWriteQueue::start(databases.agent.clone(), "agent")
-        .await
-        .map_err(|error| {
-            std::io::Error::other(format!("Agent DB writer initialization failed: {error}"))
-        })?;
     cold_archive::initialize_queued(&databases.user, &user_writer, &cold_archive_root)
         .await
         .map_err(|error| {
@@ -654,7 +659,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         user_writer,
         agent_writer,
         pipeline_lock: lock_order::TrackedMutex::new("pipeline", ()),
-        snapshot_storage_lock: lock_order::TrackedMutex::new("snapshot_storage", ()),
+        snapshot_storage_lock,
         project_lifecycle_lock: lock_order::TrackedMutex::new("project_lifecycle", ()),
         asset_vision_qa_lock: lock_order::TrackedMutex::new("asset_vision_qa", ()),
         sync_jobs: knowledge_sync_job::SyncJobManager::open(&knowledge_root).map_err(|error| {
