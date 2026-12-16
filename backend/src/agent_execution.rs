@@ -10671,8 +10671,20 @@ fn completion_judge_required_for_run(
     dispatched_task_count > 0 || acceptance_link_count > 0
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct FinalizeAgentRunCommand {
+    pub project_id: String,
+    pub run_id: String,
+    pub requested_status: String,
+    pub actions_json: String,
+    pub results: Vec<Value>,
+    pub error_text: Option<String>,
+    pub final_answer: String,
+    pub dispatch_lease: Option<(String, String, i64)>,
+}
+
 async fn finalize_agent_run(
-    pool: sqlx::SqlitePool,
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
     project_id: String,
     run_id: String,
     requested_status: String,
@@ -10682,11 +10694,40 @@ async fn finalize_agent_run(
     final_answer: &mut String,
     dispatch_lease: Option<(String, String, i64)>,
 ) -> Result<(String, bool), String> {
-    let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let mut tx = (&mut *tx_connection)
-        .begin()
-        .await
-        .map_err(|error| error.to_string())?;
+    let command = FinalizeAgentRunCommand {
+        project_id, run_id, requested_status, actions_json,
+        results: results.clone(),
+        error_text: error_text.clone(),
+        final_answer: final_answer.clone(),
+        dispatch_lease,
+    };
+    let task = crate::workspace::workspace_writer_task("agent.run.finalize");
+    let ticket = writer.submit_finalize_agent_run_task(&task, command).await?;
+    let result = ticket.wait().await.map_err(|error| format!("Finalize Agent Run: {error}"))?;
+    let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+        .map_err(|error| format!("Decode Agent Run finalization result: {error}"))?;
+    *results = payload.get("results").and_then(Value::as_array).cloned().unwrap_or_default();
+    *error_text = payload.get("error_text").and_then(Value::as_str).map(str::to_owned);
+    *final_answer = payload.get("final_answer").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let status = payload.get("status").and_then(Value::as_str)
+        .ok_or_else(|| "Agent Run finalization Writer result omitted status".to_string())?
+        .to_owned();
+    let cancelled = payload.get("cancelled").and_then(Value::as_bool).unwrap_or(false);
+    Ok((status, cancelled))
+}
+
+pub(crate) async fn finalize_agent_run_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: FinalizeAgentRunCommand,
+) -> Result<Value, String> {
+    let project_id = command.project_id;
+    let run_id = command.run_id;
+    let requested_status = command.requested_status;
+    let actions_json = command.actions_json;
+    let mut results = command.results;
+    let mut error_text = command.error_text;
+    let mut final_answer = command.final_answer;
+    let dispatch_lease = command.dispatch_lease;
     // Acquire the SQLite write transaction while validating the dispatch
     // fencing token, before changing agent_runs. A stale Worker must not
     // finalize its Agent Run and only then discover its lease was reassigned.
@@ -10702,17 +10743,16 @@ async fn finalize_agent_run(
         .bind(lease_owner.clone())
         .bind(lease_epoch)
         .bind(now_unix())
-        .execute(&mut *tx)
+        .execute(&mut *connection)
         .await
         .map_err(|error| error.to_string())?;
         if checked.rows_affected() != 1 {
-            tx.rollback().await.map_err(|error| error.to_string())?;
             return Err("Task dispatch lease expired or was reassigned; stale Agent Run finalization rejected".into());
         }
     }
     let cancel_requested: Option<Option<i64>> = sqlx::query_scalar::<_,Option<i64>>(
         "SELECT cancel_requested_at_unix FROM agent_runs WHERE id=? AND project_id=? AND status='running'"
-    ).bind(run_id.clone()).bind(project_id.clone()).fetch_optional(&mut *tx).await
+    ).bind(run_id.clone()).bind(project_id.clone()).fetch_optional(&mut *connection).await
         .map_err(|error|error.to_string())?;
     let cancel_requested =
         cancel_requested.ok_or_else(|| "Agent Run stopped before finalization".to_string())?;
@@ -10761,7 +10801,7 @@ async fn finalize_agent_run(
         )
         .bind(project_id.clone())
         .bind(run_id.clone())
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *connection)
         .await
         .map_err(|error| format!("Could not inspect dispatched completion tasks: {error}"))?;
         let mapped_acceptance_count: i64 = sqlx::query_scalar(
@@ -10771,7 +10811,7 @@ async fn finalize_agent_run(
         )
         .bind(project_id.clone())
         .bind(run_id.clone())
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *connection)
         .await
         .map_err(|error| format!("Could not inspect completion acceptance mappings: {error}"))?;
         // New task-dispatch runs must fail closed even when a mapping is missing.
@@ -10780,7 +10820,7 @@ async fn finalize_agent_run(
             completion_judge_required_for_run(dispatched_task_count, mapped_acceptance_count);
         let candidate_results = Value::Array(compact_action_results(results));
         match crate::engineering_intelligence::record_completion_judgement_in_transaction(
-            &mut *tx,
+            &mut *connection,
             project_id.clone(),
             run_id.clone(),
             "completed".to_owned(),
@@ -10821,7 +10861,7 @@ async fn finalize_agent_run(
                     }
                 }
                 agent_control::record_event_in_transaction_owned(
-                    &mut tx,
+                    connection,
                     project_id.clone(),
                     "agent_run.completion_judged".to_owned(),
                     Some(run_id.clone()),
@@ -10860,7 +10900,7 @@ async fn finalize_agent_run(
     .bind(now)
     .bind(run_id.clone())
     .bind(project_id.clone())
-    .execute(&mut *tx)
+    .execute(&mut *connection)
     .await
     .map_err(|error| error.to_string())?;
     if updated.rows_affected() != 1 {
@@ -10882,7 +10922,7 @@ async fn finalize_agent_run(
         )
         .bind(dispatch_status).bind(dispatch_status).bind(now)
         .bind(dispatch_id.to_owned()).bind(project_id.clone()).bind(run_id.clone()).bind(lease_owner.clone()).bind(lease_epoch)
-        .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
         if dispatch_update.rows_affected() != 1 {
             return Err("Task dispatch fencing token changed during finalization".into());
         }
@@ -10903,7 +10943,7 @@ async fn finalize_agent_run(
             .bind(dispatch_id.to_owned())
             .bind(project_id.clone())
             .bind(project_id.clone())
-            .execute(&mut *tx)
+            .execute(&mut *connection)
             .await
             .map_err(|error| error.to_string())?;
         }
@@ -10925,11 +10965,11 @@ async fn finalize_agent_run(
     .bind(now)
     .bind(run_id.clone())
     .bind(project_id.clone())
-    .execute(&mut *tx)
+    .execute(&mut *connection)
     .await
     .map_err(|error| error.to_string())?;
     if let Err(error) = agent_control::record_event_in_transaction_owned(
-        &mut *tx,
+        &mut *connection,
         project_id.clone(),
         "agent_run.finalized".to_owned(),
         Some(run_id.clone()),
@@ -10946,12 +10986,18 @@ async fn finalize_agent_run(
     )
     .await
     {
-        let _ = tx.rollback().await;
         return Err(format!("Could not audit Agent Run finalization: {error}"));
     }
-    tx.commit().await.map_err(|error| error.to_string())?;
-    Ok((status, cancelled))
+    Ok(json!({
+        "status": status,
+        "cancelled": cancelled,
+        "results": results,
+        "error_text": error_text,
+        "final_answer": final_answer
+    }))
 }
+
+
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct PersistAgentRunFeedbackCommand {
