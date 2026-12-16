@@ -1803,3 +1803,68 @@ Verification:
   helper.
 - Commit: 13e85a6edd29f217863ff7591ea0eef54600db5a.
 - Source change only. No Rust compilation, formatting or tests were run.
+
+
+2026-12-16 — Workspace patch proposal, task schedule and conversation Writer paths
+----------------------------------------------------------------------------------
+Additional P0-1 Workspace migration:
+- Patch proposal create, approve and reject now use typed Writer operations.
+  Rejection keeps proposal/batch status transitions, linked Agent Run updates,
+  rejection learning records and audit append in one Writer transaction.
+- Project task scheduling now reads the task dependency graph, validates
+  references/cycles, updates priority/dependencies and appends the audit event
+  inside one Writer transaction.
+- Explicit stale patch-lock recovery now uses a typed Writer operation.
+  Filesystem hash inspection remains outside the DB transaction; proposal
+  reconciliation, lock deletion and audit append are one conditional
+  transaction after the hash outcome is established.
+- Conversation persistence now targets the User SQLite Writer. The
+  project-lifecycle lock remains held across Agent DB project ownership
+  validation and User Writer commit, preventing project deletion from racing
+  conversation save.
+- Save Conversation preserves stable Message IDs, ownership checks, evidence
+  envelope links to QueryExecution/RetrievalRun, and atomic upsert behavior.
+- Typed Writer task validation now accepts both sqlite_writer.agent and
+  sqlite_writer.user targets. The User conversation task explicitly targets
+  sqlite_writer.user.
+
+Changed files:
+- backend/src/workspace.rs
+- backend/src/sqlite_writer.rs
+
+Commits:
+- 5c15d3917e89b3c5236dfe367c3132884bd36d47 — patch proposal create/approve
+  transaction helpers and handlers.
+- 4b8bbd3421b519eb7a1ca4914ccd5f875cb709ec — typed create/approve operations.
+- 6cd28139ffc8590ed2013734d36a996cb296d2b7 — patch proposal rejection
+  transaction helper and handler.
+- e54489d14b604768034ad189ba1a22d6a186c9ee — typed rejection operation.
+- 90b1c243dcbb5be46f8bbcbcd2a3f51d3f836be5 — User Writer conversation
+  transaction helper and handler.
+- 016ab786591add7811731e9a0dd1106b4a172e37 — User Writer conversation task
+  operation and dual target validation.
+- abc720338db4cc914d74259a65a3b7ad76a3c476 — conversation task targets User
+  Writer.
+- 65c8d80b9e777367bb90d7a104e2654ebd7d5a70 — project task scheduling
+  transaction helper and handler.
+- 9484ead49f0931ebbfbfce8542622bb539dce936 — typed task scheduling operation.
+- 85ee6bcc77954277dd67b299dbbad32e1a17dd50 — patch lock recovery transaction
+  helper and handler.
+- 27f68df51f49b77cafc8ee2bfb98cb4a77c7ed13 — typed patch lock recovery
+  operation.
+
+Remaining Workspace operational transactions:
+- Apply/rollback of an individual patch proposal still have direct transactions
+  around filesystem replacement and DB status/audit transitions.
+- Project deletion still has separate User DB and Agent DB transactions; it
+  requires a two-database saga/compensation design under project_lifecycle_lock.
+- Patch batch create, approve, apply and rollback still contain direct
+  transactions and require Writer-owned typed operations.
+- P0-1 remains OPEN.
+
+Verification:
+- Re-fetched Workspace and SQLite Writer source after the changes.
+- The migrated handlers submit typed Writer operations; no direct
+  WriterTransactionGuard remains in those specific paths.
+- No cargo fmt/check/test, conversation ID conflict test, dependency-cycle
+  concurrency test, patch recovery test or Windows integration test was run.
