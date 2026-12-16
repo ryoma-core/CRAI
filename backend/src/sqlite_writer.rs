@@ -1426,6 +1426,19 @@ mod tests {
                 UNIQUE(project_id,source,external_event_id)
             )"
         ).execute(&pool).await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE project_execution_audit(
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                resource_id TEXT,
+                actor TEXT NOT NULL,
+                details_json TEXT NOT NULL,
+                previous_hash TEXT,
+                event_hash TEXT NOT NULL,
+                created_at_unix INTEGER NOT NULL
+            )"
+        ).execute(&pool).await.unwrap();
 
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
@@ -1472,6 +1485,37 @@ mod tests {
         assert_eq!(first_status.status, "completed");
         let replay_status = writer.status("ledger-task-replay").await.unwrap().unwrap();
         assert_eq!(replay_status.status, "completed");
+
+        let ingest_event = crate::cross_system_ledger::EventIngestRequest {
+            source: "knowledge".into(),
+            event_type: "knowledge.retrieval.completed".into(),
+            external_event_id: "retrieval-ingest-typed-writer".into(),
+            correlation_id: Some("parent-typed-writer".into()),
+            actor: Some("system:test-ingest".into()),
+            occurred_at_unix: Some(now),
+            payload: serde_json::json!({"retrieval_run_id":"retrieval-ingest-typed-writer"}),
+            evidence_refs: vec!["retrieval-ingest-typed-writer".into()],
+        };
+        let mut ingest_task = task_envelope("ledger-ingest-task", 60_000);
+        ingest_task.task_type = "sqlite_writer".into();
+        ingest_task.target_id = "sqlite_writer.agent".into();
+        ingest_task.operation = "cross_system_ledger.ingest".into();
+        writer.submit_ledger_ingest_task(
+            &ingest_task, "project-typed-writer", ingest_event.clone(), now
+        ).await.unwrap().wait().await.unwrap();
+
+        let mut ingest_replay_task = task_envelope("ledger-ingest-replay", 60_000);
+        ingest_replay_task.task_type = "sqlite_writer".into();
+        ingest_replay_task.target_id = "sqlite_writer.agent".into();
+        ingest_replay_task.operation = "cross_system_ledger.ingest".into();
+        writer.submit_ledger_ingest_task(
+            &ingest_replay_task, "project-typed-writer", ingest_event, now
+        ).await.unwrap().wait().await.unwrap();
+
+        let audit_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM project_execution_audit WHERE event_type='cross_system.event_ingested'"
+        ).fetch_one(&pool).await.unwrap();
+        assert_eq!(audit_count, 1, "event replay must not append duplicate audit events");
         pool.close().await;
     }
 
