@@ -232,6 +232,46 @@ async fn dispatch_sqlite_writer(
                 "event": event_result
             }))
         }
+        "cross_system_ledger.ingest" if request.target_id == "sqlite_writer.agent" => {
+            let project_id = required_string(payload, "project_id")?;
+            let event: crate::cross_system_ledger::EventIngestRequest =
+                serde_json::from_value(payload.get("event").cloned().ok_or_else(|| {
+                    TaskError::new(TaskErrorCode::InvalidEnvelope, "SQLite ledger ingest requires payload.event", false)
+                })?).map_err(|error| TaskError::new(
+                    TaskErrorCode::InvalidEnvelope,
+                    format!("SQLite ledger event is invalid: {error}"),
+                    false,
+                ))?;
+            let received_at_unix = payload.get("received_at_unix").and_then(Value::as_i64)
+                .ok_or_else(|| TaskError::new(TaskErrorCode::InvalidEnvelope, "SQLite ledger ingest requires received_at_unix", false))?;
+            let ticket = writer.submit_ledger_ingest_task(
+                request,
+                project_id,
+                event,
+                received_at_unix,
+            ).await.map_err(|error| TaskError::new(
+                if error.contains("deadline") { TaskErrorCode::DeadlineExceeded } else { TaskErrorCode::QueueFull },
+                error,
+                true,
+            ))?;
+            let result = ticket.wait().await.map_err(|error| TaskError::new(
+                TaskErrorCode::PersistenceFailure, error, true
+            ))?;
+            let event_result: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+                .map_err(|error| TaskError::new(TaskErrorCode::Internal, error.to_string(), false))?;
+            let projection = match crate::cross_system_ledger::rebuild_project_projection(
+                &state.agent_db,
+                required_string(payload, "project_id")?,
+            ).await {
+                Ok(report) => json!({"status":"applied","report":report}),
+                Err(error) => json!({"status":"pending","error":error}),
+            };
+            Ok(json!({
+                "request_id": result.request_id,
+                "event": event_result,
+                "projection_consumer": projection
+            }))
+        }
         "status" => {
             let request_id = required_string(payload, "request_id")?;
             let status = writer.status(request_id).await
