@@ -1081,21 +1081,25 @@ mod tests {
                 let mut failed = 0usize;
                 for sequence in 0..requests_per_producer {
                     let request = if sequence % 11 == 0 {
-                        writer.execute(
-                            "concurrent-soak-injected-failure",
-                            vec![WriteStatement::new(
-                                "INSERT INTO missing_soak_table(value) VALUES(?)",
-                                vec![SqliteValue::Text(format!("{producer}:{sequence}"))],
-                            )],
-                        ).await
+                        writer
+                            .execute(
+                                "concurrent-soak-injected-failure",
+                                vec![WriteStatement::new(
+                                    "INSERT INTO missing_soak_table(value) VALUES(?)",
+                                    vec![SqliteValue::Text(format!("{producer}:{sequence}"))],
+                                )],
+                            )
+                            .await
                     } else {
-                        writer.execute(
-                            "concurrent-soak-success",
-                            vec![WriteStatement::new(
-                                "INSERT INTO queue_test(value) VALUES(?)",
-                                vec![SqliteValue::Text(format!("{producer}:{sequence}"))],
-                            )],
-                        ).await
+                        writer
+                            .execute(
+                                "concurrent-soak-success",
+                                vec![WriteStatement::new(
+                                    "INSERT INTO queue_test(value) VALUES(?)",
+                                    vec![SqliteValue::Text(format!("{producer}:{sequence}"))],
+                                )],
+                            )
+                            .await
                     };
                     match request {
                         Ok(_) => successful += 1,
