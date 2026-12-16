@@ -1038,3 +1038,46 @@ Next implementation target:
   operations while preserving permission mutation + audit hash chain +
   trusted ledger event atomicity. Then continue the source audit across
   Cognitive Memory, Cold Archive, Snapshot and Studio/DAG write paths.
+
+
+2026-12-16 — Workspace TTL completion and legacy compatibility correction
+--------------------------------------------------------------------------
+Follow-up source audit identified two edge cases in the first fence pass:
+- If an execution workspace TTL elapsed while an Agent still held a valid task
+  lease, the old workspace lookup excluded expired metadata. The Agent could
+  no longer persist its legitimate completion even though deletion was being
+  deferred.
+- Existing workspaces created before the fence had random metadata document
+  IDs and no top-level workspace_state. A deterministic-ID-only lookup or a
+  strict active-state check would break those in-flight executions.
+
+Corrections:
+- Workspace lookup now continues to resolve retained expired metadata until
+  cleanup actually deletes it. Active Agent finish/cancel/status operations
+  can therefore complete while the worker lease remains valid.
+- New claims are rejected as soon as the workspace expiry timestamp has
+  elapsed, even before the periodic worker has marked workspace_expired.
+- TTL recovery marks workspace_expired and changes state to expired only after
+  admission reservations drain. Pending orphan tasks are failed; claimed or
+  processing tasks are failed only after their own lease expires. A still-valid
+  worker lease is preserved.
+- The periodic maintenance pass then finalizes deletion once no active tasks
+  remain.
+- Metadata document IDs are resolved through a workspace_id + execution_id
+  search, preserving compatibility with pre-fence random document IDs.
+- Admission reservation treats a missing workspace_state as active only for
+  legacy records that predate the new top-level field; cleanup_requested still
+  blocks new reservations.
+
+Commits:
+- 90ad83450c9173cb80f6f8ff797f8efd09c67ba6 — retained expired metadata lookup
+  and claim gating.
+- b8abe0128738529317801b589daf806924264c23 — resolve legacy metadata _id.
+- 16f2e35fb9c689ff0332cd220ff898e68573fb95 — TTL timestamp claim gate.
+- 1905c9425f702c5e4c5c037957e3994f4305b6ae — legacy active-state fallback.
+
+Verification:
+- Source re-fetched after each correction. No compiler, formatter, unit test,
+  Elasticsearch integration or Windows E2E execution was available.
+- P1 Workspace Cleanup E2E remains OPEN pending real Elasticsearch and Windows
+  validation.
