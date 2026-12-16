@@ -666,3 +666,29 @@ Remaining P0-1:
   borrowed string slices, avoiding reliance on cross-type PartialEq coercion.
 - Commit: a7b8ee165f70cf3c3afe5c910b2d177c6009604f.
 - Verification: source re-fetch only; no Rust compiler or test run available.
+
+2026-12-16 — P0-6 Task Protocol payload authority validation
+------------------------------------------------------------
+Implemented on master:
+- TaskEnvelope validation now rejects requests that provide both payload and
+  payload_ref. The protocol contract defines these as mutually exclusive
+  representations; accepting both would let peers choose different inputs
+  depending on implementation preference.
+- Added a regression test covering rejection of ambiguous dual-source input
+  and acceptance of a valid payload_ref-only request.
+
+Changed file:
+- backend/src/task_protocol.rs
+
+Commit:
+- bde7a24cfaac820f66020282973e460f6cd50237
+
+Verification:
+- Source update committed directly to master.
+- Rust formatting, compilation, unit tests and Windows runtime tests were NOT
+  run in this environment. The regression test is added but unverified.
+
+Remaining:
+- This is a protocol-hardening increment only. It does not complete P0-6.
+- Continue with typed Writer operations for permission lifecycle, then finish
+  production write-path inventory and instrumentation coverage.
