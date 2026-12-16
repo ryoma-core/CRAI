@@ -242,6 +242,9 @@ enum WriterOperation {
     EngineeringCompletionJudge {
         command: crate::engineering_intelligence::CompletionJudgeCommand,
     },
+    StudioDispatchFailure {
+        command: crate::studio_workflow::DispatchFailureCommand,
+    },
 }
 
 #[derive(Default)]
@@ -1238,6 +1241,21 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_studio_dispatch_failure_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::studio_workflow::DispatchFailureCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "studio_workflow.dispatch_failure")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::StudioDispatchFailure { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn execute(
         &self,
         requester: impl Into<String>,
@@ -1471,6 +1489,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::EngineeringCompletionJudge { command } =>
                 crate::engineering_intelligence::run_completion_judge_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::StudioDispatchFailure { command } =>
+                crate::studio_workflow::fail_dispatch_in_transaction(
                     &mut *transaction, command
                 ).await,
         };
