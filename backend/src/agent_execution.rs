@@ -15859,6 +15859,10 @@ mod tests {
         )
         .await
         .unwrap());
+        let writer = crate::sqlite_writer::SqliteWriteQueue::start(
+            databases.agent.clone(),
+            "agent-finalization-test",
+        ).await.unwrap();
         let mut results = Vec::new();
         let mut error = None;
         let mut answer = "partial result".to_string();
@@ -15871,7 +15875,7 @@ mod tests {
         .await
         .unwrap();
         assert!(finalize_agent_run(
-            databases.agent.clone(),
+            &writer,
             "finalize-project".to_string(),
             "finalize-run".to_string(),
             "completed".to_string(),
@@ -15894,7 +15898,7 @@ mod tests {
             .await
             .unwrap();
         let (status, cancelled) = finalize_agent_run(
-            databases.agent.clone(),
+            &writer,
             "finalize-project".to_string(),
             "finalize-run".to_string(),
             "completed".to_string(),
@@ -15932,6 +15936,7 @@ mod tests {
         .await
         .unwrap());
 
+        writer.shutdown().await.unwrap();
         databases.user.close().await;
         databases.agent.close().await;
         std::fs::remove_dir_all(&directory).unwrap();
