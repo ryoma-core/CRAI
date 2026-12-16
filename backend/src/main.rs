@@ -8233,8 +8233,8 @@ async fn chat(
         let query_count = queries.len();
 
         let execution_owner_id = Uuid::new_v4().to_string();
-        let fencing_token = database::create_query_execution(
-            state.user_db.clone(),
+        let fencing_token = database::create_query_execution_queued(
+            state.user_writer.clone(),
             query_execution_id
                 .as_deref()
                 .expect("QueryExecution ID was initialized")
@@ -8683,8 +8683,8 @@ async fn chat(
                 "fusion_score": if chunk.source_path.starts_with("cold-archive://") { Value::Null } else { json!(chunk.score) }
             })).collect::<Vec<_>>()
         }));
-        database::persist_retrieval_run(
-            user_db.clone(),
+        database::persist_retrieval_run_queued(
+            state.user_writer.clone(),
             retrieval_run_id
                 .clone()
                 .expect("RetrievalRun ID was initialized"),
