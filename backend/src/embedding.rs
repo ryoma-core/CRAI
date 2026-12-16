@@ -430,6 +430,7 @@ pub struct EmbeddingStore {
     lazy_source: Option<LazyEmbeddingSource>,
 }
 
+#[derive(Debug)]
 struct LazyEmbeddingSource {
     path: PathBuf,
     offsets: HashMap<String, (u64, u64)>,
