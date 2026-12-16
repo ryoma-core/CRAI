@@ -1264,6 +1264,76 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn typed_ledger_writer_operation_is_atomic_and_idempotent() {
+        let (pool, writer) = queue().await;
+        sqlx::raw_sql(
+            "CREATE TABLE cross_system_events(
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL,
+                source TEXT NOT NULL,
+                event_type TEXT NOT NULL,
+                external_event_id TEXT NOT NULL,
+                correlation_id TEXT,
+                actor TEXT NOT NULL,
+                occurred_at_unix INTEGER NOT NULL,
+                payload_json TEXT NOT NULL,
+                evidence_refs_json TEXT NOT NULL,
+                previous_hash TEXT,
+                event_hash TEXT NOT NULL,
+                received_at_unix INTEGER NOT NULL,
+                UNIQUE(project_id,source,external_event_id)
+            )"
+        ).execute(&pool).await.unwrap();
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let event = crate::cross_system_ledger::EventIngestRequest {
+            source: "knowledge".into(),
+            event_type: "knowledge.query_execution.planned".into(),
+            external_event_id: "query-execution-typed-writer".into(),
+            correlation_id: Some("parent-typed-writer".into()),
+            actor: Some("system:test".into()),
+            occurred_at_unix: Some(now),
+            payload: serde_json::json!({"query_execution_id":"query-execution-typed-writer"}),
+            evidence_refs: vec!["query-execution-typed-writer".into()],
+        };
+
+        let mut first_task = task_envelope("ledger-task-first", 60_000);
+        first_task.task_type = "sqlite_writer".into();
+        first_task.target_id = "sqlite_writer.agent".into();
+        first_task.operation = "cross_system_ledger.append".into();
+        let first = writer.submit_ledger_event_task(
+            &first_task, "project-typed-writer", event.clone(), now
+        ).await.unwrap().wait().await.unwrap();
+        let first_event: serde_json::Value =
+            serde_json::from_str(first.returned_text.as_deref().unwrap()).unwrap();
+        assert_eq!(first.rows_affected, 1);
+        assert_eq!(first_event["idempotent_replay"], false);
+
+        let mut replay_task = task_envelope("ledger-task-replay", 60_000);
+        replay_task.task_type = "sqlite_writer".into();
+        replay_task.target_id = "sqlite_writer.agent".into();
+        replay_task.operation = "cross_system_ledger.append".into();
+        let replay = writer.submit_ledger_event_task(
+            &replay_task, "project-typed-writer", event, now
+        ).await.unwrap().wait().await.unwrap();
+        let replay_event: serde_json::Value =
+            serde_json::from_str(replay.returned_text.as_deref().unwrap()).unwrap();
+        assert_eq!(replay.rows_affected, 0);
+        assert_eq!(replay_event["idempotent_replay"], true);
+        assert_eq!(replay_event["id"], first_event["id"]);
+
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cross_system_events")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(count, 1);
+        let first_status = writer.status("ledger-task-first").await.unwrap().unwrap();
+        assert_eq!(first_status.status, "completed");
+        let replay_status = writer.status("ledger-task-replay").await.unwrap().unwrap();
+        assert_eq!(replay_status.status, "completed");
+        pool.close().await;
+    }
+
     #[test]
     fn sqlite_failure_classifier_separates_pool_busy_and_locked() {
         assert_eq!(
