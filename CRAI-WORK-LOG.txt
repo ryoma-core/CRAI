@@ -852,3 +852,30 @@ Remaining:
   - eaac88d14106a4cc4de0c1a6342c8d9253aad707 — append deadline binding.
 - Verification: source re-fetched and checked for three deadline guards and
   three corresponding deadline values. Compilation and tests remain NOT RUN.
+
+
+2026-12-16 — P0-3 typed ledger append deadline regression correction
+--------------------------------------------------------------------
+- A fresh source audit found that the typed Cross-System Ledger append path
+  still used a hand-written channel send/ack sequence. Although it computed
+  admission_deadline, it did not apply that deadline to either queue capacity
+  wait or durable journal-admission acknowledgement. This contradicted the
+  earlier work-log claim that all typed operations were deadline-bounded.
+- Replaced the duplicated enqueue logic with the shared
+  enqueue_persisted_request(persisted, Some(admission_deadline)) path.
+- The append operation now receives the same bounded admission and
+  acknowledgement behavior as generic Task writes and typed ledger ingest.
+- This is a correction to the implementation, not a change to the architecture
+  or Task Protocol contract.
+
+Changed file:
+- backend/src/sqlite_writer.rs
+
+Commit:
+- ca630671030ccd5cc1051d3bcc1d8b95e825fea1
+
+Verification:
+- Re-fetched the updated source and confirmed the typed append path delegates
+  to enqueue_persisted_request with its computed deadline.
+- Rust formatting, compilation and tests were NOT run. Queue saturation and
+  deadline behavior still require Windows execution evidence.
