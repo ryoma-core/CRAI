@@ -6,6 +6,7 @@ import RavenCompanion from './RavenCompanion'
 import KnowledgeRefreshSchedules from './KnowledgeRefreshSchedules'
 import ProjectEngineeringPanel from './ProjectEngineeringPanel'
 import AssetWorkspace from './AssetWorkspace'
+import IntelligenceWorkspace from './IntelligenceWorkspace'
 import './CraiStreetTheme.css'
 
 type Message = {
@@ -2068,6 +2069,10 @@ ${fileContext}`
             </button>
           </div>
         </header>
+
+        {activeView === 'intelligence' && (
+          <IntelligenceWorkspace projects={projects} />
+        )}
 
         {activeView === 'assets' && (
           <AssetWorkspace
