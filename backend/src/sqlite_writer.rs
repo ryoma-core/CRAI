@@ -6,7 +6,7 @@
 //! all statements execute atomically with the terminal outbox state.
 
 use serde::{Deserialize, Serialize};
-use sqlx::{sqlite::SqliteRow, Connection, Row, SqlitePool};
+use sqlx::{sqlite::SqliteRow, Connection, Row, SqliteConnection, SqlitePool};
 use std::{
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -534,7 +534,7 @@ async fn process_request(
                     .rollback()
                     .await
                     .map_err(|rollback| format!("{message}; rollback also failed: {rollback}"))?;
-                mark_failed(pool, &request.request_id, &message).await?;
+                mark_failed(&mut connection, &request.request_id, &message).await?;
                 return Err(message);
             }
         };
@@ -551,7 +551,7 @@ async fn process_request(
                 .rollback()
                 .await
                 .map_err(|rollback| format!("{message}; rollback also failed: {rollback}"))?;
-            mark_failed(pool, &request.request_id, &message).await?;
+            mark_failed(&mut connection, &request.request_id, &message).await?;
             return Err(message);
         }
         rows_affected = rows_affected.saturating_add(affected);
@@ -609,13 +609,13 @@ async fn prune_terminal_requests(pool: &SqlitePool) -> Result<(), String> {
     Ok(())
 }
 
-async fn mark_failed(pool: &SqlitePool, request_id: &str, error: &str) -> Result<(), String> {
+async fn mark_failed(connection: &mut SqliteConnection, request_id: &str, error: &str) -> Result<(), String> {
     sqlx::query(
         "UPDATE crai_write_requests SET status='failed',statements_json='[]',error_text=?,completed_at_unix=unixepoch() WHERE request_id=? AND status='queued'",
     )
     .bind(error.chars().take(2048).collect::<String>())
     .bind(request_id)
-    .execute(pool)
+    .execute(connection)
     .await
     .map_err(|failure| failure.to_string())?;
     Ok(())
