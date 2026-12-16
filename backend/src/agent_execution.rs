@@ -11717,7 +11717,7 @@ pub async fn recover_stale_runs(
 }
 
 struct AgentOrchestrationSpanGuard {
-    pool: sqlx::SqlitePool,
+    writer: crate::sqlite_writer::SqliteWriteQueue,
     span_id: String,
     dispatch_id: String,
     lease_owner: String,
@@ -11750,15 +11750,15 @@ impl Drop for AgentOrchestrationSpanGuard {
         if self.finalized {
             return;
         }
-        let pool = self.pool.clone();
+        let writer = self.writer.clone();
         let span_id = self.span_id.clone();
         let dispatch_id = self.dispatch_id.clone();
         let lease_owner = self.lease_owner.clone();
         let lease_epoch = self.lease_epoch;
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                let _ = crate::engineering_intelligence::finish_agent_execution_span(
-                    pool,
+                let _ = crate::engineering_intelligence::finish_agent_execution_span_queued(
+                    writer,
                     span_id,
                     dispatch_id,
                     lease_owner,
@@ -12171,8 +12171,8 @@ pub async fn process_chat_response(
                     .and_then(Value::as_str)
                     .map(str::to_owned)
                     .unwrap_or_else(|| "Developer".to_owned());
-                let span_id = crate::engineering_intelligence::start_agent_execution_span(
-                    state.agent_db.clone(),
+                let span_id = crate::engineering_intelligence::start_agent_execution_span_queued(
+                    state.agent_writer.clone(),
                     project_id.clone(),
                     task_id.clone(),
                     dispatch_id.clone(),
@@ -12185,7 +12185,7 @@ pub async fn process_chat_response(
                 .await
                 .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
                 Some(AgentOrchestrationSpanGuard {
-                    pool: state.agent_db.clone(),
+                    writer: state.agent_writer.clone(),
                     span_id,
                     dispatch_id,
                     lease_owner: owner,
