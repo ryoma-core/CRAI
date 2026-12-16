@@ -272,6 +272,20 @@ pub struct WriteTicket {
     completed: oneshot::Receiver<Result<WriteResult, String>>,
 }
 
+/// Holds the cross-path writer serialization lock and records the duration of
+/// direct multi-statement transactions coordinated with the queue.
+pub struct WriterTransactionGuard {
+    _guard: OwnedMutexGuard<()>,
+    timing: Arc<WriterTiming>,
+    started: Instant,
+}
+
+impl Drop for WriterTransactionGuard {
+    fn drop(&mut self) {
+        self.timing.record_transaction(self.started.elapsed());
+    }
+}
+
 impl WriteTicket {
     pub fn request_id(&self) -> &str {
         &self.request_id
@@ -487,8 +501,13 @@ impl SqliteWriteQueue {
     /// Coordinate a direct, multi-statement transaction with queued writes.
     /// The returned fair Tokio mutex guard must be held until that transaction
     /// commits or rolls back. Do not call this from inside a queued operation.
-    pub async fn lock_transaction(&self) -> OwnedMutexGuard<()> {
-        self.write_lock.clone().lock_owned().await
+    pub async fn lock_transaction(&self) -> WriterTransactionGuard {
+        let guard = self.write_lock.clone().lock_owned().await;
+        WriterTransactionGuard {
+            _guard: guard,
+            timing: self.timing.clone(),
+            started: Instant::now(),
+        }
     }
 
     /// Stop accepting writes, drain all requests already admitted to the
