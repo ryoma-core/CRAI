@@ -270,6 +270,43 @@ async fn append_audit_in_transaction(
     .await
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct AppendCompilerCheckAuditCommand {
+    pub project_id: String,
+    pub event_type: String,
+    pub resource_id: Option<String>,
+    pub details: Value,
+}
+
+pub(crate) async fn append_compiler_check_audit_in_writer_transaction(
+    connection: &mut SqliteConnection,
+    command: AppendCompilerCheckAuditCommand,
+) -> Result<Value, String> {
+    append_audit_in_transaction(
+        connection,
+        command.project_id,
+        command.event_type,
+        command.resource_id,
+        command.details,
+    ).await.map_err(|error| error.to_string())?;
+    Ok(json!({"persisted":true}))
+}
+
+async fn append_compiler_check_audit_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    project_id: String,
+    event_type: String,
+    resource_id: Option<String>,
+    details: Value,
+) -> Result<(), String> {
+    let command = AppendCompilerCheckAuditCommand { project_id, event_type, resource_id, details };
+    let task = crate::workspace::workspace_writer_task("compiler.check.audit.append");
+    let ticket = writer.submit_append_compiler_check_audit_task(&task, command).await?;
+    ticket.wait().await.map_err(|error| format!("Persist Compiler Check audit: {error}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
 async fn append_audit(
     pool: SqlitePool,
     project_id: String,
@@ -297,8 +334,8 @@ async fn reject_with_audit(
         "details": details,
         "command": COMMAND_DISPLAY
     });
-    match append_audit(
-        state.agent_db.clone(),
+    match append_compiler_check_audit_queued(
+        &state.agent_writer,
         project_id.to_owned(),
         "compiler_check.rejected".to_owned(),
         None,
