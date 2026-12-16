@@ -2160,60 +2160,47 @@ pub struct ManualAcceptanceEvidenceInput {
     operator_note: String,
     evidence_reference: String,
 }
-pub async fn attach_acceptance_evidence(
-    State(state): State<Arc<AppState>>,
-    Path((project_id, task_id, link_id)): Path<(String, String, String)>,
-    Json(p): Json<AcceptanceEvidenceInput>,
-) -> ApiResult {
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let _writer_guard = state.agent_writer.lock_transaction().await;
-    let mut tx = state
-        .agent_db
-        .begin()
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    // Acquire SQLite's write lock before reading patch freshness. A concurrent patch
-    // apply will either finish first (and be observed) or invalidate this evidence later.
-    let locked=sqlx::query("UPDATE acceptance_test_links SET updated_at_unix=updated_at_unix WHERE id=? AND project_id=? AND task_id=?")
-        .bind(&link_id).bind(&project_id).bind(&task_id).execute(&mut *tx).await
-        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AcceptanceEvidenceCommand {
+    pub project_id: String,
+    pub task_id: String,
+    pub link_id: String,
+    pub check_id: String,
+}
+
+pub async fn attach_acceptance_evidence_in_transaction(
+    connection: &mut SqliteConnection,
+    command: &AcceptanceEvidenceCommand,
+) -> Result<Value, String> {
+    let locked = sqlx::query("UPDATE acceptance_test_links SET updated_at_unix=updated_at_unix WHERE id=? AND project_id=? AND task_id=?")
+        .bind(&command.link_id).bind(&command.project_id).bind(&command.task_id)
+        .execute(&mut *connection).await
+        .map_err(|error| format!("Acceptance mapping lock failed: {error}"))?;
     if locked.rows_affected() != 1 {
-        return Err(err(
-            StatusCode::NOT_FOUND,
-            "Acceptance-test mapping not found",
-        ));
+        return Err("MAPPING_NOT_FOUND: Acceptance-test mapping not found".into());
     }
-    let link=sqlx::query("SELECT test_kind,test_ref FROM acceptance_test_links WHERE id=? AND project_id=? AND task_id=?")
-        .bind(&link_id).bind(&project_id).bind(&task_id).fetch_one(&mut *tx).await
-        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let link = sqlx::query("SELECT test_kind,test_ref FROM acceptance_test_links WHERE id=? AND project_id=? AND task_id=?")
+        .bind(&command.link_id).bind(&command.project_id).bind(&command.task_id)
+        .fetch_one(&mut *connection).await
+        .map_err(|error| format!("Acceptance mapping lookup failed: {error}"))?;
     let test_kind: String = link.get("test_kind");
     let test_ref: String = link.get("test_ref");
     let expected_command = match test_kind.as_str() {
         "compiler_check" => "cargo check --locked --message-format=json",
         "cargo_test" | "integration_test" => "cargo test --locked --all-targets --no-fail-fast",
-        _ => {
-            return Err(err(
-                StatusCode::NOT_IMPLEMENTED,
-                "This acceptance mapping requires a dedicated trusted evidence adapter",
-            ))
-        }
+        _ => return Err("UNSUPPORTED_MAPPING: This acceptance mapping requires a dedicated trusted evidence adapter".into()),
     };
     if test_ref != expected_command {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "Acceptance mapping does not match its allowlisted test command",
-        ));
+        return Err("MAPPING_CONFLICT: Acceptance mapping does not match its allowlisted test command".into());
     }
-    let check=sqlx::query("SELECT status,exit_code,timed_out,output_limited,command,started_at_unix FROM compiler_checks WHERE id=? AND project_id=?")
-        .bind(&p.check_id).bind(&project_id).fetch_optional(&mut *tx).await
-        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-        .ok_or_else(||err(StatusCode::NOT_FOUND,"Compiler or Cargo Test execution not found"))?;
-    let command: String = check.get("command");
-    if command != expected_command {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Execution command does not match this acceptance mapping",
-        ));
+    let check = sqlx::query("SELECT status,exit_code,timed_out,output_limited,command,started_at_unix FROM compiler_checks WHERE id=? AND project_id=?")
+        .bind(&command.check_id).bind(&command.project_id)
+        .fetch_optional(&mut *connection).await
+        .map_err(|error| format!("Acceptance check lookup failed: {error}"))?
+        .ok_or_else(|| "CHECK_NOT_FOUND: Compiler or Cargo Test execution not found".to_owned())?;
+    let actual_command: String = check.get("command");
+    if actual_command != expected_command {
+        return Err("CHECK_COMMAND_MISMATCH: Execution command does not match this acceptance mapping".into());
     }
     let status: String = check.get("status");
     let exit: Option<i64> = check.get("exit_code");
@@ -2224,54 +2211,106 @@ pub async fn attach_acceptance_evidence(
         "SELECT MAX(CAST(strftime('%s',updated_at) AS INTEGER)) FROM project_patch_batches
          WHERE project_id=? AND task_id=? AND status='applied'",
     )
-    .bind(&project_id)
-    .bind(&task_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    .bind(&command.project_id).bind(&command.task_id)
+    .fetch_one(&mut *connection).await
+    .map_err(|error| format!("Acceptance patch freshness lookup failed: {error}"))?;
     let evidence_is_fresh = acceptance_evidence_is_fresh(started_at, latest_patch_at);
     let check_succeeded = status == "succeeded" && exit == Some(0) && timed == 0 && limited == 0;
     let evidence_status = acceptance_evidence_status(check_succeeded, evidence_is_fresh);
-    let evidence = json!({"check_id":p.check_id,"execution_kind":test_kind,"command":command,"status":status,"exit_code":exit,
-        "timed_out":timed!=0,"output_limited":limited!=0,"started_at_unix":started_at,
-        "latest_applied_patch_at_unix":latest_patch_at,"fresh_after_latest_patch":evidence_is_fresh});
-    sqlx::query("UPDATE acceptance_test_links SET status=?,compiler_check_id=?,evidence_json=?,updated_at_unix=? WHERE id=? AND project_id=? AND task_id=? AND test_kind=?")
-        .bind(evidence_status).bind(&p.check_id).bind(evidence.to_string()).bind(now_unix()).bind(&link_id).bind(&project_id).bind(&task_id).bind(&test_kind)
-        .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let evidence = json!({
+        "check_id":command.check_id,
+        "execution_kind":test_kind,
+        "command":actual_command,
+        "status":status,
+        "exit_code":exit,
+        "timed_out":timed!=0,
+        "output_limited":limited!=0,
+        "started_at_unix":started_at,
+        "latest_applied_patch_at_unix":latest_patch_at,
+        "fresh_after_latest_patch":evidence_is_fresh
+    });
+    let updated = sqlx::query("UPDATE acceptance_test_links SET status=?,compiler_check_id=?,evidence_json=?,updated_at_unix=? WHERE id=? AND project_id=? AND task_id=? AND test_kind=?")
+        .bind(evidence_status).bind(&command.check_id).bind(evidence.to_string()).bind(now_unix())
+        .bind(&command.link_id).bind(&command.project_id).bind(&command.task_id).bind(&test_kind)
+        .execute(&mut *connection).await
+        .map_err(|error| format!("Acceptance evidence update failed: {error}"))?;
+    if updated.rows_affected() != 1 {
+        return Err("MAPPING_CONFLICT: Acceptance mapping changed while evidence was attached".into());
+    }
     agent_control::record_event_in_transaction(
-        &mut *tx,&project_id,"acceptance.test_evidence_attached",Some(&link_id),
-        json!({"task_id":task_id.clone(),"execution_kind":test_kind.clone(),"check_id":p.check_id.clone(),
-            "status":evidence_status,"fresh_after_latest_patch":evidence_is_fresh})
-    ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let linked_batches=sqlx::query_scalar::<_,String>(
+        connection,
+        &command.project_id,
+        "acceptance.test_evidence_attached",
+        Some(&command.link_id),
+        json!({
+            "task_id":command.task_id,
+            "execution_kind":test_kind,
+            "check_id":command.check_id,
+            "status":evidence_status,
+            "fresh_after_latest_patch":evidence_is_fresh
+        }),
+    )
+    .await
+    .map_err(|error| format!("Acceptance evidence audit append failed: {error}"))?;
+    let linked_batches = sqlx::query_scalar::<_, String>(
         "SELECT id FROM project_patch_batches WHERE project_id=? AND task_id=? AND status='applied' ORDER BY created_at,id"
-    ).bind(&project_id).bind(&task_id).fetch_all(&mut *tx).await
-        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    )
+    .bind(&command.project_id).bind(&command.task_id)
+    .fetch_all(&mut *connection).await
+    .map_err(|error| format!("Acceptance patch lineage lookup failed: {error}"))?;
     for batch_id in linked_batches {
         crate::semantic_repair_lineage::record_in_transaction(
-            &mut *tx,&project_id,Some(task_id.as_str()),&batch_id,"verification_attached",
+            connection,
+            &command.project_id,
+            Some(&command.task_id),
+            &batch_id,
+            "verification_attached",
             "Acceptance test execution evidence attached to the task",
-            json!({"acceptance_link_id":link_id.clone(),"check_id":p.check_id.clone(),"execution_kind":test_kind,
-                "command":command,"status":status,"evidence_status":evidence_status,
-                "exit_code":exit,"fresh_after_latest_patch":evidence_is_fresh})
-        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    }
-    tx.commit()
+            json!({
+                "acceptance_link_id":command.link_id,
+                "check_id":command.check_id,
+                "execution_kind":test_kind,
+                "command":actual_command,
+                "status":status,
+                "evidence_status":evidence_status,
+                "exit_code":exit,
+                "fresh_after_latest_patch":evidence_is_fresh
+            }),
+        )
         .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(Json(
-        json!({"link_id":link_id,"execution_kind":test_kind,"status":evidence_status,"evidence":evidence}),
-    ))
+        .map_err(|error| format!("Acceptance lineage append failed: {error}"))?;
+    }
+    Ok(json!({
+        "link_id":command.link_id,
+        "execution_kind":test_kind,
+        "status":evidence_status,
+        "evidence":evidence
+    }))
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ManualAcceptanceEvidenceCommand {
-    pub project_id: String,
-    pub task_id: String,
-    pub link_id: String,
-    pub passed: bool,
-    pub operator_note: String,
-    pub evidence_reference: String,
+pub async fn attach_acceptance_evidence(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, task_id, link_id)): Path<(String, String, String)>,
+    Json(p): Json<AcceptanceEvidenceInput>,
+) -> ApiResult {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    let command = AcceptanceEvidenceCommand {
+        project_id,
+        task_id,
+        link_id,
+        check_id: p.check_id,
+    };
+    let task = engineering_writer_task("engineering.acceptance.evidence", 30_000);
+    let ticket = state.agent_writer
+        .submit_acceptance_evidence_task(&task, command)
+        .await
+        .map_err(engineering_writer_error)?;
+    let result = ticket.wait().await.map_err(engineering_writer_error)?;
+    let payload = result.returned_text.as_deref()
+        .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "Acceptance evidence Writer result is missing"))?;
+    let value = serde_json::from_str::<Value>(payload)
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(value))
 }
 
 pub async fn attach_manual_acceptance_evidence_in_transaction(
