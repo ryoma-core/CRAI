@@ -342,20 +342,8 @@ pub async fn create_job(
     let job_id = id.clone();
     let query = query.to_string();
     tokio::spawn(async move {
-        if let Err(error) = run_research_job(&pool, &job_id, &query, &client, &runtime_url).await {
-            let timestamp = now();
-            if let Err(write_error) = writer.execute(
-                "asset_research.fail_job",
-                vec![crate::sqlite_writer::WriteStatement::new(
-                    "UPDATE asset_research_jobs SET status=CASE WHEN status='cancel_requested' THEN 'cancelled' ELSE 'failed' END,error=?,completed_at_unix=?,updated_at_unix=? WHERE id=? AND status IN ('queued','running','cancel_requested')",
-                    vec![
-                        crate::sqlite_writer::SqliteValue::Text(error.chars().take(1200).collect()),
-                        crate::sqlite_writer::SqliteValue::Integer(timestamp),
-                        crate::sqlite_writer::SqliteValue::Integer(timestamp),
-                        crate::sqlite_writer::SqliteValue::Text(job_id.clone()),
-                    ],
-                )],
-            ).await {
+        if let Err(error) = run_research_job(&pool, &writer, &job_id, &query, &client, &runtime_url).await {
+            if let Err(write_error) = finish_failed_job(&writer, &job_id, &error).await {
                 eprintln!("Research Job failure state could not be persisted for {job_id}: {write_error}");
             }
         }
@@ -740,21 +728,9 @@ pub async fn retry_job(
     let query_for_worker = query.clone();
     tokio::spawn(async move {
         if let Err(error) =
-            run_research_job(&pool, &job_id, &query_for_worker, &client, &runtime_url).await
+            run_research_job(&pool, &writer, &job_id, &query_for_worker, &client, &runtime_url).await
         {
-            let timestamp = now();
-            if let Err(write_error) = writer.execute(
-                "asset_research.fail_retried_job",
-                vec![crate::sqlite_writer::WriteStatement::new(
-                    "UPDATE asset_research_jobs SET status=CASE WHEN status='cancel_requested' THEN 'cancelled' ELSE 'failed' END,error=?,completed_at_unix=?,updated_at_unix=? WHERE id=? AND status IN ('queued','running','cancel_requested')",
-                    vec![
-                        crate::sqlite_writer::SqliteValue::Text(error.chars().take(1200).collect()),
-                        crate::sqlite_writer::SqliteValue::Integer(timestamp),
-                        crate::sqlite_writer::SqliteValue::Integer(timestamp),
-                        crate::sqlite_writer::SqliteValue::Text(job_id.clone()),
-                    ],
-                )],
-            ).await {
+            if let Err(write_error) = finish_failed_job(&writer, &job_id, &error).await {
                 eprintln!("Retried Research Job failure state could not be persisted for {job_id}: {write_error}");
             }
         }
@@ -976,246 +952,127 @@ pub async fn production_handoff(
 
 async fn run_research_job(
     pool: &sqlx::SqlitePool,
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
     job_id: &str,
     query: &str,
     client: &reqwest::Client,
     runtime_url: &str,
 ) -> Result<(), String> {
+    use crate::sqlite_writer::{SqliteValue as V, WriteStatement as S};
     let timestamp = now();
-    let changed = sqlx::query(
-        "UPDATE asset_research_jobs
-         SET status='running',started_at_unix=?,updated_at_unix=?
-         WHERE id=? AND status='queued'",
-    )
-    .bind(timestamp)
-    .bind(timestamp)
-    .bind(job_id)
-    .execute(pool)
-    .await
-    .map_err(|error| error.to_string())?;
-
-    if changed.rows_affected() == 0 {
-        return Ok(());
-    }
+    let changed = writer.execute("asset_research.start_job", vec![S::new(
+        "UPDATE asset_research_jobs SET status='running',started_at_unix=?,updated_at_unix=? WHERE id=? AND status='queued'",
+        vec![V::Integer(timestamp),V::Integer(timestamp),V::Text(job_id.to_owned())],
+    )]).await.map_err(|error| error.to_string())?;
+    if changed.rows_affected == 0 { return Ok(()); }
 
     let result = tokio::select! {
         response = search_approved_sources(query) => Some(response),
         cancelled = wait_for_cancel(pool, job_id) => {
-            match cancelled {
-                Ok(()) => None,
-                Err(error) => Some(Err(error)),
-            }
+            match cancelled { Ok(()) => None, Err(error) => Some(Err(error)) }
         }
     };
-
     let Some(result) = result else {
         let timestamp = now();
-        sqlx::query(
-            "UPDATE asset_research_jobs
-             SET status='cancelled',completed_at_unix=?,updated_at_unix=?
-             WHERE id=? AND status='cancel_requested'",
-        )
-        .bind(timestamp)
-        .bind(timestamp)
-        .bind(job_id)
-        .execute(pool)
-        .await
-        .map_err(|error| error.to_string())?;
+        writer.execute("asset_research.cancel_job_after_search", vec![S::new(
+            "UPDATE asset_research_jobs SET status='cancelled',completed_at_unix=?,updated_at_unix=? WHERE id=? AND status='cancel_requested'",
+            vec![V::Integer(timestamp),V::Integer(timestamp),V::Text(job_id.to_owned())],
+        )]).await.map_err(|error| error.to_string())?;
         return Ok(());
     };
-
     let sources = result?;
     let status: String = sqlx::query_scalar("SELECT status FROM asset_research_jobs WHERE id=?")
-        .bind(job_id)
-        .fetch_one(pool)
-        .await
-        .map_err(|error| error.to_string())?;
-
+        .bind(job_id).fetch_one(pool).await.map_err(|error| error.to_string())?;
     if status == "cancel_requested" {
         let timestamp = now();
-        sqlx::query(
-            "UPDATE asset_research_jobs
-             SET status='cancelled',completed_at_unix=?,updated_at_unix=?
-             WHERE id=? AND status='cancel_requested'",
-        )
-        .bind(timestamp)
-        .bind(timestamp)
-        .bind(job_id)
-        .execute(pool)
-        .await
-        .map_err(|error| error.to_string())?;
+        writer.execute("asset_research.cancel_job_after_results", vec![S::new(
+            "UPDATE asset_research_jobs SET status='cancelled',completed_at_unix=?,updated_at_unix=? WHERE id=? AND status='cancel_requested'",
+            vec![V::Integer(timestamp),V::Integer(timestamp),V::Text(job_id.to_owned())],
+        )]).await.map_err(|error| error.to_string())?;
         return Ok(());
     }
 
     let row = sqlx::query("SELECT asset_project_id,query FROM asset_research_jobs WHERE id=?")
-        .bind(job_id)
-        .fetch_one(pool)
-        .await
-        .map_err(|error| error.to_string())?;
+        .bind(job_id).fetch_one(pool).await.map_err(|error| error.to_string())?;
     let asset_project_id: String = row.get("asset_project_id");
     let query: String = row.get("query");
-
     let timestamp = now();
-    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
-
+    let mut initial_writes = Vec::new();
     for source in &sources {
         let source_id = Uuid::new_v4().to_string();
-        sqlx::query(
-            "INSERT INTO asset_research_sources(
-                id,research_job_id,provider,title,source_url,excerpt,license,sha256,retrieved_at_unix
-             ) VALUES(?,?,?,?,?,?,?,?,?)",
-        )
-        .bind(&source_id)
-        .bind(job_id)
-        .bind(&source.provider)
-        .bind(&source.title)
-        .bind(&source.url)
-        .bind(&source.excerpt)
-        .bind(&source.license)
-        .bind(&source.sha256)
-        .bind(timestamp)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| error.to_string())?;
-
+        initial_writes.push(S::new(
+            "INSERT INTO asset_research_sources(id,research_job_id,provider,title,source_url,excerpt,license,sha256,retrieved_at_unix) VALUES(?,?,?,?,?,?,?,?,?)",
+            vec![V::Text(source_id.clone()),V::Text(job_id.to_owned()),V::Text(source.provider.clone()),V::Text(source.title.clone()),V::Text(source.url.clone()),V::Text(source.excerpt.clone()),V::Text(source.license.clone()),V::Text(source.sha256.clone()),V::Integer(timestamp)],
+        ));
         for candidate in extract_candidate_claims(&source.excerpt) {
-            sqlx::query(
-                "INSERT INTO asset_research_claims(
-                    id,research_job_id,source_id,source_sha256,claim_text,evidence_quote,
-                    normalized_text,subject,predicate,object,structure_status,
-                    polarity,extraction_method,validation_status,created_at_unix
-                 ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'unverified',?)",
-            )
-            .bind(Uuid::new_v4().to_string())
-            .bind(job_id)
-            .bind(&source_id)
-            .bind(&source.sha256)
-            .bind(&candidate.text)
-            .bind(&candidate.evidence_quote)
-            .bind(&candidate.normalized_text)
-            .bind(&candidate.subject)
-            .bind(&candidate.predicate)
-            .bind(&candidate.object)
-            .bind(candidate.structure_status)
-            .bind(candidate.polarity)
-            .bind("sentence_candidate_v1")
-            .bind(timestamp)
-            .execute(&mut *tx)
-            .await
-            .map_err(|error| error.to_string())?;
+            initial_writes.push(S::new(
+                "INSERT INTO asset_research_claims(id,research_job_id,source_id,source_sha256,claim_text,evidence_quote,normalized_text,subject,predicate,object,structure_status,polarity,extraction_method,validation_status,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'unverified',?)",
+                vec![V::Text(Uuid::new_v4().to_string()),V::Text(job_id.to_owned()),V::Text(source_id.clone()),V::Text(source.sha256.clone()),V::Text(candidate.text),V::Text(candidate.evidence_quote),V::Text(candidate.normalized_text),candidate.subject.map(V::Text).unwrap_or(V::Null),candidate.predicate.map(V::Text).unwrap_or(V::Null),candidate.object.map(V::Text).unwrap_or(V::Null),V::Text(candidate.structure_status.to_owned()),V::Integer(candidate.polarity),V::Text("sentence_candidate_v1".into()),V::Integer(timestamp)],
+            ));
         }
     }
+    for batch in initial_writes.chunks(400) {
+        writer.execute("asset_research.persist_sources_and_claims",batch.to_vec()).await.map_err(|error|error.to_string())?;
+    }
+    writer.execute("asset_research.mark_lexical_conflicts",vec![S::new(
+        "UPDATE asset_research_claims AS claim SET validation_status='potential_conflict' WHERE claim.research_job_id=? AND EXISTS (SELECT 1 FROM asset_research_claims AS other WHERE other.research_job_id=claim.research_job_id AND other.normalized_text=claim.normalized_text AND other.source_id<>claim.source_id AND other.polarity<>claim.polarity)",
+        vec![V::Text(job_id.to_owned())],
+    )]).await.map_err(|error|error.to_string())?;
 
-    // This is a conservative lexical signal, not a semantic contradiction verdict.
-    // Preserve both source statements and require a later evidence review.
-    sqlx::query(
-        "UPDATE asset_research_claims AS claim
-         SET validation_status='potential_conflict'
-         WHERE claim.research_job_id=?
-           AND EXISTS (
-               SELECT 1 FROM asset_research_claims AS other
-               WHERE other.research_job_id=claim.research_job_id
-                 AND other.normalized_text=claim.normalized_text
-                 AND other.source_id<>claim.source_id
-                 AND other.polarity<>claim.polarity
-           )",
-    )
-    .bind(job_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| error.to_string())?;
-
-    let claim_rows = sqlx::query(
-        "SELECT id,source_id,subject,predicate,object,polarity
-         FROM asset_research_claims
-         WHERE research_job_id=? AND structure_status='heuristic_svo_v1'
-         ORDER BY source_id,id",
-    )
-    .bind(job_id)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(|error| error.to_string())?;
-
+    let claim_rows=sqlx::query("SELECT id,source_id,subject,predicate,object,polarity FROM asset_research_claims WHERE research_job_id=? AND structure_status='heuristic_svo_v1' ORDER BY source_id,id")
+        .bind(job_id).fetch_all(pool).await.map_err(|error|error.to_string())?;
+    let mut relation_writes=Vec::new();
     for left_index in 0..claim_rows.len() {
-        for right_index in (left_index + 1)..claim_rows.len() {
-            let left = &claim_rows[left_index];
-            let right = &claim_rows[right_index];
-            let left_source: String = left.get("source_id");
-            let right_source: String = right.get("source_id");
-            if left_source == right_source {
-                continue;
-            }
-            let Some((relation_type, confidence, rationale)) = classify_claim_relation(
-                left.get::<Option<String>, _>("subject").as_deref(),
-                left.get::<Option<String>, _>("predicate").as_deref(),
-                left.get::<Option<String>, _>("object").as_deref(),
-                left.get::<i64, _>("polarity"),
-                right.get::<Option<String>, _>("subject").as_deref(),
-                right.get::<Option<String>, _>("predicate").as_deref(),
-                right.get::<Option<String>, _>("object").as_deref(),
-                right.get::<i64, _>("polarity"),
-            ) else {
-                continue;
-            };
-            sqlx::query(
-                "INSERT OR IGNORE INTO asset_research_claim_relations(
-                    id,research_job_id,left_claim_id,right_claim_id,relation_type,
-                    confidence,analysis_method,rationale,created_at_unix
-                 ) VALUES(?,?,?,?,?,?, 'lexical_spo_overlap_v1', ?, ?)",
-            )
-            .bind(Uuid::new_v4().to_string())
-            .bind(job_id)
-            .bind(left.get::<String, _>("id"))
-            .bind(right.get::<String, _>("id"))
-            .bind(relation_type)
-            .bind(confidence)
-            .bind(rationale)
-            .bind(timestamp)
-            .execute(&mut *tx)
-            .await
-            .map_err(|error| error.to_string())?;
+        for right_index in (left_index+1)..claim_rows.len() {
+            let left=&claim_rows[left_index]; let right=&claim_rows[right_index];
+            let left_source:String=left.get("source_id"); let right_source:String=right.get("source_id");
+            if left_source==right_source {continue;}
+            let Some((relation_type,confidence,rationale))=classify_claim_relation(
+                left.get::<Option<String>,_>("subject").as_deref(),
+                left.get::<Option<String>,_>("predicate").as_deref(),
+                left.get::<Option<String>,_>("object").as_deref(),
+                left.get::<i64,_>("polarity"),
+                right.get::<Option<String>,_>("subject").as_deref(),
+                right.get::<Option<String>,_>("predicate").as_deref(),
+                right.get::<Option<String>,_>("object").as_deref(),
+                right.get::<i64,_>("polarity"),
+            ) else {continue;};
+            relation_writes.push(S::new(
+                "INSERT OR IGNORE INTO asset_research_claim_relations(id,research_job_id,left_claim_id,right_claim_id,relation_type,confidence,analysis_method,rationale,created_at_unix) VALUES(?,?,?,?,?,?,'lexical_spo_overlap_v1',?,?)",
+                vec![V::Text(Uuid::new_v4().to_string()),V::Text(job_id.to_owned()),V::Text(left.get::<String,_>("id")),V::Text(right.get::<String,_>("id")),V::Text(relation_type.to_owned()),V::Real(confidence),V::Text(rationale.to_owned()),V::Integer(timestamp)],
+            ));
         }
     }
+    for batch in relation_writes.chunks(400) {
+        writer.execute("asset_research.persist_lexical_relations",batch.to_vec()).await.map_err(|error|error.to_string())?;
+    }
+    let brief=build_design_brief(&query,&sources);
+    let digest=hex::encode(Sha256::digest(brief.as_bytes()));
+    writer.execute("asset_research.complete_job",vec![
+        S::new("INSERT INTO asset_design_briefs(id,research_job_id,asset_project_id,content,status,content_sha256,created_at_unix,updated_at_unix) VALUES(?,?,?,?,'draft',?,?,?)",
+            vec![V::Text(Uuid::new_v4().to_string()),V::Text(job_id.to_owned()),V::Text(asset_project_id),V::Text(brief),V::Text(digest),V::Integer(timestamp),V::Integer(timestamp)]),
+        S::new("UPDATE asset_research_jobs SET status='succeeded',completed_at_unix=?,updated_at_unix=?,error=NULL WHERE id=? AND status='running'",
+            vec![V::Integer(timestamp),V::Integer(timestamp),V::Text(job_id.to_owned())]).expect_rows_affected(1),
+    ]).await.map_err(|error|error.to_string())?;
 
-    let brief = build_design_brief(&query, &sources);
-    let digest = hex::encode(Sha256::digest(brief.as_bytes()));
-    sqlx::query(
-        "INSERT INTO asset_design_briefs(
-            id,research_job_id,asset_project_id,content,status,
-            content_sha256,created_at_unix,updated_at_unix
-         ) VALUES(?,?,?,?,'draft',?,?,?)",
-    )
-    .bind(Uuid::new_v4().to_string())
-    .bind(job_id)
-    .bind(&asset_project_id)
-    .bind(&brief)
-    .bind(digest)
-    .bind(timestamp)
-    .bind(timestamp)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| error.to_string())?;
-
-    sqlx::query(
-        "UPDATE asset_research_jobs
-         SET status='succeeded',completed_at_unix=?,updated_at_unix=?,error=NULL
-         WHERE id=? AND status='running'",
-    )
-    .bind(timestamp)
-    .bind(timestamp)
-    .bind(job_id)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| error.to_string())?;
-
-    tx.commit().await.map_err(|error| error.to_string())?;
-
-    if let Err(error) = evaluate_semantic_claim_relations(client, runtime_url, pool, job_id).await {
+    if let Err(error)=evaluate_semantic_claim_relations(client,runtime_url,pool,writer,job_id).await {
         eprintln!("Asset Research semantic entailment pass unavailable; lexical candidates retained: {error}");
     }
     Ok(())
 }
 
+async fn finish_failed_job(writer:&crate::sqlite_writer::SqliteWriteQueue,job_id:&str,error:&str)->Result<(),String>{
+    use crate::sqlite_writer::{SqliteValue as V,WriteStatement as S};
+    let timestamp=now();
+    writer.execute("asset_research.fail_job_and_cleanup",vec![
+        S::new("DELETE FROM asset_design_briefs WHERE research_job_id=?",vec![V::Text(job_id.to_owned())]),
+        S::new("DELETE FROM asset_research_claim_relations WHERE research_job_id=?",vec![V::Text(job_id.to_owned())]),
+        S::new("DELETE FROM asset_research_claims WHERE research_job_id=?",vec![V::Text(job_id.to_owned())]),
+        S::new("DELETE FROM asset_research_sources WHERE research_job_id=?",vec![V::Text(job_id.to_owned())]),
+        S::new("UPDATE asset_research_jobs SET status=CASE WHEN status='cancel_requested' THEN 'cancelled' ELSE 'failed' END,error=?,completed_at_unix=?,updated_at_unix=? WHERE id=? AND status IN ('queued','running','cancel_requested')",
+            vec![V::Text(error.chars().take(1200).collect()),V::Integer(timestamp),V::Integer(timestamp),V::Text(job_id.to_owned())]),
+    ]).await.map(|_|())
+}
 async fn wait_for_cancel(pool: &sqlx::SqlitePool, job_id: &str) -> Result<(), String> {
     loop {
         let status: String =
@@ -1402,6 +1259,7 @@ async fn evaluate_semantic_claim_relations(
     client: &reqwest::Client,
     runtime_url: &str,
     pool: &sqlx::SqlitePool,
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
     job_id: &str,
 ) -> Result<(), String> {
     const MAX_CLAIMS: usize = 48;
@@ -1544,24 +1402,23 @@ async fn evaluate_semantic_claim_relations(
                 .chars()
                 .take(600)
                 .collect::<String>();
-            sqlx::query(
-                "INSERT OR IGNORE INTO asset_research_claim_relations(
-                    id,research_job_id,left_claim_id,right_claim_id,relation_type,
-                    relation_direction,confidence,analysis_method,rationale,created_at_unix
-                 ) VALUES(?,?,?,?,?,?,?,'runtime_nli_v1',?,?)",
-            )
-            .bind(Uuid::new_v4().to_string())
-            .bind(job_id)
-            .bind(left_id)
-            .bind(right_id)
-            .bind(relation_type)
-            .bind(direction)
-            .bind(confidence.clamp(0.0, 1.0))
-            .bind(rationale)
-            .bind(now())
-            .execute(pool)
-            .await
-            .map_err(|error| format!("Persist semantic claim relation failed: {error}"))?;
+            writer.execute(
+                "asset_research.persist_semantic_claim_relation",
+                vec![crate::sqlite_writer::WriteStatement::new(
+                    "INSERT OR IGNORE INTO asset_research_claim_relations(id,research_job_id,left_claim_id,right_claim_id,relation_type,relation_direction,confidence,analysis_method,rationale,created_at_unix) VALUES(?,?,?,?,?,?,?,'runtime_nli_v1',?,?)",
+                    vec![
+                        crate::sqlite_writer::SqliteValue::Text(Uuid::new_v4().to_string()),
+                        crate::sqlite_writer::SqliteValue::Text(job_id.to_owned()),
+                        crate::sqlite_writer::SqliteValue::Text(left_id.to_owned()),
+                        crate::sqlite_writer::SqliteValue::Text(right_id.to_owned()),
+                        crate::sqlite_writer::SqliteValue::Text(relation_type.to_owned()),
+                        crate::sqlite_writer::SqliteValue::Text(direction.to_owned()),
+                        crate::sqlite_writer::SqliteValue::Real(confidence.clamp(0.0, 1.0)),
+                        crate::sqlite_writer::SqliteValue::Text(rationale),
+                        crate::sqlite_writer::SqliteValue::Integer(now()),
+                    ],
+                )],
+            ).await.map_err(|error| format!("Persist semantic claim relation failed: {error}"))?;
         }
     }
     Ok(())
