@@ -11294,25 +11294,30 @@ async fn persist_action_checkpoint_queued(
 }
 
 
-pub(crate) async fn recover_stale_agent_runs(
-    pool: sqlx::SqlitePool,
-    project_id: String,
-) -> Result<u64, sqlx::Error> {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct RecoverStaleAgentRunsCommand {
+    pub project_id: String,
+    pub now_unix: i64,
+}
+
+pub(crate) async fn recover_stale_agent_runs_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: RecoverStaleAgentRunsCommand,
+) -> Result<Value, String> {
     const STALE_AFTER_SECONDS: i64 = MAX_AGENT_RUN_DURATION_SECONDS + 300;
-    let now = now_unix();
+    let now = command.now_unix;
     let cutoff = now.saturating_sub(STALE_AFTER_SECONDS);
-    let message = "Agent Run exceeded the one-hour execution window plus five-minute recovery grace. Completed action checkpoints were preserved. No action was automatically replayed.".to_owned();
-    let mut tx_connection = pool.acquire().await?;
-    let mut tx = (&mut *tx_connection).begin().await?;
+    let message = "Agent Run exceeded the one-hour execution window plus five-minute recovery grace. Completed action checkpoints were preserved. No action was automatically replayed.";
     let stale_rows = sqlx::query(
         "SELECT id,updated_at_unix FROM agent_runs
          WHERE project_id=? AND status='running' AND updated_at_unix < ?
          ORDER BY updated_at_unix,id",
     )
-    .bind(project_id.clone())
+    .bind(command.project_id.clone())
     .bind(cutoff)
-    .fetch_all(&mut *tx)
-    .await?;
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
     let mut recovered = 0u64;
     for row in stale_rows {
         let run_id: String = row.get("id");
@@ -11321,13 +11326,13 @@ pub(crate) async fn recover_stale_agent_runs(
             "UPDATE agent_runs SET status='failed',
              error_text=CASE WHEN error_text IS NULL OR error_text='' THEN ? ELSE error_text || char(10) || ? END,
              updated_at_unix=?,finished_at_unix=COALESCE(finished_at_unix,?)
-             WHERE id=? AND project_id=? AND status='running' AND updated_at_unix < ?"
-        ).bind(message.clone()).bind(message.clone()).bind(now).bind(now).bind(run_id.clone()).bind(project_id.clone()).bind(cutoff)
-            .execute(&mut *tx).await?;
+             WHERE id=? AND project_id=? AND status='running' AND updated_at_unix < ?",
+        )
+        .bind(message).bind(message).bind(now).bind(now)
+        .bind(run_id.clone()).bind(command.project_id.clone()).bind(cutoff)
+        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
         if updated.rows_affected() == 1 {
-            // A process crash bypasses the in-process span guard's Drop handler.
-            // Close every still-running span in the same recovery transaction.
-            let ended_at_unix_ms = now_unix().saturating_mul(1_000);
+            let ended_at_unix_ms = now.saturating_mul(1_000);
             sqlx::query(
                 "UPDATE agent_execution_spans
                  SET status='interrupted',ended_at_unix_ms=?,
@@ -11335,25 +11340,26 @@ pub(crate) async fn recover_stale_agent_runs(
                      failure_stage='stale_agent_run_recovery'
                  WHERE project_id=? AND agent_run_id=? AND status='running'",
             )
-            .bind(ended_at_unix_ms)
-            .bind(ended_at_unix_ms)
-            .bind(project_id.clone())
-            .bind(run_id.clone())
-            .execute(&mut *tx)
-            .await?;
+            .bind(ended_at_unix_ms).bind(ended_at_unix_ms)
+            .bind(command.project_id.clone()).bind(run_id.clone())
+            .execute(&mut *connection).await.map_err(|error| error.to_string())?;
             sqlx::query(
                 "UPDATE agent_task_dispatches SET status='failed',lease_epoch=lease_epoch+1,lease_expires_at_unix=?,updated_at_unix=?,
                  retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
-                 WHERE project_id=? AND agent_run_id=? AND status IN ('claimed','running')"
-            ).bind(now).bind(now).bind(now).bind(project_id.clone()).bind(run_id.clone()).execute(&mut *tx).await?;
+                 WHERE project_id=? AND agent_run_id=? AND status IN ('claimed','running')",
+            )
+            .bind(now).bind(now).bind(now).bind(command.project_id.clone()).bind(run_id.clone())
+            .execute(&mut *connection).await.map_err(|error| error.to_string())?;
             sqlx::query(
                 "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
                  WHERE project_id=? AND status='in_progress'
-                   AND id IN (SELECT task_id FROM agent_task_dispatches WHERE project_id=? AND agent_run_id=? AND status='failed')"
-            ).bind(project_id.clone()).bind(project_id.clone()).bind(run_id.clone()).execute(&mut *tx).await?;
+                   AND id IN (SELECT task_id FROM agent_task_dispatches WHERE project_id=? AND agent_run_id=? AND status='failed')",
+            )
+            .bind(command.project_id.clone()).bind(command.project_id.clone()).bind(run_id.clone())
+            .execute(&mut *connection).await.map_err(|error| error.to_string())?;
             agent_control::record_event_in_transaction_owned(
-                &mut *tx,
-                project_id.clone(),
+                connection,
+                command.project_id.clone(),
                 "agent_run.stale_recovered".to_owned(),
                 Some(run_id.clone()),
                 json!({
@@ -11363,21 +11369,34 @@ pub(crate) async fn recover_stale_agent_runs(
                     "completed_checkpoints_preserved":true,
                     "automatic_action_replay":false
                 }),
-            )
-            .await?;
+            ).await.map_err(|error| error.to_string())?;
             recovered += 1;
         }
     }
-    tx.commit().await?;
-    Ok(recovered)
+    Ok(json!({"recovered":recovered}))
 }
+
+pub(crate) async fn recover_stale_agent_runs_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    project_id: String,
+) -> Result<u64, String> {
+    let command = RecoverStaleAgentRunsCommand { project_id, now_unix: now_unix() };
+    let task = crate::workspace::workspace_writer_task("agent.run.stale.recover");
+    let ticket = writer.submit_recover_stale_agent_runs_task(&task, command).await?;
+    let result = ticket.wait().await.map_err(|error| format!("Recover stale Agent Runs: {error}"))?;
+    let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+        .map_err(|error| format!("Decode stale Agent Run recovery result: {error}"))?;
+    payload.get("recovered").and_then(Value::as_u64)
+        .ok_or_else(|| "Writer returned an invalid stale Agent Run recovery count".to_string())
+}
+
 
 pub async fn recover_stale_runs(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let recovered = recover_stale_agent_runs(state.agent_db.clone(), project_id.clone())
+    let recovered = recover_stale_agent_runs_queued(&state.agent_writer, project_id.clone())
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(json!({
@@ -13805,7 +13824,7 @@ pub(crate) async fn resume_run_impl(
         agent_control::require_permission(&state, &project_id, "workspace.write", "project")
             .await?;
     }
-    recover_stale_agent_runs(state.agent_db.clone(), project_id.clone())
+    recover_stale_agent_runs_queued(&state.agent_writer, project_id.clone())
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
@@ -14745,7 +14764,7 @@ pub async fn get_run(
     Path((project_id, run_id)): Path<(String, String)>,
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    recover_stale_agent_runs(state.agent_db.clone(), project_id.clone())
+    recover_stale_agent_runs_queued(&state.agent_writer, project_id.clone())
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let row = sqlx::query("SELECT id,parent_execution_id,status,request_text,request_payload_json,initial_answer,tool_feedback_text,actions_json,result_json,error_text,final_answer,repair_attempted,cancel_requested_at_unix,started_at_unix,updated_at_unix,finished_at_unix,(SELECT COUNT(*) FROM agent_run_repair_attempts ra WHERE ra.run_id=agent_runs.id AND ra.project_id=agent_runs.project_id) AS repair_attempt_count FROM agent_runs WHERE id=? AND project_id=?")
