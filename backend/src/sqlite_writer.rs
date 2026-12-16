@@ -972,6 +972,10 @@ impl SqliteWriteQueue {
         if task.is_deadline_expired(now_unix_ms) {
             return Err(format!("SQLite task {} deadline has expired", task.task_id));
         }
+        let admission_deadline = tokio::time::Instant::now()
+            + std::time::Duration::from_millis(
+                (task.deadline_at_unix_ms - now_unix_ms) as u64,
+            );
         let project_id = project_id.into();
         if project_id.trim().is_empty() || project_id.len() > 128 {
             return Err("Ledger project ID must contain 1..=128 bytes".into());
