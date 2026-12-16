@@ -1508,3 +1508,49 @@ Verification:
   BEGIN IMMEDIATE fixtures remain in Studio Workflow.
 - No cargo fmt/check/test, Windows runtime, multi-process Agent or scheduler
   concurrency test was executed. P0-1 remains OPEN pending runtime validation.
+
+
+2026-12-16 — Snapshot cleanup and Cold Archive integrity status Writer paths
+-----------------------------------------------------------------------------
+Snapshot orphan blob cleanup:
+- Writer startup now precedes orphan catalog cleanup. The startup cleanup lock
+  is created once and moved into AppState so it is the same TrackedMutex used
+  by snapshot publication.
+- collect_orphaned_blobs holds the Snapshot storage lock while selecting
+  unreferenced blobs, removing the filesystem object and submitting the
+  conditional snapshot_blobs DELETE through Writer.
+- The Writer DELETE rechecks that no snapshot_files reference was added.
+  Snapshot publication and orphan reclamation now share the same lock order
+  and Writer serialization.
+- collect_unregistered_blob_files remains filesystem-only with DB reads; it
+  runs before the HTTP server accepts requests.
+
+Cold Archive integrity status:
+- Runtime archive corruption detection no longer directly updates
+  cold_archives through SqlitePool.execute.
+- load_archive_bytes now receives the Writer context and submits the
+  status='corrupt' transition through Writer. Runtime search, verify, restore
+  and archived-message resolution paths pass the Writer.
+- Direct status mutation remains only in cfg(test) fallback code. Startup
+  orphan reconciliation remains a startup recovery transaction and is still
+  tracked separately.
+
+Changed files:
+- backend/src/snapshot.rs
+- backend/src/main.rs
+- backend/src/cold_archive.rs
+
+Commits:
+- e09ddeab9fac3e452219430557b8621be2eb7d9b — start Agent Writer before
+  Snapshot orphan cleanup, share the storage lock with AppState.
+- 03dfc74bd1d91790ab32b2af52196a5627c1360b — Cold Archive corruption status
+  updates through Writer.
+- a1cf8be7fd00f573776c4932997d242fbee91286 — pass Writer context through
+  archive search verification.
+
+Verification:
+- Re-fetched Snapshot, Cold Archive and main startup sources.
+- Confirmed runtime corruption status changes and orphan blob catalog deletes
+  submit through Writer; direct fallback is test-only.
+- No cargo fmt/check/test, startup recovery test, filesystem race test or
+  Windows integration test was run.
