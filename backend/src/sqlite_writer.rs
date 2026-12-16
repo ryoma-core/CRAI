@@ -29,6 +29,9 @@ pub enum SqliteValue {
     Real(f64),
     Text(String),
     Blob(Vec<u8>),
+    /// Bind the text returned by the preceding RETURNING statement in this
+    /// same atomic writer request.
+    PreviousText,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,6 +44,8 @@ pub struct WriteStatement {
     expected_rows_affected: Option<u64>,
     #[serde(default)]
     returning_integer: bool,
+    #[serde(default)]
+    returning_text: bool,
 }
 
 impl WriteStatement {
@@ -51,6 +56,7 @@ impl WriteStatement {
             binds,
             expected_rows_affected: None,
             returning_integer: false,
+            returning_text: false,
         }
     }
 
@@ -59,6 +65,13 @@ impl WriteStatement {
     /// serialized writer transaction instead of performing a direct pool read.
     pub fn returning_integer(mut self) -> Self {
         self.returning_integer = true;
+        self
+    }
+
+    /// Fetch the first returned column as text and make it available to
+    /// subsequent statements through SqliteValue::PreviousText.
+    pub fn returning_text(mut self) -> Self {
+        self.returning_text = true;
         self
     }
 
@@ -84,6 +97,8 @@ pub struct WriteResult {
     pub last_insert_rowid: i64,
     #[serde(default)]
     pub returned_integer: Option<i64>,
+    #[serde(default)]
+    pub returned_text: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -463,13 +478,26 @@ impl SqliteWriteQueue {
                 "SQLite write request must contain 1..={MAX_STATEMENTS_PER_REQUEST} statements"
             ));
         }
-        if statements
+        let returning_count = statements
             .iter()
-            .filter(|statement| statement.returning_integer)
-            .count()
-            > 1
-        {
-            return Err("SQLite write request may return at most one integer value".into());
+            .filter(|statement| statement.returning_integer || statement.returning_text)
+            .count();
+        if returning_count > 1 {
+            return Err("SQLite write request may return at most one value".into());
+        }
+        let mut previous_text_available = false;
+        for statement in &statements {
+            if statement
+                .binds
+                .iter()
+                .any(|value| matches!(value, SqliteValue::PreviousText))
+                && !previous_text_available
+            {
+                return Err(
+                    "SQLite PreviousText bind requires an earlier RETURNING text statement".into(),
+                );
+            }
+            previous_text_available |= statement.returning_text;
         }
         if statements.iter().any(|statement| {
             statement.sql.trim().is_empty()
@@ -564,6 +592,7 @@ async fn process_request(
     let mut rows_affected = 0u64;
     let mut last_insert_rowid = 0i64;
     let mut returned_integer_value = None;
+    let mut returned_text_value: Option<String> = None;
 
     for statement in &request.statements {
         let mut query = sqlx::query(&statement.sql);
@@ -574,6 +603,20 @@ async fn process_request(
                 SqliteValue::Real(value) => query.bind(*value),
                 SqliteValue::Text(value) => query.bind(value.clone()),
                 SqliteValue::Blob(value) => query.bind(value.clone()),
+                SqliteValue::PreviousText => match returned_text_value.clone() {
+                    Some(value) => query.bind(value),
+                    None => {
+                        let message = format!(
+                            "SQLite write request {} referenced missing prior RETURNING text",
+                            request.request_id
+                        );
+                        transaction.rollback().await.map_err(|rollback| {
+                            format!("{message}; rollback also failed: {rollback}")
+                        })?;
+                        mark_failed(&mut connection, &request.request_id, &message).await?;
+                        return Err(message);
+                    }
+                },
             };
         }
         let query_started = Instant::now();
@@ -582,15 +625,21 @@ async fn process_request(
                 .fetch_one(&mut *transaction)
                 .await
                 .and_then(|row| row.try_get::<i64, _>(0))
-                .map(|value| (1u64, 0i64, Some(value)))
+                .map(|value| (1u64, 0i64, Some(value), None))
+        } else if statement.returning_text {
+            query
+                .fetch_one(&mut *transaction)
+                .await
+                .and_then(|row| row.try_get::<String, _>(0))
+                .map(|value| (1u64, 0i64, None, Some(value)))
         } else {
             query
                 .execute(&mut *transaction)
                 .await
-                .map(|result| (result.rows_affected(), result.last_insert_rowid(), None))
+                .map(|result| (result.rows_affected(), result.last_insert_rowid(), None, None))
         };
         timing.record_query(query_started.elapsed());
-        let (affected, inserted_rowid, returned_integer) = match execution {
+        let (affected, inserted_rowid, returned_integer, returned_text) = match execution {
             Ok(result) => result,
             Err(error) => {
                 let message = format!(
@@ -624,12 +673,10 @@ async fn process_request(
         rows_affected = rows_affected.saturating_add(affected);
         last_insert_rowid = inserted_rowid;
         if returned_integer.is_some() {
-            // At most one RETURNING integer is permitted per request so the
-            // caller receives an unambiguous operation result.
-            if returned_integer_value.is_some() {
-                return Err("SQLite write request returned multiple integer values".into());
-            }
             returned_integer_value = returned_integer;
+        }
+        if returned_text.is_some() {
+            returned_text_value = returned_text;
         }
     }
 
@@ -639,6 +686,7 @@ async fn process_request(
         rows_affected,
         last_insert_rowid,
         returned_integer: returned_integer_value,
+        returned_text: returned_text_value,
     };
     let encoded = serde_json::to_string(&result).map_err(|error| error.to_string())?;
     sqlx::query(
