@@ -3081,3 +3081,52 @@ Next Agent Execution targets:
   Writer operation has a focused rollback/idempotency test.
 - Add Writer-path tests for the migrated finalization, verification,
   experience consolidation, arbitration, stale recovery, and dispatch flows.
+
+
+2026-12-16 — Agent Execution Writer integration: remaining experience/span writes
+--------------------------------------------------------------------------------
+- Migrated Agent Action experience persistence from per-action Pool acquisitions
+  to one bounded AgentActionExperiencesPersist Writer operation and Task IPC
+  route agent.action.experiences.persist. The deterministic
+  run_id:action:index identities and outcome/confidence/summary derivation are
+  preserved; the batch is idempotent via ON CONFLICT update. Empty batches do
+  not enqueue a no-op task.
+- Migrated Agent orchestration span start, explicit finish and Drop-time
+  interruption to the already-available Writer-backed span functions.
+  AgentOrchestrationSpanGuard now retains the shared Writer rather than the
+  Pool, so production no longer calls cfg(test)-only Pool adapters.
+- Kept the test-only stale-recovery Pool adapter, but implemented it by
+  starting a Writer and invoking the same production operation. This preserves
+  existing test call signatures while exercising the Writer transaction.
+- Re-audited Agent Execution explicit BEGIN / BEGIN IMMEDIATE sites. Remaining
+  sites belong to cfg(test) legacy fixtures or test modules. Production
+  multi-statement operations are routed through Writer helpers; read-only Pool
+  acquisitions remain intentionally available.
+- Source-level review found and fixed a moved-value issue in verification
+  status serialization and a production span-guard call that still referenced
+  the cfg(test) Pool wrapper.
+- No cargo fmt/check/clippy/tests or Windows validation were run. No claim of
+  compilation or runtime correctness is made. Existing legacy fixtures and
+  new Writer operations still require a complete test pass.
+
+Recent commits:
+- 4028330f35b228f186d659a32d84506df9d050c4
+- e553d4bb07848e50811be3f9e521459d1d2f60b2
+- c6223d9acf9ad78a2d6dce578055299441959dc9
+- 2e8cf218aa366143abfad6dc97b09042431444c2
+- 6d4ff8f83aa0cd429d77dc791d29e8ba5d9a079b
+- 576a2dabed10ce766fb14b6067d1dc507be6beb2
+- 94e987870adb37880699713164ad5274725de177
+- 6603511a80eacbbba19db8f915219e74d78b2b42
+- 17c2df1219c9bbb44c4bd2b549f609f97df71aa6
+- 7012e8c3e6be85d45213ee83c965ef3391858b44
+
+Next project targets:
+- Complete source-level compile review of the expanded WriterOperation enum,
+  submit APIs and Task IPC routes; add focused Writer-path rollback,
+  idempotency and contention tests before running the full Windows suite.
+- Continue P0 direct SQLite Pool-write audit outside Agent Execution,
+  prioritizing Navigation and remaining dispatch / memory lifecycle paths.
+- Preserve the current design: all operational SQLite writes pass through the
+  shared Writer; read-only Pool queries remain outside the queue; Elasticsearch
+  Cognitive Workspace lifecycle and cleanup semantics remain unchanged.
