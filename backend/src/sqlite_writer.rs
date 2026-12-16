@@ -853,6 +853,62 @@ mod tests {
         (pool, writer)
     }
 
+    fn task_envelope(task_id: &str, deadline_offset_ms: i64) -> crate::task_protocol::TaskEnvelope {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        crate::task_protocol::TaskEnvelope {
+            protocol_version: crate::task_protocol::TASK_PROTOCOL_VERSION.into(),
+            task_id: task_id.into(),
+            correlation_id: format!("correlation-{task_id}"),
+            requester_id: "agent-test".into(),
+            target_id: "sqlite:test".into(),
+            task_type: "database_write".into(),
+            operation: "insert".into(),
+            payload: None,
+            payload_ref: None,
+            status: crate::task_protocol::TaskStatus::Pending,
+            created_at_unix_ms: now,
+            deadline_at_unix_ms: now.saturating_add(deadline_offset_ms),
+            attempt: 1,
+            max_attempts: 3,
+            lease_owner: None,
+            lease_expires_at_unix_ms: None,
+            error: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn task_protocol_submission_uses_task_id_and_enforces_deadline() {
+        let (pool, writer) = queue().await;
+        let task = task_envelope("protocol-write-1", 30_000);
+        let ticket = writer.submit_task(
+            &task,
+            vec![WriteStatement::new(
+                "INSERT INTO queue_test(value) VALUES(?)",
+                vec![SqliteValue::Text("protocol".into())],
+            )],
+        ).await.unwrap();
+        assert_eq!(ticket.request_id(), "protocol-write-1");
+        ticket.wait().await.unwrap();
+
+        let value: String = sqlx::query_scalar("SELECT value FROM queue_test WHERE id=1")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(value, "protocol");
+        assert!(writer.submit_task(
+            &task_envelope("protocol-write-expired", -1),
+            vec![WriteStatement::new(
+                "INSERT INTO queue_test(value) VALUES(?)",
+                vec![SqliteValue::Text("must-not-write".into())],
+            )],
+        ).await.unwrap_err().contains("deadline has expired"));
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM queue_test")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(count, 1);
+        pool.close().await;
+    }
+
     #[tokio::test]
     async fn writer_initializes_application_owned_journal_schema() {
         let (pool, _writer) = queue().await;
