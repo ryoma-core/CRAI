@@ -547,7 +547,8 @@ impl WorkspaceManager {
         }
         let workspace_id = self.find_workspace_id(execution_id).await?
             .ok_or_else(|| format!("No active workspace for execution {execution_id}"))?;
-        let metadata_id = workspace_metadata_record_id(&workspace_id, execution_id);
+        let metadata_id = self.find_workspace_metadata_id(&workspace_id, execution_id).await?
+            .ok_or_else(|| format!("Workspace metadata is missing for execution {execution_id}"))?;
         let admission_id = Uuid::new_v4().to_string();
         if let Err(error) = self.reserve_task_admission(&metadata_id, &admission_id).await {
             // The reservation request may have reached Elasticsearch even if
@@ -631,12 +632,47 @@ impl WorkspaceManager {
         enqueue_result
     }
 
+    async fn find_workspace_metadata_id(
+        &self,
+        workspace_id: &str,
+        execution_id: &str,
+    ) -> Result<Option<String>, String> {
+        let url = self.url(&format!(
+            "{}/_search",
+            self.index_name(WorkspaceIndex::Metadata)
+        ))?;
+        let response: Value = self.authenticated(self.client.post(&url))
+            .json(&json!({
+                "size": 1,
+                "track_total_hits": false,
+                "query": {
+                    "bool": {
+                        "filter": [
+                            { "term": { "workspace_id": workspace_id } },
+                            { "term": { "execution_id": execution_id } },
+                            { "term": { "record_kind": "workspace_created" } }
+                        ]
+                    }
+                },
+                "_source": false
+            }))
+            .send().await
+            .map_err(|error| format!("Workspace metadata ID lookup failed: {error}"))?
+            .error_for_status()
+            .map_err(|error| format!("Workspace metadata ID lookup failed: {error}"))?
+            .json().await
+            .map_err(|error| format!("Workspace metadata ID response was invalid: {error}"))?;
+        Ok(response.pointer("/hits/hits/0/_id").and_then(Value::as_str).map(str::to_owned))
+    }
+
     async fn workspace_is_expired(
         &self,
         workspace_id: &str,
         execution_id: &str,
     ) -> Result<bool, String> {
-        let metadata_id = workspace_metadata_record_id(workspace_id, execution_id);
+        let Some(metadata_id) = self.find_workspace_metadata_id(workspace_id, execution_id).await? else {
+            return Ok(false);
+        };
         let url = self.url(&format!(
             "{}/_doc/{metadata_id}",
             self.index_name(WorkspaceIndex::Metadata)
@@ -1084,7 +1120,9 @@ impl WorkspaceManager {
         let Some(workspace_id) = self.find_workspace_id(execution_id).await? else {
             return Ok(0);
         };
-        let metadata_id = workspace_metadata_record_id(&workspace_id, execution_id);
+        let Some(metadata_id) = self.find_workspace_metadata_id(&workspace_id, execution_id).await? else {
+            return Ok(0);
+        };
         let fence_url = self.url(&format!(
             "{}/_update/{metadata_id}?retry_on_conflict=10&refresh=true",
             self.index_name(WorkspaceIndex::Metadata)
@@ -1116,7 +1154,9 @@ impl WorkspaceManager {
         workspace_id: &str,
         execution_id: &str,
     ) -> Result<usize, String> {
-        let metadata_id = workspace_metadata_record_id(workspace_id, execution_id);
+        let Some(metadata_id) = self.find_workspace_metadata_id(workspace_id, execution_id).await? else {
+            return Ok(0);
+        };
         let metadata_url = self.url(&format!(
             "{}/_doc/{metadata_id}",
             self.index_name(WorkspaceIndex::Metadata)
