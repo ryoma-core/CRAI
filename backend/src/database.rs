@@ -65,7 +65,7 @@ pub fn spawn_writer_telemetry(
                             metrics.transaction_total_micros / metrics.transaction_count
                         };
                         eprintln!(
-                            "SQLite writer [{name}]: queued={}, capacity={}/{}, completed={}, failed={}, acquire_avg/max_us={}/{}, query_avg/max_us={}/{}, transaction_avg/max_us={}/{}",
+                            "SQLite writer [{name}]: queued={}, capacity={}/{}, completed={}, failed={}, acquire_avg/max_us={}/{}, query_avg/max_us={}/{}, transaction_avg/max_us={}/{}, errors(pool_timeout/busy/locked/other)={}/{}/{}/{}",
                             metrics.queued_requests,
                             metrics.queue_capacity.saturating_sub(metrics.queue_available_slots),
                             metrics.queue_capacity,
@@ -76,7 +76,11 @@ pub fn spawn_writer_telemetry(
                             query_avg,
                             metrics.query_max_micros,
                             transaction_avg,
-                            metrics.transaction_max_micros
+                            metrics.transaction_max_micros,
+                            metrics.pool_timeout_errors,
+                            metrics.sqlite_busy_errors,
+                            metrics.sqlite_locked_errors,
+                            metrics.other_errors
                         );
                     }
                     Err(error) => {
