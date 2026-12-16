@@ -13508,6 +13508,7 @@ pub async fn process_chat_response(
         "followup_status": followup_status,
         "repair_strategy_memory_warning":repair_strategy_memory_warning,
         "action_experience_memory_warning":action_experience_memory_warning,
+        "action_experience_memory_warning":action_experience_memory_warning,
         "action_rounds": action_rounds,
         "max_action_rounds": 2,
         "max_additional_followup_steps": MAX_ADDITIONAL_FOLLOWUP_STEPS,
