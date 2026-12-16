@@ -198,6 +198,11 @@ enum WriterOperation {
         request: crate::cross_system_ledger::EventIngestRequest,
         received_at_unix: i64,
     },
+    CrossSystemLedgerIngest {
+        project_id: String,
+        request: crate::cross_system_ledger::EventIngestRequest,
+        received_at_unix: i64,
+    },
 }
 
 #[derive(Default)]
@@ -854,6 +859,66 @@ impl SqliteWriteQueue {
         .await
     }
 
+    /// Submit an authenticated external ledger ingest. The event and its
+    /// execution-audit record are committed atomically by the Writer.
+    pub async fn submit_ledger_ingest_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        project_id: impl Into<String>,
+        request: crate::cross_system_ledger::EventIngestRequest,
+        received_at_unix: i64,
+    ) -> Result<WriteTicket, String> {
+        task.validate()
+            .map_err(|error| format!("Invalid SQLite task envelope: {error}"))?;
+        if task.task_type != "sqlite_writer"
+            || task.target_id != "sqlite_writer.agent"
+            || task.operation != "cross_system_ledger.ingest"
+            || task.status != crate::task_protocol::TaskStatus::Pending
+        {
+            return Err("Invalid cross-system ledger ingest Writer task contract".into());
+        }
+        let now_unix_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| format!("System clock is before UNIX epoch: {error}"))?
+            .as_millis()
+            .min(i64::MAX as u128) as i64;
+        if task.is_deadline_expired(now_unix_ms) {
+            return Err(format!("SQLite task {} deadline has expired", task.task_id));
+        }
+        let project_id = project_id.into();
+        if project_id.trim().is_empty() || project_id.len() > 128 {
+            return Err("Ledger project ID must contain 1..=128 bytes".into());
+        }
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::CrossSystemLedgerIngest {
+                project_id,
+                request,
+                received_at_unix,
+            }),
+        };
+        let encoded = serde_json::to_vec(&persisted)
+            .map_err(|error| format!("SQLite Writer operation serialization failed: {error}"))?;
+        if encoded.len() > MAX_REQUEST_BYTES {
+            return Err("SQLite Writer operation exceeds the 1 MiB limit".into());
+        }
+        let (accepted_tx, accepted_rx) = oneshot::channel();
+        let (completed_tx, completed_rx) = oneshot::channel();
+        self.sender.send(Enqueue {
+            request: persisted,
+            accepted: accepted_tx,
+            completed: completed_tx,
+        }).await.map_err(|_| "SQLite writer queue is unavailable".to_string())?;
+        accepted_rx.await
+            .map_err(|_| "SQLite writer stopped before acknowledging admission".to_string())??;
+        Ok(WriteTicket {
+            request_id: task.task_id.clone(),
+            completed: completed_rx,
+        })
+    }
+
     /// Submit the trusted cross-system ledger append as a typed durable
     /// Writer operation. Validation, previous-hash lookup, idempotency check,
     /// insert and journal completion execute inside the Writer transaction.
@@ -1030,6 +1095,38 @@ async fn process_request_once(
                 event_request.clone(),
                 *received_at_unix,
             ).await,
+            WriterOperation::CrossSystemLedgerIngest {
+                project_id,
+                request: event_request,
+                received_at_unix,
+            } => {
+                let actor = event_request.actor.clone().unwrap_or_else(|| {
+                    format!("external:{}", event_request.source.trim().to_ascii_lowercase())
+                });
+                let appended = crate::cross_system_ledger::append_trusted_event_in_transaction(
+                    &mut *transaction,
+                    project_id,
+                    event_request.clone(),
+                    *received_at_unix,
+                ).await?;
+                if !appended.get("idempotent_replay").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+                    crate::agent_control::record_event_in_transaction_as(
+                        &mut *transaction,
+                        project_id,
+                        "cross_system.event_ingested",
+                        appended.get("id").and_then(serde_json::Value::as_str),
+                        &actor,
+                        serde_json::json!({
+                            "source": event_request.source,
+                            "event_type": event_request.event_type,
+                            "external_event_id": event_request.external_event_id,
+                            "payload_sha256": "computed_by_trusted_ledger_append",
+                            "evidence_count": event_request.evidence_refs.len()
+                        }),
+                    ).await.map_err(|error| format!("Cross-system ingest audit append failed: {error}"))?;
+                }
+                Ok(appended)
+            }
         };
         let event_result = match operation_result {
             Ok(value) => value,
