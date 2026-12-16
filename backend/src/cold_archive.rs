@@ -761,6 +761,7 @@ async fn archive_one_conversation(
     let is_archived: i64 = conversation
         .try_get("is_archived")
         .map_err(|error| error.to_string())?;
+    let _writer_guard = if let Some(writer) = writer.as_ref() { Some(writer.lock_transaction().await) } else { None };
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
     sqlx::query(
         "INSERT INTO cold_archives(id,format_version,codec,relative_path,archive_sha256,payload_sha256,\
@@ -1456,7 +1457,7 @@ pub fn spawn_auto_worker(
                 );
                 tokio::time::sleep(backoff).await;
             }
-            match compact_eligible(pool.clone(), root.clone(), RETENTION_DAYS, 100).await {
+            match compact_eligible_with_writer(pool.clone(), root.clone(), RETENTION_DAYS, 100, Some(writer.clone())).await {
                 Ok(stats) => eprintln!(
                     "Cold Archive maintenance: conversations={} messages={} skipped={}",
                     stats.conversations_archived,
