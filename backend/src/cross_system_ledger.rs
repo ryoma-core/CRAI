@@ -901,13 +901,13 @@ pub async fn rebuild_project_projection_in_transaction(
     }))
 }
 
-async fn rebuild_project_projection_via_writer(
+pub(crate) async fn rebuild_project_projection_via_writer(
     state: &AppState,
     project_id: &str,
 ) -> Result<Value, String> {
     ensure_projection_schema(&state.agent_db).await?;
     let task_id = Uuid::new_v4().to_string();
-    let created_at_unix_ms = unix_time().saturating_mul(1000).max(1);
+    let created_at_unix_ms = now_unix().saturating_mul(1000).max(1);
     let task = crate::task_protocol::TaskEnvelope {
         protocol_version: crate::task_protocol::TASK_PROTOCOL_VERSION.to_owned(),
         task_id: task_id.clone(),
