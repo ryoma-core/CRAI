@@ -1166,3 +1166,75 @@ Verification:
   one-time grant concurrent consume (exactly one success); replay same
   request_id after commit; audit hash-chain continuity; ledger event
   atomicity; queue saturation/deadline and Windows shutdown.
+
+
+2026-12-16 — P0-1 Snapshot and Cold Archive operational writes
+----------------------------------------------------------------
+Snapshot creation:
+- Replaced the direct BEGIN/COMMIT block in create_snapshot with a single
+  SQLite Writer request containing snapshot metadata, blob references, file
+  references and the snapshot.created audit append.
+- All statements execute in one Writer-owned transaction.
+- Snapshot and file inserts require exactly one affected row. Blob reference
+  inserts remain idempotent with ON CONFLICT DO NOTHING.
+- Audit hash-chain statement is prepared from the current head and uses its
+  existing optimistic predecessor guard. If another audit append wins before
+  the Writer transaction, the whole snapshot transaction rolls back and the
+  handler retries preparation with a fresh Writer request.
+- Snapshot filesystem blobs are still published before the DB transaction.
+  If Writer commit fails, the existing orphan-blob cleanup remains the recovery
+  path; the storage lock remains held through the DB commit.
+
+Cold Archive:
+- Archive catalog creation, conversation catalog creation, term indexing and
+  conversation deletion now execute as one generic SQLite Writer transaction.
+- The final conversation DELETE is a compare-and-swap guard that rechecks
+  project ownership, updated_at, message count, attachment absence, linked
+  active QueryExecution absence and global active execution absence inside the
+  Writer transaction. The archive rows roll back if the guard affects no row.
+- Restore now submits conversation/message inserts, QueryExecution and
+  RetrievalRun relinking, and restored_at catalog transition as one Writer
+  transaction. Every required row transition has an expected affected-row
+  count; stale links or an already-restored catalog roll back all inserted
+  conversation data.
+- Production archive/restore calls require a Writer queue. The old direct
+  transaction fallback is compiled only for unit-test paths that deliberately
+  pass None.
+- Archive file verification and startup orphan reconciliation remain separate.
+  Runtime mark_archive_corrupt still has a direct pool UPDATE and is a remaining
+  P0-1 cleanup item. Startup schema/orphan recovery also remains a startup
+  maintenance path pending a dedicated startup Writer lifecycle.
+
+Changed files:
+- backend/src/snapshot.rs
+- backend/src/cold_archive.rs
+
+Commits:
+- 2ca95438a463d1d0c8e70e0ba215e555818561ca — Snapshot create transaction
+  through Writer with audit hash-head retry.
+- 720be5161c84c8eede92cac8d251aee357820d55 — Cold Archive publication
+  transaction through Writer and conditional conversation deletion.
+- 9725b1e6397a3d1118ef0753c6cbc0ac9b549e3f — Cold Archive restore transaction
+  through Writer.
+- a8b46bde62de1816b8d6412bdd7446e8771bd9b6 — restore conflict status mapping.
+
+Remaining P0-1 source audit:
+- cognitive_memory::consolidate_memories still holds WriterTransactionGuard
+  while using a direct BEGIN IMMEDIATE transaction. Schema migrations and
+  read-only export transactions are separate startup/read paths.
+- cold_archive::mark_archive_corrupt still performs a direct pool UPDATE.
+  Startup orphan reconciliation and schema initialization still use direct
+  startup transactions before/around Writer readiness.
+- snapshot orphan blob catalog cleanup still mutates through a directly
+  acquired connection during maintenance; it must be sequenced behind Writer
+  and the snapshot storage lock.
+- studio_workflow still contains direct WriterTransactionGuard + SqlitePool
+  transactions in DAG claim/recovery/failure paths. This is a high-priority
+  remaining atomic multi-statement workflow migration.
+- P0-1 remains OPEN until these paths and other module writes are audited.
+
+Verification:
+- Re-fetched Snapshot and Cold Archive sources after the edits and inspected
+  the generated statement batches and production/test fallback split.
+- No cargo fmt/check/test or runtime database test was executed. Do not treat
+  this source review as a compile or integration pass.
