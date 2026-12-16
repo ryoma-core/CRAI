@@ -2403,3 +2403,42 @@ Asset follow-up audit — 2026-12-16
 - No Agent Execution source was changed in this inventory step. Do not count
   this scan as a migration. Function-level classification and typed Writer
   command design are the next work item. P0-1 remains OPEN.
+
+## Master Execution Checklist — 2026-12-16
+==========================================
+
+이 체크리스트를 전체 작업의 단일 진행 기준으로 사용한다. 구현 반영과
+검증 완료를 구분하며, 소스 검색만으로 완료 처리하지 않는다. 각 항목은
+실제 구현, 테스트, 로그 기록 및 근거 확인 후에만 상태를 변경한다.
+
+| 우선순위 | 작업 | 상태 |
+|---|---|---|
+| P0 | Agent Execution 직접 SQLite 트랜잭션 통합 | 미완료 |
+| P0 | Navigation 직접 Pool 트랜잭션 조사 및 통합 | 미완료 |
+| P0 | Memory Lifecycle 운영 쓰기 통합 | 미완료 |
+| P0 | Cold Archive 운영 트랜잭션 통합 | 미완료 |
+| P0 | Project Lifecycle 삭제 Saga 및 보상 처리 | 미완료 |
+| P0 | SQLite 전체 Acquire / Query / Transaction 계측 | 미완료 |
+| P0 | Queue 복구 및 포화 테스트 | 미완료 |
+| P0 | WAL 및 Windows 종료 안정성 검증 | 미완료 |
+| P1 | Navigation Traversal 실제 Elasticsearch E2E | 외부 검증 대기 |
+| P1 | Memory Budget Global / Per-cache 강제 | 미완료 |
+| P1 | 나머지 Cognitive Workspace 및 Agent 고도화 | 미완료 |
+
+### 완료 판정 규칙
+- "미완료"는 구현 미반영 또는 필요한 검증이 남아 있는 상태를 뜻한다.
+- 구현 코드가 반영되었더라도 빌드/테스트/운영 검증이 필요한 항목은
+  검증 근거를 남기기 전까지 미완료로 유지한다.
+- 각 하위 작업은 구현 반영, source audit, Rust fmt/check/clippy,
+  unit/integration tests, Windows-specific runtime tests의 실제 결과를
+  구분해 기록한다. 적용 불가능한 검증은 사유와 대체 검증을 기록한다.
+- 기존 Chunk, Item, Generation 데이터는 변경하거나 삭제하지 않는다.
+- Cognitive Workspace는 임시 작업 컨텍스트를 보관하는 용도이며,
+  LLM/Agent 메모리에 문서/계획을 장기 축적하지 않는다. 응답 후 정리,
+  TTL 및 실패 시 cleanup/reconciliation을 검증한다.
+- SQLite 운영 쓰기는 공통 Writer 경로를 사용한다. 읽기 경로는 별도
+  계측/일관성 정책을 적용하고, bootstrap/migration/test 전용 경로는
+  운영 쓰기와 구분해 명시한다.
+- 매 작업 전후 이 체크리스트와 아래 작업 일지를 갱신한다. 전체 완료
+  선언은 모든 P0와 사용자가 요구한 P1 검증이 끝난 뒤에만 한다.
+
