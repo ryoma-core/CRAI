@@ -629,11 +629,18 @@ async fn acquire_distributed_admission_inner(
                     )"#, vec![]
                 )]).await?;
             } else {
-                sqlx::query(r#"CREATE TABLE IF NOT EXISTS runtime_admission_leases (
-                    endpoint_key TEXT NOT NULL, slot_index INTEGER NOT NULL, lease_id TEXT NOT NULL UNIQUE,
-                    expires_at_unix INTEGER NOT NULL, created_at_unix INTEGER NOT NULL,
-                    PRIMARY KEY(endpoint_key, slot_index)
-                )"#).execute(pool).await.map_err(|error| format!("Initialize shared runtime admission table: {error}"))?;
+                #[cfg(test)]
+                {
+                    sqlx::query(r#"CREATE TABLE IF NOT EXISTS runtime_admission_leases (
+                        endpoint_key TEXT NOT NULL, slot_index INTEGER NOT NULL, lease_id TEXT NOT NULL UNIQUE,
+                        expires_at_unix INTEGER NOT NULL, created_at_unix INTEGER NOT NULL,
+                        PRIMARY KEY(endpoint_key, slot_index)
+                    )"#).execute(pool).await.map_err(|error| format!("Initialize shared runtime admission table: {error}"))?;
+                }
+                #[cfg(not(test))]
+                {
+                    return Err("Runtime admission schema creation requires the SQLite Writer queue".into());
+                }
             }
             if let Some(writer) = writer.as_ref() {
                 writer.execute("runtime-admission-create-limits", vec![crate::sqlite_writer::WriteStatement::new(
@@ -643,10 +650,17 @@ async fn acquire_distributed_admission_inner(
                     )"#, vec![]
                 )]).await?;
             } else {
-                sqlx::query(r#"CREATE TABLE IF NOT EXISTS runtime_admission_limits (
-                    endpoint_key TEXT PRIMARY KEY, max_in_flight INTEGER NOT NULL CHECK(max_in_flight BETWEEN 1 AND 16),
-                    updated_at_unix INTEGER NOT NULL
-                )"#).execute(pool).await.map_err(|error| format!("Initialize shared runtime admission limits: {error}"))?;
+                #[cfg(test)]
+                {
+                    sqlx::query(r#"CREATE TABLE IF NOT EXISTS runtime_admission_limits (
+                        endpoint_key TEXT PRIMARY KEY, max_in_flight INTEGER NOT NULL CHECK(max_in_flight BETWEEN 1 AND 16),
+                        updated_at_unix INTEGER NOT NULL
+                    )"#).execute(pool).await.map_err(|error| format!("Initialize shared runtime admission limits: {error}"))?;
+                }
+                #[cfg(not(test))]
+                {
+                    return Err("Runtime admission schema creation requires the SQLite Writer queue".into());
+                }
             }
             if let Some(writer) = writer.as_ref() {
                 writer.execute("runtime-admission-create-waiters", vec![crate::sqlite_writer::WriteStatement::new(
@@ -656,10 +670,17 @@ async fn acquire_distributed_admission_inner(
                     )"#, vec![]
                 )]).await?;
             } else {
-                sqlx::query(r#"CREATE TABLE IF NOT EXISTS runtime_admission_waiters (
-                    waiter_id TEXT PRIMARY KEY, endpoint_key TEXT NOT NULL, expires_at_unix INTEGER NOT NULL,
-                    priority INTEGER NOT NULL DEFAULT 1, enqueued_at_unix INTEGER NOT NULL DEFAULT 0
-                )"#).execute(pool).await.map_err(|error| format!("Initialize shared runtime admission wait queue: {error}"))?;
+                #[cfg(test)]
+                {
+                    sqlx::query(r#"CREATE TABLE IF NOT EXISTS runtime_admission_waiters (
+                        waiter_id TEXT PRIMARY KEY, endpoint_key TEXT NOT NULL, expires_at_unix INTEGER NOT NULL,
+                        priority INTEGER NOT NULL DEFAULT 1, enqueued_at_unix INTEGER NOT NULL DEFAULT 0
+                    )"#).execute(pool).await.map_err(|error| format!("Initialize shared runtime admission wait queue: {error}"))?;
+                }
+                #[cfg(not(test))]
+                {
+                    return Err("Runtime admission schema creation requires the SQLite Writer queue".into());
+                }
             }
 
             // CREATE TABLE IF NOT EXISTS does not evolve an existing database.
