@@ -732,18 +732,20 @@ fn control_writer_task(operation: &str) -> crate::task_protocol::TaskEnvelope {
 }
 
 fn control_writer_api_error(error: String) -> (StatusCode, Json<Value>) {
-    let (status, message) = if let Some(message) = error.strip_prefix("PROJECT_NOT_FOUND: ") {
-        (StatusCode::NOT_FOUND, message)
-    } else if let Some(message) = error.strip_prefix("GRANT_NOT_FOUND: ") {
-        (StatusCode::NOT_FOUND, message)
-    } else if let Some(message) = error.strip_prefix("PERMISSION_DENIED: ") {
-        (StatusCode::FORBIDDEN, message)
-    } else if let Some(message) = error.strip_prefix("ONE_TIME_CONFLICT: ") {
-        (StatusCode::CONFLICT, message)
-    } else {
-        (StatusCode::INTERNAL_SERVER_ERROR, error.as_str())
-    };
-    err(status, message)
+    let mapped = [
+        ("PROJECT_NOT_FOUND: ", StatusCode::NOT_FOUND),
+        ("GRANT_NOT_FOUND: ", StatusCode::NOT_FOUND),
+        ("PERMISSION_DENIED: ", StatusCode::FORBIDDEN),
+        ("ONE_TIME_CONFLICT: ", StatusCode::CONFLICT),
+    ].into_iter().find_map(|(marker, status)| {
+        error.find(marker).map(|index| {
+            (status, error[index + marker.len()..].to_owned())
+        })
+    });
+    match mapped {
+        Some((status, message)) => err(status, message),
+        None => err(StatusCode::INTERNAL_SERVER_ERROR, error),
+    }
 }
 
 #[derive(Deserialize)]
