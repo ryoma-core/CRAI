@@ -328,7 +328,39 @@ mod tests {
 
     #[test]
     fn response_requires_exactly_one_terminal_value() {
-        let invalid = IpcResponse { correlation_id: "corr".into(), result: None, error: None };
+        let invalid = IpcResponse {
+            correlation_id: "corr".into(),
+            task_id: None,
+            responder_id: None,
+            status_byte: None,
+            result: None,
+            result_ref: None,
+            error: None,
+        };
         assert!(invalid.validate().is_err());
+
+        let success = IpcResponse::success("corr", serde_json::json!({"ok": true}))
+            .with_task_metadata("task-1", "agent-search");
+        assert_eq!(success.status_byte, Some(0x01));
+        assert_eq!(success.task_id.as_deref(), Some("task-1"));
+        assert_eq!(success.responder_id.as_deref(), Some("agent-search"));
+        assert!(success.validate().is_ok());
+
+        let failure = IpcResponse::failure(
+            "corr",
+            crate::task_protocol::TaskError::new(
+                crate::task_protocol::TaskErrorCode::ExecutionFailure,
+                "failed",
+                false,
+            ),
+        );
+        assert_eq!(failure.status_byte, Some(0x00));
+        assert!(failure.validate().is_ok());
+
+        let referenced = IpcResponse::success("corr", serde_json::Value::Null)
+            .with_result_reference("workspace/results/task-1");
+        assert_eq!(referenced.status_byte, Some(0x01));
+        assert!(referenced.result.is_none());
+        assert!(referenced.validate().is_ok());
     }
 }
