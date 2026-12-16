@@ -4496,13 +4496,18 @@ fn acquire_collector_instance_lock() -> Result<CollectorInstanceLock, String> {
         .collect();
     let handle = unsafe { CreateMutexW(ptr::null_mut(), 0, name.as_ptr()) };
     if handle.is_null() {
-        return Err(format!("Asset Agent single-instance mutex failed: {}", std::io::Error::last_os_error()));
+        return Err(format!(
+            "Asset Agent single-instance mutex failed: {}",
+            std::io::Error::last_os_error()
+        ));
     }
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         unsafe {
             let _ = CloseHandle(handle);
         }
-        return Err("CRAI Asset Agent Collector is already running for this Windows session".into());
+        return Err(
+            "CRAI Asset Agent Collector is already running for this Windows session".into(),
+        );
     }
     Ok(CollectorInstanceLock(handle))
 }

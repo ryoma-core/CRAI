@@ -255,44 +255,6 @@ impl WorkspaceManager {
             );
         }
 
-        // Startup recovery handles records left by a previous crash. The
-        // periodic pass also reclaims leases abandoned while this process stays up.
-        let manager = self.clone();
-        let reclaimer_interval = (self.ttl / 2)
-            .max(Duration::from_secs(30))
-            .min(Duration::from_secs(3_600));
-        let _reclaimer_task = tokio::spawn(async move {
-            let mut interval = tokio::time::interval(reclaimer_interval);
-            interval.tick().await;
-            loop {
-                interval.tick().await;
-                match manager.reclaim_expired().await {
-                    Ok(reclaimed) if reclaimed > 0 => {
-                        eprintln!(
-                            "Cognitive Workspace background reclaimer removed {reclaimed} expired records."
-                        );
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        eprintln!("Cognitive Workspace background reclaimer failed: {error}");
-                    }
-                }
-                match manager.reclaim_expired_tasks(500).await {
-                    Ok(recovered) if recovered > 0 => {
-                        eprintln!("Task Workspace recovered {recovered} expired task leases.");
-                    }
-                    Ok(_) => {}
-                    Err(error) => eprintln!("Task Workspace lease recovery failed: {error}"),
-                }
-                match manager.cleanup_acknowledged_tasks(500).await {
-                    Ok(removed) if removed > 0 => {
-                        eprintln!("Task Workspace removed {removed} ACKed task records.");
-                    }
-                    Ok(_) => {}
-                    Err(error) => eprintln!("Task Workspace cleanup failed: {error}"),
-                }
-            }
-        });
         Ok(())
     }
 
@@ -1631,6 +1593,7 @@ impl WorkspaceManager {
         let manager = self.clone();
         tokio::spawn(async move {
             let mut interval = tokio::time::interval(Duration::from_secs(15));
+            interval.tick().await;
             loop {
                 interval.tick().await;
                 if !manager.is_enabled() {
@@ -1917,6 +1880,9 @@ mod elasticsearch_workspace_e2e_tests {
     #[tokio::test]
     async fn elasticsearch_workspace_isolates_retrieves_and_cleans_execution_context() {
         if env::var("CRAI_ELASTICSEARCH_URL").is_err() {
+            if env_flag("CRAI_ELASTICSEARCH_REQUIRED") {
+                panic!("CRAI_ELASTICSEARCH_REQUIRED is enabled, but the Elasticsearch E2E endpoint is missing.");
+            }
             eprintln!(
                 "Skipping Elasticsearch workspace E2E: CRAI_ELASTICSEARCH_URL is not configured."
             );
@@ -2145,25 +2111,54 @@ mod elasticsearch_workspace_e2e_tests {
             "another execution must not observe this workspace's evidence"
         );
 
-        drop(lease);
-        let cleanup = tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                let workspace_exists = manager
-                    .find_workspace_id(&execution_id)
-                    .await
-                    .unwrap()
-                    .is_some();
-                if !workspace_exists {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        })
-        .await;
+        // Cleanup is driven by the explicit response-delivery ACK, never by
+        // dropping a request-side lease before the HTTP response is confirmed.
+        let removed = manager
+            .cleanup_execution_after_delivery(&execution_id)
+            .await
+            .unwrap();
+        assert!(removed > 0, "delivery ACK must eagerly delete the execution workspace");
         assert!(
-            cleanup.is_ok(),
-            "dropping the execution lease must eventually remove its workspace"
+            manager.find_workspace_id(&execution_id).await.unwrap().is_none(),
+            "delivery ACK must remove the workspace metadata"
         );
+        drop(lease);
+
+        // Exercise the crash/disconnect fallback independently: stop the
+        // second heartbeat, expire its metadata lease, then run the reclaimer.
+        let other_workspace_id = other_lease.id().to_owned();
         drop(other_lease);
+        let expire_url = manager
+            .url(&format!(
+                "{}/_update_by_query?refresh=true",
+                manager.index_name(WorkspaceIndex::Metadata)
+            ))
+            .unwrap();
+        let expired = manager
+            .authenticated(manager.client.post(&expire_url))
+            .json(&json!({
+                "query": {
+                    "bool": {
+                        "filter": [
+                            { "term": { "workspace_id": other_workspace_id } },
+                            { "term": { "record_kind": "workspace_created" } }
+                        ]
+                    }
+                },
+                "script": {
+                    "lang": "painless",
+                    "source": "ctx._source.lease_expires_at_unix = 0;"
+                }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert!(expired.status().is_success(), "test must expire the orphan workspace lease");
+        let reclaimed = manager.reclaim_expired().await.unwrap();
+        assert!(reclaimed > 0, "TTL reclaimer must delete an expired orphan workspace");
+        assert!(
+            manager.find_workspace_id(&other_execution_id).await.unwrap().is_none(),
+            "TTL recovery must remove the orphan workspace metadata"
+        );
     }
 }

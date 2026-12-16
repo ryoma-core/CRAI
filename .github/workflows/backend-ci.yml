@@ -1,7 +1,7 @@
 name: CRAI CI
 
-# Temporarily manual-only while the Task Communication Architecture work is in progress.
-# Restore push and pull_request triggers after the consolidated implementation is ready.
+# Validate master pushes, pull requests, and manual runs on Windows.
+# The Backend job provisions Elasticsearch so the Cognitive Workspace E2E cannot silently skip.
 on:
   push:
     branches: [master]

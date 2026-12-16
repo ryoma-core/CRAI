@@ -3459,3 +3459,26 @@ Next:
   read-only queries and isolated fault-injection fixtures remain intentional.
 - Add focused Writer-path regression coverage for rollback and concurrent
   admission before starting the full Windows verification suite.
+
+
+2026-12-17 — Windows CI restoration and Cognitive Workspace E2E hardening
+--------------------------------------------------------------------------
+- Restored GitHub Actions push and pull_request triggers for master while
+  retaining manual workflow_dispatch. The Backend job now provisions the
+  official Elasticsearch 9.6.0 Windows ZIP distribution, waits for a healthy
+  local cluster, and exports CRAI_ELASTICSEARCH_REQUIRED=true to Cargo tests.
+- The Elasticsearch E2E test now fails instead of silently skipping when
+  required mode is enabled but the CI endpoint is missing.
+- Corrected the E2E lifecycle assertion: dropping WorkspaceLease only stops
+  heartbeat and is deliberately not equivalent to response delivery. The test
+  now verifies explicit delivery-ACK cleanup and separately forces an expired
+  orphan lease to verify TTL reclamation.
+- Removed the duplicate periodic maintenance loop from initialize; startup
+  recovery remains synchronous and spawn_maintenance_worker is the single
+  bounded periodic reclaimer. Its first pass is delayed by one interval to
+  avoid immediately repeating startup recovery.
+- GitHub Actions run 785 identified an Asset Agent rustfmt discrepancy in
+  src/main.rs; applied the exact rustfmt layout reported by the Windows runner.
+- These are source/workflow changes only. The updated commit must pass the
+  newly triggered Windows CI and live Elasticsearch E2E before being marked
+  verified.
