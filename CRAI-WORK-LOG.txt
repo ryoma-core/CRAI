@@ -2697,3 +2697,38 @@ Next Agent Execution targets:
 - Runtime capacity lease claim, renewal and release writes.
 - Agent Run finalization and cancellation/resume transitions.
 - Verification attachment and remaining dispatch lifecycle writes.
+
+2026-12-16 — Agent Execution Writer integration: resume claim and cancellation
+------------------------------------------------------------------------------
+- Added ClaimAgentRunResumeCommand and
+  claim_agent_run_resume_in_writer_transaction. Agent Run status transition,
+  interrupted/approval Repair Run reactivation and resume audit event now share
+  the Writer transaction. The existing BEGIN IMMEDIATE serialization behavior
+  is supplied by the single Writer transaction path.
+- Added RequestAgentRunCancelCommand and
+  request_agent_run_cancel_in_writer_transaction. Cancellation request state
+  and its Agent Control audit event now commit atomically through the Writer.
+- Migrated production resume and cancellation handlers to agent_writer.
+  Pool-based implementations are cfg(test)-only for existing regression tests.
+- Added Writer operations, submit APIs and Task IPC routes:
+  - agent.run.resume.claim
+  - agent.run.cancel.request
+- Re-fetched Agent Execution, SQLite Writer and Task Dispatcher. Source checks
+  confirm both commands/helpers, production call sites, Writer variants,
+  submit APIs and IPC routes. Existing test-only Pool implementations remain
+  available for race/audit/cancellation regression fixtures.
+- No cargo fmt/check/clippy/tests, multi-process resume race tests or Windows
+  runtime validation were run. Source-level verification only; Agent Execution
+  and P0-1 remain incomplete.
+
+Commits:
+- 5a2772d11809e3ed2a9ab365490ab9e6730c08b8 — resume/cancel commands,
+  transaction helpers and production call-site migration.
+- 8f77437f3a62a4ab19ce4b561c18e2400df472a3 — Writer operations and submit APIs.
+- 46010227ce8177049f02359f50e95ab775b2c787 — Task IPC routes.
+
+Next Agent Execution targets:
+- Runtime capacity lease claim, renewal and release writes.
+- Agent Run finalization transaction.
+- Resume-failure dispatch/task compensation transaction.
+- Verification attachment and remaining dispatch lifecycle writes.
