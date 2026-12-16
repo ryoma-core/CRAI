@@ -1560,6 +1560,40 @@ mod tests {
         parse_model_status, runtime_max_in_flight_from, runtime_queue_timeout_from, RuntimeProfile,
     };
     use serde_json::json;
+    use std::time::Instant;
+
+    #[test]
+    fn model_status_cache_enforces_lru_capacity_and_refreshes_recency() {
+        let mut cache = super::ModelStatusCache::new(2);
+        let now = Instant::now();
+        let first = ("http://runtime.test".to_string(), "model-a".to_string());
+        let second = ("http://runtime.test".to_string(), "model-b".to_string());
+        let third = ("http://runtime.test".to_string(), "model-c".to_string());
+
+        cache.insert(first.clone(), "loaded".into(), now);
+        cache.insert(second.clone(), "unloaded".into(), now);
+        assert_eq!(cache.get(&first, now), Some("loaded".into()));
+        cache.insert(third.clone(), "loaded".into(), now);
+
+        assert_eq!(cache.get(&first, now), Some("loaded".into()));
+        assert_eq!(cache.get(&third, now), Some("loaded".into()));
+        assert_eq!(cache.get(&second, now), None);
+        assert_eq!(cache.entries.len(), 2);
+    }
+
+    #[test]
+    fn model_status_cache_expires_entries_by_ttl() {
+        let mut cache = super::ModelStatusCache::new(4);
+        let now = Instant::now();
+        let key = ("http://runtime.test".to_string(), "model-a".to_string());
+        cache.insert(key.clone(), "loaded".into(), now);
+
+        assert_eq!(
+            cache.get(&key, now + super::MODEL_STATUS_CACHE_TTL),
+            None
+        );
+        assert!(cache.entries.is_empty());
+    }
 
     #[tokio::test]
     async fn sqlite_admission_slots_are_shared_between_backend_instances() {
