@@ -7,6 +7,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 #[derive(Debug, Clone)]
@@ -52,6 +53,23 @@ pub struct RetrievalRunTrace {
     pub channel_metrics: Vec<RetrievalChannelMetrics>,
     pub fallback_reasons: Vec<String>,
 }
+
+/// Machine-readable outcome for callers that must distinguish a valid empty
+/// result from a provider/index failure or an elapsed retrieval deadline.
+#[derive(Debug, Clone, PartialEq)]
+pub enum TypedRetrievalOutcome {
+    Success,
+    Empty,
+    Timeout,
+    Failure(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct TypedRetrievalResult {
+    pub outcome: TypedRetrievalOutcome,
+    pub results: Vec<RetrievedChunk>,
+}
+
 
 fn summarize_channel_hits(
     hits: &[RetrievalChannelHit],
@@ -1045,6 +1063,35 @@ impl Retriever {
             }
         }
         Ok(results)
+    }
+
+    /// Typed vector retrieval with an explicit deadline. Unlike the hybrid
+    /// fallback API, this preserves the distinction between no neighbors,
+    /// timeout, and an actual provider/index failure.
+    pub async fn search_vector_only_typed(
+        &self,
+        query: &str,
+        top_k: usize,
+        timeout: Duration,
+    ) -> TypedRetrievalResult {
+        match tokio::time::timeout(timeout, self.search_vector_only(query, top_k)).await {
+            Err(_) => TypedRetrievalResult {
+                outcome: TypedRetrievalOutcome::Timeout,
+                results: Vec::new(),
+            },
+            Ok(Err(error)) => TypedRetrievalResult {
+                outcome: TypedRetrievalOutcome::Failure(error),
+                results: Vec::new(),
+            },
+            Ok(Ok(results)) if results.is_empty() => TypedRetrievalResult {
+                outcome: TypedRetrievalOutcome::Empty,
+                results,
+            },
+            Ok(Ok(results)) => TypedRetrievalResult {
+                outcome: TypedRetrievalOutcome::Success,
+                results,
+            },
+        }
     }
 
     /// Uses the configured embedding provider for a single query. Any provider
