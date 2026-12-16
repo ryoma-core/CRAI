@@ -2543,88 +2543,51 @@ pub struct TaskScheduleRequest {
 }
 
 /// Stores scheduling metadata in details_json to remain compatible with existing databases.
-pub async fn schedule_project_task(
-    State(state): State<Arc<AppState>>,
-    Path((project_id, task_id)): Path<(String, String)>,
-    Json(payload): Json<TaskScheduleRequest>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let priority = payload.priority.unwrap_or(3);
-    if !(1..=5).contains(&priority) {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "priority must be between 1 (highest) and 5 (lowest)",
-        ));
-    }
-    let dependencies = payload.depends_on.unwrap_or_default();
-    if dependencies.len() > 100 || dependencies.iter().any(|id| id == &task_id) {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "depends_on must contain at most 100 task IDs and cannot include itself",
-        ));
-    }
-    let unique: std::collections::BTreeSet<&String> = dependencies.iter().collect();
-    if unique.len() != dependencies.len() {
-        return Err(api_error(
-            StatusCode::BAD_REQUEST,
-            "depends_on contains duplicate task IDs",
-        ));
-    }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScheduleProjectTaskCommand {
+    pub project_id: String,
+    pub task_id: String,
+    pub priority: i64,
+    pub dependencies: Vec<String>,
+}
 
-    let _agent_writer_guard = state.agent_writer.lock_transaction().await;
-    let mut tx = state
-        .agent_db
-        .begin()
+pub async fn schedule_project_task_in_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &ScheduleProjectTaskCommand,
+) -> Result<Value, String> {
+    let rows = sqlx::query("SELECT id, status, details_json FROM project_tasks WHERE project_id = ?")
+        .bind(&command.project_id)
+        .fetch_all(&mut *connection)
         .await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let rows =
-        sqlx::query("SELECT id, status, details_json FROM project_tasks WHERE project_id = ?")
-            .bind(&project_id)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|error| format!("Task dependency graph lookup failed: {error}"))?;
     let mut tasks = std::collections::BTreeMap::<String, (String, Value)>::new();
     for row in rows {
         let id: String = row.get("id");
         let status: String = row.get("status");
         let details: Option<String> = row.get("details_json");
-        let value = details
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        let value = details.and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
             .unwrap_or_else(|| json!({}));
         tasks.insert(id, (status, value));
     }
-    let Some((_, current_details)) = tasks.get(&task_id) else {
-        return Err(api_error(StatusCode::NOT_FOUND, "Project task not found"));
+    let Some((_, current_details)) = tasks.get(&command.task_id) else {
+        return Err("TASK_NOT_FOUND: Project task not found".into());
     };
-    for dependency in &dependencies {
+    for dependency in &command.dependencies {
         if !tasks.contains_key(dependency) {
-            return Err(api_error(
-                StatusCode::BAD_REQUEST,
-                format!("Dependency task {dependency} does not exist in this project"),
-            ));
+            return Err(format!("DEPENDENCY_NOT_FOUND: Dependency task {dependency} does not exist in this project"));
         }
     }
-
-    // Validate the proposed graph with an iterative reachability walk before persisting.
     let mut graph = std::collections::BTreeMap::<String, Vec<String>>::new();
     for (id, (_, details)) in &tasks {
-        let deps = details
-            .get("depends_on")
-            .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect()
-            })
+        let deps = details.get("depends_on").and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(Value::as_str).map(str::to_owned).collect())
             .unwrap_or_default();
         graph.insert(id.clone(), deps);
     }
-    graph.insert(task_id.clone(), dependencies.clone());
+    graph.insert(command.task_id.clone(), command.dependencies.clone());
     let mut visiting = std::collections::BTreeSet::new();
     let mut visited = std::collections::BTreeSet::new();
-    let mut stack = vec![(task_id.clone(), false)];
+    let mut stack = vec![(command.task_id.clone(), false)];
     while let Some((node, exiting)) = stack.pop() {
         if exiting {
             visiting.remove(&node);
@@ -2635,19 +2598,13 @@ pub async fn schedule_project_task(
             continue;
         }
         if !visiting.insert(node.clone()) {
-            return Err(api_error(
-                StatusCode::CONFLICT,
-                "Task dependency cycle detected",
-            ));
+            return Err("TASK_DEPENDENCY_CYCLE: Task dependency cycle detected".into());
         }
         stack.push((node.clone(), true));
         if let Some(next) = graph.get(&node) {
             for child in next.iter().rev() {
                 if visiting.contains(child) {
-                    return Err(api_error(
-                        StatusCode::CONFLICT,
-                        "Task dependency cycle detected",
-                    ));
+                    return Err("TASK_DEPENDENCY_CYCLE: Task dependency cycle detected".into());
                 }
                 if !visited.contains(child) {
                     stack.push((child.clone(), false));
@@ -2655,36 +2612,83 @@ pub async fn schedule_project_task(
             }
         }
     }
-
     let mut details = current_details.clone();
     if !details.is_object() {
         details = json!({"user_details": details});
     }
     if let Some(object) = details.as_object_mut() {
-        object.insert("priority".to_string(), json!(priority));
-        object.insert("depends_on".to_string(), json!(dependencies));
+        object.insert("priority".to_string(), json!(command.priority));
+        object.insert("depends_on".to_string(), json!(command.dependencies));
     }
-    sqlx::query("UPDATE project_tasks SET details_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ?")
-        .bind(details.to_string()).bind(&task_id).bind(&project_id)
-        .execute(&mut *tx).await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let updated = sqlx::query("UPDATE project_tasks SET details_json = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ?")
+        .bind(details.to_string()).bind(&command.task_id).bind(&command.project_id)
+        .execute(&mut *connection).await
+        .map_err(|error| format!("Task schedule update failed: {error}"))?;
+    if updated.rows_affected() != 1 {
+        return Err("TASK_NOT_FOUND: Project task disappeared during schedule update".into());
+    }
     agent_control::record_event_in_transaction(
-        &mut tx,
-        &project_id,
+        connection,
+        &command.project_id,
         "task.scheduled",
-        Some(&task_id),
-        json!({"priority":priority,"depends_on":dependencies}),
+        Some(&command.task_id),
+        json!({"priority":command.priority,"depends_on":command.dependencies}),
     )
     .await
-    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    tx.commit()
-        .await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let audit_recorded = true;
-    Ok(Json(
-        json!({"project_id":project_id,"task_id":task_id,"priority":priority,"depends_on":dependencies,"audit_recorded":audit_recorded}),
-    ))
+    .map_err(|error| format!("Task schedule audit append failed: {error}"))?;
+    Ok(json!({
+        "project_id":command.project_id,
+        "task_id":command.task_id,
+        "priority":command.priority,
+        "depends_on":command.dependencies,
+        "audit_recorded":true
+    }))
 }
+
+pub async fn schedule_project_task(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, task_id)): Path<(String, String)>,
+    Json(payload): Json<TaskScheduleRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    let priority = payload.priority.unwrap_or(3);
+    if !(1..=5).contains(&priority) {
+        return Err(api_error(StatusCode::BAD_REQUEST, "priority must be between 1 (highest) and 5 (lowest)"));
+    }
+    let dependencies = payload.depends_on.unwrap_or_default();
+    if dependencies.len() > 100 || dependencies.iter().any(|id| id == &task_id) {
+        return Err(api_error(StatusCode::BAD_REQUEST, "depends_on must contain at most 100 task IDs and cannot include itself"));
+    }
+    let unique: std::collections::BTreeSet<&String> = dependencies.iter().collect();
+    if unique.len() != dependencies.len() {
+        return Err(api_error(StatusCode::BAD_REQUEST, "depends_on contains duplicate task IDs"));
+    }
+    let command = ScheduleProjectTaskCommand {
+        project_id,
+        task_id,
+        priority,
+        dependencies,
+    };
+    let task = workspace_writer_task("workspace.task.schedule");
+    let ticket = state.agent_writer
+        .submit_schedule_project_task(&task, command)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let result = ticket.wait().await.map_err(|error| {
+        let status = if error.contains("TASK_DEPENDENCY_CYCLE:") {
+            StatusCode::CONFLICT
+        } else if error.contains("TASK_NOT_FOUND:") {
+            StatusCode::NOT_FOUND
+        } else if error.contains("DEPENDENCY_NOT_FOUND:") {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
+        api_error(status, error)
+    })?;
+    Ok(Json(workspace_writer_result(result)?))
+}
+
 
 fn dependency_graph_missing_reference_count(
     graph: &std::collections::BTreeMap<String, Vec<String>>,
