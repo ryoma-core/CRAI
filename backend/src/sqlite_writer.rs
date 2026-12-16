@@ -404,6 +404,9 @@ enum WriterOperation {
     AgentActionExperiencesPersist {
         command: crate::agent_execution::PersistAgentActionExperiencesCommand,
     },
+    NavigationCatalogSync {
+        command: crate::navigation::SynchronizeNavigationCatalogCommand,
+    },
     WorkspacePatchBatchCreate {
         command: crate::workspace::PatchBatchCreateCommand,
     },
@@ -1874,6 +1877,21 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_synchronize_navigation_catalog_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::navigation::SynchronizeNavigationCatalogCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "navigation.catalog.sync")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::NavigationCatalogSync { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn submit_fail_dispatch_after_resume_claim_miss_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
@@ -2701,6 +2719,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::AgentActionExperiencesPersist { command } =>
                 crate::agent_execution::persist_agent_action_experiences_in_writer_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::NavigationCatalogSync { command } =>
+                crate::navigation::synchronize_navigation_catalog_in_writer_transaction(
                     &mut *transaction, command
                 ).await,
             WriterOperation::AssetAgentEnroll { command } =>
