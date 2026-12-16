@@ -1019,6 +1019,126 @@ pub struct CommandResult {
     error: Option<String>,
     claim_epoch: Option<i64>,
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompleteAssetAgentCommand {
+    pub command_id: String,
+    pub device_id: String,
+    pub asset_project_id: String,
+    pub claim_epoch: i64,
+    pub success: bool,
+    pub error: Option<String>,
+    pub directory_id: Option<String>,
+    pub display_label: Option<String>,
+    pub game_project_id: Option<String>,
+    pub promotion_id: Option<String>,
+    pub timestamp_unix: i64,
+}
+
+pub async fn complete_asset_agent_command_in_transaction(
+    connection: &mut SqliteConnection,
+    command: &CompleteAssetAgentCommand,
+) -> Result<Value, String> {
+    let row = sqlx::query(
+        "UPDATE asset_agent_commands
+         SET status=?,result_json=?,completed_at_unix=?
+         WHERE id=? AND agent_id=? AND asset_project_id=? AND status='running' AND claim_epoch=?
+         RETURNING command_type,payload_json",
+    )
+    .bind(if command.success { "completed" } else { "failed" })
+    .bind(json!({"success":command.success,"error":command.error}).to_string())
+    .bind(command.timestamp_unix)
+    .bind(&command.command_id)
+    .bind(&command.device_id)
+    .bind(&command.asset_project_id)
+    .bind(command.claim_epoch)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| format!("ASSET_COMMAND_COMPLETION_DB_ERROR: {error}"))?
+    .ok_or_else(|| "ASSET_COMMAND_STALE: Command claim expired or was superseded".to_owned())?;
+    let command_type: String = row.get("command_type");
+    let payload_raw: String = row.get("payload_json");
+    let payload: Value = serde_json::from_str(&payload_raw).unwrap_or_else(|_| json!({}));
+
+    if command.success && command_type == "select_directory" {
+        let directory_id = command.directory_id.as_deref().filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| "ASSET_COMMAND_DIRECTORY_REQUIRED: directory_id is required".to_owned())?;
+        let label = command.display_label.as_deref().filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| "ASSET_COMMAND_LABEL_REQUIRED: display_label is required".to_owned())?;
+        sqlx::query(
+            "INSERT INTO asset_directories(id,asset_project_id,agent_id,display_label,created_at_unix)
+             VALUES(?,?,?,?,?)"
+        ).bind(directory_id).bind(&command.asset_project_id).bind(&command.device_id)
+         .bind(label).bind(command.timestamp_unix).execute(&mut *connection).await
+         .map_err(|error| format!("ASSET_COMMAND_DIRECTORY_INSERT_FAILED: {error}"))?;
+    } else if command.success && command_type == "select_game_project_directory" {
+        let linked_game_project_id = payload.get("game_project_id").and_then(Value::as_str)
+            .ok_or_else(|| "ASSET_COMMAND_GAME_PROJECT_MISSING: Command has no linked Game Project ID".to_owned())?;
+        if command.game_project_id.as_deref() != Some(linked_game_project_id) {
+            return Err("ASSET_COMMAND_GAME_PROJECT_MISMATCH: response does not match command".into());
+        }
+        let directory_id = command.directory_id.as_deref().filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| "ASSET_COMMAND_DIRECTORY_REQUIRED: directory_id is required".to_owned())?;
+        let label = command.display_label.as_deref().filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| "ASSET_COMMAND_LABEL_REQUIRED: display_label is required".to_owned())?;
+        sqlx::query(
+            "INSERT INTO asset_game_project_directories(id,asset_project_id,game_project_id,agent_id,display_label,created_at_unix)
+             VALUES(?,?,?,?,?,?)
+             ON CONFLICT(asset_project_id,game_project_id) DO UPDATE SET
+               id=excluded.id,agent_id=excluded.agent_id,display_label=excluded.display_label,created_at_unix=excluded.created_at_unix"
+        ).bind(directory_id).bind(&command.asset_project_id).bind(linked_game_project_id)
+         .bind(&command.device_id).bind(label).bind(command.timestamp_unix)
+         .execute(&mut *connection).await
+         .map_err(|error| format!("ASSET_COMMAND_GAME_DIRECTORY_UPSERT_FAILED: {error}"))?;
+    } else if command_type == "promote_asset" {
+        let promotion_id = payload.get("promotion_id").and_then(Value::as_str)
+            .ok_or_else(|| "ASSET_PROMOTION_ID_MISSING: Promotion command has no promotion ID".to_owned())?;
+        if command.promotion_id.as_deref().is_some_and(|value| value != promotion_id) {
+            return Err("ASSET_PROMOTION_ID_MISMATCH: result ID does not match command".into());
+        }
+        let promotion_update = sqlx::query(
+            "UPDATE asset_promotions SET status=?,error_text=?,updated_at_unix=?
+             WHERE id=? AND asset_project_id=? AND agent_id=? AND status='queued'",
+        ).bind(if command.success { "completed" } else { "failed" })
+         .bind(command.error.as_deref()).bind(command.timestamp_unix).bind(promotion_id)
+         .bind(&command.asset_project_id).bind(&command.device_id)
+         .execute(&mut *connection).await
+         .map_err(|error| format!("ASSET_PROMOTION_UPDATE_FAILED: {error}"))?;
+        if promotion_update.rows_affected() == 0 {
+            return Err("ASSET_PROMOTION_CONFLICT: Promotion record was not queued for this Agent".into());
+        }
+        let game_project_id = payload.get("game_project_id").and_then(Value::as_str)
+            .ok_or_else(|| "ASSET_PROMOTION_GAME_PROJECT_MISSING: no Game Project ID".to_owned())?;
+        crate::agent_control::record_event_in_transaction(
+            connection, game_project_id,
+            if command.success { "asset.promotion.completed" } else { "asset.promotion.failed" },
+            Some(promotion_id),
+            json!({
+                "asset_project_id": command.asset_project_id,
+                "job_id": payload.get("job_id"),
+                "sha256": payload.get("sha256"),
+                "destination_relative_path": payload.get("destination_relative_path"),
+                "error": command.error.as_deref()
+            }),
+        ).await.map_err(|error| format!("ASSET_PROMOTION_AUDIT_FAILED: {error}"))?;
+        if let Some(job_id) = payload.get("job_id").and_then(Value::as_str) {
+            let message = if command.success {
+                format!("Asset Promotion 완료: {}", payload.get("destination_relative_path")
+                    .and_then(Value::as_str).unwrap_or("Assets/CRAI"))
+            } else {
+                format!("Asset Promotion 실패: {}", command.error.as_deref().unwrap_or("Agent promotion failed"))
+            };
+            sqlx::query(
+                "INSERT INTO asset_conversation_messages(id,asset_project_id,job_id,role,content,created_at_unix)
+                 VALUES(?,?,?,'assistant',?,?)"
+            ).bind(Uuid::new_v4().to_string()).bind(&command.asset_project_id).bind(job_id)
+             .bind(message.chars().take(5000).collect::<String>()).bind(command.timestamp_unix)
+             .execute(&mut *connection).await
+             .map_err(|error| format!("ASSET_PROMOTION_MESSAGE_INSERT_FAILED: {error}"))?;
+        }
+    }
+    Ok(json!({"accepted":true,"command_id":command.command_id}))
+}
+
 pub async fn complete_command(
     State(state): State<Arc<AppState>>,
     Path(command_id): Path<String>,
@@ -1026,185 +1146,40 @@ pub async fn complete_command(
     Json(p): Json<CommandResult>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
-    let claim_epoch = p.claim_epoch.ok_or_else(|| {
-        err(
-            StatusCode::BAD_REQUEST,
-            "claim_epoch is required for command completion",
-        )
+    let claim_epoch = p.claim_epoch.ok_or_else(|| err(
+        StatusCode::BAD_REQUEST, "claim_epoch is required for command completion"
+    ))?;
+    let command = CompleteAssetAgentCommand {
+        command_id,
+        device_id,
+        asset_project_id: project_id,
+        claim_epoch,
+        success: p.success,
+        error: p.error,
+        directory_id: p.directory_id,
+        display_label: p.display_label,
+        game_project_id: p.game_project_id,
+        promotion_id: p.promotion_id,
+        timestamp_unix: now(),
+    };
+    let task = crate::workspace::workspace_writer_task("asset.agent.command.complete");
+    let ticket = state.agent_writer.submit_complete_asset_agent_command_task(&task, command)
+        .await.map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    let result = ticket.wait().await.map_err(|error| {
+        let status = if error.contains("ASSET_COMMAND_STALE") || error.contains("ASSET_PROMOTION_CONFLICT") {
+            StatusCode::CONFLICT
+        } else if error.contains("ASSET_COMMAND_DIRECTORY_REQUIRED")
+            || error.contains("ASSET_COMMAND_LABEL_REQUIRED")
+            || error.contains("ASSET_COMMAND_GAME_PROJECT_MISMATCH")
+            || error.contains("ASSET_PROMOTION_ID_MISMATCH") {
+            StatusCode::BAD_REQUEST
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
+        err(status, error)
     })?;
-    let timestamp = now();
-    let _writer_guard = state.agent_writer.lock_transaction().await;
-    let mut tx = state
-        .agent_db
-        .begin()
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    // The conditional UPDATE is the linearization point. Only the current
-    // claimant may finalize the command and apply its side effects.
-    let row = sqlx::query(
-        "UPDATE asset_agent_commands
-         SET status=?,result_json=?,completed_at_unix=?
-         WHERE id=? AND agent_id=? AND asset_project_id=? AND status='running' AND claim_epoch=?
-         RETURNING command_type,payload_json",
-    )
-    .bind(if p.success { "completed" } else { "failed" })
-    .bind(json!({"success":p.success,"error":p.error}).to_string())
-    .bind(timestamp)
-    .bind(&command_id)
-    .bind(&device_id)
-    .bind(&project_id)
-    .bind(claim_epoch)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    .ok_or_else(|| {
-        err(
-            StatusCode::CONFLICT,
-            "Command claim expired or was superseded; stale completion rejected",
-        )
-    })?;
-    let command_type: String = row.get("command_type");
-    let payload_raw: String = row.get("payload_json");
-    let payload: Value = serde_json::from_str(&payload_raw).unwrap_or_else(|_| json!({}));
-    if p.success && command_type == "select_directory" {
-        let directory_id = p
-            .directory_id
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "directory_id is required"))?;
-        let label = p
-            .display_label
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "display_label is required"))?;
-        sqlx::query(
-            "INSERT INTO asset_directories(id,asset_project_id,agent_id,display_label,created_at_unix)
-             VALUES(?,?,?,?,?)"
-        ).bind(directory_id).bind(&project_id).bind(&device_id).bind(label).bind(timestamp)
-            .execute(&mut *tx).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    } else if p.success && command_type == "select_game_project_directory" {
-        let game_project_id = payload
-            .get("game_project_id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                err(
-                    StatusCode::BAD_REQUEST,
-                    "Command has no linked Game Project ID",
-                )
-            })?;
-        if p.game_project_id.as_deref() != Some(game_project_id) {
-            return Err(err(
-                StatusCode::BAD_REQUEST,
-                "Game Project directory response does not match the command",
-            ));
-        }
-        let directory_id = p
-            .directory_id
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "directory_id is required"))?;
-        let label = p
-            .display_label
-            .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| err(StatusCode::BAD_REQUEST, "display_label is required"))?;
-        sqlx::query(
-            "INSERT INTO asset_game_project_directories(id,asset_project_id,game_project_id,agent_id,display_label,created_at_unix)
-             VALUES(?,?,?,?,?,?)
-             ON CONFLICT(asset_project_id,game_project_id) DO UPDATE SET
-               id=excluded.id,agent_id=excluded.agent_id,display_label=excluded.display_label,created_at_unix=excluded.created_at_unix"
-        ).bind(directory_id).bind(&project_id).bind(game_project_id).bind(&device_id).bind(label).bind(timestamp)
-            .execute(&mut *tx).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    } else if command_type == "promote_asset" {
-        let promotion_id = payload
-            .get("promotion_id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                err(
-                    StatusCode::BAD_REQUEST,
-                    "Promotion command has no promotion ID",
-                )
-            })?;
-        if p.promotion_id
-            .as_deref()
-            .is_some_and(|value| value != promotion_id)
-        {
-            return Err(err(
-                StatusCode::BAD_REQUEST,
-                "Promotion result ID does not match the command",
-            ));
-        }
-        let promotion_update = sqlx::query(
-            "UPDATE asset_promotions SET status=?,error_text=?,updated_at_unix=?
-             WHERE id=? AND asset_project_id=? AND agent_id=? AND status='queued'",
-        )
-        .bind(if p.success { "completed" } else { "failed" })
-        .bind(p.error.as_deref())
-        .bind(timestamp)
-        .bind(promotion_id)
-        .bind(&project_id)
-        .bind(&device_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        if promotion_update.rows_affected() == 0 {
-            return Err(err(
-                StatusCode::CONFLICT,
-                "Promotion record was not queued for this Agent",
-            ));
-        }
-        let game_project_id = payload
-            .get("game_project_id")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                err(
-                    StatusCode::BAD_REQUEST,
-                    "Promotion result has no Game Project ID",
-                )
-            })?;
-        crate::agent_control::record_event_in_transaction(
-            &mut *tx,
-            game_project_id,
-            if p.success {
-                "asset.promotion.completed"
-            } else {
-                "asset.promotion.failed"
-            },
-            Some(promotion_id),
-            json!({
-                "asset_project_id": project_id,
-                "job_id": payload.get("job_id"),
-                "sha256": payload.get("sha256"),
-                "destination_relative_path": payload.get("destination_relative_path"),
-                "error": p.error.as_deref()
-            }),
-        )
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        if let Some(job_id) = payload.get("job_id").and_then(Value::as_str) {
-            let message = if p.success {
-                format!(
-                    "Asset Promotion 완료: {}",
-                    payload
-                        .get("destination_relative_path")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Assets/CRAI")
-                )
-            } else {
-                format!(
-                    "Asset Promotion 실패: {}",
-                    p.error.as_deref().unwrap_or("Agent promotion failed")
-                )
-            };
-            sqlx::query(
-                "INSERT INTO asset_conversation_messages(id,asset_project_id,job_id,role,content,created_at_unix)
-                 VALUES(?,?,?,'assistant',?,?)"
-            ).bind(Uuid::new_v4().to_string()).bind(&project_id).bind(job_id)
-             .bind(message.chars().take(5000).collect::<String>()).bind(timestamp)
-             .execute(&mut *tx).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        }
-    }
-
-    tx.commit()
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(json!({"accepted":true})))
+    serde_json::from_str(result.returned_text.as_deref().unwrap_or("{\"accepted\":true}"))
+        .map(Json).map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))
 }
 
 #[derive(Deserialize)]
