@@ -404,21 +404,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Fail startup unless both independent database journals are queryable.
     // This catches schema/bootstrap regressions before the HTTP server accepts work.
-    let user_writer_metrics = user_writer
-        .metrics()
-        .await
-        .map_err(|error| std::io::Error::other(format!("User DB writer validation failed: {error}")))?;
-    let agent_writer_metrics = agent_writer
-        .metrics()
-        .await
-        .map_err(|error| std::io::Error::other(format!("Agent DB writer validation failed: {error}")))?;
-    if user_writer_metrics.database_name != "user"
-        || agent_writer_metrics.database_name != "agent"
+    let user_writer_metrics = user_writer.metrics().await.map_err(|error| {
+        std::io::Error::other(format!("User DB writer validation failed: {error}"))
+    })?;
+    let agent_writer_metrics = agent_writer.metrics().await.map_err(|error| {
+        std::io::Error::other(format!("Agent DB writer validation failed: {error}"))
+    })?;
+    if user_writer_metrics.database_name != "user" || agent_writer_metrics.database_name != "agent"
     {
-        return Err(std::io::Error::other(
-            "SQLite writer database identity validation failed",
-        )
-        .into());
+        return Err(
+            std::io::Error::other("SQLite writer database identity validation failed").into(),
+        );
     }
     println!(
         "SQLite writers initialized: User queue capacity={}, Agent queue capacity={}",
