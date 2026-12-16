@@ -220,6 +220,7 @@ pub struct RuntimeManager {
     last_queue_wait_ms: AtomicU64,
     request_queue_timeout: Duration,
     admission_store: Option<SqlitePool>,
+    admission_writer: Option<crate::sqlite_writer::SqliteWriteQueue>,
     admission_schema: OnceCell<()>,
     active_profile: RwLock<RuntimeProfile>,
     failover_active: AtomicBool,
@@ -709,7 +710,7 @@ impl RuntimeManager {
         text_model_id: String,
         vision_model_id: String,
     ) -> Self {
-        Self::new_inner(client, base_url, text_model_id, vision_model_id, None)
+        Self::new_inner(client, base_url, text_model_id, vision_model_id, None, None)
     }
 
     pub fn new_with_admission_store(
@@ -718,6 +719,7 @@ impl RuntimeManager {
         text_model_id: String,
         vision_model_id: String,
         admission_store: SqlitePool,
+        admission_writer: crate::sqlite_writer::SqliteWriteQueue,
     ) -> Self {
         Self::new_inner(
             client,
@@ -725,6 +727,7 @@ impl RuntimeManager {
             text_model_id,
             vision_model_id,
             Some(admission_store),
+            Some(admission_writer),
         )
     }
 
@@ -734,6 +737,7 @@ impl RuntimeManager {
         text_model_id: String,
         vision_model_id: String,
         admission_store: Option<SqlitePool>,
+        admission_writer: Option<crate::sqlite_writer::SqliteWriteQueue>,
     ) -> Self {
         let base_url = base_url.trim_end_matches('/').to_string();
         let text_model_id = text_model_id.trim().to_string();
@@ -788,6 +792,7 @@ impl RuntimeManager {
                     .as_deref(),
             ),
             admission_store,
+            admission_writer,
             admission_schema: OnceCell::new(),
             active_profile: RwLock::new(RuntimeProfile::General),
             failover_active: AtomicBool::new(false),
