@@ -1067,7 +1067,6 @@ mod tests {
         pool.close().await;
     }
 
-
     #[tokio::test]
     async fn bounded_queue_applies_backpressure_without_dropping_requests() {
         let pool = SqlitePoolOptions::new()
