@@ -233,6 +233,7 @@ pub struct AppState {
     pub(crate) asset_vision_qa_lock: lock_order::TrackedMutex<()>,
     pub(crate) sync_jobs: knowledge_sync_job::SyncJobManager,
     pub(crate) workspace_manager: Arc<cognitive_workspace::WorkspaceManager>,
+    pub(crate) disk_io_pressure: disk_io_pressure::DiskIoPressure,
 }
 
 #[derive(Deserialize)]
@@ -576,6 +577,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let backend_instance_id = Uuid::new_v4().to_string();
     println!("CRAI Backend Instance: {backend_instance_id}");
     // Application state
+    let disk_io = disk_io_pressure::DiskIoPressure::start();
     let primary_model_id = env::var("CRAI_TEXT_MODEL_ID").unwrap_or_default();
     let state = Arc::new(AppState {
         backend_instance_id: backend_instance_id.clone(),
@@ -611,10 +613,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::io::Error::other(format!("Sync job state initialization failed: {error}"))
         })?,
         workspace_manager: workspace_manager.clone(),
+        disk_io_pressure: disk_io.clone(),
     });
 
-    let disk_io = disk_io_pressure::DiskIoPressure::start();
-    spawn_knowledge_refresh_scheduler(state.clone(), disk_io.clone());
+    spawn_knowledge_refresh_scheduler(state.clone());
     memory_lifecycle::spawn_cleanup_worker_queued(state.user_writer.clone(), state.user_db.clone());
     engineering_intelligence::spawn_experience_evaluation_worker(
         state.agent_db.clone(),
@@ -624,7 +626,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.user_db.clone(),
         state.user_writer.clone(),
         cold_archive_root.clone(),
-        disk_io,
+        state.disk_io_pressure.clone(),
     );
     studio_workflow::spawn_persistent_dag_worker(state.clone());
 
@@ -2348,10 +2350,7 @@ async fn list_knowledge_refresh_schedules(
     Ok(Json(json!({ "schedules": schedules })))
 }
 
-fn spawn_knowledge_refresh_scheduler(
-    state: Arc<AppState>,
-    disk_io: disk_io_pressure::DiskIoPressure,
-) {
+fn spawn_knowledge_refresh_scheduler(state: Arc<AppState>) {
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(Duration::from_secs(60));
 
@@ -2388,7 +2387,7 @@ fn spawn_knowledge_refresh_scheduler(
                 }
 
                 loop {
-                    let backoff = disk_io.background_backoff().await;
+                    let backoff = state.disk_io_pressure.background_backoff().await;
                     if backoff.is_zero() {
                         break;
                     }
@@ -11208,6 +11207,7 @@ mod workspace_patch_batch_http_tests {
                 cognitive_workspace::WorkspaceManager::from_env()
                     .expect("disabled cognitive workspace config should initialize"),
             ),
+            disk_io_pressure: disk_io_pressure::DiskIoPressure::default(),
         });
         let app = Router::new()
             .route(
@@ -12054,6 +12054,7 @@ mod execution_trace_http_contract_tests {
                 cognitive_workspace::WorkspaceManager::from_env()
                     .expect("disabled cognitive workspace config should initialize"),
             ),
+            disk_io_pressure: disk_io_pressure::DiskIoPressure::default(),
         });
         let app = Router::new()
             .route(
