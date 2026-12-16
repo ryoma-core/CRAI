@@ -2252,3 +2252,32 @@ Remaining Asset runtime operations:
 - upload_artifact (filesystem publication and metadata reconciliation)
 - report_job_result
 - promote_asset (new and retry paths)
+
+
+2026-12-16 — Asset artifact metadata Writer migration
+----------------------------------------------------
+- Kept artifact byte publication outside SQLite: each upload still writes to a
+  unique temporary path and atomically renames to an immutable unique blob.
+- Moved previous metadata lookup and asset_artifacts upsert into the typed
+  Writer transaction via upload_asset_artifact_in_transaction.
+- Added UploadAssetArtifactCommand, Writer operation, submit API and Task IPC
+  route asset.artifact.upload.
+- Preserved post-commit retirement of the previous blob, constrained to the
+  current job directory. On an ambiguous Writer acknowledgement, the handler
+  performs a read-only metadata reconciliation before deciding whether the
+  newly published immutable file can be removed. If the new path is committed,
+  it returns reconciled success and conservatively retains the prior blob.
+- Re-fetched Asset, SQLite Writer and Task Dispatcher. Confirmed upload_artifact
+  no longer opens a direct transaction and submits the typed Writer task;
+  helper/variant/API/dispatch/route and ambiguous-commit reconciliation exist.
+- No Rust fmt/check/tests or Windows filesystem/runtime validation have been
+  run. P0-1 remains OPEN.
+
+Commits:
+- 012dfffbb464e02117201629e977605458d39181 — metadata Writer helper and handler.
+- 5b37c97e91092c4bc2ceea0f87dcbb94633bdf9d — Writer operation/API.
+- 479cf37d05f4154399c5b9cbf9b70cc09c6c0980 — Task IPC route.
+
+Remaining Asset runtime operations:
+- report_job_result
+- promote_asset (new and retry paths)
