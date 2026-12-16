@@ -8548,7 +8548,58 @@ fn consolidate_experience_observations(
         .collect()
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PersistExperienceEmbeddingConsolidationCommand {
+    pub project_id: String,
+    pub source_digest: String,
+    pub model_id: String,
+    pub clusters_json: String,
+    pub created_at_unix: i64,
+}
+
+pub(crate) async fn persist_experience_embedding_consolidation_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: PersistExperienceEmbeddingConsolidationCommand,
+) -> Result<Value, String> {
+    sqlx::query(
+        "INSERT INTO agent_experience_embedding_consolidations
+         (project_id,source_digest,model_id,clusters_json,created_at_unix)
+         VALUES(?,?,?,?,?)
+         ON CONFLICT(project_id) DO UPDATE SET
+            source_digest=excluded.source_digest,
+            model_id=excluded.model_id,
+            clusters_json=excluded.clusters_json,
+            created_at_unix=excluded.created_at_unix",
+    )
+    .bind(command.project_id)
+    .bind(command.source_digest)
+    .bind(command.model_id)
+    .bind(command.clusters_json)
+    .bind(command.created_at_unix)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| format!("Experience embedding cache persistence failed: {error}"))?;
+    Ok(json!({"persisted":true}))
+}
+
+async fn persist_experience_embedding_consolidation_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    project_id: String,
+    source_digest: String,
+    model_id: String,
+    clusters_json: String,
+) -> Result<(), String> {
+    let command = PersistExperienceEmbeddingConsolidationCommand {
+        project_id, source_digest, model_id, clusters_json, created_at_unix: now_unix(),
+    };
+    let task = crate::workspace::workspace_writer_task("agent.experience.embedding_cache.persist");
+    let ticket = writer.submit_persist_experience_embedding_consolidation_task(&task, command).await?;
+    ticket.wait().await.map_err(|error| format!("Persist Agent Experience embedding cache: {error}"))?;
+    Ok(())
+}
+
 async fn enrich_experience_groups_with_embeddings(
+    writer: crate::sqlite_writer::SqliteWriteQueue,
     pool: sqlx::SqlitePool,
     project_id: String,
     groups: &mut [Value],
@@ -8801,24 +8852,13 @@ async fn enrich_experience_groups_with_embeddings(
     if let Some(source_digest) = source_digest {
         let encoded = serde_json::to_string(&cache_entries)
             .map_err(|error| format!("Experience embedding cache serialization failed: {error}"))?;
-        sqlx::query(
-            "INSERT INTO agent_experience_embedding_consolidations
-             (project_id,source_digest,model_id,clusters_json,created_at_unix)
-             VALUES(?,?,?,?,?)
-             ON CONFLICT(project_id) DO UPDATE SET
-                source_digest=excluded.source_digest,
-                model_id=excluded.model_id,
-                clusters_json=excluded.clusters_json,
-                created_at_unix=excluded.created_at_unix",
-        )
-        .bind(project_id.clone())
-        .bind(source_digest)
-        .bind(provider.model_id().to_owned())
-        .bind(encoded)
-        .bind(now_unix())
-        .execute(&pool)
-        .await
-        .map_err(|error| format!("Experience embedding cache persistence failed: {error}"))?;
+        persist_experience_embedding_consolidation_queued(
+            &writer,
+            project_id.clone(),
+            source_digest,
+            provider.model_id().to_owned(),
+            encoded,
+        ).await?;
     }
     Ok(())
 }
@@ -8871,6 +8911,7 @@ pub async fn build_project_experience_context(
             }
             if let Some(provider) = embedding_provider {
                 let embedding_future = enrich_experience_groups_with_embeddings(
+                    writer.clone(),
                     pool.clone(),
                     project_id.clone(),
                     &mut examples,
@@ -8889,6 +8930,7 @@ pub async fn build_project_experience_context(
     };
     if let Some(provider) = embedding_provider {
         let embedding_future = enrich_experience_groups_with_embeddings(
+            writer.clone(),
             pool.clone(),
             project_id.clone(),
             &mut groups,
