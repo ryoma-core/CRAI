@@ -246,9 +246,12 @@ impl WorkspaceManager {
         if reclaimed > 0 {
             eprintln!("Cognitive Workspace recovery reclaimed {reclaimed} expired records.");
         }
+        let recovered_tasks = self.reclaim_expired_tasks(500).await?;
         let acknowledged_tasks = self.cleanup_acknowledged_tasks(500).await?;
-        if acknowledged_tasks > 0 {
-            eprintln!("Task Workspace startup cleanup removed {acknowledged_tasks} acknowledged tasks.");
+        if recovered_tasks > 0 || acknowledged_tasks > 0 {
+            eprintln!(
+                "Task Workspace startup recovery failed {recovered_tasks} expired tasks and removed {acknowledged_tasks} acknowledged tasks."
+            );
         }
 
         // Startup recovery handles records left by a previous crash. The
@@ -272,6 +275,13 @@ impl WorkspaceManager {
                     Err(error) => {
                         eprintln!("Cognitive Workspace background reclaimer failed: {error}");
                     }
+                }
+                match manager.reclaim_expired_tasks(500).await {
+                    Ok(recovered) if recovered > 0 => {
+                        eprintln!("Task Workspace recovered {recovered} expired task leases.");
+                    }
+                    Ok(_) => {}
+                    Err(error) => eprintln!("Task Workspace lease recovery failed: {error}"),
                 }
                 match manager.cleanup_acknowledged_tasks(500).await {
                     Ok(removed) if removed > 0 => {
@@ -661,6 +671,58 @@ impl WorkspaceManager {
             }
         }
         Ok(None)
+    }
+
+    /// Fail tasks whose deadlines expired or whose final lease expired after
+    /// exhausting the retry budget. The update-by-query is capped per pass.
+    pub async fn reclaim_expired_tasks(&self, max_docs: usize) -> Result<u64, String> {
+        if !self.is_enabled() {
+            return Ok(0);
+        }
+        let max_docs = max_docs.clamp(1, 5_000);
+        let now_ms = unix_time_ms();
+        let url = self.url(&format!(
+            "{}/_update_by_query?conflicts=proceed&refresh=false&max_docs={max_docs}",
+            self.index_name(WorkspaceIndex::Metadata)
+        ))?;
+        let response: Value = self
+            .authenticated(self.client.post(&url))
+            .json(&json!({
+                "query": {
+                    "bool": {
+                        "filter": [
+                            { "term": { "record_kind": "agent_task" } },
+                            { "terms": { "status": ["pending", "claimed", "processing"] } }
+                        ],
+                        "should": [
+                            { "range": { "task.deadline_at_unix_ms": { "lte": now_ms } } },
+                            {
+                                "bool": {
+                                    "filter": [
+                                        { "terms": { "status": ["claimed", "processing"] } },
+                                        { "range": { "lease_expires_at_unix_ms": { "lte": now_ms } } }
+                                    ]
+                                }
+                            }
+                        ],
+                        "minimum_should_match": 1
+                    }
+                },
+                "script": {
+                    "lang": "painless",
+                    "source": "boolean deadline = ctx._source.task.deadline_at_unix_ms <= params.now; boolean exhausted = (ctx._source.status == 'claimed' || ctx._source.status == 'processing') && (ctx._source.lease_expires_at_unix_ms ?: 0) <= params.now && ctx._source.attempt >= ctx._source.task.max_attempts; if (deadline || exhausted) { String code = deadline ? 'deadline_exceeded' : 'lease_expired'; String message = deadline ? 'task deadline expired' : 'task lease expired and retry budget is exhausted'; Map error = ['code': code, 'message': message, 'retryable': false]; ctx._source.status = 'failed'; ctx._source.error = error; ctx._source.finished_at_unix_ms = params.now; ctx._source.lease_owner = null; ctx._source.lease_expires_at_unix_ms = null; ctx._source.task.status = 'failed'; ctx._source.task.error = error; ctx._source.task.lease_owner = null; ctx._source.task.lease_expires_at_unix_ms = null; } else { ctx.op = 'noop'; }",
+                    "params": { "now": now_ms }
+                }
+            }))
+            .send()
+            .await
+            .map_err(|error| format!("Task Workspace lease recovery failed: {error}"))?
+            .error_for_status()
+            .map_err(|error| format!("Task Workspace lease recovery failed: {error}"))?
+            .json()
+            .await
+            .map_err(|error| format!("Task Workspace lease recovery response was invalid: {error}"))?;
+        Ok(response.get("updated").and_then(Value::as_u64).unwrap_or(0))
     }
 
     /// Store a result only while the caller still owns its unexpired lease.
