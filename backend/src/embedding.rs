@@ -1204,6 +1204,94 @@ mod tests {
         let _ = std::fs::remove_file(path);
     }
 
+    struct CountingEmbeddingProvider {
+        calls: std::sync::atomic::AtomicUsize,
+        delay: Duration,
+    }
+
+    impl EmbeddingProvider for CountingEmbeddingProvider {
+        fn model_id(&self) -> &str {
+            "cache-test-model"
+        }
+
+        fn embed<'a>(
+            &'a self,
+            texts: &'a [String],
+        ) -> Pin<Box<dyn Future<Output = Result<Vec<Vec<f32>>, String>> + Send + 'a>> {
+            Box::pin(async move {
+                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::time::sleep(self.delay).await;
+                Ok(texts
+                    .iter()
+                    .map(|text| vec![text.len() as f32, 1.0])
+                    .collect())
+            })
+        }
+    }
+
+    fn counting_provider(delay: Duration) -> std::sync::Arc<CountingEmbeddingProvider> {
+        std::sync::Arc::new(CountingEmbeddingProvider {
+            calls: std::sync::atomic::AtomicUsize::new(0),
+            delay,
+        })
+    }
+
+    #[tokio::test]
+    async fn cached_provider_coalesces_concurrent_identical_requests() {
+        let inner = counting_provider(Duration::from_millis(30));
+        let cached = CachedEmbeddingProvider::new(
+            inner.clone(),
+            1024 * 1024,
+            Duration::from_secs(60),
+        );
+        let input = vec!["same query".to_string()];
+        let (first, second) = tokio::join!(cached.embed(&input), cached.embed(&input));
+        assert_eq!(first.unwrap(), second.unwrap());
+        assert_eq!(
+            inner.calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "overlapping requests for the same input must share one provider call"
+        );
+    }
+
+    #[tokio::test]
+    async fn cached_provider_expires_entries_after_ttl() {
+        let inner = counting_provider(Duration::ZERO);
+        let cached = CachedEmbeddingProvider::new(
+            inner.clone(),
+            1024 * 1024,
+            Duration::from_millis(10),
+        );
+        let input = vec!["ttl query".to_string()];
+        cached.embed(&input).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        cached.embed(&input).await.unwrap();
+        assert_eq!(
+            inner.calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "expired vectors must be recomputed"
+        );
+    }
+
+    #[tokio::test]
+    async fn cached_provider_evicts_least_recently_used_vectors_by_byte_budget() {
+        let inner = counting_provider(Duration::ZERO);
+        let cached =
+            CachedEmbeddingProvider::new(inner.clone(), 140, Duration::from_secs(60));
+        cached
+            .embed(&["first".to_string(), "second".to_string()])
+            .await
+            .unwrap();
+        cached.embed(&["first".to_string()]).await.unwrap();
+        cached.embed(&["third".to_string()]).await.unwrap();
+        cached.embed(&["second".to_string()]).await.unwrap();
+        assert_eq!(
+            inner.calls.load(std::sync::atomic::Ordering::SeqCst),
+            3,
+            "accessing the first vector must protect it while the least-recently-used second vector is evicted"
+        );
+    }
+
     #[test]
     fn provider_validates_configuration() {
         assert!(OpenAiCompatibleEmbeddingProvider::new(
