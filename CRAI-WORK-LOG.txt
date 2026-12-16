@@ -2666,3 +2666,34 @@ Next Agent Execution targets:
 - Agent Run finalization and cancellation/resume transitions.
 - Verification attachment and dispatch lease assertions.
 - Remaining checkpoint/resume/repair operational writes and full runtime tests.
+
+2026-12-16 — Agent Execution Writer integration: dispatch lease assertion
+-------------------------------------------------------------------------
+- Added AssertAgentDispatchLeaseCommand and
+  assert_agent_dispatch_lease_in_writer_transaction. The optional dispatch
+  fencing check now executes through the Writer-owned transaction rather than
+  opening a direct Pool transaction.
+- Migrated the production action-resume path to agent_writer. The previous
+  pool-based helper is retained under cfg(test).
+- Added Writer operation AgentDispatchLeaseAssert, submit API and Task IPC
+  route agent.dispatch_lease.assert.
+- Re-fetched Agent Execution, SQLite Writer and Task Dispatcher. Source checks
+  confirm all eight migrated Agent Execution command/helper families currently
+  have Writer operations and IPC routes: role state, execution stage, round
+  plan, round-two append, action checkpoint, repair outcomes, repair attempt
+  claim and dispatch lease assertion. No production call site matching the
+  migrated legacy Pool helper names with state.agent_db remains.
+- This is source-level verification only. No cargo fmt/check/clippy/tests or
+  Windows runtime validation was run. Remaining direct transactions and
+  operational write paths remain in Agent Execution; the area is not complete.
+
+Commits:
+- 635cf3900d0dc6e6eae794347f6d9a89cdc33b02 — dispatch lease command/helper
+  and production call-site migration.
+- 6d81225abe11921482099af95c027a4ac30808c7 — Writer operation and submit API.
+- 6485d2b4ce72b0cc2d7024ae01152ca498ef4011 — Task IPC route.
+
+Next Agent Execution targets:
+- Runtime capacity lease claim, renewal and release writes.
+- Agent Run finalization and cancellation/resume transitions.
+- Verification attachment and remaining dispatch lifecycle writes.
