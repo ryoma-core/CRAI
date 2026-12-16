@@ -66,7 +66,7 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 }
 
 async fn flush_navigation_chunk_batch(
-    tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>,
+    tx: &mut sqlx::SqliteConnection,
     rows: &mut Vec<(String, String, String, String)>,
 ) -> Result<(), String> {
     if rows.is_empty() {
@@ -104,7 +104,7 @@ async fn flush_navigation_chunk_batch(
             );
     }
     statement
-        .execute(&mut **tx)
+        .execute(&mut *tx)
         .await
         .map_err(|error| format!("Knowledge Chunk catalog batch failed: {error}"))?;
 
@@ -122,7 +122,7 @@ async fn flush_navigation_chunk_batch(
         seen_statement = seen_statement.bind(document_id).bind(chunk_id);
     }
     seen_statement
-        .execute(&mut **tx)
+        .execute(&mut *tx)
         .await
         .map_err(|error| format!("Navigation Chunk reconciliation staging failed: {error}"))?;
     rows.clear();
@@ -137,22 +137,22 @@ pub async fn synchronize_catalog(
     pool: &SqlitePool,
     knowledge_root: &std::path::Path,
 ) -> Result<Value, String> {
-    synchronize_catalog_inner(pool, knowledge_root).await
+    let writer = crate::sqlite_writer::SqliteWriteQueue::start(pool.clone(), "navigation-catalog-test")
+        .await.map_err(|error| error.to_string())?;
+    let result = synchronize_catalog_queued(&writer, knowledge_root).await;
+    let shutdown = writer.shutdown().await;
+    match (result, shutdown) {
+        (Ok(value), Ok(())) => Ok(value),
+        (Err(e#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(crate) struct SynchronizeNavigationCatalogCommand {
+    pub knowledge_root: String,
 }
 
-pub async fn synchronize_catalog_queued(
-    pool: &SqlitePool,
-    writer: &crate::sqlite_writer::SqliteWriteQueue,
-    knowledge_root: &std::path::Path,
+pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: SynchronizeNavigationCatalogCommand,
 ) -> Result<Value, String> {
-    let _writer_guard = writer.lock_transaction().await;
-    synchronize_catalog_inner(pool, knowledge_root).await
-}
-
-async fn synchronize_catalog_inner(
-    pool: &SqlitePool,
-    knowledge_root: &std::path::Path,
-) -> Result<Value, String> {
+    let knowledge_root = std::path::PathBuf::from(command.knowledge_root);
     let generation_id =
         fs::read_to_string(knowledge_root.join("State").join("active-generation.txt"))
             .map_err(|error| {
@@ -182,7 +182,6 @@ async fn synchronize_catalog_inner(
         .and_then(Value::as_object)
         .ok_or("Knowledge manifest has no documents map")?;
 
-    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
     let mut projects_indexed = 0usize;
     let mut items_indexed = 0usize;
     let mut chunks_indexed = 0usize;
@@ -217,7 +216,7 @@ async fn synchronize_catalog_inner(
         .bind(document_id)
         .bind(source_path)
         .bind(metadata.to_string())
-        .execute(&mut *tx)
+        .execute(&mut *connection)
         .await
         .map_err(|error| format!("Knowledge Item catalog upsert failed: {error}"))?;
         items_indexed += 1;
@@ -233,11 +232,11 @@ async fn synchronize_catalog_inner(
             PRIMARY KEY(document_id, native_id)
         )",
     )
-    .execute(&mut *tx)
+    .execute(&mut *connection)
     .await
     .map_err(|error| error.to_string())?;
     sqlx::query("DELETE FROM navigation_sync_seen_chunks")
-        .execute(&mut *tx)
+        .execute(&mut *connection)
         .await
         .map_err(|error| error.to_string())?;
     let mut batch: Vec<(String, String, String, String)> = Vec::with_capacity(100);
@@ -279,12 +278,12 @@ async fn synchronize_catalog_inner(
             generation_id.clone(),
         ));
         if batch.len() == 100 {
-            flush_navigation_chunk_batch(&mut tx, &mut batch).await?;
+            flush_navigation_chunk_batch(connection, &mut batch).await?;
             chunks_indexed += 100;
         }
     }
     let remaining = batch.len();
-    flush_navigation_chunk_batch(&mut tx, &mut batch).await?;
+    flush_navigation_chunk_batch(connection, &mut batch).await?;
     chunks_indexed += remaining;
 
     sqlx::query(
@@ -296,19 +295,19 @@ async fn synchronize_catalog_inner(
                AND seen.native_id=navigation_source_catalog.native_id
            )",
     )
-    .execute(&mut *tx)
+    .execute(&mut *connection)
     .await
     .map_err(|error| format!("Stale Knowledge Chunk catalog cleanup failed: {error}"))?;
     sqlx::query(
         "DELETE FROM navigation_source_catalog WHERE source_kind='knowledge_item' AND namespace<>?",
     )
     .bind(&generation_id)
-    .execute(&mut *tx)
+    .execute(&mut *connection)
     .await
     .map_err(|error| format!("Stale Knowledge Item catalog cleanup failed: {error}"))?;
 
     let projects = sqlx::query("SELECT id,name,description,root_path FROM projects")
-        .fetch_all(&mut *tx)
+        .fetch_all(&mut *connection)
         .await
         .map_err(|error| error.to_string())?;
     for row in projects {
@@ -330,7 +329,7 @@ async fn synchronize_catalog_inner(
         .bind(&id)
         .bind(&name)
         .bind(metadata.to_string())
-        .execute(&mut *tx)
+        .execute(&mut *connection)
         .await
         .map_err(|error| format!("Project catalog upsert failed: {error}"))?;
         projects_indexed += 1;
@@ -346,7 +345,7 @@ async fn synchronize_catalog_inner(
            ORDER BY latest.scanned_at_unix DESC,latest.rowid DESC LIMIT 1
          )",
     )
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut *connection)
     .await
     .map_err(|error| format!("Workspace catalog query failed: {error}"))?;
     for row in workspace_rows {
@@ -373,7 +372,7 @@ async fn synchronize_catalog_inner(
         .bind(&project_id)
         .bind(&path)
         .bind(metadata.to_string())
-        .execute(&mut *tx)
+        .execute(&mut *connection)
         .await
         .map_err(|error| format!("Workspace catalog upsert failed: {error}"))?;
         workspace_files_indexed += 1;
@@ -415,7 +414,7 @@ async fn synchronize_catalog_inner(
                         .bind(&project_id)
                         .bind(symbol_label)
                         .bind(symbol_metadata.to_string())
-                        .execute(&mut *tx)
+                        .execute(&mut *connection)
                         .await
                         .map_err(|error| {
                             format!("Workspace Symbol catalog upsert failed: {error}")
@@ -439,7 +438,7 @@ async fn synchronize_catalog_inner(
                          ORDER BY latest.scanned_at_unix DESC,latest.rowid DESC LIMIT 1)
            )",
     )
-    .execute(&mut *tx)
+    .execute(&mut *connection)
     .await
     .map_err(|error| format!("Stale Workspace File catalog cleanup failed: {error}"))?;
     sqlx::query(
@@ -454,13 +453,13 @@ async fn synchronize_catalog_inner(
                          ORDER BY latest.scanned_at_unix DESC,latest.rowid DESC LIMIT 1)
            )",
     )
-    .execute(&mut *tx)
+    .execute(&mut *connection)
     .await
     .map_err(|error| format!("Stale Workspace Symbol catalog cleanup failed: {error}"))?;
 
     let asset_projects =
         sqlx::query("SELECT id,name,target_project_id,description FROM asset_projects")
-            .fetch_all(&mut *tx)
+            .fetch_all(&mut *connection)
             .await
             .map_err(|error| error.to_string())?;
     for row in asset_projects {
@@ -482,7 +481,7 @@ async fn synchronize_catalog_inner(
         .bind(project_id)
         .bind(&name)
         .bind(metadata.to_string())
-        .execute(&mut *tx)
+        .execute(&mut *connection)
         .await
         .map_err(|error| format!("Asset Project catalog upsert failed: {error}"))?;
         asset_projects_indexed += 1;
@@ -492,7 +491,7 @@ async fn synchronize_catalog_inner(
         "SELECT j.id,j.asset_project_id,j.title,j.job_type,j.status,p.target_project_id
          FROM asset_jobs j JOIN asset_projects p ON p.id=j.asset_project_id",
     )
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut *connection)
     .await
     .map_err(|error| error.to_string())?;
     for row in jobs {
@@ -519,7 +518,7 @@ async fn synchronize_catalog_inner(
         .bind(project_id)
         .bind(&title)
         .bind(metadata.to_string())
-        .execute(&mut *tx)
+        .execute(&mut *connection)
         .await
         .map_err(|error| format!("Asset Job catalog upsert failed: {error}"))?;
         asset_jobs_indexed += 1;
@@ -530,7 +529,7 @@ async fn synchronize_catalog_inner(
                 p.target_project_id
          FROM asset_artifacts a JOIN asset_projects p ON p.id=a.asset_project_id",
     )
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut *connection)
     .await
     .map_err(|error| error.to_string())?;
     for row in artifacts {
@@ -559,7 +558,7 @@ async fn synchronize_catalog_inner(
         .bind(project_id)
         .bind(&filename)
         .bind(metadata.to_string())
-        .execute(&mut *tx)
+        .execute(&mut *connection)
         .await
         .map_err(|error| format!("Asset Artifact catalog upsert failed: {error}"))?;
         asset_artifacts_indexed += 1;
@@ -569,7 +568,7 @@ async fn synchronize_catalog_inner(
         "SELECT r.id,r.asset_project_id,r.query,r.status,p.target_project_id
          FROM asset_research_jobs r JOIN asset_projects p ON p.id=r.asset_project_id",
     )
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut *connection)
     .await
     .map_err(|error| error.to_string())?;
     for row in research {
@@ -595,7 +594,7 @@ async fn synchronize_catalog_inner(
         .bind(project_id)
         .bind(&query_text)
         .bind(metadata.to_string())
-        .execute(&mut *tx)
+        .execute(&mut *connection)
         .await
         .map_err(|error| format!("Asset Research catalog upsert failed: {error}"))?;
         research_jobs_indexed += 1;
@@ -617,9 +616,28 @@ async fn synchronize_catalog_inner(
         };
         sqlx::query(cleanup)
             .bind(source_kind)
-            .execute(&mut *tx)
+            .execute(&mut *connection)
             .await
             .map_err(|error| format!("Stale {source_kind} catalog cleanup failed: {error}"))?;
+    }
+    Ok(json!({
+        "success": true,
+        "generation_id": generation_id,
+        "projects_indexed": projects_indexed,
+        "knowledge_items_indexed": items_indexed,
+        "knowledge_chunks_indexed": chunks_indexed,
+        "workspace_files_indexed": workspace_files_indexed,
+        "workspace_symbols_indexed": workspace_symbols_indexed,
+        "asset_projects_indexed": asset_projects_indexed,
+        "asset_jobs_indexed": asset_jobs_indexed,
+        "asset_artifacts_indexed": asset_artifacts_indexed,
+        "asset_research_jobs_indexed": research_jobs_indexed,
+        "catalog_mode": "incremental_upsert",
+        "payload_policy": "metadata_and_locators_only"
+    }))
+
+}
+
     }
     tx.commit()
         .await
