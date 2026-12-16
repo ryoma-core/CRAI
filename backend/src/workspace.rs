@@ -1678,8 +1678,8 @@ pub async fn update_project(
         vec![crate::sqlite_writer::WriteStatement::new(
             "UPDATE projects SET name=?, description=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
             vec![
-                crate::sqlite_writer::SqliteValue::Text(name),
-                crate::sqlite_writer::SqliteValue::Text(payload.description.clone()),
+                crate::sqlite_writer::SqliteValue::Text(name.to_owned()),
+                payload.description.clone().map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
                 crate::sqlite_writer::SqliteValue::Text(id.clone()),
             ],
         )],
