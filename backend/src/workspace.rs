@@ -1,7 +1,7 @@
 use crate::patch_engine::{self, PatchProposal};
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     Json,
 };
 use serde::{Deserialize, Serialize};
@@ -14,6 +14,10 @@ use crate::agent_control;
 use crate::AppState;
 
 const MAX_PROJECT_FILE_READ_BYTES: u64 = 1024 * 1024;
+
+fn api_error(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) {
+    (status, Json(json!({ "error": message.to_string() })))
+}
 
 #[derive(Deserialize)]
 pub struct ProjectFileReadQuery {
@@ -1523,7 +1527,6 @@ pub async fn create_project_task(
             "Task details must be 64 KiB or smaller",
         ));
     }
-
     let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
         .bind(&project_id)
         .fetch_one(&state.agent_db)
@@ -1534,7 +1537,76 @@ pub async fn create_project_task(
     }
 
     let id = Uuid::new_v4().to_string();
-    let details = payload.details.map(|value| value.to_string());
+    let details_json = payload.details.map(|value| value.to_string());
+    state
+        .agent_writer
+        .execute(
+            "workspace.create_project_task",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "INSERT INTO project_tasks (id,project_id,title,status,details_json) VALUES (?,?,?,'planned',?)",
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(title.to_owned()),
+                    details_json
+                        .map(crate::sqlite_writer::SqliteValue::Text)
+                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                ],
+            ).expect_rows_affected(1)],
+        )
+        .await
+        .map_err(|error| api_error(StatusCode::SERVICE_UNAVAILABLE, error))?;
+
+    Ok(Json(json!({
+        "id": id,
+        "project_id": project_id,
+        "title": title,
+        "status": "planned",
+        "details": payload.details
+    })))
+}
+
+pub async fn create_project(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(payload): Json<CreateProject>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_control_auth(&headers)?;
+    let name = payload.name.trim();
+    if name.is_empty() || name.chars().count() > 200 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Project name must contain 1 to 200 characters",
+        ));
+    }
+    if payload
+        .description
+        .as_deref()
+        .is_some_and(|description| description.len() > 4096)
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Project description must be 4 KiB or smaller",
+        ));
+    }
+    let requested_root = payload.root_path.trim();
+    if requested_root.is_empty() || requested_root.len() > 4096 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Project root path must be a non-empty path of at most 4096 bytes",
+        ));
+    }
+    let canonical_root = tokio::fs::canonicalize(requested_root)
+        .await
+        .map_err(|error| api_error(StatusCode::BAD_REQUEST, format!("Project root path is unavailable: {error}")))?;
+    if !canonical_root.is_dir() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Project root path must identify an existing directory",
+        ));
+    }
+    let root_path = canonical_root.to_string_lossy().into_owned();
+
     let duplicate =
         sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE root_path = ?")
             .bind(&root_path)
@@ -1694,6 +1766,213 @@ pub async fn create_project_task(
         "connected": true,
         "conversation_id": conversation_id,
         "creation_warning": if creation_warnings.is_empty() { None } else { Some(creation_warnings.join("; ")) }
+    })))
+}
+}
+
+pub async fn get_patch_proposal(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, patch_id)): Path<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    let row = sqlx::query(
+        "SELECT id,project_id,path,expected_sha256,proposed_sha256,original_content,proposed_content,
+                unified_diff,status,applied_sha256,created_at,updated_at
+         FROM project_patch_proposals WHERE id=? AND project_id=?",
+    )
+    .bind(&patch_id)
+    .bind(&project_id)
+    .fetch_optional(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch proposal not found"))?;
+    Ok(Json(json!({
+        "id": row.get::<String,_>("id"),
+        "project_id": row.get::<String,_>("project_id"),
+        "path": row.get::<String,_>("path"),
+        "expected_sha256": row.get::<String,_>("expected_sha256"),
+        "proposed_sha256": row.get::<String,_>("proposed_sha256"),
+        "original_content": row.get::<String,_>("original_content"),
+        "proposed_content": row.get::<String,_>("proposed_content"),
+        "unified_diff": row.get::<String,_>("unified_diff"),
+        "status": row.get::<String,_>("status"),
+        "applied_sha256": row.get::<Option<String>,_>("applied_sha256"),
+        "created_at": row.get::<String,_>("created_at"),
+        "updated_at": row.get::<String,_>("updated_at")
+    })))
+}
+
+pub async fn get_patch_events(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, patch_id)): Path<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    let exists = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM project_patch_proposals WHERE id=? AND project_id=?",
+    )
+    .bind(&patch_id)
+    .bind(&project_id)
+    .fetch_one(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if exists == 0 {
+        return Err(api_error(StatusCode::NOT_FOUND, "Patch proposal not found"));
+    }
+    let rows = sqlx::query(
+        "SELECT id,event_type,from_status,to_status,actor,created_at
+         FROM project_patch_events WHERE proposal_id=? AND project_id=?
+         ORDER BY created_at,id",
+    )
+    .bind(&patch_id)
+    .bind(&project_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|row| json!({
+            "id": row.get::<String,_>("id"),
+            "event_type": row.get::<String,_>("event_type"),
+            "from_status": row.get::<Option<String>,_>("from_status"),
+            "to_status": row.get::<String,_>("to_status"),
+            "actor": row.get::<String,_>("actor"),
+            "created_at": row.get::<String,_>("created_at")
+        }))
+        .collect();
+    Ok(Json(json!({"project_id":project_id,"patch_id":patch_id,"items":items})))
+}
+
+pub async fn list_project_memory(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    let rows = sqlx::query(
+        "SELECT id,memory_type,memory_key,content_json,source_scan_id,created_at,updated_at
+         FROM project_memory WHERE project_id=? ORDER BY updated_at DESC,id LIMIT 500",
+    )
+    .bind(&project_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            let raw: String = row.get("content_json");
+            json!({
+                "id": row.get::<String,_>("id"),
+                "memory_type": row.get::<String,_>("memory_type"),
+                "memory_key": row.get::<String,_>("memory_key"),
+                "content": serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null),
+                "source_scan_id": row.get::<Option<String>,_>("source_scan_id"),
+                "created_at": row.get::<String,_>("created_at"),
+                "updated_at": row.get::<String,_>("updated_at")
+            })
+        })
+        .collect();
+    Ok(Json(json!({"project_id":project_id,"items":items,"total":items.len()})))
+}
+
+pub async fn list_project_changes(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    let rows = sqlx::query(
+        "SELECT id,scan_id,path,change_type,before_sha256,after_sha256,origin,created_at
+         FROM project_file_changes WHERE project_id=? ORDER BY created_at DESC,id DESC LIMIT 500",
+    )
+    .bind(&project_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|row| json!({
+            "id": row.get::<String,_>("id"),
+            "scan_id": row.get::<Option<String>,_>("scan_id"),
+            "path": row.get::<String,_>("path"),
+            "change_type": row.get::<String,_>("change_type"),
+            "before_sha256": row.get::<Option<String>,_>("before_sha256"),
+            "after_sha256": row.get::<Option<String>,_>("after_sha256"),
+            "origin": row.get::<String,_>("origin"),
+            "created_at": row.get::<String,_>("created_at")
+        }))
+        .collect();
+    Ok(Json(json!({"project_id":project_id,"items":items,"total":items.len()})))
+}
+
+pub async fn update_project_task(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, task_id)): Path<(String, String)>,
+    Json(payload): Json<UpdateProjectTask>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    if !valid_task_status(&payload.status) {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Unsupported project task status"));
+    }
+    let row = sqlx::query(
+        "SELECT status,details_json FROM project_tasks WHERE id=? AND project_id=?",
+    )
+    .bind(&task_id)
+    .bind(&project_id)
+    .fetch_optional(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project task not found"))?;
+    let current_status: String = row.get("status");
+    if !valid_task_transition(&current_status, &payload.status) {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            format!("Invalid project task transition: {current_status} -> {}", payload.status),
+        ));
+    }
+    let mut details = row
+        .get::<Option<String>,_>("details_json")
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .filter(Value::is_object)
+        .unwrap_or_else(|| json!({}));
+    if let Some(evidence) = payload.verification_evidence.as_deref() {
+        if !valid_verification_evidence(evidence) {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "Verification evidence must contain 1 to 16384 characters",
+            ));
+        }
+        details["verification_evidence"] = json!(evidence.trim());
+    }
+    if payload.status == "verified"
+        && details.get("verification_evidence").and_then(Value::as_str).is_none()
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Verified tasks require explicit verification evidence",
+        ));
+    }
+    let details_json = details.to_string();
+    state
+        .agent_writer
+        .execute(
+            "workspace.update_project_task",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "UPDATE project_tasks SET status=?,details_json=?,updated_at=CURRENT_TIMESTAMP
+                 WHERE id=? AND project_id=? AND status=?",
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(payload.status.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(details_json),
+                    crate::sqlite_writer::SqliteValue::Text(task_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(current_status),
+                ],
+            ).expect_rows_affected(1)],
+        )
+        .await
+        .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
+    Ok(Json(json!({
+        "project_id":project_id,
+        "task_id":task_id,
+        "status":payload.status,
+        "updated":true
     })))
 }
 
