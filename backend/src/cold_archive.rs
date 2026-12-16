@@ -1157,6 +1157,7 @@ async fn restore_conversation(
     root: PathBuf,
     archive_id: String,
     conversation_id: String,
+    writer: Option<crate::sqlite_writer::SqliteWriteQueue>,
 ) -> Result<usize, String> {
     let (payload, _) = load_archive_bytes(pool.clone(), root.clone(), archive_id.clone()).await?;
     let mut conversation = None;
@@ -1190,6 +1191,7 @@ async fn restore_conversation(
     }
     let (title, created_at, updated_at, is_archived) =
         conversation.ok_or_else(|| "Conversation is not part of this Cold Archive".to_string())?;
+    let _writer_guard = if let Some(writer) = writer.as_ref() { Some(writer.lock_transaction().await) } else { None };
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM conversations WHERE id=?")
         .bind(conversation_id.clone())
@@ -1402,11 +1404,12 @@ pub async fn compact(
     Json(request): Json<CompactRequest>,
 ) -> Result<Json<CompactStats>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    compact_eligible(
+    compact_eligible_with_writer(
         state.user_db.clone(),
         state.archive_root.clone(),
         request.older_than_days.unwrap_or(RETENTION_DAYS),
         request.limit.unwrap_or(100),
+        Some(state.user_writer.clone()),
     )
     .await
     .map(Json)
@@ -1418,7 +1421,7 @@ pub async fn restore(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    restore_conversation(state.user_db.clone(),state.archive_root.clone(),archive_id.clone(),conversation_id.clone()).await
+    restore_conversation(state.user_db.clone(),state.archive_root.clone(),archive_id.clone(),conversation_id.clone(),Some(state.user_writer.clone())).await
         .map(|count|Json(json!({"restored":true,"archive_id":archive_id,"conversation_id":conversation_id,"message_count":count})))
         .map_err(|e|{
             let status=if e.contains("already exists")||e.contains("already restored"){StatusCode::CONFLICT}
@@ -1430,6 +1433,7 @@ pub async fn restore(
 
 pub fn spawn_auto_worker(
     pool: SqlitePool,
+    writer: crate::sqlite_writer::SqliteWriteQueue,
     root: PathBuf,
     disk_io: crate::disk_io_pressure::DiskIoPressure,
 ) {
