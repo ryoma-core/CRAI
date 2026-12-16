@@ -1687,9 +1687,15 @@ mod elasticsearch_workspace_e2e_tests {
             assert!(response.status().is_success());
         }
 
+        let wrong_target = manager
+            .claim_task_for_target(&execution_id, "agent-outsider", "agent-outsider", Duration::from_secs(1))
+            .await
+            .unwrap();
+        assert!(wrong_target.is_none(), "an Agent must not claim work addressed to another target");
+
         let (first_claim, second_claim) = tokio::join!(
-            manager.claim_task(&execution_id, "worker-a", Duration::from_secs(1)),
-            manager.claim_task(&execution_id, "worker-b", Duration::from_secs(1)),
+            manager.claim_task_for_target(&execution_id, "worker-a", "agent-worker", Duration::from_secs(1)),
+            manager.claim_task_for_target(&execution_id, "worker-b", "agent-worker", Duration::from_secs(1)),
         );
         let claims = [first_claim.unwrap(), second_claim.unwrap()];
         assert_eq!(
@@ -1703,7 +1709,7 @@ mod elasticsearch_workspace_e2e_tests {
         manager.refresh_index(WorkspaceIndex::Metadata).await.unwrap();
         tokio::time::sleep(Duration::from_millis(1_100)).await;
         let retried = manager
-            .claim_task(&execution_id, "worker-retry", Duration::from_secs(30))
+            .claim_task_for_target(&execution_id, "worker-retry", "agent-worker", Duration::from_secs(30))
             .await
             .unwrap()
             .expect("an expired lease with retry budget should be reclaimed");
