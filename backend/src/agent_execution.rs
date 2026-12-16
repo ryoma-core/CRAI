@@ -5257,6 +5257,9 @@ async fn persist_action_experiences_queued(
             created_at_unix: now_unix(),
         });
     }
+    if records.is_empty() {
+        return Ok(());
+    }
     let command = PersistAgentActionExperiencesCommand { project_id, run_id, records };
     let task = crate::workspace::workspace_writer_task("agent.action.experiences.persist");
     let ticket = writer.submit_persist_agent_action_experiences_task(&task, command).await?;
