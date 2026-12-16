@@ -2621,3 +2621,48 @@ Next Agent Execution targets:
 - Repair strategy outcome and repair attempt reservation transactions.
 - Agent Run finalization transaction and cancellation/resume transitions.
 - Verification attachment and remaining dispatch/lease lifecycle writes.
+
+2026-12-16 — Agent Execution Writer integration: repair memory and attempt claim
+--------------------------------------------------------------------------------
+- Added RecordRepairStrategyOutcomesCommand and
+  record_repair_strategy_outcomes_in_writer_transaction. Outcome classification,
+  structured verification evidence validation/hash, repair-run lifecycle update,
+  pending strategy-attempt finalization and strategy-memory aggregation now
+  execute within the Writer-owned transaction.
+- Migrated all three production repair-outcome persistence call sites to
+  agent_writer. The former Pool transaction wrapper is cfg(test)-only.
+- Added ClaimAgentRepairAttemptCommand and
+  claim_agent_repair_attempt_in_writer_transaction. The bounded attempt count,
+  duplicate failure-fingerprint exclusion, running/cancellation precondition,
+  parent execution identity, repair-run upsert, Agent Run repair flag,
+  strategy-attempt insertion and audit event are one Writer transaction.
+- Migrated the production repair-attempt reservation to agent_writer. The
+  existing Pool implementation remains cfg(test) for concurrency and lifecycle
+  regression fixtures.
+- Added Writer operations, deadline-bounded submit APIs and Task IPC routes:
+  - agent.repair.outcomes.record
+  - agent.repair.attempt.claim
+- Re-fetched Agent Execution, SQLite Writer and Task Dispatcher. Source checks
+  confirm command/helper/Writer variant/submit API/IPC route and production
+  call-site wiring. Three production outcome submissions and one production
+  attempt-claim submission are present.
+- No cargo fmt/check/clippy/tests, concurrent SQLite runtime test or Windows
+  validation were executed. Source-level verification only. Agent Execution
+  and P0-1 remain incomplete; checklist states remain unchanged.
+
+Commits:
+- b4972f441c3b34a8943a1fe293be887061d86511 — action checkpoint work-log entry.
+- 6484a094fac0ad9e671d65c7816db32df785670e — repair outcome command/helper and
+  production call-site migration.
+- d2ff3b1cdbe32a8d010d815313f1d83e276ea542 — repair outcome Writer operation.
+- 06e7c6932ca4e287429eae63d8e8bc86aa91588c — repair outcome Task IPC route.
+- d43b42395617a6954c52d9a333407fe1b9d40841 — repair attempt command/helper
+  and production call-site migration.
+- a1a5d2c70ab17fa05106404a50a66fff0d70a251 — repair attempt Writer operation.
+- e573cc2e0e78e40eb45335f11f6bb10b9ece794d — repair attempt Task IPC route.
+
+Next Agent Execution targets:
+- Runtime capacity lease claim, renewal and release writes.
+- Agent Run finalization and cancellation/resume transitions.
+- Verification attachment and dispatch lease assertions.
+- Remaining checkpoint/resume/repair operational writes and full runtime tests.
