@@ -400,6 +400,38 @@ async fn dispatch_sqlite_writer(
             serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
                 .map_err(|error| TaskError::new(TaskErrorCode::Internal, error.to_string(), false))
         }
+        "agent.run.resume.claim" if request.target_id == "sqlite_writer.agent" => {
+            let command: crate::agent_execution::ClaimAgentRunResumeCommand =
+                serde_json::from_value(payload.get("command").cloned().ok_or_else(|| {
+                    TaskError::new(TaskErrorCode::InvalidEnvelope, "Agent Run resume claim requires payload.command", false)
+                })?).map_err(|error| TaskError::new(
+                    TaskErrorCode::InvalidEnvelope, format!("Agent Run resume command is invalid: {error}"), false
+                ))?;
+            let ticket = writer.submit_claim_agent_run_resume_task(request, command).await
+                .map_err(|error| TaskError::new(
+                    if error.contains("deadline") { TaskErrorCode::DeadlineExceeded } else { TaskErrorCode::QueueFull },
+                    error, true
+                ))?;
+            let result = ticket.wait().await.map_err(|error| TaskError::new(TaskErrorCode::PersistenceFailure, error, true))?;
+            serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+                .map_err(|error| TaskError::new(TaskErrorCode::Internal, error.to_string(), false))
+        }
+        "agent.run.cancel.request" if request.target_id == "sqlite_writer.agent" => {
+            let command: crate::agent_execution::RequestAgentRunCancelCommand =
+                serde_json::from_value(payload.get("command").cloned().ok_or_else(|| {
+                    TaskError::new(TaskErrorCode::InvalidEnvelope, "Agent Run cancellation requires payload.command", false)
+                })?).map_err(|error| TaskError::new(
+                    TaskErrorCode::InvalidEnvelope, format!("Agent Run cancellation command is invalid: {error}"), false
+                ))?;
+            let ticket = writer.submit_request_agent_run_cancel_task(request, command).await
+                .map_err(|error| TaskError::new(
+                    if error.contains("deadline") { TaskErrorCode::DeadlineExceeded } else { TaskErrorCode::QueueFull },
+                    error, true
+                ))?;
+            let result = ticket.wait().await.map_err(|error| TaskError::new(TaskErrorCode::PersistenceFailure, error, true))?;
+            serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+                .map_err(|error| TaskError::new(TaskErrorCode::Internal, error.to_string(), false))
+        }
         "agent.dispatch_lease.assert" if request.target_id == "sqlite_writer.agent" => {
             let command: crate::agent_execution::AssertAgentDispatchLeaseCommand =
                 serde_json::from_value(payload.get("command").cloned().ok_or_else(|| {
