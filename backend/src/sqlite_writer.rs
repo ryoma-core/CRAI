@@ -609,7 +609,11 @@ async fn prune_terminal_requests(pool: &SqlitePool) -> Result<(), String> {
     Ok(())
 }
 
-async fn mark_failed(connection: &mut SqliteConnection, request_id: &str, error: &str) -> Result<(), String> {
+async fn mark_failed(
+    connection: &mut SqliteConnection,
+    request_id: &str,
+    error: &str,
+) -> Result<(), String> {
     sqlx::query(
         "UPDATE crai_write_requests SET status='failed',statements_json='[]',error_text=?,completed_at_unix=unixepoch() WHERE request_id=? AND status='queued'",
     )
