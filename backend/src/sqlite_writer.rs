@@ -270,7 +270,9 @@ impl SqliteWriteQueue {
             queue_capacity: self.sender.max_capacity(),
             queue_available_slots: self.sender.capacity(),
             queued_requests: row.try_get("queued").map_err(|error| error.to_string())?,
-            completed_requests: row.try_get("completed").map_err(|error| error.to_string())?,
+            completed_requests: row
+                .try_get("completed")
+                .map_err(|error| error.to_string())?,
             failed_requests: row.try_get("failed").map_err(|error| error.to_string())?,
             pool_active_connections: (size as usize).saturating_sub(idle),
             pool_idle_connections: idle,
@@ -319,7 +321,12 @@ impl SqliteWriteQueue {
                 "SQLite write request must contain 1..={MAX_STATEMENTS_PER_REQUEST} statements"
             ));
         }
-        if statements.iter().filter(|statement| statement.returning_integer).count() > 1 {
+        if statements
+            .iter()
+            .filter(|statement| statement.returning_integer)
+            .count()
+            > 1
+        {
             return Err("SQLite write request may return at most one integer value".into());
         }
         if statements.iter().any(|statement| {
@@ -422,9 +429,10 @@ async fn process_request(
                 .and_then(|row| row.try_get::<i64, _>(0))
                 .map(|value| (1u64, 0i64, Some(value)))
         } else {
-            query.execute(&mut *transaction).await.map(|result| {
-                (result.rows_affected(), result.last_insert_rowid(), None)
-            })
+            query
+                .execute(&mut *transaction)
+                .await
+                .map(|result| (result.rows_affected(), result.last_insert_rowid(), None))
         };
         let (affected, inserted_rowid, returned_integer) = match execution {
             Ok(result) => result,
@@ -448,8 +456,7 @@ async fn process_request(
             let expected = statement.expected_rows_affected.unwrap_or_default();
             let message = format!(
                 "SQLite write request {} expected {expected} affected row(s), received {}",
-                request.request_id,
-                affected
+                request.request_id, affected
             );
             transaction
                 .rollback()
@@ -641,7 +648,9 @@ mod tests {
                 vec![WriteStatement::new(
                     "INSERT INTO queue_test(value) VALUES(?) RETURNING id",
                     vec![SqliteValue::Text("generated-id".into())],
-                ).returning_integer().expect_rows_affected(1)],
+                )
+                .returning_integer()
+                .expect_rows_affected(1)],
             )
             .await
             .unwrap();
