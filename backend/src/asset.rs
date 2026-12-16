@@ -2759,7 +2759,6 @@ pub struct ClaimAssetJobCommand {
     pub device_id: String,
     pub asset_project_id: String,
     pub timestamp_unix: i64,
-    pub host_resource_pressure: bool,
 }
 
 pub async fn claim_asset_job_in_transaction(
@@ -2776,7 +2775,31 @@ pub async fn claim_asset_job_in_transaction(
     if active != 1 {
         return Err("ASSET_AGENT_REVOKED: Agent has been revoked".into());
     }
-    if command.host_resource_pressure {
+    // Read the latest bounded host telemetry inside the same Writer-owned
+    // transaction as admission and claim, preserving the original ordering.
+    let recent_host_diagnoses = sqlx::query_scalar::<_, String>(
+        "SELECT sample.diagnosis_json
+         FROM engineering_resource_samples sample
+         WHERE sample.observed_at_unix>=?
+           AND sample.id=(
+             SELECT latest.id FROM engineering_resource_samples latest
+             WHERE latest.project_id=sample.project_id
+               AND latest.observed_at_unix>=?
+               AND json_extract(latest.diagnosis_json,'$.status') IN ('normal','warning','critical')
+             ORDER BY latest.observed_at_unix DESC,latest.id DESC LIMIT 1
+           )
+         ORDER BY sample.project_id LIMIT 100",
+    )
+    .bind(command.timestamp_unix.saturating_sub(120))
+    .bind(command.timestamp_unix.saturating_sub(120))
+    .fetch_all(&mut *connection).await
+    .map_err(|error| format!("Asset host resource telemetry lookup failed: {error}"))?;
+    let host_resource_pressure = recent_host_diagnoses.iter().any(|raw| {
+        serde_json::from_str::<Value>(raw)
+            .ok()
+            .is_some_and(|diagnosis| host_resource_pressure_blocks_asset_dispatch(&diagnosis))
+    });
+    if host_resource_pressure {
         return Ok(json!({
             "job":null,"deferred":true,"reason":"host_resource_pressure",
             "retry_after_seconds":15,"in_flight_jobs_terminated":false
@@ -2841,37 +2864,10 @@ pub async fn next_job(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
-    let timestamp = now();
-    // Resource telemetry is read-only and bounded. The Writer transaction
-    // revalidates the Agent and performs recovery, admission and claim atomically.
-    let recent_host_diagnoses = sqlx::query_scalar::<_, String>(
-        "SELECT sample.diagnosis_json
-         FROM engineering_resource_samples sample
-         WHERE sample.observed_at_unix>=?
-           AND sample.id=(
-             SELECT latest.id FROM engineering_resource_samples latest
-             WHERE latest.project_id=sample.project_id
-               AND latest.observed_at_unix>=?
-               AND json_extract(latest.diagnosis_json,'$.status') IN ('normal','warning','critical')
-             ORDER BY latest.observed_at_unix DESC,latest.id DESC LIMIT 1
-           )
-         ORDER BY sample.project_id LIMIT 100",
-    )
-    .bind(timestamp.saturating_sub(120))
-    .bind(timestamp.saturating_sub(120))
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let host_resource_pressure = recent_host_diagnoses.iter().any(|raw| {
-        serde_json::from_str::<Value>(raw)
-            .ok()
-            .is_some_and(|diagnosis| host_resource_pressure_blocks_asset_dispatch(&diagnosis))
-    });
     let command = ClaimAssetJobCommand {
         device_id,
         asset_project_id: project_id,
-        timestamp_unix: timestamp,
-        host_resource_pressure,
+        timestamp_unix: now(),
     };
     let task = crate::workspace::workspace_writer_task("asset.agent.job.claim");
     let ticket = state.agent_writer.submit_claim_asset_job_task(&task, command)
