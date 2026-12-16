@@ -3294,6 +3294,7 @@ pub async fn record_internal_engineering_event_in_transaction(
 
 pub async fn record_agent_runtime_event(
     pool: SqlitePool,
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
     project_id: String,
     run_id: String,
     task_id: Option<String>,
@@ -3304,7 +3305,7 @@ pub async fn record_agent_runtime_event(
     details: Value,
 ) -> Result<(), String> {
     validate_observability_context(
-        pool.clone(),
+        pool,
         project_id.clone(),
         Some(run_id.clone()),
         task_id.clone(),
@@ -3322,11 +3323,29 @@ pub async fn record_agent_runtime_event(
     {
         return Err("Invalid internal Agent runtime observability event".into());
     }
-    let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    sqlx::query("INSERT INTO engineering_observability_events(id,project_id,run_id,task_id,component,event_type,severity,duration_ms,details_json,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?,?)")
-        .bind(Uuid::new_v4().to_string()).bind(project_id).bind(run_id).bind(task_id)
-        .bind(format!("agent_runtime.{role}")).bind(event_type).bind(severity).bind(duration_ms)
-        .bind(details.to_string()).bind(now_unix()).execute(&mut *connection).await.map_err(|e|e.to_string())?;
+    writer.execute(
+        "engineering.agent_runtime_event.record",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "INSERT INTO engineering_observability_events(
+                id,project_id,run_id,task_id,component,event_type,severity,
+                duration_ms,details_json,created_at_unix
+             ) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(Uuid::new_v4().to_string()),
+                crate::sqlite_writer::SqliteValue::Text(project_id),
+                crate::sqlite_writer::SqliteValue::Text(run_id),
+                task_id.map(crate::sqlite_writer::SqliteValue::Text)
+                    .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                crate::sqlite_writer::SqliteValue::Text(format!("agent_runtime.{role}")),
+                crate::sqlite_writer::SqliteValue::Text(event_type),
+                crate::sqlite_writer::SqliteValue::Text(severity),
+                duration_ms.map(crate::sqlite_writer::SqliteValue::Integer)
+                    .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                crate::sqlite_writer::SqliteValue::Text(details.to_string()),
+                crate::sqlite_writer::SqliteValue::Integer(now_unix()),
+            ],
+        ).expect_rows_affected(1)],
+    ).await.map_err(|error| format!("Agent runtime observability Writer failed: {error}"))?;
     Ok(())
 }
 
