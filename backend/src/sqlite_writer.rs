@@ -6,8 +6,8 @@
 //! all statements execute atomically with the terminal outbox state.
 
 use serde::{Deserialize, Serialize};
-use sqlx::{sqlite::SqliteRow, Row, SqlitePool};
-use std::sync::Arc;
+use sqlx::{sqlite::SqliteRow, Connection, Row, SqlitePool};
+use std::{sync::{atomic::{AtomicU64, Ordering}, Arc}, time::Instant};
 use tokio::sync::{mpsc, oneshot, Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 
@@ -91,6 +91,15 @@ pub struct SqliteWriterMetrics {
     pub pool_active_connections: usize,
     pub pool_idle_connections: usize,
     pub pool_max_connections: u32,
+    pub acquire_count: u64,
+    pub acquire_total_micros: u64,
+    pub acquire_max_micros: u64,
+    pub query_count: u64,
+    pub query_total_micros: u64,
+    pub query_max_micros: u64,
+    pub transaction_count: u64,
+    pub transaction_total_micros: u64,
+    pub transaction_max_micros: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,6 +107,39 @@ struct PersistedRequest {
     request_id: String,
     requester: String,
     statements: Vec<WriteStatement>,
+}
+
+struct WriterTiming {
+    acquire_count: AtomicU64,
+    acquire_total_micros: AtomicU64,
+    acquire_max_micros: AtomicU64,
+    query_count: AtomicU64,
+    query_total_micros: AtomicU64,
+    query_max_micros: AtomicU64,
+    transaction_count: AtomicU64,
+    transaction_total_micros: AtomicU64,
+    transaction_max_micros: AtomicU64,
+}
+
+impl WriterTiming {
+    fn record(count: &AtomicU64, total: &AtomicU64, max: &AtomicU64, elapsed: std::time::Duration) {
+        let micros = elapsed.as_micros().min(u64::MAX as u128) as u64;
+        count.fetch_add(1, Ordering::Relaxed);
+        total.fetch_add(micros, Ordering::Relaxed);
+        max.fetch_max(micros, Ordering::Relaxed);
+    }
+
+    fn record_acquire(&self, elapsed: std::time::Duration) {
+        Self::record(&self.acquire_count, &self.acquire_total_micros, &self.acquire_max_micros, elapsed);
+    }
+
+    fn record_query(&self, elapsed: std::time::Duration) {
+        Self::record(&self.query_count, &self.query_total_micros, &self.query_max_micros, elapsed);
+    }
+
+    fn record_transaction(&self, elapsed: std::time::Duration) {
+        Self::record(&self.transaction_count, &self.transaction_total_micros, &self.transaction_max_micros, elapsed);
+    }
 }
 
 struct Enqueue {
@@ -112,6 +154,7 @@ pub struct SqliteWriteQueue {
     database_name: Arc<str>,
     pool: SqlitePool,
     write_lock: Arc<Mutex<()>>,
+    timing: Arc<WriterTiming>,
 }
 
 pub struct WriteTicket {
@@ -168,6 +211,8 @@ impl SqliteWriteQueue {
         let worker_pool = pool.clone();
         let write_lock = Arc::new(Mutex::new(()));
         let worker_write_lock = write_lock.clone();
+        let timing = Arc::new(WriterTiming::default());
+        let worker_timing = timing.clone();
         tokio::spawn(async move {
             // Recover requests accepted before a prior process terminated.
             let pending = load_pending(&worker_pool).await;
@@ -175,7 +220,7 @@ impl SqliteWriteQueue {
                 Ok(requests) => {
                     for request in requests {
                         let _write_guard = worker_write_lock.clone().lock_owned().await;
-                        if let Err(error) = process_request(&worker_pool, &request).await {
+                        if let Err(error) = process_request(&worker_pool, &request, &worker_timing).await {
                             eprintln!(
                                 "SQLite writer recovery failed for {}: {error}",
                                 request.request_id
@@ -224,7 +269,7 @@ impl SqliteWriteQueue {
 
                 let _ = envelope.accepted.send(Ok(()));
                 let _write_guard = worker_write_lock.clone().lock_owned().await;
-                let result = process_request(&worker_pool, &envelope.request).await;
+                let result = process_request(&worker_pool, &envelope.request, &worker_timing).await;
                 if let Err(error) = prune_terminal_requests(&worker_pool).await {
                     eprintln!("SQLite writer could not prune terminal request history: {error}");
                 }
@@ -237,6 +282,7 @@ impl SqliteWriteQueue {
             database_name: database_name.into(),
             pool,
             write_lock,
+            timing,
         })
     }
 
@@ -277,6 +323,15 @@ impl SqliteWriteQueue {
             pool_active_connections: (size as usize).saturating_sub(idle),
             pool_idle_connections: idle,
             pool_max_connections: self.pool.options().get_max_connections(),
+            acquire_count: self.timing.acquire_count.load(Ordering::Relaxed),
+            acquire_total_micros: self.timing.acquire_total_micros.load(Ordering::Relaxed),
+            acquire_max_micros: self.timing.acquire_max_micros.load(Ordering::Relaxed),
+            query_count: self.timing.query_count.load(Ordering::Relaxed),
+            query_total_micros: self.timing.query_total_micros.load(Ordering::Relaxed),
+            query_max_micros: self.timing.query_max_micros.load(Ordering::Relaxed),
+            transaction_count: self.timing.transaction_count.load(Ordering::Relaxed),
+            transaction_total_micros: self.timing.transaction_total_micros.load(Ordering::Relaxed),
+            transaction_max_micros: self.timing.transaction_max_micros.load(Ordering::Relaxed),
         })
     }
 
@@ -402,8 +457,16 @@ async fn load_pending(pool: &SqlitePool) -> Result<Vec<PersistedRequest>, sqlx::
 async fn process_request(
     pool: &SqlitePool,
     request: &PersistedRequest,
+    timing: &WriterTiming,
 ) -> Result<WriteResult, String> {
-    let mut transaction = pool
+    let acquire_started = Instant::now();
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|error| format!("SQLite writer connection acquire failed: {error}"))?;
+    timing.record_acquire(acquire_started.elapsed());
+    let transaction_started = Instant::now();
+    let mut transaction = connection
         .begin()
         .await
         .map_err(|error| format!("SQLite writer transaction begin failed: {error}"))?;
@@ -422,6 +485,7 @@ async fn process_request(
                 SqliteValue::Blob(value) => query.bind(value.clone()),
             };
         }
+        let query_started = Instant::now();
         let execution = if statement.returning_integer {
             query
                 .fetch_one(&mut *transaction)
@@ -434,6 +498,7 @@ async fn process_request(
                 .await
                 .map(|result| (result.rows_affected(), result.last_insert_rowid(), None))
         };
+        timing.record_query(query_started.elapsed());
         let (affected, inserted_rowid, returned_integer) = match execution {
             Ok(result) => result,
             Err(error) => {
@@ -497,6 +562,7 @@ async fn process_request(
         .commit()
         .await
         .map_err(|error| error.to_string())?;
+    timing.record_transaction(transaction_started.elapsed());
     Ok(result)
 }
 
