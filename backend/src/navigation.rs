@@ -624,6 +624,7 @@ pub async fn synchronize_catalog(
     }))
 }
 
+#[cfg(test)]
 async fn record_trace(
     pool: &SqlitePool,
     trace_id: &str,
