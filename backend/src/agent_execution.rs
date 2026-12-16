@@ -21140,6 +21140,80 @@ pub struct ArbitrationLabelRequest {
     pub evidence_refs: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct SubmitAgentArbitrationLabelCommand {
+    pub id: String,
+    pub project_id: String,
+    pub run_id: String,
+    pub finding_id: String,
+    pub expected_decision: String,
+    pub actual_decision: String,
+    pub labeler_id: String,
+    pub rationale: String,
+    pub evidence_refs: Vec<String>,
+    pub created_at_unix: i64,
+}
+
+pub(crate) async fn submit_agent_arbitration_label_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: SubmitAgentArbitrationLabelCommand,
+) -> Result<Value, String> {
+    let evidence_refs_json = json!(command.evidence_refs);
+    sqlx::query(
+        "INSERT INTO agent_arbitration_labels(
+            id,project_id,run_id,finding_id,expected_decision,actual_decision,
+            labeler_id,rationale,evidence_refs_json,created_at_unix
+         ) VALUES(?,?,?,?,?,?,?,?,?,?)",
+    )
+    .bind(command.id.clone())
+    .bind(command.project_id.clone())
+    .bind(command.run_id.clone())
+    .bind(command.finding_id.clone())
+    .bind(command.expected_decision.clone())
+    .bind(command.actual_decision.clone())
+    .bind(command.labeler_id.clone())
+    .bind(command.rationale.clone())
+    .bind(evidence_refs_json.to_string())
+    .bind(command.created_at_unix)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
+    crate::cross_system_ledger::append_trusted_event_in_transaction(
+        &mut *connection,
+        &command.project_id,
+        crate::cross_system_ledger::EventIngestRequest {
+            source: "agent".into(),
+            event_type: "agent.arbitration.human_label_submitted".into(),
+            external_event_id: command.id.clone(),
+            correlation_id: Some(command.run_id.clone()),
+            actor: Some(command.labeler_id.clone()),
+            occurred_at_unix: Some(command.created_at_unix),
+            payload: json!({
+                "label_id":command.id,
+                "run_id":command.run_id,
+                "finding_id":command.finding_id,
+                "expected_decision":command.expected_decision,
+                "actual_decision":command.actual_decision,
+                "agreement":command.expected_decision==command.actual_decision,
+                "rationale":command.rationale
+            }),
+            evidence_refs: command.evidence_refs,
+        },
+        command.created_at_unix,
+    ).await.map_err(|error| error.to_string())?;
+    Ok(json!({"saved":true,"id":command.id}))
+}
+
+async fn submit_agent_arbitration_label_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    command: SubmitAgentArbitrationLabelCommand,
+) -> Result<(), String> {
+    let task = crate::workspace::workspace_writer_task("agent.arbitration.label.submit");
+    let ticket = writer.submit_agent_arbitration_label_task(&task, command).await?;
+    ticket.wait().await.map_err(|error| format!("Persist Agent arbitration label: {error}"))?;
+    Ok(())
+}
+
 pub async fn submit_arbitration_label(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -21231,64 +21305,21 @@ pub async fn submit_arbitration_label(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
-    let evidence_refs = json!(payload.evidence_refs);
-    let agent_db = state.agent_db.clone();
-    let mut tx_connection = agent_db
-        .acquire()
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let mut tx = (&mut *tx_connection)
-        .begin()
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    sqlx::query(
-        "INSERT INTO agent_arbitration_labels(
-            id,project_id,run_id,finding_id,expected_decision,actual_decision,
-            labeler_id,rationale,evidence_refs_json,created_at_unix
-         ) VALUES(?,?,?,?,?,?,?,?,?,?)",
-    )
-    .bind(&id)
-    .bind(project_id)
-    .bind(run_id.to_owned())
-    .bind(finding_id)
-    .bind(&payload.expected_decision)
-    .bind(&actual_decision)
-    .bind(labeler_id)
-    .bind(rationale)
-    .bind(evidence_refs.to_string())
-    .bind(created_at_unix)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    crate::cross_system_ledger::append_trusted_event_in_transaction(
-        &mut *tx,
-        project_id,
-        crate::cross_system_ledger::EventIngestRequest {
-            source: "agent".into(),
-            event_type: "agent.arbitration.human_label_submitted".into(),
-            external_event_id: id.clone(),
-            correlation_id: Some(run_id.to_string()),
-            actor: Some(labeler_id.to_string()),
-            occurred_at_unix: Some(created_at_unix),
-            payload: json!({
-                "label_id": id,
-                "run_id": run_id,
-                "finding_id": finding_id,
-                "expected_decision": payload.expected_decision,
-                "actual_decision": actual_decision,
-                "agreement": payload.expected_decision == actual_decision,
-                "rationale": rationale
-            }),
+    submit_agent_arbitration_label_queued(
+        &state.agent_writer,
+        SubmitAgentArbitrationLabelCommand {
+            id: id.clone(),
+            project_id: project_id.to_owned(),
+            run_id: run_id.to_owned(),
+            finding_id: finding_id.to_owned(),
+            expected_decision: payload.expected_decision.clone(),
+            actual_decision: actual_decision.clone(),
+            labeler_id: labeler_id.to_owned(),
+            rationale: rationale.to_owned(),
             evidence_refs: payload.evidence_refs.clone(),
+            created_at_unix,
         },
-        created_at_unix,
-    )
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    tx.commit()
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     Ok(Json(json!({
         "id": id,
