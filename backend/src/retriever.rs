@@ -70,7 +70,6 @@ pub struct TypedRetrievalResult {
     pub results: Vec<RetrievedChunk>,
 }
 
-
 fn summarize_channel_hits(
     hits: &[RetrievalChannelHit],
     query_count: usize,
