@@ -63,12 +63,12 @@ pub fn classify_sqlite_failure_code(
         return SqliteFailureClass::SqliteLocked;
     }
     let message = message.to_ascii_lowercase();
-    if message.contains("database is busy") || message.contains("database is locked") {
-        SqliteFailureClass::SqliteBusy
-    } else if message.contains("database table is locked")
+    if message.contains("database table is locked")
         || message.contains("database schema is locked")
     {
         SqliteFailureClass::SqliteLocked
+    } else if message.contains("database is busy") || message.contains("database is locked") {
+        SqliteFailureClass::SqliteBusy
     } else {
         SqliteFailureClass::Other
     }
@@ -174,6 +174,10 @@ pub struct SqliteWriterMetrics {
     pub transaction_count: u64,
     pub transaction_total_micros: u64,
     pub transaction_max_micros: u64,
+    pub pool_timeout_errors: u64,
+    pub sqlite_busy_errors: u64,
+    pub sqlite_locked_errors: u64,
+    pub other_errors: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -194,6 +198,10 @@ struct WriterTiming {
     transaction_count: AtomicU64,
     transaction_total_micros: AtomicU64,
     transaction_max_micros: AtomicU64,
+    pool_timeout_errors: AtomicU64,
+    sqlite_busy_errors: AtomicU64,
+    sqlite_locked_errors: AtomicU64,
+    other_errors: AtomicU64,
 }
 
 impl WriterTiming {
@@ -229,6 +237,16 @@ impl WriterTiming {
             &self.transaction_max_micros,
             elapsed,
         );
+    }
+
+    fn record_failure(&self, error: &sqlx::Error) {
+        let counter = match classify_sqlite_error(error) {
+            SqliteFailureClass::PoolTimeout => &self.pool_timeout_errors,
+            SqliteFailureClass::SqliteBusy => &self.sqlite_busy_errors,
+            SqliteFailureClass::SqliteLocked => &self.sqlite_locked_errors,
+            SqliteFailureClass::Other => &self.other_errors,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -551,6 +569,10 @@ impl SqliteWriteQueue {
             transaction_count: self.timing.transaction_count.load(Ordering::Relaxed),
             transaction_total_micros: self.timing.transaction_total_micros.load(Ordering::Relaxed),
             transaction_max_micros: self.timing.transaction_max_micros.load(Ordering::Relaxed),
+            pool_timeout_errors: self.timing.pool_timeout_errors.load(Ordering::Relaxed),
+            sqlite_busy_errors: self.timing.sqlite_busy_errors.load(Ordering::Relaxed),
+            sqlite_locked_errors: self.timing.sqlite_locked_errors.load(Ordering::Relaxed),
+            other_errors: self.timing.other_errors.load(Ordering::Relaxed),
         })
     }
 
@@ -754,16 +776,23 @@ async fn process_request(
     timing: &WriterTiming,
 ) -> Result<WriteResult, String> {
     let acquire_started = Instant::now();
-    let mut connection = pool
-        .acquire()
-        .await
-        .map_err(|error| format!("SQLite writer connection acquire failed: {error}"))?;
+    let mut connection = match pool.acquire().await {
+        Ok(connection) => connection,
+        Err(error) => {
+            timing.record_failure(&error);
+            return Err(format!("SQLite writer connection acquire failed: {error}"));
+        }
+    };
     timing.record_acquire(acquire_started.elapsed());
     let transaction_started = Instant::now();
-    let mut transaction = connection
-        .begin()
-        .await
-        .map_err(|error| format!("SQLite writer transaction begin failed: {error}"))?;
+    let mut transaction = match connection.begin().await {
+        Ok(transaction) => transaction,
+        Err(error) => {
+            timing.record_transaction(transaction_started.elapsed());
+            timing.record_failure(&error);
+            return Err(format!("SQLite writer transaction begin failed: {error}"));
+        }
+    };
     let mut rows_affected = 0u64;
     let mut last_insert_rowid = 0i64;
     let mut returned_integer_value = None;
@@ -821,6 +850,7 @@ async fn process_request(
         let (affected, inserted_rowid, returned_integer, returned_text) = match execution {
             Ok(result) => result,
             Err(error) => {
+                timing.record_failure(&error);
                 let message = format!(
                     "SQLite write request {} failed: {error}",
                     request.request_id
@@ -988,6 +1018,11 @@ mod tests {
         assert_eq!(
             classify_sqlite_failure_code(Some("6"), "database table is locked"),
             SqliteFailureClass::SqliteLocked
+        );
+        assert_eq!(
+            classify_sqlite_failure_code(None, "database table is locked"),
+            SqliteFailureClass::SqliteLocked,
+            "message fallback must test the more specific LOCKED case before generic locked text"
         );
         assert_eq!(
             classify_sqlite_failure_code(Some("SQLITE_LOCKED_SHAREDCACHE"), "shared cache"),
