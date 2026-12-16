@@ -409,22 +409,31 @@ fn unix_time_seconds() -> Result<i64, String> {
 
 async fn renew_distributed_admission_lease(
     pool: &SqlitePool,
+    writer: Option<&crate::sqlite_writer::SqliteWriteQueue>,
     lease_id: &str,
     now_unix: i64,
     expires_at_unix: i64,
 ) -> Result<bool, String> {
-    let result = sqlx::query(
-        "UPDATE runtime_admission_leases
-         SET expires_at_unix = ?
-         WHERE lease_id = ? AND expires_at_unix > ?",
-    )
-    .bind(expires_at_unix)
-    .bind(lease_id)
-    .bind(now_unix)
-    .execute(pool)
-    .await
-    .map_err(|error| format!("Renew shared runtime admission lease: {error}"))?;
-    Ok(result.rows_affected() == 1)
+    if let Some(writer) = writer {
+        let result = writer.execute("runtime-admission-renew-lease", vec![
+            crate::sqlite_writer::WriteStatement::new(
+                "UPDATE runtime_admission_leases SET expires_at_unix = ? WHERE lease_id = ? AND expires_at_unix > ?",
+                vec![
+                    crate::sqlite_writer::SqliteValue::Integer(expires_at_unix),
+                    crate::sqlite_writer::SqliteValue::Text(lease_id.to_owned()),
+                    crate::sqlite_writer::SqliteValue::Integer(now_unix),
+                ],
+            ),
+        ]).await?;
+        Ok(result.rows_affected == 1)
+    } else {
+        let result = sqlx::query(
+            "UPDATE runtime_admission_leases SET expires_at_unix = ? WHERE lease_id = ? AND expires_at_unix > ?",
+        ).bind(expires_at_unix).bind(lease_id).bind(now_unix)
+         .execute(pool).await
+         .map_err(|error| format!("Renew shared runtime admission lease: {error}"))?;
+        Ok(result.rows_affected() == 1)
+    }
 }
 
 async fn acquire_distributed_admission(
@@ -679,6 +688,7 @@ async fn acquire_distributed_admission_inner(
                 let (stop, mut stop_rx) = watch::channel(false);
                 let (lost, lost_rx) = watch::channel(false);
                 let renew_pool = pool.clone();
+                let renew_writer = writer.clone();
                 let renew_lease_id = lease_id.clone();
                 let lost_signal = lost.clone();
                 tokio::spawn(async move {
@@ -698,6 +708,7 @@ async fn acquire_distributed_admission_inner(
                                 let now = expires_at - RUNTIME_ADMISSION_LEASE_TTL_SECS;
                                 match renew_distributed_admission_lease(
                                     &renew_pool,
+                                    renew_writer.as_ref(),
                                     &renew_lease_id,
                                     now,
                                     expires_at,
@@ -737,13 +748,19 @@ async fn acquire_distributed_admission_inner(
     match acquisition {
         Ok(lease) => Ok(lease),
         Err(error) => {
-            sqlx::query("DELETE FROM runtime_admission_waiters WHERE waiter_id = ?")
-                .bind(&waiter_id)
-                .execute(pool)
-                .await
-                .map_err(|cleanup_error| {
+            if let Some(writer) = writer.as_ref() {
+                writer.execute("runtime-admission-cleanup-waiter", vec![crate::sqlite_writer::WriteStatement::new(
+                    "DELETE FROM runtime_admission_waiters WHERE waiter_id = ?",
+                    vec![crate::sqlite_writer::SqliteValue::Text(waiter_id.clone())],
+                )]).await.map_err(|cleanup_error| {
                     format!("{error}; failed to remove runtime admission waiter: {cleanup_error}")
                 })?;
+            } else {
+                sqlx::query("DELETE FROM runtime_admission_waiters WHERE waiter_id = ?")
+                    .bind(&waiter_id).execute(pool).await.map_err(|cleanup_error| {
+                        format!("{error}; failed to remove runtime admission waiter: {cleanup_error}")
+                    })?;
+            }
             Err(error)
         }
     }
