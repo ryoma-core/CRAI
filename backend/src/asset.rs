@@ -9,7 +9,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{Row, SqliteConnection, SqlitePool};
+use sqlx::{Row, SqliteConnection};
 use std::{
     env,
     path::PathBuf,
@@ -3581,8 +3581,8 @@ pub async fn report_asset_job_result_in_transaction(
     let quality_failed = command.quality_failed;
     let verification_failed = command.verification_failed;
     let vision_failed = command.vision_failed;
-    let mut effective_success: bool;
-    let mut failure_feedback = command.failure_feedback.clone();
+    let effective_success: bool;
+    let failure_feedback = command.failure_feedback.clone();
     let row = sqlx::query(
         "SELECT asset_project_id,job_type,title,brief,parameters_json,status
          FROM asset_jobs WHERE id=? AND agent_id=? AND status IN ('running','cancelled')",
@@ -3997,7 +3997,7 @@ pub async fn report_job_result(
     let vision_failed = vision_report
         .as_ref()
         .is_some_and(|report| !vision_report_passes(report));
-    let mut effective_success =
+    let effective_success =
         p.success && !quality_failed && !verification_failed && !vision_failed;
     let mut failure_feedback = if !effective_success && p.cancelled != Some(true) {
         let mut parts = Vec::new();
@@ -4045,7 +4045,7 @@ pub async fn report_job_result(
         None
     };
 
-    let mut result = json!({
+    let result = json!({
         "output_files":p.output_files.clone(),
         "success":effective_success,
         "worker_reported_success":p.success,
