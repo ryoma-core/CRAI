@@ -11730,8 +11730,8 @@ impl AgentOrchestrationSpanGuard {
         if self.finalized {
             return Ok(true);
         }
-        let result = crate::engineering_intelligence::finish_agent_execution_span(
-            self.pool.clone(),
+        let result = crate::engineering_intelligence::finish_agent_execution_span_queued(
+            self.writer.clone(),
             self.span_id.clone(),
             self.dispatch_id.clone(),
             self.lease_owner.clone(),
