@@ -29,10 +29,13 @@ async fn dispatch_task_workspace(
     if request.task_type == "llm" {
         return dispatch_llm(state, &request).await;
     }
+    if request.task_type == "sqlite_writer" {
+        return dispatch_sqlite_writer(state, &request).await;
+    }
     if request.task_type != "task_workspace" {
         return Err(TaskError::new(
             TaskErrorCode::UnsupportedProtocol,
-            "IPC task_type must be task_workspace or llm",
+            "IPC task_type must be task_workspace, llm, or sqlite_writer",
             false,
         ));
     }
@@ -111,6 +114,61 @@ async fn dispatch_task_workspace(
         operation => Err(TaskError::new(
             TaskErrorCode::UnsupportedProtocol,
             format!("Unsupported Task Workspace operation: {operation}"),
+            false,
+        )),
+    }
+}
+
+#[cfg(windows)]
+async fn dispatch_sqlite_writer(
+    state: &AppState,
+    request: &TaskEnvelope,
+) -> Result<Value, TaskError> {
+    if request.target_id != "sqlite_writer.user" {
+        return Err(TaskError::new(
+            TaskErrorCode::UnsupportedProtocol,
+            "SQLite task target_id must be sqlite_writer.user",
+            false,
+        ));
+    }
+    let payload = request.payload.as_ref().ok_or_else(|| {
+        TaskError::new(TaskErrorCode::InvalidEnvelope, "SQLite task payload is required", false)
+    })?;
+    match request.operation.as_str() {
+        "working_memory.release" => {
+            let run_id = required_string(payload, "run_id")?;
+            let ticket = state.user_writer.submit_task(
+                request,
+                vec![crate::sqlite_writer::WriteStatement::new(
+                    "DELETE FROM working_memory_entries WHERE run_id = ?",
+                    vec![crate::sqlite_writer::SqliteValue::Text(run_id.to_owned())],
+                )],
+            ).await.map_err(|error| TaskError::new(
+                if error.contains("deadline") { TaskErrorCode::DeadlineExceeded } else { TaskErrorCode::QueueFull },
+                error,
+                true,
+            ))?;
+            let result = ticket.wait().await.map_err(|error| TaskError::new(
+                TaskErrorCode::PersistenceFailure, error, true
+            ))?;
+            Ok(json!({
+                "request_id": result.request_id,
+                "rows_affected": result.rows_affected,
+                "statements_executed": result.statements_executed
+            }))
+        }
+        "status" => {
+            let request_id = required_string(payload, "request_id")?;
+            let status = state.user_writer.status(request_id).await
+                .map_err(|error| TaskError::new(TaskErrorCode::PersistenceFailure, error, true))?;
+            status.map(serde_json::to_value)
+                .transpose()
+                .map_err(|error| TaskError::new(TaskErrorCode::Internal, error.to_string(), false))?
+                .ok_or_else(|| TaskError::new(TaskErrorCode::NotFound, "SQLite write request was not found", false))
+        }
+        operation => Err(TaskError::new(
+            TaskErrorCode::UnsupportedProtocol,
+            format!("Unsupported SQLite Writer operation: {operation}"),
             false,
         )),
     }
