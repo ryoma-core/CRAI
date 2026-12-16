@@ -336,6 +336,12 @@ pub mod windows {
         if response.correlation_id != expected {
             return Err("IPC handler returned a mismatched correlation_id".into());
         }
+        if response.task_id.as_deref() != Some(task_id.as_str()) {
+            return Err("IPC handler returned a missing or mismatched task_id".into());
+        }
+        if response.responder_id.as_deref() != Some(responder_id.as_str()) {
+            return Err("IPC handler returned a missing or mismatched responder_id".into());
+        }
         write_frame(pipe, &response).await
     }
 
@@ -392,6 +398,12 @@ pub mod windows {
             response.validate()?;
             if response.correlation_id != request.correlation_id {
                 return Err("Named Pipe response correlation_id mismatch".into());
+            }
+            if response.task_id.as_deref() != Some(request.task.task_id.as_str()) {
+                return Err("Named Pipe response task_id mismatch".into());
+            }
+            if response.responder_id.as_deref() != Some(request.task.target_id.as_str()) {
+                return Err("Named Pipe response responder_id mismatch".into());
             }
             Ok(response)
         };
