@@ -865,7 +865,7 @@ impl EmbeddingStore {
                         }
                         serde_json::to_writer(&mut writer, &record)
                             .map_err(|error| format!("Embedding serialization failed: {error}"))?;
-                        writer.write_all(b"\\n")
+                        writer.write_all(b"\n")
                             .map_err(|error| format!("Embedding store write failed: {error}"))?;
                     }
                 }
