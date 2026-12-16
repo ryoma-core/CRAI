@@ -787,7 +787,7 @@ pub async fn ingest_event(
 
     // Projection Consumer runs only after the append-only event and its audit
     // record have committed together in the Writer-owned transaction.
-    let projection = match rebuild_project_projection(&state.agent_db, &project_id).await {
+    let projection = match rebuild_project_projection_via_writer(&state, &project_id).await {
         Ok(report) => json!({"status":"applied","report":report}),
         Err(error) => json!({"status":"pending","error":error}),
     };
@@ -822,11 +822,6 @@ async fn ensure_projection_schema(pool: &SqlitePool) -> Result<(), String> {
 }
 
 /// Rebuilds a deterministic projection from a verified checkpoint. Invalid checkpoints recover from row zero.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ProjectionRebuildCommand {
-    pub project_id: String,
-}
-
 pub async fn rebuild_project_projection_in_transaction(
     connection: &mut SqliteConnection,
     project_id: &str,
@@ -903,16 +898,11 @@ pub async fn rebuild_project_projection_in_transaction(
     }))
 }
 
-pub async fn rebuild_projection(
-    State(state): State<Arc<AppState>>,
-    Path(project_id): Path<String>,
-    headers: HeaderMap,
-) -> ApiResult {
-    agent_control::require_control_auth(&headers)?;
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    ensure_projection_schema(&state.agent_db)
-        .await
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error}))))?;
+async fn rebuild_project_projection_via_writer(
+    state: &AppState,
+    project_id: &str,
+) -> Result<Value, String> {
+    ensure_projection_schema(&state.agent_db).await?;
     let task_id = Uuid::new_v4().to_string();
     let created_at_unix_ms = unix_time().saturating_mul(1000).max(1);
     let task = crate::task_protocol::TaskEnvelope {
@@ -937,16 +927,40 @@ pub async fn rebuild_projection(
         acknowledged_at_unix_ms: None,
     };
     let ticket = state.agent_writer
-        .submit_projection_rebuild_task(&task, project_id)
-        .await
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error}))))?;
-    let result = ticket.wait().await
-        .map_err(|error| (StatusCode::CONFLICT, Json(json!({"error":error}))))?;
+        .submit_projection_rebuild_task(&task, project_id.to_owned())
+        .await?;
+    let result = ticket.wait().await?;
     let payload = result.returned_text.as_deref()
-        .ok_or_else(|| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"Projection rebuild result is missing"}))))?;
-    let value = serde_json::from_str::<Value>(payload)
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
-    Ok(Json(value))
+        .ok_or_else(|| "Projection rebuild Writer result is missing".to_owned())?;
+    serde_json::from_str::<Value>(payload)
+        .map_err(|error| format!("Projection rebuild Writer result is invalid: {error}"))
+}
+
+#[cfg(test)]
+async fn rebuild_project_projection(
+    pool: &SqlitePool,
+    project_id: &str,
+) -> Result<Value, String> {
+    ensure_projection_schema(pool).await?;
+    let mut transaction = pool.begin_with("BEGIN IMMEDIATE").await
+        .map_err(|error| format!("Projection test transaction begin failed: {error}"))?;
+    let report = rebuild_project_projection_in_transaction(&mut *transaction, project_id).await?;
+    transaction.commit().await
+        .map_err(|error| format!("Projection test transaction commit failed: {error}"))?;
+    Ok(report)
+}
+
+pub async fn rebuild_projection(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult {
+    agent_control::require_control_auth(&headers)?;
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    let report = rebuild_project_projection_via_writer(&state, &project_id)
+        .await
+        .map_err(|error| (StatusCode::CONFLICT, Json(json!({"error":error}))))?;
+    Ok(Json(report))
 }
 
 
