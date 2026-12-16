@@ -10528,6 +10528,369 @@ fn completion_judge_required_for_run(
     dispatched_task_count > 0 || acceptance_link_count > 0
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct FinalizeAgentRunCommand {
+    pub project_id: String,
+    pub run_id: String,
+    pub requested_status: String,
+    pub actions_json: String,
+    pub results: Vec<Value>,
+    pub error_text: Option<String>,
+    pub final_answer: String,
+    pub dispatch_lease: Option<(String, String, i64)>,
+}
+
+pub(crate) async fn finalize_agent_run_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &FinalizeAgentRunCommand,
+) -> Result<Value, String> {
+    let project_id = command.project_id.clone();
+    let run_id = command.run_id.clone();
+    let requested_status = command.requested_status.clone();
+    let actions_json = command.actions_json.clone();
+    let mut results = command.results.clone();
+    let mut error_text = command.error_text.clone();
+    let mut final_answer = command.final_answer.clone();
+    let dispatch_lease = command.dispatch_lease.clone();
+
+    // Acquire the SQLite write transaction while validating the dispatch
+    // fencing token, before changing agent_runs. A stale Worker must not
+    // finalize its Agent Run and only then discover its lease was reassigned.
+    if let Some((dispatch_id, lease_owner, lease_epoch)) = dispatch_lease.as_ref() {
+        let checked = sqlx::query(
+            "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
+             WHERE id=? AND project_id=? AND agent_run_id=? AND status='running'
+               AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>?",
+        )
+        .bind(dispatch_id.to_owned())
+        .bind(project_id.clone())
+        .bind(run_id.clone())
+        .bind(lease_owner.clone())
+        .bind(lease_epoch)
+        .bind(now_unix())
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| error.to_string())?;
+        if checked.rows_affected() != 1 {
+            
+            return Err("Task dispatch lease expired or was reassigned; stale Agent Run finalization rejected".into());
+        }
+    }
+    let cancel_requested: Option<Option<i64>> = sqlx::query_scalar::<_,Option<i64>>(
+        "SELECT cancel_requested_at_unix FROM agent_runs WHERE id=? AND project_id=? AND status='running'"
+    ).bind(run_id.clone()).bind(project_id.clone()).fetch_optional(&mut *connection).await
+        .map_err(|error|error.to_string())?;
+    let cancel_requested =
+        cancel_requested.ok_or_else(|| "Agent Run stopped before finalization".to_string())?;
+    let cancelled = cancel_requested.is_some();
+    let mut status = if cancelled {
+        "failed"
+    } else {
+        requested_status.as_str()
+    }
+    .to_string();
+    if !cancelled && requested_status == "completed" {
+        if let Some((gate_status, reason)) = completion_gate_block(results) {
+            status = gate_status.to_string();
+            *error_text = Some(reason.to_string());
+            *final_answer = format!("Agent Run did not pass the completion gate. {reason}");
+            results.push(json!({
+                "type":"completion_gate",
+                "status":gate_status,
+                "reason":reason,
+                "required_evidence":["independent_post_change_review","controlled_verification_or_successful_toolchain"]
+            }));
+        }
+    }
+    if cancelled {
+        if !results
+            .iter()
+            .any(|item| item.get("type").and_then(Value::as_str) == Some("agent_run_cancelled"))
+        {
+            results.push(json!({"type":"agent_run_cancelled","status":"cancelled","reason":"Cancellation requested by user; completed checkpoints were preserved"}));
+        }
+        for item in results
+            .iter_mut()
+            .filter(|item| item.get("type").and_then(Value::as_str) == Some("agent_run_resume"))
+        {
+            if let Some(object) = item.as_object_mut() {
+                object.insert("status".into(), json!("cancelled"));
+            }
+        }
+        *error_text = Some("Agent Run cancelled by user".to_string());
+        *final_answer = "Agent Run cancelled by user. Completed checkpoints were preserved; no further actions were dispatched.".to_string();
+    }
+    if !cancelled && requested_status == "completed" {
+        let dispatched_task_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(DISTINCT task_id) FROM agent_task_dispatches
+             WHERE project_id=? AND agent_run_id=?",
+        )
+        .bind(project_id.clone())
+        .bind(run_id.clone())
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|error| format!("Could not inspect dispatched completion tasks: {error}"))?;
+        let mapped_acceptance_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM acceptance_test_links l
+             JOIN agent_task_dispatches d ON d.project_id=l.project_id AND d.task_id=l.task_id
+             WHERE d.project_id=? AND d.agent_run_id=?",
+        )
+        .bind(project_id.clone())
+        .bind(run_id.clone())
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(|error| format!("Could not inspect completion acceptance mappings: {error}"))?;
+        // New task-dispatch runs must fail closed even when a mapping is missing.
+        // Only genuinely legacy runs with no dispatch records remain advisory.
+        let completion_judge_required =
+            completion_judge_required_for_run(dispatched_task_count, mapped_acceptance_count);
+        let candidate_results = Value::Array(compact_action_results(results));
+        match crate::engineering_intelligence::record_completion_judgement_in_transaction(
+            &mut *connection,
+            project_id.clone(),
+            run_id.clone(),
+            "completed".to_owned(),
+            candidate_results.clone(),
+        )
+        .await
+        {
+            Ok(judgement) => {
+                let verdict = judgement
+                    .get("verdict")
+                    .and_then(Value::as_str)
+                    .unwrap_or("defer");
+                if completion_judge_required {
+                    if let Some(gate_status) =
+                        crate::engineering_intelligence::completion_judge_enforced_status(
+                            verdict,
+                            mapped_acceptance_count as usize,
+                        )
+                    {
+                        status = gate_status.to_string();
+                        let reason = judgement
+                            .get("rationale")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Independent completion evidence is incomplete.");
+                        *error_text = Some(reason.to_string());
+                        *final_answer = if gate_status == "failed" {
+                            format!("Independent completion judge rejected this run. {reason}")
+                        } else {
+                            format!("Completion is waiting for acceptance evidence. {reason}")
+                        };
+                        results.push(json!({
+                            "type":"independent_completion_gate",
+                            "verdict":verdict,
+                            "status":gate_status,
+                            "acceptance_link_count":mapped_acceptance_count,
+                            "reason":reason
+                        }));
+                    }
+                }
+                agent_control::record_event_in_transaction_owned(
+                    connection,
+                    project_id.clone(),
+                    "agent_run.completion_judged".to_owned(),
+                    Some(run_id.clone()),
+                    json!({"verdict":verdict,"enforced":completion_judge_required,
+                        "dispatched_task_count":dispatched_task_count,
+                        "acceptance_link_count":mapped_acceptance_count,
+                        "judge_identity":"crai-deterministic-evidence-judge/1"}),
+                )
+                .await
+                .map_err(|error| {
+                    format!("Completion judge audit event could not be recorded: {error}")
+                })?;
+            }
+            Err(error) => {
+                if completion_judge_required {
+                    return Err(format!(
+                        "Task-dispatch completion judgement failed closed: {error}"
+                    ));
+                }
+                eprintln!("Advisory completion judge failed for unmapped run {run_id}: {error}");
+            }
+        }
+    }
+    let now = now_unix();
+    let persisted_results = Value::Array(compact_action_results(results));
+    let updated = sqlx::query(
+        "UPDATE agent_runs SET status=?,actions_json=?,result_json=?,error_text=?,final_answer=?,
+         updated_at_unix=?,finished_at_unix=? WHERE id=? AND project_id=? AND status='running'",
+    )
+    .bind(status.clone())
+    .bind(actions_json.clone())
+    .bind(persisted_results.to_string())
+    .bind(error_text.clone())
+    .bind(final_answer.clone())
+    .bind(now)
+    .bind(now)
+    .bind(run_id.clone())
+    .bind(project_id.clone())
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
+    if updated.rows_affected() != 1 {
+        return Err("Agent Run stopped accepting finalization".into());
+    }
+    if let Some((dispatch_id, lease_owner, lease_epoch)) = dispatch_lease.as_ref() {
+        let dispatch_status = match status.as_str() {
+            "awaiting_approval" => "running",
+            "completed" | "awaiting_user_verification" => "completed",
+            "failed" => "failed",
+            _ => "running",
+        };
+        let dispatch_update = sqlx::query(
+            "UPDATE agent_task_dispatches SET status=?,
+             lease_expires_at_unix=CASE WHEN ?='running' THEN 9223372036854775807 ELSE lease_expires_at_unix END,
+             updated_at_unix=?
+             WHERE id=? AND project_id=? AND agent_run_id=? AND status='running'
+               AND lease_owner=? AND lease_epoch=?",
+        )
+        .bind(dispatch_status).bind(dispatch_status).bind(now)
+        .bind(dispatch_id.to_owned()).bind(project_id.clone()).bind(run_id.clone()).bind(lease_owner.clone()).bind(lease_epoch)
+        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+        if dispatch_update.rows_affected() != 1 {
+            return Err("Task dispatch fencing token changed during finalization".into());
+        }
+        let task_status = if status == "failed" {
+            Some("failed")
+        } else if status == "awaiting_user_verification" {
+            Some("implemented")
+        } else {
+            None
+        };
+        if let Some(task_status) = task_status {
+            sqlx::query(
+                "UPDATE project_tasks SET status=?,updated_at=CURRENT_TIMESTAMP
+                 WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=? AND project_id=?)
+                   AND project_id=? AND status='in_progress'",
+            )
+            .bind(task_status)
+            .bind(dispatch_id.to_owned())
+            .bind(project_id.clone())
+            .bind(project_id.clone())
+            .execute(&mut *connection)
+            .await
+            .map_err(|error| error.to_string())?;
+        }
+    }
+    let terminal_stage = if cancelled {
+        "cancelled"
+    } else {
+        status.as_str()
+    };
+    sqlx::query(
+        "UPDATE agent_run_execution_state
+         SET current_stage=?,stage_budget_seconds=0,stage_started_at_unix=?,
+             deadline_at_unix=?,updated_at_unix=?,revision=revision+1
+         WHERE run_id=? AND project_id=?",
+    )
+    .bind(terminal_stage)
+    .bind(now)
+    .bind(now)
+    .bind(now)
+    .bind(run_id.clone())
+    .bind(project_id.clone())
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
+    if let Err(error) = agent_control::record_event_in_transaction_owned(
+        &mut *connection,
+        project_id.clone(),
+        "agent_run.finalized".to_owned(),
+        Some(run_id.clone()),
+        json!({
+            "run_id":run_id,
+            "status":status.as_str(),
+            "cancelled":cancelled,
+            "action_count":serde_json::from_str::<Value>(&actions_json)
+                .ok()
+                .and_then(|value| value.as_array().map(Vec::len))
+                .unwrap_or(0),
+            "result_count":results.len()
+        }),
+    )
+    .await
+    {
+        
+        return Err(format!("Could not audit Agent Run finalization: {error}"));
+    }
+    
+    Ok(json!({
+        "status":status,
+        "cancelled":cancelled,
+        "results":results,
+        "error_text":error_text,
+        "final_answer":final_answer
+    }))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PersistAgentRunFeedbackCommand {
+    pub project_id: String,
+    pub run_id: String,
+    pub tool_feedback: String,
+}
+
+pub(crate) async fn persist_agent_run_feedback_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &PersistAgentRunFeedbackCommand,
+) -> Result<Value, String> {
+    let updated = sqlx::query(
+        "UPDATE agent_runs SET tool_feedback_text=?,updated_at_unix=?
+         WHERE id=? AND project_id=? AND status='running'",
+    ).bind(command.tool_feedback.clone()).bind(now_unix())
+        .bind(command.run_id.clone()).bind(command.project_id.clone())
+        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    if updated.rows_affected() != 1 {
+        return Err("Agent Run stopped accepting tool feedback".into());
+    }
+    Ok(json!({"persisted":true,"run_id":command.run_id}))
+}
+
+async fn persist_run_feedback_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    project_id: String, run_id: String, tool_feedback: String,
+) -> Result<(), String> {
+    let command = PersistAgentRunFeedbackCommand { project_id, run_id, tool_feedback };
+    let task = crate::workspace::workspace_writer_task("agent.run.feedback.persist");
+    let ticket = writer.submit_persist_agent_run_feedback_task(&task, command).await?;
+    ticket.wait().await.map_err(|error| format!("Persist Agent Run feedback: {error}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
+}
+
+async fn finalize_agent_run_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    project_id: String, run_id: String, requested_status: String,
+    actions_json: String, results: &mut Vec<Value>, error_text: &mut Option<String>,
+    final_answer: &mut String, dispatch_lease: Option<(String, String, i64)>,
+) -> Result<(String, bool), String> {
+    let command = FinalizeAgentRunCommand {
+        project_id, run_id, requested_status, actions_json,
+        results: results.clone(), error_text: error_text.clone(),
+        final_answer: final_answer.clone(), dispatch_lease,
+    };
+    let task = crate::workspace::workspace_writer_task("agent.run.finalize");
+    let ticket = writer.submit_finalize_agent_run_task(&task, command).await?;
+    let result = ticket.wait().await.map_err(|error| format!("Finalize Agent Run: {error}"))?;
+    let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+        .map_err(|error| format!("Decode Agent Run finalization result: {error}"))?;
+    let status = payload.get("status").and_then(Value::as_str)
+        .ok_or_else(|| "Agent Run finalization returned no status".to_string())?.to_owned();
+    let cancelled = payload.get("cancelled").and_then(Value::as_bool).unwrap_or(false);
+    *results = serde_json::from_value(payload.get("results").cloned().unwrap_or(Value::Null))
+        .map_err(|error| format!("Decode finalized Agent Run results: {error}"))?;
+    *error_text = serde_json::from_value(payload.get("error_text").cloned().unwrap_or(Value::Null))
+        .map_err(|error| format!("Decode finalized Agent Run error: {error}"))?;
+    *final_answer = payload.get("final_answer").and_then(Value::as_str)
+        .ok_or_else(|| "Agent Run finalization returned no final answer".to_string())?.to_owned();
+    Ok((status, cancelled))
+}
+
+#[cfg(test)]
 async fn finalize_agent_run(
     pool: sqlx::SqlitePool,
     project_id: String,
@@ -12183,8 +12546,8 @@ pub async fn process_chat_response(
     } else {
         None
     };
-    let (status, cancelled) = finalize_agent_run(
-        state.agent_db.clone(),
+    let (status, cancelled) = finalize_agent_run_queued(
+        &state.agent_writer,
         project_id.clone(),
         run_id.clone(),
         status.to_owned(),
@@ -14325,8 +14688,8 @@ pub(crate) async fn resume_run_impl(
     } else {
         None
     };
-    let (status, cancelled) = finalize_agent_run(
-        state.agent_db.clone(),
+    let (status, cancelled) = finalize_agent_run_queued(
+        &state.agent_writer,
         project_id.clone(),
         run_id.clone(),
         status.to_owned(),
