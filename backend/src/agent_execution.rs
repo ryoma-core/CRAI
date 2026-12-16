@@ -8543,6 +8543,155 @@ pub async fn build_project_experience_context(
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PersistAgentRoundPlanCommand {
+    pub project_id: String,
+    pub run_id: String,
+    pub action_round: usize,
+    pub round_actions: Vec<AgentAction>,
+    pub all_actions: Vec<AgentAction>,
+    pub tool_feedback: Option<String>,
+    pub request_payload: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct AppendAgentRoundTwoActionsCommand {
+    pub project_id: String,
+    pub run_id: String,
+    pub new_actions: Vec<AgentAction>,
+    pub all_actions: Vec<AgentAction>,
+    pub tool_feedback: String,
+    pub request_payload: Value,
+}
+
+pub(crate) async fn persist_agent_round_plan_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &PersistAgentRoundPlanCommand,
+) -> Result<Value, String> {
+    if command.round_actions.is_empty() {
+        return Err("Cannot persist an empty Agent action round".into());
+    }
+    let round_json = serde_json::to_string(&command.round_actions).map_err(|error| error.to_string())?;
+    let all_json = serde_json::to_string(&command.all_actions).map_err(|error| error.to_string())?;
+    guard_dispatch_lease_tx(connection, command.project_id.clone(), command.run_id.clone(), command.request_payload.clone()).await?;
+    let updated = sqlx::query(
+        "UPDATE agent_runs SET actions_json=?,tool_feedback_text=COALESCE(?,tool_feedback_text),updated_at_unix=?
+         WHERE id=? AND project_id=? AND status='running'"
+    ).bind(all_json).bind(command.tool_feedback.clone()).bind(now_unix())
+        .bind(command.run_id.clone()).bind(command.project_id.clone())
+        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    if updated.rows_affected() != 1 {
+        return Err("Agent Run stopped accepting a new action round".into());
+    }
+    let existing_plan = sqlx::query_scalar::<_,String>(
+        "SELECT actions_json FROM agent_run_rounds WHERE run_id=? AND project_id=? AND action_round=?"
+    ).bind(command.run_id.clone()).bind(command.project_id.clone()).bind(command.action_round as i64)
+        .fetch_optional(&mut *connection).await.map_err(|error| error.to_string())?;
+    if existing_plan.as_deref().is_some_and(|existing| existing != round_json.as_str()) {
+        return Err("Agent action round already has a different persisted plan".into());
+    }
+    if existing_plan.is_none() {
+        sqlx::query(
+            "INSERT INTO agent_run_rounds
+             (run_id,project_id,action_round,actions_json,action_count,status,created_at_unix,updated_at_unix)
+             VALUES(?,?,?,?,?,'planned',?,?)"
+        ).bind(command.run_id.clone()).bind(command.project_id.clone())
+            .bind(command.action_round as i64).bind(round_json)
+            .bind(command.round_actions.len() as i64).bind(now_unix()).bind(now_unix())
+            .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    }
+    Ok(json!({"persisted":true,"action_round":command.action_round}))
+}
+
+pub(crate) async fn append_agent_round_two_actions_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &AppendAgentRoundTwoActionsCommand,
+) -> Result<Value, String> {
+    if command.new_actions.is_empty() || !action_budget_allows(command.all_actions.len(), command.new_actions.len()) {
+        return Err("Additional Agent actions exceed the remaining run budget".into());
+    }
+    guard_dispatch_lease_tx(connection, command.project_id.clone(), command.run_id.clone(), command.request_payload.clone()).await?;
+    let existing = sqlx::query(
+        "SELECT actions_json,action_count,status FROM agent_run_rounds
+         WHERE run_id=? AND project_id=? AND action_round=2",
+    ).bind(command.run_id.clone()).bind(command.project_id.clone())
+        .fetch_optional(&mut *connection).await.map_err(|error| error.to_string())?
+        .ok_or_else(|| "Agent Run has no second-round plan to extend".to_string())?;
+    let existing_raw: String = existing.get("actions_json");
+    let existing_count: i64 = existing.get("action_count");
+    let existing_status: String = existing.get("status");
+    if existing_status != "completed" {
+        return Err("Second-round actions must be fully checkpointed before adding repair actions".into());
+    }
+    let mut combined_round = serde_json::from_str::<Vec<AgentAction>>(&existing_raw).map_err(|error| error.to_string())?;
+    if combined_round.len() as i64 != existing_count {
+        return Err("Persisted second-round action count does not match its plan".into());
+    }
+    let mut combined_all = command.all_actions.clone();
+    combined_round.extend(command.new_actions.iter().cloned());
+    combined_all.extend(command.new_actions.iter().cloned());
+    if combined_round.len() > MAX_TOTAL_ACTIONS || combined_all.len() > MAX_TOTAL_ACTIONS {
+        return Err("Extended Agent action plan exceeds the total action budget".into());
+    }
+    let all_json = serde_json::to_string(&combined_all).map_err(|error| error.to_string())?;
+    let round_json = serde_json::to_string(&combined_round).map_err(|error| error.to_string())?;
+    let updated_run = sqlx::query(
+        "UPDATE agent_runs SET actions_json=?,tool_feedback_text=?,updated_at_unix=?
+         WHERE id=? AND project_id=? AND status='running'",
+    ).bind(&all_json).bind(command.tool_feedback.clone()).bind(now_unix())
+        .bind(command.run_id.clone()).bind(command.project_id.clone())
+        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    if updated_run.rows_affected() != 1 {
+        return Err("Agent Run stopped accepting additional repair actions".into());
+    }
+    let updated_round = sqlx::query(
+        "UPDATE agent_run_rounds SET actions_json=?,action_count=?,status='planned',updated_at_unix=?
+         WHERE run_id=? AND project_id=? AND action_round=2"
+    ).bind(round_json).bind(combined_round.len() as i64).bind(now_unix())
+        .bind(command.run_id.clone()).bind(command.project_id.clone())
+        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    if updated_round.rows_affected() != 1 {
+        return Err("Could not extend the persisted second-round action plan".into());
+    }
+    Ok(json!({"round_actions":combined_round,"all_actions":combined_all}))
+}
+
+async fn persist_round_plan_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    project_id: String, run_id: String, action_round: usize,
+    round_actions: Vec<AgentAction>, all_actions: Vec<AgentAction>,
+    tool_feedback: Option<String>, request_payload: Value,
+) -> Result<(), String> {
+    let command = PersistAgentRoundPlanCommand {
+        project_id, run_id, action_round, round_actions, all_actions, tool_feedback, request_payload,
+    };
+    let task = crate::workspace::workspace_writer_task("agent.round_plan.persist");
+    let ticket = writer.submit_persist_agent_round_plan_task(&task, command).await?;
+    ticket.wait().await.map_err(|error| format!("Persist Agent round plan: {error}"))?;
+    Ok(())
+}
+
+async fn append_round_two_actions_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    project_id: String, run_id: String, new_actions: Vec<AgentAction>,
+    all_actions: Vec<AgentAction>, tool_feedback: String, request_payload: Value,
+) -> Result<(Vec<AgentAction>, Vec<AgentAction>), String> {
+    let command = AppendAgentRoundTwoActionsCommand {
+        project_id, run_id, new_actions, all_actions, tool_feedback, request_payload,
+    };
+    let task = crate::workspace::workspace_writer_task("agent.round_two_actions.append");
+    let ticket = writer.submit_append_agent_round_two_actions_task(&task, command).await?;
+    let result = ticket.wait().await.map_err(|error| format!("Append Agent round-two actions: {error}"))?;
+    let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+        .map_err(|error| format!("Decode appended Agent actions: {error}"))?;
+    let round = serde_json::from_value(payload.get("round_actions").cloned().unwrap_or(Value::Null))
+        .map_err(|error| format!("Decode appended Agent round plan: {error}"))?;
+    let all = serde_json::from_value(payload.get("all_actions").cloned().unwrap_or(Value::Null))
+        .map_err(|error| format!("Decode appended Agent action list: {error}"))?;
+    Ok((round, all))
+}
+
+#[cfg(test)]
 async fn persist_round_plan(
     state: Arc<AppState>,
     project_id: String,
@@ -8600,6 +8749,7 @@ async fn persist_round_plan(
     tx.commit().await.map_err(|error| error.to_string())
 }
 
+#[cfg(test)]
 async fn append_round_two_actions(
     pool: sqlx::SqlitePool,
     project_id: String,
@@ -8986,8 +9136,8 @@ async fn run_additional_action_cycles(
             stopped_early = true;
             break;
         }
-        let (combined_round, combined_all) = append_round_two_actions(
-            state.agent_db.clone(),
+        let (combined_round, combined_all) = append_round_two_actions_queued(
+            &state.agent_writer,
             project_id.to_owned(),
             run_id.to_owned(),
             next_actions.clone(),
@@ -11309,8 +11459,8 @@ pub async fn process_chat_response(
             );
         }
         if !actions.is_empty() {
-            if let Err(error) = persist_round_plan(
-                state.clone(),
+            if let Err(error) = persist_round_plan_queued(
+                &state.agent_writer,
                 project_id.clone(),
                 run_id.clone(),
                 1,
@@ -13232,8 +13382,8 @@ pub(crate) async fn resume_run_impl(
     let mut followup_context_budgets = Vec::<Value>::new();
     if should_infer_first_round(round1.is_some(), round2.is_some(), all_actions.len()) {
         let planned = all_actions.clone();
-        if let Err(error) = persist_round_plan(
-            state.clone(),
+        if let Err(error) = persist_round_plan_queued(
+            &state.agent_writer,
             project_id.clone(),
             run_id.clone(),
             1,
