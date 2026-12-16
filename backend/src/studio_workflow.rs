@@ -2179,10 +2179,10 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     continue;
                 }
                 let recovery_lease_owner = format!("{}:{}", worker_id, Uuid::new_v4());
-                let claimed = match acquire_scheduler_connection(worker_db.clone()).await {
-                    Ok(mut connection) => {
-                        sqlx::query(
-                            "UPDATE agent_task_dispatches
+                let claimed = state.agent_writer.execute(
+                    "dag-worker-claim-recovery-dispatch",
+                    vec![crate::sqlite_writer::WriteStatement::new(
+                        "UPDATE agent_task_dispatches
                          SET status='claimed',attempt=attempt+1,lease_epoch=lease_epoch+1,
                              lease_owner=?,lease_expires_at_unix=?,updated_at_unix=?
                          WHERE id=? AND status='failed' AND attempt=? AND agent_run_id IS NOT NULL
@@ -2195,23 +2195,21 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                                AND active.lease_expires_at_unix>=?
                                AND active.lease_expires_at_unix<9223372036854775807
                            ) < ?",
-                        )
-                        .bind(recovery_lease_owner.clone())
-                        .bind(now.saturating_add(2 * 60 * 60))
-                        .bind(now)
-                        .bind(dispatch_id.clone())
-                        .bind(attempt)
-                        .bind(now)
-                        .bind(project_id.clone())
-                        .bind(now)
-                        .bind(GLOBAL_MAX_PARALLEL_AGENT_TASKS as i64)
-                        .execute(&mut *connection)
-                        .await
-                    }
-                    Err(error) => Err(error),
-                };
+                        vec![
+                            crate::sqlite_writer::SqliteValue::Text(recovery_lease_owner.clone()),
+                            crate::sqlite_writer::SqliteValue::Integer(now.saturating_add(2 * 60 * 60)),
+                            crate::sqlite_writer::SqliteValue::Integer(now),
+                            crate::sqlite_writer::SqliteValue::Text(dispatch_id.clone()),
+                            crate::sqlite_writer::SqliteValue::Integer(attempt),
+                            crate::sqlite_writer::SqliteValue::Integer(now),
+                            crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+                            crate::sqlite_writer::SqliteValue::Integer(now),
+                            crate::sqlite_writer::SqliteValue::Integer(GLOBAL_MAX_PARALLEL_AGENT_TASKS as i64),
+                        ],
+                    )],
+                ).await;
                 match claimed {
-                    Ok(result) if result.rows_affected() == 1 => {}
+                    Ok(result) if result.rows_affected == 1 => {}
                     Ok(_) => continue,
                     Err(error) => {
                         eprintln!("Persistent DAG worker could not claim recovery dispatch {dispatch_id}: {error}");
