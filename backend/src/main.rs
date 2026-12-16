@@ -473,11 +473,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     navigation::initialize(&databases.agent).await?;
     memory_lifecycle::initialize(&databases.user).await?;
     let cold_archive_root = cold_archive_root_dir();
-    cold_archive::initialize(&databases.user, &cold_archive_root)
-        .await
-        .map_err(|error| {
-            std::io::Error::other(format!("Cold Archive initialization failed: {error}"))
-        })?;
 
     println!("CRAI User Database initialized: {user_database_path}");
     println!("CRAI Agent Database initialized: {agent_database_path}");
@@ -505,6 +500,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await
         .map_err(|error| {
             std::io::Error::other(format!("Agent DB writer initialization failed: {error}"))
+        })?;
+    cold_archive::initialize_queued(&databases.user, &user_writer, &cold_archive_root)
+        .await
+        .map_err(|error| {
+            std::io::Error::other(format!("Cold Archive initialization failed: {error}"))
         })?;
     asset_research::recover_interrupted_jobs(&agent_writer).await?;
     match memory_lifecycle::reconcile_terminal_runs_queued(&user_writer, &databases.user).await {
