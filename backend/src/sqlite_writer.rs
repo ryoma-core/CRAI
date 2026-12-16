@@ -478,12 +478,22 @@ impl SqliteWriteQueue {
                 "SQLite write request must contain 1..={MAX_STATEMENTS_PER_REQUEST} statements"
             ));
         }
-        let returning_count = statements
+        if statements
             .iter()
-            .filter(|statement| statement.returning_integer || statement.returning_text)
-            .count();
-        if returning_count > 1 {
-            return Err("SQLite write request may return at most one value".into());
+            .any(|statement| statement.returning_integer)
+            && statements.iter().any(|statement| statement.returning_text)
+        {
+            return Err(
+                "SQLite write request cannot mix integer and text RETURNING statements".into(),
+            );
+        }
+        if statements
+            .iter()
+            .filter(|statement| statement.returning_integer)
+            .count()
+            > 1
+        {
+            return Err("SQLite write request may return at most one integer value".into());
         }
         let mut previous_text_available = false;
         for statement in &statements {
