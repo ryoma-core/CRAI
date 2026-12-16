@@ -6537,6 +6537,7 @@ fn agent_runtime_pool_capacity() -> usize {
 struct AgentRuntimePoolPermit {
     _local_permit: tokio::sync::OwnedSemaphorePermit,
     pool: sqlx::SqlitePool,
+    writer: Option<crate::sqlite_writer::SqliteWriteQueue>,
     lease_id: String,
     renewal_task: Option<tokio::task::JoinHandle<()>>,
     lost: tokio::sync::watch::Receiver<bool>,
@@ -6562,32 +6563,59 @@ impl AgentRuntimePoolPermit {
         local_permit: tokio::sync::OwnedSemaphorePermit,
         renewal_interval: Duration,
     ) -> Self {
+        Self::new_with_optional_writer(pool, None, lease_id, local_permit, renewal_interval)
+    }
+
+    fn new_with_writer(
+        pool: sqlx::SqlitePool,
+        writer: crate::sqlite_writer::SqliteWriteQueue,
+        lease_id: String,
+        local_permit: tokio::sync::OwnedSemaphorePermit,
+    ) -> Self {
+        Self::new_with_optional_writer(
+            pool,
+            Some(writer),
+            lease_id,
+            local_permit,
+            Duration::from_secs(AGENT_RUNTIME_POOL_LEASE_RENEW_SECS),
+        )
+    }
+
+    fn new_with_optional_writer(
+        pool: sqlx::SqlitePool,
+        writer: Option<crate::sqlite_writer::SqliteWriteQueue>,
+        lease_id: String,
+        local_permit: tokio::sync::OwnedSemaphorePermit,
+        renewal_interval: Duration,
+    ) -> Self {
         let (lost_tx, lost) = tokio::sync::watch::channel(false);
         let renewal_pool = pool.clone();
+        let renewal_writer = writer.clone();
         let renewal_id = lease_id.clone();
         let renewal_task = tokio::spawn(async move {
             loop {
                 tokio::time::sleep(renewal_interval).await;
-                let now = unix_now_seconds();
-                let mut renewal_connection =
-                    match tokio::time::timeout(Duration::from_secs(10), renewal_pool.acquire())
+                let renewed = if let Some(writer) = renewal_writer.as_ref() {
+                    renew_agent_runtime_pool_lease(writer, renewal_id.clone()).await
+                } else {
+                    let now = unix_now_seconds();
+                    match tokio::time::timeout(Duration::from_secs(10), async {
+                        let mut connection = renewal_pool.acquire().await?;
+                        sqlx::query(
+                            "UPDATE agent_runtime_pool_leases SET lease_expires_at_unix=? WHERE id=? AND lease_expires_at_unix>?",
+                        )
+                        .bind(now.saturating_add(AGENT_RUNTIME_POOL_LEASE_TTL_SECS))
+                        .bind(renewal_id.clone())
+                        .bind(now)
+                        .execute(&mut *connection)
                         .await
-                    {
-                        Ok(Ok(connection)) => connection,
-                        Ok(Err(_)) | Err(_) => {
-                            let _ = lost_tx.send(true);
-                            break;
-                        }
-                    };
-                let renewed = sqlx::query(
-                    "UPDATE agent_runtime_pool_leases SET lease_expires_at_unix=? WHERE id=? AND lease_expires_at_unix>?",
-                )
-                .bind(now.saturating_add(AGENT_RUNTIME_POOL_LEASE_TTL_SECS))
-                .bind(renewal_id.clone())
-                .bind(now)
-                .execute(&mut *renewal_connection)
-                .await;
-                if !matches!(renewed, Ok(result) if result.rows_affected() == 1) {
+                    }).await {
+                        Ok(Ok(result)) => Ok(result.rows_affected() == 1),
+                        Ok(Err(error)) => Err(error.to_string()),
+                        Err(_) => Err("Runtime lease renewal timed out".to_string()),
+                    }
+                };
+                if !matches!(renewed, Ok(true)) {
                     let _ = lost_tx.send(true);
                     break;
                 }
@@ -6596,6 +6624,7 @@ impl AgentRuntimePoolPermit {
         Self {
             _local_permit: local_permit,
             pool,
+            writer,
             lease_id,
             renewal_task: Some(renewal_task),
             lost,
@@ -6628,28 +6657,121 @@ impl Drop for AgentRuntimePoolPermit {
             task.abort();
         }
         let pool = self.pool.clone();
+        let writer = self.writer.clone();
         let lease_id = self.lease_id.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                let Ok(mut connection) = pool.acquire().await else {
-                    return;
-                };
-                let _ = sqlx::query("DELETE FROM agent_runtime_pool_leases WHERE id=?")
-                    .bind(lease_id)
-                    .execute(&mut *connection)
-                    .await;
+                if let Some(writer) = writer {
+                    let _ = release_agent_runtime_pool_lease(&writer, lease_id).await;
+                } else if let Ok(mut connection) = pool.acquire().await {
+                    // Test-only legacy construction path. Production permits always
+                    // carry the shared Writer and never release through the Pool.
+                    let _ = sqlx::query("DELETE FROM agent_runtime_pool_leases WHERE id=?")
+                        .bind(lease_id)
+                        .execute(&mut *connection)
+                        .await;
+                }
             });
         }
         // If the runtime is shutting down, the lease expires automatically.
     }
 }
 
+async fn submit_runtime_pool_lease_write(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    operation: &'static str,
+    statements: Vec<crate::sqlite_writer::WriteStatement>,
+) -> Result<crate::sqlite_writer::WriteResult, String> {
+    let task = crate::workspace::workspace_writer_task(operation);
+    let ticket = writer.submit_task(&task, statements).await?;
+    tokio::time::timeout(Duration::from_secs(30), ticket.wait())
+        .await
+        .map_err(|_| format!("Runtime capacity lease Writer task {operation} timed out"))?
+}
+
+async fn claim_agent_runtime_pool_lease_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    runtime_url: String,
+    capacity: usize,
+    lease_ttl_secs: i64,
+) -> Result<Option<String>, String> {
+    if canonical_runtime_identity(&runtime_url).is_none() {
+        return Err("Refusing to claim capacity for an invalid runtime endpoint".into());
+    }
+    let now = unix_now_seconds();
+    let endpoint = runtime_url.trim_end_matches('/').to_owned();
+    let capacity = capacity.clamp(1, 64) as i64;
+    let ttl = lease_ttl_secs.max(1);
+    let result = submit_runtime_pool_lease_write(
+        writer,
+        "agent.runtime_pool_lease.claim",
+        vec![
+            crate::sqlite_writer::WriteStatement::new(
+                "DELETE FROM agent_runtime_pool_leases WHERE lease_expires_at_unix<=?",
+                vec![crate::sqlite_writer::SqliteValue::Integer(now)],
+            ),
+            crate::sqlite_writer::WriteStatement::new(
+                "INSERT INTO agent_runtime_pool_leases(id,runtime_url,lease_expires_at_unix,created_at_unix) SELECT ?,?,?,? WHERE (SELECT COUNT(*) FROM agent_runtime_pool_leases WHERE runtime_url=? AND lease_expires_at_unix>?) < ? RETURNING id",
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(Uuid::new_v4().to_string()),
+                    crate::sqlite_writer::SqliteValue::Text(endpoint.clone()),
+                    crate::sqlite_writer::SqliteValue::Integer(now.saturating_add(ttl)),
+                    crate::sqlite_writer::SqliteValue::Integer(now),
+                    crate::sqlite_writer::SqliteValue::Text(endpoint),
+                    crate::sqlite_writer::SqliteValue::Integer(now),
+                    crate::sqlite_writer::SqliteValue::Integer(capacity),
+                ],
+            ).returning_text(),
+        ],
+    ).await?;
+    Ok(result.returned_text)
+}
+
+async fn renew_agent_runtime_pool_lease(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    lease_id: String,
+) -> Result<bool, String> {
+    let now = unix_now_seconds();
+    let result = submit_runtime_pool_lease_write(
+        writer,
+        "agent.runtime_pool_lease.renew",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "UPDATE agent_runtime_pool_leases SET lease_expires_at_unix=? WHERE id=? AND lease_expires_at_unix>? RETURNING id",
+            vec![
+                crate::sqlite_writer::SqliteValue::Integer(now.saturating_add(AGENT_RUNTIME_POOL_LEASE_TTL_SECS)),
+                crate::sqlite_writer::SqliteValue::Text(lease_id),
+                crate::sqlite_writer::SqliteValue::Integer(now),
+            ],
+        ).returning_text()],
+    ).await?;
+    Ok(result.returned_text.is_some())
+}
+
+async fn release_agent_runtime_pool_lease(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    lease_id: String,
+) -> Result<(), String> {
+    submit_runtime_pool_lease_write(
+        writer,
+        "agent.runtime_pool_lease.release",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "DELETE FROM agent_runtime_pool_leases WHERE id=?",
+            vec![crate::sqlite_writer::SqliteValue::Text(lease_id)],
+        )],
+    ).await?;
+    Ok(())
+}
+
 async fn claim_agent_runtime_pool_lease(
-    pool: sqlx::SqlitePool,
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
     runtime_url: String,
 ) -> Result<Option<String>, String> {
-    claim_agent_runtime_pool_lease_with_capacity(pool, runtime_url, agent_runtime_pool_capacity())
-        .await
+    claim_agent_runtime_pool_lease_queued(
+        writer,
+        runtime_url,
+        agent_runtime_pool_capacity(),
+        AGENT_RUNTIME_POOL_LEASE_TTL_SECS,
+    ).await
 }
 
 async fn claim_agent_runtime_pool_lease_with_capacity(
@@ -6756,6 +6878,7 @@ fn sort_runtime_candidates_by_load(candidates: &mut [(i64, Duration, String)]) {
 async fn select_agent_runtime_candidate(
     client: reqwest::Client,
     pool: sqlx::SqlitePool,
+    writer: crate::sqlite_writer::SqliteWriteQueue,
     role: AgentRole,
     request_payload: Value,
     fallback_runtime_url: String,
@@ -6859,12 +6982,13 @@ async fn select_agent_runtime_candidate(
         let local_pool = agent_runtime_pool_semaphore(&candidate)?;
         if let Ok(local_permit) = local_pool.try_acquire_owned() {
             if let Some(lease_id) =
-                claim_agent_runtime_pool_lease(pool.clone(), candidate.clone()).await?
+                claim_agent_runtime_pool_lease(&writer, candidate.clone()).await?
             {
                 return Ok((
                     candidate,
-                    Some(AgentRuntimePoolPermit::new(
+                    Some(AgentRuntimePoolPermit::new_with_writer(
                         pool.clone(),
+                        writer.clone(),
                         lease_id,
                         local_permit,
                     )),
@@ -6880,14 +7004,14 @@ async fn select_agent_runtime_candidate(
             let local_permit = local_pool.try_acquire_owned().map_err(|_| {
                 "Shared runtime fallback is at local Agent pool capacity".to_string()
             })?;
-            let lease_id = claim_agent_runtime_pool_lease(pool.clone(), fallback.clone())
+            let lease_id = claim_agent_runtime_pool_lease(&writer, fallback.clone())
                 .await?
                 .ok_or_else(|| {
                     "Shared runtime fallback is at cross-process Agent pool capacity".to_string()
                 })?;
             return Ok((
                 fallback,
-                Some(AgentRuntimePoolPermit::new(pool, lease_id, local_permit)),
+                Some(AgentRuntimePoolPermit::new_with_writer(pool, writer, lease_id, local_permit)),
             ));
         }
         return Ok((fallback, None));
@@ -7006,6 +7130,7 @@ async fn run_tool_followup_inner(
     let (mut runtime_url, mut _runtime_pool_permit) = select_agent_runtime_candidate(
         state.client.clone(),
         state.agent_db.clone(),
+        state.agent_writer.clone(),
         role,
         request_payload.clone(),
         state.runtime_url.clone(),
@@ -7044,14 +7169,15 @@ async fn run_tool_followup_inner(
                     "Runtime failover endpoint is at local Agent pool capacity".to_string()
                 })?;
                 let lease_id =
-                    claim_agent_runtime_pool_lease(state.agent_db.clone(), leased_url.clone())
+                    claim_agent_runtime_pool_lease(&state.agent_writer, leased_url.clone())
                         .await?
                         .ok_or_else(|| {
                             "Runtime failover endpoint is at cross-process Agent pool capacity"
                                 .to_string()
                         })?;
-                _runtime_pool_permit = Some(AgentRuntimePoolPermit::new(
+                _runtime_pool_permit = Some(AgentRuntimePoolPermit::new_with_writer(
                     state.agent_db.clone(),
+                    state.agent_writer.clone(),
                     lease_id,
                     local_permit,
                 ));
