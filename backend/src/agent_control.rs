@@ -722,38 +722,69 @@ pub fn record_event_as(
     let actor = actor.trim().to_owned();
 
     async move {
-        let _writer_guard = writer.lock_transaction().await;
         if actor.is_empty() || actor.len() > 128 {
             return Err(err(
                 StatusCode::BAD_REQUEST,
                 "Audit actor must contain 1..=128 bytes",
             ));
         }
-        let mut connection = pool
-            .acquire()
+        let details_json = details.to_string();
+        // The previous hash is read optimistically. The writer insert checks it
+        // again inside its transaction; concurrent appends retry against the
+        // newly committed head instead of forking the per-project chain.
+        for _attempt in 0..16 {
+            let previous: Option<String> = sqlx::query_scalar(
+                "SELECT event_hash FROM project_execution_audit WHERE project_id=? ORDER BY rowid DESC LIMIT 1",
+            )
+            .bind(&project_id)
+            .fetch_optional(&pool)
             .await
             .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        let mut tx = (&mut *connection)
-            .begin()
-            .await
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        record_event_in_transaction_as_owned(
-            &mut *tx,
-            project_id,
-            event_type,
-            resource_id,
-            actor,
-            details,
-        )
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        tx.commit()
-            .await
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        Ok(())
+            let created_at = now();
+            let id = Uuid::new_v4().to_string();
+            let event_hash = audit_event_hash_v2(
+                &id,
+                &project_id,
+                &event_type,
+                resource_id.as_deref(),
+                &actor,
+                previous.as_deref(),
+                created_at,
+                &details_json,
+            );
+            let write = writer.execute(
+                "agent_control.append_audit_event",
+                vec![crate::sqlite_writer::WriteStatement::new(
+                    "INSERT INTO project_execution_audit(id,project_id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix) SELECT ?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT event_hash FROM project_execution_audit WHERE project_id=? ORDER BY rowid DESC LIMIT 1),'')=?",
+                    vec![
+                        crate::sqlite_writer::SqliteValue::Text(id),
+                        crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+                        crate::sqlite_writer::SqliteValue::Text(event_type.clone()),
+                        resource_id.clone().map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                        crate::sqlite_writer::SqliteValue::Text(actor.clone()),
+                        crate::sqlite_writer::SqliteValue::Text(details_json.clone()),
+                        previous.clone().map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                        crate::sqlite_writer::SqliteValue::Text(event_hash),
+                        crate::sqlite_writer::SqliteValue::Integer(created_at),
+                        crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+                        crate::sqlite_writer::SqliteValue::Text(previous.unwrap_or_default()),
+                    ],
+                ).expect_rows_affected(1)],
+            ).await;
+            match write {
+                Ok(_) => return Ok(()),
+                Err(error) if error.contains("expected 1 affected row(s), received 0") => {
+                    tokio::task::yield_now().await;
+                }
+                Err(error) => return Err(err(StatusCode::INTERNAL_SERVER_ERROR, error)),
+            }
+        }
+        Err(err(
+            StatusCode::CONFLICT,
+            "Audit hash chain changed repeatedly while appending the event",
+        ))
     }
 }
-
 pub async fn list_audit(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
