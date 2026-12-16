@@ -3433,19 +3433,20 @@ async fn run_knowledge_acquisition_dataset(
     ))?;
     let evaluation_id = Uuid::new_v4().to_string();
     let now = unix_timestamp()?;
-    sqlx::query(
-        "INSERT INTO knowledge_acquisition_evaluations
-         (id, artifact_id, report_json, created_at_unix) VALUES (?, ?, ?, ?)",
-    )
-    .bind(&evaluation_id)
-    .bind(&request.artifact_id)
-    .bind(&report_json)
-    .bind(now)
-    .execute(&state.agent_db)
-    .await
-    .map_err(|error| (
+    state.agent_writer.execute(
+        "knowledge.save_dataset_evaluation",
+        vec![sqlite_writer::WriteStatement::new(
+            "INSERT INTO knowledge_acquisition_evaluations (id, artifact_id, report_json, created_at_unix) VALUES (?, ?, ?, ?)",
+            vec![
+                sqlite_writer::SqliteValue::Text(evaluation_id.clone()),
+                sqlite_writer::SqliteValue::Text(request.artifact_id.clone()),
+                sqlite_writer::SqliteValue::Text(report_json.clone()),
+                sqlite_writer::SqliteValue::Integer(now),
+            ],
+        )],
+    ).await.map_err(|error| (
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Dataset evaluation report could not be saved", "details": error.to_string() })),
+        Json(json!({ "error": "Dataset evaluation report could not be saved", "details": error })),
     ))?;
     Ok(Json(json!({
         "evaluation_id": evaluation_id,
@@ -3514,19 +3515,20 @@ async fn evaluate_knowledge_artifact(
     ))?;
     let evaluation_id = Uuid::new_v4().to_string();
     let now = unix_timestamp()?;
-    sqlx::query(
-        "INSERT INTO knowledge_acquisition_evaluations
-         (id, artifact_id, report_json, created_at_unix) VALUES (?, ?, ?, ?)",
-    )
-    .bind(&evaluation_id)
-    .bind(&artifact_id)
-    .bind(&report_json)
-    .bind(now)
-    .execute(&state.agent_db)
-    .await
-    .map_err(|error| (
+    state.agent_writer.execute(
+        "knowledge.save_artifact_evaluation",
+        vec![sqlite_writer::WriteStatement::new(
+            "INSERT INTO knowledge_acquisition_evaluations (id, artifact_id, report_json, created_at_unix) VALUES (?, ?, ?, ?)",
+            vec![
+                sqlite_writer::SqliteValue::Text(evaluation_id.clone()),
+                sqlite_writer::SqliteValue::Text(artifact_id.clone()),
+                sqlite_writer::SqliteValue::Text(report_json.clone()),
+                sqlite_writer::SqliteValue::Integer(now),
+            ],
+        )],
+    ).await.map_err(|error| (
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Evaluation report could not be saved", "details": error.to_string() })),
+        Json(json!({ "error": "Evaluation report could not be saved", "details": error })),
     ))?;
     Ok(Json(json!({
         "evaluation_id": evaluation_id,
@@ -3764,22 +3766,21 @@ async fn structure_knowledge_artifact(
     let content_hash = hex::encode(sha2::Sha256::digest(content.as_bytes()));
     let structured_artifact_id = Uuid::new_v4().to_string();
     let now = unix_timestamp()?;
-    sqlx::query(
-        "INSERT INTO knowledge_artifacts
-         (id, source_version_id, artifact_type, format, content, content_sha256, created_at_unix)
-         VALUES (?, ?, 'structured_knowledge', 'application/vnd.crai.structured-knowledge+json', ?, ?, ?)
-         ON CONFLICT(source_version_id, artifact_type, content_sha256) DO NOTHING",
-    )
-    .bind(&structured_artifact_id)
-    .bind(&source_version_id)
-    .bind(&content)
-    .bind(&content_hash)
-    .bind(now)
-    .execute(&state.agent_db)
-    .await
-    .map_err(|error| (
+    state.agent_writer.execute(
+        "knowledge.persist_structured_artifact",
+        vec![sqlite_writer::WriteStatement::new(
+            "INSERT INTO knowledge_artifacts (id, source_version_id, artifact_type, format, content, content_sha256, created_at_unix) VALUES (?, ?, 'structured_knowledge', 'application/vnd.crai.structured-knowledge+json', ?, ?, ?) ON CONFLICT(source_version_id, artifact_type, content_sha256) DO NOTHING",
+            vec![
+                sqlite_writer::SqliteValue::Text(structured_artifact_id.clone()),
+                sqlite_writer::SqliteValue::Text(source_version_id.clone()),
+                sqlite_writer::SqliteValue::Text(content.clone()),
+                sqlite_writer::SqliteValue::Text(content_hash.clone()),
+                sqlite_writer::SqliteValue::Integer(now),
+            ],
+        )],
+    ).await.map_err(|error| (
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Structured knowledge artifact could not be saved", "details": error.to_string() })),
+        Json(json!({ "error": "Structured knowledge artifact could not be saved", "details": error })),
     ))?;
     let persisted_id: String = sqlx::query_scalar(
         "SELECT id FROM knowledge_artifacts
@@ -3806,21 +3807,23 @@ async fn structure_knowledge_artifact(
         *structured_frequencies.entry(term).or_default() += 1;
     }
     let structured_entries: Vec<(String, i64)> = structured_frequencies.into_iter().collect();
-    for batch in structured_entries.chunks(200) {
-        let mut builder = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-            "INSERT OR IGNORE INTO knowledge_artifact_terms
-             (artifact_id, section_index, term, term_frequency) ",
-        );
-        builder.push_values(batch, |mut row, (term, frequency)| {
-            row.push_bind(&persisted_id)
-                .push_bind(0_i64)
-                .push_bind(term)
-                .push_bind(*frequency);
-        });
-        builder.build().execute(&state.agent_db).await.map_err(|error| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Structured knowledge index could not be updated", "details": error.to_string() })),
-        ))?;
+    for batch in structured_entries.chunks(32) {
+        let statements = batch.iter().map(|(term, frequency)| {
+            sqlite_writer::WriteStatement::new(
+                "INSERT OR IGNORE INTO knowledge_artifact_terms (artifact_id, section_index, term, term_frequency) VALUES (?, ?, ?, ?)",
+                vec![
+                    sqlite_writer::SqliteValue::Text(persisted_id.clone()),
+                    sqlite_writer::SqliteValue::Integer(0),
+                    sqlite_writer::SqliteValue::Text(term.clone()),
+                    sqlite_writer::SqliteValue::Integer(*frequency),
+                ],
+            )
+        }).collect();
+        state.agent_writer.execute("knowledge.index_structured_artifact_terms", statements)
+            .await.map_err(|error| (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": "Structured knowledge index could not be updated", "details": error })),
+            ))?;
     }
 
     let mut saved_claims = 0usize;
@@ -3853,21 +3856,21 @@ async fn structure_knowledge_artifact(
                 .unwrap_or("");
             let claim_key = format!("{persisted_id}:{section_index}:{claim_text}:{quote}");
             let generated_claim_id = hex::encode(sha2::Sha256::digest(claim_key.as_bytes()));
-            sqlx::query(
-                "INSERT OR IGNORE INTO knowledge_claims
-                 (id, artifact_id, claim_text, evidence_reference, validation_status, validation_notes, created_at_unix)
-                 VALUES (?, ?, ?, ?, 'unverified', 'LLM extracted; exact quote matched source section. Human/independent validation remains required.', ?)",
-            )
-            .bind(generated_claim_id)
-            .bind(&artifact_id)
-            .bind(claim_text)
-            .bind(evidence.to_string())
-            .bind(now)
-            .execute(&state.agent_db)
-            .await
-            .map_err(|error| (
+            state.agent_writer.execute(
+                "knowledge.persist_extracted_claim",
+                vec![sqlite_writer::WriteStatement::new(
+                    "INSERT OR IGNORE INTO knowledge_claims (id, artifact_id, claim_text, evidence_reference, validation_status, validation_notes, created_at_unix) VALUES (?, ?, ?, ?, 'unverified', 'LLM extracted; exact quote matched source section. Human/independent validation remains required.', ?)",
+                    vec![
+                        sqlite_writer::SqliteValue::Text(generated_claim_id),
+                        sqlite_writer::SqliteValue::Text(artifact_id.clone()),
+                        sqlite_writer::SqliteValue::Text(claim_text.to_owned()),
+                        sqlite_writer::SqliteValue::Text(evidence.to_string()),
+                        sqlite_writer::SqliteValue::Integer(now),
+                    ],
+                )],
+            ).await.map_err(|error| (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": "Extracted claims could not be persisted", "details": error.to_string() })),
+                Json(json!({ "error": "Extracted claims could not be persisted", "details": error })),
             ))?;
             saved_claims += 1;
         }
