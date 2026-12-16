@@ -118,6 +118,57 @@ fn assert_send_future<F: std::future::Future + Send>(_: &F) {}
 static WINDOWS_SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(windows)]
+struct WindowsSingleInstance(*mut std::ffi::c_void);
+
+#[cfg(windows)]
+impl Drop for WindowsSingleInstance {
+    fn drop(&mut self) {
+        #[link(name = "Kernel32")]
+        unsafe extern "system" {
+            fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+        }
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+#[cfg(windows)]
+fn acquire_single_instance_lock() -> std::io::Result<WindowsSingleInstance> {
+    use std::{io, ptr};
+    #[link(name = "Kernel32")]
+    unsafe extern "system" {
+        fn CreateMutexW(
+            attributes: *mut std::ffi::c_void,
+            initial_owner: i32,
+            name: *const u16,
+        ) -> *mut std::ffi::c_void;
+        fn GetLastError() -> u32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+    let name: Vec<u16> = "Local\\CRAI.Backend.SingleInstance.v1"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let handle = unsafe { CreateMutexW(ptr::null_mut(), 1, name.as_ptr()) };
+    if handle.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        unsafe {
+            let _ = CloseHandle(handle);
+        }
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "another CRAI backend instance already owns the Windows mutex",
+        ));
+    }
+    Ok(WindowsSingleInstance(handle))
+}
+
+#[cfg(windows)]
 unsafe extern "system" fn windows_console_control_handler(control_type: u32) -> i32 {
     if matches!(control_type, 0 | 1 | 2 | 5 | 6) {
         WINDOWS_SHUTDOWN_REQUESTED.store(true, Ordering::Release);
@@ -369,6 +420,8 @@ mod crai_path_tests {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(windows)]
+    let _single_instance = acquire_single_instance_lock()?;
     let data_root = data_root_dir();
     let user_database_path = env::var("CRAI_USER_DATABASE_PATH")
         .map(PathBuf::from)
