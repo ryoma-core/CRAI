@@ -1792,6 +1792,36 @@ pub async fn update_project(
         "updated_at": row.get::<String, _>("updated_at")
     })))
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct DeleteProjectCommand {
+    pub project_id: String,
+}
+
+pub(crate) async fn delete_project_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: DeleteProjectCommand,
+) -> Result<Value, String> {
+    let active_patch_locks = sqlx::query_scalar::<_, i64>(
+        "SELECT COUNT(*) FROM project_patch_locks WHERE project_id = ?",
+    )
+    .bind(&command.project_id)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
+    if active_patch_locks > 0 {
+        return Err(format!("ACTIVE_PATCH_LOCKS:{active_patch_locks}"));
+    }
+    let result = sqlx::query("DELETE FROM projects WHERE id = ?")
+        .bind(&command.project_id)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| error.to_string())?;
+    if result.rows_affected() == 0 {
+        return Err("PROJECT_DISAPPEARED".into());
+    }
+    Ok(json!({"deleted":true,"project_id":command.project_id}))
+}
+
 pub async fn delete_project(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
@@ -1819,99 +1849,58 @@ pub async fn delete_project(
         return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
     }
 
-    // Keep the User DB detachment uncommitted until the Agent DB deletion
-    // succeeds. If the Agent DB operation fails, dropping this transaction
-    // preserves the original conversation-to-project links.
-    let _user_writer_guard = state.user_writer.lock_transaction().await;
-    let mut user_tx = state
-        .user_db
-        .begin()
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    // Project-owned conversations are removed only as part of deleting their project.
-    // They must never become orphaned, independently deletable archive entries.
-    sqlx::query("DELETE FROM conversations WHERE project_id = ?")
-        .bind(&id)
-        .execute(&mut *user_tx)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    // Check active file mutations and delete the project in one Agent DB
-    // transaction. This prevents a patch apply/rollback from acquiring a lock
-    // between the check and the cascading project delete.
-    let _agent_writer_guard = state.agent_writer.lock_transaction().await;
-    let mut agent_tx = state
-        .agent_db
-        .begin()
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let active_patch_locks = sqlx::query_scalar::<_, i64>(
-        "SELECT COUNT(*) FROM project_patch_locks WHERE project_id = ?",
-    )
-    .bind(&id)
-    .fetch_one(&mut *agent_tx)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if active_patch_locks > 0 {
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            format!("Project has {active_patch_locks} active patch operation(s). Wait for them to finish before deleting the project."),
-        ));
-    }
-
-    let result = sqlx::query("DELETE FROM projects WHERE id = ?")
-        .bind(&id)
-        .execute(&mut *agent_tx)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if result.rows_affected() == 0 {
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "Project disappeared during deletion",
-        ));
-    }
+    // Delete the Agent DB project through its Writer first. The User DB
+    // conversation cleanup is a separate idempotent Writer operation because
+    // the two SQLite files cannot participate in one atomic transaction.
     let mut cleanup_warnings = Vec::new();
-    if let Err(commit_error) = agent_tx.commit().await {
-        // Resolve an ambiguous Agent DB commit before committing the User DB
-        // transaction. If the project row is gone, continue detaching archives;
-        // if it remains, let the User DB transaction roll back.
+    let task = crate::workspace::workspace_writer_task("workspace.project.delete");
+    let ticket = state.agent_writer.submit_delete_project_task(
+        &task,
+        DeleteProjectCommand { project_id: id.clone() },
+    ).await.map_err(|error| api_error(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    if let Err(delete_error) = ticket.wait().await {
         match sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
             .bind(&id)
             .fetch_one(&state.agent_db)
             .await
         {
             Ok(0) => cleanup_warnings.push(format!(
-                "Agent DB commit returned an error, but project deletion was verified: {commit_error}"
+                "Agent DB delete task returned an error, but project deletion was verified: {delete_error}"
             )),
+            Ok(_) if delete_error.starts_with("ACTIVE_PATCH_LOCKS:") => {
+                let count = delete_error.trim_start_matches("ACTIVE_PATCH_LOCKS:").parse::<i64>().unwrap_or(1);
+                return Err(api_error(
+                    StatusCode::CONFLICT,
+                    format!("Project has {count} active patch operation(s). Wait for them to finish before deleting the project."),
+                ));
+            }
             Ok(_) => return Err(api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Agent DB project deletion did not commit; User DB conversation changes were rolled back: {commit_error}"),
+                format!("Agent DB project deletion did not commit; User DB conversations were left unchanged: {delete_error}"),
             )),
             Err(verify_error) => return Err(api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Agent DB deletion commit outcome could not be verified; User DB transaction was not committed: {commit_error}; verification: {verify_error}"),
+                format!("Agent DB deletion outcome could not be verified; User DB conversations were left unchanged: {delete_error}; verification: {verify_error}"),
             )),
         }
     }
 
-    // The Agent DB deletion is committed or has been verified. Commit the
-    // detached User DB references only after that point.
-    if let Err(commit_error) = user_tx.commit().await {
-        // A cross-file commit can fail after the Agent DB deletion has already
-        // committed. Retry the idempotent User DB cleanup and verify the final
-        // state instead of blindly reporting a failed delete with an orphaned
-        // project archive.
-        drop(_user_writer_guard);
+    let cleanup_statement = crate::sqlite_writer::WriteStatement::new(
+        "DELETE FROM conversations WHERE project_id = ?",
+        vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
+    );
+    if let Err(commit_error) = state.user_writer.execute(
+        "workspace.delete_project_conversations",
+        vec![cleanup_statement.clone()],
+    ).await {
+        // The Agent DB project is already gone. Retry this idempotent User DB
+        // cleanup and verify the final state instead of leaving stale links.
         match state.user_writer.execute(
             "workspace.reconcile_project_archive_cleanup",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "DELETE FROM conversations WHERE project_id = ?",
-                vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
-            )],
+            vec![cleanup_statement],
         ).await {
             Ok(_) => cleanup_warnings.push(format!(
-                "User DB commit returned an error; fallback cleanup was applied: {commit_error}"
+                "User DB conversation cleanup returned an error; fallback cleanup was applied: {commit_error}"
             )),
             Err(cleanup_error) => {
                 let remaining = sqlx::query_scalar::<_, i64>(
@@ -1922,7 +1911,7 @@ pub async fn delete_project(
                 .await;
                 match remaining {
                     Ok(0) => cleanup_warnings.push(format!(
-                        "User DB commit and fallback cleanup returned errors, but verification found no remaining project conversations: {commit_error}; {cleanup_error}"
+                        "User DB cleanup returned errors, but verification found no remaining project conversations: {commit_error}; {cleanup_error}"
                     )),
                     Ok(count) => return Err(api_error(
                         StatusCode::INTERNAL_SERVER_ERROR,
