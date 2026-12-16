@@ -1068,6 +1068,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn concurrent_writer_soak_preserves_successes_after_injected_failures() {
+        let (pool, writer) = queue().await;
+        let producer_count = 8usize;
+        let requests_per_producer = 30usize;
+        let mut producers = Vec::with_capacity(producer_count);
+
+        for producer in 0..producer_count {
+            let writer = writer.clone();
+            producers.push(tokio::spawn(async move {
+                let mut successful = 0usize;
+                let mut failed = 0usize;
+                for sequence in 0..requests_per_producer {
+                    let request = if sequence % 11 == 0 {
+                        writer.execute(
+                            "concurrent-soak-injected-failure",
+                            vec![WriteStatement::new(
+                                "INSERT INTO missing_soak_table(value) VALUES(?)",
+                                vec![SqliteValue::Text(format!("{producer}:{sequence}"))],
+                            )],
+                        ).await
+                    } else {
+                        writer.execute(
+                            "concurrent-soak-success",
+                            vec![WriteStatement::new(
+                                "INSERT INTO queue_test(value) VALUES(?)",
+                                vec![SqliteValue::Text(format!("{producer}:{sequence}"))],
+                            )],
+                        ).await
+                    };
+                    match request {
+                        Ok(_) => successful += 1,
+                        Err(_) if sequence % 11 == 0 => failed += 1,
+                        Err(error) => panic!("unexpected concurrent writer failure: {error}"),
+                    }
+                }
+                (successful, failed)
+            }));
+        }
+
+        let mut successful = 0usize;
+        let mut failed = 0usize;
+        for producer in producers {
+            let (producer_successful, producer_failed) = producer.await.unwrap();
+            successful += producer_successful;
+            failed += producer_failed;
+        }
+
+        let expected_failures = producer_count * 3;
+        let expected_successes = producer_count * (requests_per_producer - 3);
+        assert_eq!(failed, expected_failures);
+        assert_eq!(successful, expected_successes);
+
+        let persisted_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM queue_test")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(persisted_rows, expected_successes as i64);
+
+        let metrics = writer.metrics().await.unwrap();
+        assert_eq!(metrics.completed_requests, expected_successes as i64);
+        assert_eq!(metrics.failed_requests, expected_failures as i64);
+        assert_eq!(
+            metrics.completed_requests + metrics.failed_requests,
+            (producer_count * requests_per_producer) as i64,
+            "every admitted request must reach a terminal state"
+        );
+        pool.close().await;
+    }
+
+    #[tokio::test]
     async fn bounded_queue_applies_backpressure_without_dropping_requests() {
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
