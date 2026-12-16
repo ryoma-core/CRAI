@@ -261,7 +261,7 @@ pub async fn recover_interrupted_jobs(writer: &crate::sqlite_writer::SqliteWrite
     Ok(())
 }
 
-#[derive(Deserialize)]#[derive(Deserialize)]
+#[derive(Deserialize)]
 pub struct CreateResearchRequest {
     query: String,
 }
