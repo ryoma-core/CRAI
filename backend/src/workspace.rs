@@ -1629,24 +1629,30 @@ pub async fn connect_project(
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     let conversation_id = if let Some(conversation_id) = existing_conversation {
-        sqlx::query("UPDATE conversations SET is_archived = 1 WHERE id = ? AND project_id = ?")
-            .bind(&conversation_id)
-            .bind(&id)
-            .execute(&state.user_db)
-            .await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        state.user_writer.execute(
+            "workspace.ensure_project_archive_conversation",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "UPDATE conversations SET is_archived = 1 WHERE id = ? AND project_id = ?",
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                ],
+            ).expect_rows_affected(1)],
+        ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         conversation_id
     } else {
         let conversation_id = Uuid::new_v4().to_string();
-        sqlx::query(
-            "INSERT INTO conversations (id, project_id, title, is_archived) VALUES (?, ?, ?, 1)",
-        )
-        .bind(&conversation_id)
-        .bind(&id)
-        .bind(format!("{project_name} 프로젝트"))
-        .execute(&state.user_db)
-        .await
-        .map_err(|error| api_error(
+        state.user_writer.execute(
+            "workspace.create_connected_project_archive_conversation",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "INSERT INTO conversations (id, project_id, title, is_archived) VALUES (?, ?, ?, 1)",
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(format!("{project_name} 프로젝트")),
+                ],
+            )],
+        ).await.map_err(|error| api_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("Project folder was connected, but its archive conversation could not be created: {error}"),
         ))?;
