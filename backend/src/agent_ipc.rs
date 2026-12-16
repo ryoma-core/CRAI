@@ -20,28 +20,89 @@ pub struct IpcRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct IpcResponse {
     pub correlation_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub responder_id: Option<String>,
+    /// Compact transport status: 0x01 = success, 0x00 = failure.
+    /// The structured fields below remain authoritative for diagnostics/results.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_byte: Option<u8>,
     pub result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result_ref: Option<String>,
     pub error: Option<crate::task_protocol::TaskError>,
 }
 
 impl IpcResponse {
     pub fn success(correlation_id: impl Into<String>, result: Value) -> Self {
-        Self { correlation_id: correlation_id.into(), result: Some(result), error: None }
+        Self {
+            correlation_id: correlation_id.into(),
+            task_id: None,
+            responder_id: None,
+            status_byte: Some(0x01),
+            result: Some(result),
+            result_ref: None,
+            error: None,
+        }
     }
 
     pub fn failure(
         correlation_id: impl Into<String>,
         error: crate::task_protocol::TaskError,
     ) -> Self {
-        Self { correlation_id: correlation_id.into(), result: None, error: Some(error) }
+        Self {
+            correlation_id: correlation_id.into(),
+            task_id: None,
+            responder_id: None,
+            status_byte: Some(0x00),
+            result: None,
+            result_ref: None,
+            error: Some(error),
+        }
     }
 
-    fn validate(&self) -> Result<(), String> {
+    pub fn with_task_metadata(
+        mut self,
+        task_id: impl Into<String>,
+        responder_id: impl Into<String>,
+    ) -> Self {
+        self.task_id = Some(task_id.into());
+        self.responder_id = Some(responder_id.into());
+        self
+    }
+
+    pub fn with_result_reference(mut self, reference: impl Into<String>) -> Self {
+        self.result = None;
+        self.result_ref = Some(reference.into());
+        self.status_byte = Some(0x01);
+        self.error = None;
+        self
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
         if self.correlation_id.trim().is_empty() || self.correlation_id.len() > 128 {
             return Err("IPC response correlation_id is invalid".into());
         }
-        if self.result.is_some() == self.error.is_some() {
-            return Err("IPC response must contain exactly one of result or error".into());
+        if self.task_id.as_ref().is_some_and(|value| value.trim().is_empty() || value.len() > 128) {
+            return Err("IPC response task_id is invalid".into());
+        }
+        if self.responder_id.as_ref().is_some_and(|value| value.trim().is_empty() || value.len() > 256) {
+            return Err("IPC response responder_id is invalid".into());
+        }
+        if self.result.is_some() as u8 + self.result_ref.is_some() as u8 + self.error.is_some() as u8 != 1 {
+            return Err("IPC response must contain exactly one of result, result_ref or error".into());
+        }
+        if self.result_ref.as_ref().is_some_and(|value| value.trim().is_empty() || value.len() > 2048) {
+            return Err("IPC response result_ref is invalid".into());
+        }
+        if let Some(status) = self.status_byte {
+            if status > 0x01 {
+                return Err("IPC response status_byte must be 0x00 or 0x01".into());
+            }
+            if (status == 0x01) != (self.error.is_none()) {
+                return Err("IPC response status_byte does not match its result/error state".into());
+            }
         }
         Ok(())
     }
