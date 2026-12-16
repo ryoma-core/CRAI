@@ -1063,4 +1063,76 @@ mod tests {
         pool.close().await;
     }
 
+
+    #[tokio::test]
+    async fn bounded_queue_applies_backpressure_without_dropping_requests() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE queue_test(id INTEGER PRIMARY KEY, value TEXT NOT NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let writer = SqliteWriteQueue::start_with_capacity(pool.clone(), "bounded-test", 1)
+            .await
+            .unwrap();
+
+        let guard = writer.lock_transaction().await;
+        let first = writer
+            .submit_with_request_id(
+                "bounded-1",
+                "backpressure-test",
+                vec![WriteStatement::new(
+                    "INSERT INTO queue_test(value) VALUES(?)",
+                    vec![SqliteValue::Text("first".into())],
+                )],
+            )
+            .await
+            .unwrap();
+
+        let second_writer = writer.clone();
+        let second = tokio::spawn(async move {
+            second_writer
+                .execute(
+                    "backpressure-test",
+                    vec![WriteStatement::new(
+                        "INSERT INTO queue_test(value) VALUES(?)",
+                        vec![SqliteValue::Text("second".into())],
+                    )],
+                )
+                .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!second.is_finished(), "second request should wait for the worker");
+
+        let third_writer = writer.clone();
+        let third = tokio::spawn(async move {
+            third_writer
+                .execute(
+                    "backpressure-test",
+                    vec![WriteStatement::new(
+                        "INSERT INTO queue_test(value) VALUES(?)",
+                        vec![SqliteValue::Text("third".into())],
+                    )],
+                )
+                .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!third.is_finished(), "full bounded queue must apply backpressure");
+
+        drop(guard);
+        first.wait().await.unwrap();
+        second.await.unwrap().unwrap();
+        third.await.unwrap().unwrap();
+
+        let values: Vec<String> = sqlx::query_scalar("SELECT value FROM queue_test ORDER BY id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(values, vec!["first", "second", "third"]);
+        pool.close().await;
+    }
+
 }
