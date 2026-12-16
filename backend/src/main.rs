@@ -1805,21 +1805,21 @@ async fn create_knowledge_research_request(
     }
     let id = Uuid::new_v4().to_string();
     let now = unix_timestamp()?;
-    sqlx::query(
-        "INSERT INTO knowledge_research_requests
-         (id, query, scope_json, status, created_at_unix, updated_at_unix)
-         VALUES (?, ?, ?, 'pending', ?, ?)",
-    )
-    .bind(&id)
-    .bind(query)
-    .bind(request.scope_json.as_deref())
-    .bind(now)
-    .bind(now)
-    .execute(&state.agent_db)
-    .await
-    .map_err(|error| (
+    state.agent_writer.execute(
+        "knowledge.create_research_request",
+        vec![sqlite_writer::WriteStatement::new(
+            "INSERT INTO knowledge_research_requests (id, query, scope_json, status, created_at_unix, updated_at_unix) VALUES (?, ?, ?, 'pending', ?, ?)",
+            vec![
+                sqlite_writer::SqliteValue::Text(id.clone()),
+                sqlite_writer::SqliteValue::Text(query.to_owned()),
+                request.scope_json.as_deref().map(|value| sqlite_writer::SqliteValue::Text(value.to_owned())).unwrap_or(sqlite_writer::SqliteValue::Null),
+                sqlite_writer::SqliteValue::Integer(now),
+                sqlite_writer::SqliteValue::Integer(now),
+            ],
+        )],
+    ).await.map_err(|error| (
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Research request could not be saved", "details": error.to_string() })),
+        Json(json!({ "error": "Research request could not be saved", "details": error })),
     ))?;
     Ok(Json(json!({
         "request_id": id,
@@ -2148,30 +2148,23 @@ async fn set_knowledge_refresh_schedule(
         ));
     }
 
-    sqlx::query(
-        "INSERT INTO knowledge_refresh_schedules
-         (source_id, interval_seconds, enabled, next_refresh_at_unix, created_at_unix, updated_at_unix)
-         VALUES (?, ?, ?, CAST(strftime('%s','now') AS INTEGER) + ?, CAST(strftime('%s','now') AS INTEGER), CAST(strftime('%s','now') AS INTEGER))
-         ON CONFLICT(source_id) DO UPDATE SET
-           interval_seconds = excluded.interval_seconds,
-           enabled = excluded.enabled,
-           next_refresh_at_unix = excluded.next_refresh_at_unix,
-           last_error = NULL,
-           failure_count = 0,
-           updated_at_unix = excluded.updated_at_unix",
-    )
-    .bind(&source_id)
-    .bind(request.interval_seconds)
-    .bind(request.enabled)
-    .bind(request.interval_seconds)
-    .execute(&state.agent_db)
-    .await
-    .map_err(|error| {
+    state.agent_writer.execute(
+        "knowledge.upsert_refresh_schedule",
+        vec![sqlite_writer::WriteStatement::new(
+            "INSERT INTO knowledge_refresh_schedules (source_id, interval_seconds, enabled, next_refresh_at_unix, created_at_unix, updated_at_unix) VALUES (?, ?, ?, CAST(strftime('%s','now') AS INTEGER) + ?, CAST(strftime('%s','now') AS INTEGER), CAST(strftime('%s','now') AS INTEGER)) ON CONFLICT(source_id) DO UPDATE SET interval_seconds=excluded.interval_seconds, enabled=excluded.enabled, next_refresh_at_unix=excluded.next_refresh_at_unix, last_error=NULL, failure_count=0, updated_at_unix=excluded.updated_at_unix",
+            vec![
+                sqlite_writer::SqliteValue::Text(source_id.clone()),
+                sqlite_writer::SqliteValue::Integer(request.interval_seconds),
+                sqlite_writer::SqliteValue::Integer(i64::from(request.enabled)),
+                sqlite_writer::SqliteValue::Integer(request.interval_seconds),
+            ],
+        )],
+    ).await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({
                 "error": "Refresh schedule could not be saved",
-                "details": error.to_string()
+                "details": error
             })),
         )
     })?;
@@ -2188,23 +2181,25 @@ async fn delete_knowledge_refresh_schedule(
     axum::extract::Path(source_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    let result = sqlx::query("DELETE FROM knowledge_refresh_schedules WHERE source_id = ?")
-        .bind(&source_id)
-        .execute(&state.agent_db)
-        .await
-        .map_err(|error| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({
-                    "error": "Refresh schedule could not be deleted",
-                    "details": error.to_string()
-                })),
-            )
-        })?;
+    let result = state.agent_writer.execute(
+        "knowledge.delete_refresh_schedule",
+        vec![sqlite_writer::WriteStatement::new(
+            "DELETE FROM knowledge_refresh_schedules WHERE source_id = ?",
+            vec![sqlite_writer::SqliteValue::Text(source_id.clone())],
+        )],
+    ).await.map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error": "Refresh schedule could not be deleted",
+                "details": error
+            })),
+        )
+    })?;
 
     Ok(Json(json!({
         "source_id": source_id,
-        "deleted": result.rows_affected() > 0
+        "deleted": result.rows_affected > 0
     })))
 }
 
@@ -2275,18 +2270,15 @@ fn spawn_knowledge_refresh_scheduler(state: Arc<AppState>) {
                 let source_id: String = sqlx::Row::get(&row, "source_id");
                 let interval_seconds: i64 = sqlx::Row::get(&row, "interval_seconds");
 
-                let claimed = sqlx::query(
-                    "UPDATE knowledge_refresh_schedules
-                     SET next_refresh_at_unix = CAST(strftime('%s','now') AS INTEGER) + 900,
-                         updated_at_unix = CAST(strftime('%s','now') AS INTEGER)
-                     WHERE source_id = ? AND enabled = 1
-                       AND next_refresh_at_unix <= CAST(strftime('%s','now') AS INTEGER)",
-                )
-                .bind(&source_id)
-                .execute(&state.agent_db)
-                .await;
+                let claimed = state.agent_writer.execute(
+                    "knowledge.claim_refresh_schedule",
+                    vec![sqlite_writer::WriteStatement::new(
+                        "UPDATE knowledge_refresh_schedules SET next_refresh_at_unix=CAST(strftime('%s','now') AS INTEGER)+900, updated_at_unix=CAST(strftime('%s','now') AS INTEGER) WHERE source_id=? AND enabled=1 AND next_refresh_at_unix<=CAST(strftime('%s','now') AS INTEGER)",
+                        vec![sqlite_writer::SqliteValue::Text(source_id.clone())],
+                    )],
+                ).await;
 
-                if !matches!(claimed, Ok(result) if result.rows_affected() == 1) {
+                if !matches!(claimed, Ok(result) if result.rows_affected == 1) {
                     continue;
                 }
 
@@ -2298,19 +2290,16 @@ fn spawn_knowledge_refresh_scheduler(state: Arc<AppState>) {
 
                 match refresh {
                     Ok(_) => {
-                        let _ = sqlx::query(
-                            "UPDATE knowledge_refresh_schedules
-                             SET last_refresh_at_unix = CAST(strftime('%s','now') AS INTEGER),
-                                 next_refresh_at_unix = CAST(strftime('%s','now') AS INTEGER) + ?,
-                                 last_error = NULL,
-                                 failure_count = 0,
-                                 updated_at_unix = CAST(strftime('%s','now') AS INTEGER)
-                             WHERE source_id = ?",
-                        )
-                        .bind(interval_seconds)
-                        .bind(&source_id)
-                        .execute(&state.agent_db)
-                        .await;
+                        let _ = state.agent_writer.execute(
+                            "knowledge.complete_refresh_schedule",
+                            vec![sqlite_writer::WriteStatement::new(
+                                "UPDATE knowledge_refresh_schedules SET last_refresh_at_unix=CAST(strftime('%s','now') AS INTEGER), next_refresh_at_unix=CAST(strftime('%s','now') AS INTEGER)+?, last_error=NULL, failure_count=0, updated_at_unix=CAST(strftime('%s','now') AS INTEGER) WHERE source_id=?",
+                                vec![
+                                    sqlite_writer::SqliteValue::Integer(interval_seconds),
+                                    sqlite_writer::SqliteValue::Text(source_id.clone()),
+                                ],
+                            )],
+                        ).await;
                     }
                     Err((status, body)) => {
                         let details = body
@@ -2320,19 +2309,16 @@ fn spawn_knowledge_refresh_scheduler(state: Arc<AppState>) {
                             .or_else(|| body.0.get("error").and_then(Value::as_str))
                             .unwrap_or("scheduled refresh failed");
 
-                        let _ = sqlx::query(
-                            "UPDATE knowledge_refresh_schedules
-                             SET last_error = ?,
-                                 failure_count = MIN(failure_count + 1, 16),
-                                 next_refresh_at_unix = CAST(strftime('%s','now') AS INTEGER)
-                                     + MIN(21600, 300 * (1 << MIN(failure_count, 7))),
-                                 updated_at_unix = CAST(strftime('%s','now') AS INTEGER)
-                             WHERE source_id = ?",
-                        )
-                        .bind(format!("HTTP {}: {}", status.as_u16(), details))
-                        .bind(&source_id)
-                        .execute(&state.agent_db)
-                        .await;
+                        let _ = state.agent_writer.execute(
+                            "knowledge.fail_refresh_schedule",
+                            vec![sqlite_writer::WriteStatement::new(
+                                "UPDATE knowledge_refresh_schedules SET last_error=?, failure_count=MIN(failure_count+1,16), next_refresh_at_unix=CAST(strftime('%s','now') AS INTEGER)+MIN(21600,300*(1 << MIN(failure_count,7))), updated_at_unix=CAST(strftime('%s','now') AS INTEGER) WHERE source_id=?",
+                                vec![
+                                    sqlite_writer::SqliteValue::Text(format!("HTTP {}: {}", status.as_u16(), details)),
+                                    sqlite_writer::SqliteValue::Text(source_id.clone()),
+                                ],
+                            )],
+                        ).await;
 
                         eprintln!("Scheduled Knowledge refresh failed for {source_id}: {details}");
                     }
@@ -2917,22 +2903,22 @@ async fn review_knowledge_claim(
     }
     let review_id = Uuid::new_v4().to_string();
     let now = unix_timestamp()?;
-    sqlx::query(
-        "INSERT INTO knowledge_claim_reviews
-         (id, claim_id, reviewer, assessment, rationale, evidence_quote, created_at_unix)
-         VALUES (?, ?, 'local_llm', ?, ?, ?, ?)",
-    )
-    .bind(&review_id)
-    .bind(&claim_id)
-    .bind(assessment)
-    .bind(rationale)
-    .bind(if evidence_quote.is_empty() { None } else { Some(evidence_quote) })
-    .bind(now)
-    .execute(&state.agent_db)
-    .await
-    .map_err(|error| (
+    state.agent_writer.execute(
+        "knowledge.persist_claim_review",
+        vec![sqlite_writer::WriteStatement::new(
+            "INSERT INTO knowledge_claim_reviews (id, claim_id, reviewer, assessment, rationale, evidence_quote, created_at_unix) VALUES (?, ?, 'local_llm', ?, ?, ?, ?)",
+            vec![
+                sqlite_writer::SqliteValue::Text(review_id.clone()),
+                sqlite_writer::SqliteValue::Text(claim_id.clone()),
+                sqlite_writer::SqliteValue::Text(assessment.to_owned()),
+                sqlite_writer::SqliteValue::Text(rationale.to_owned()),
+                if evidence_quote.is_empty() { sqlite_writer::SqliteValue::Null } else { sqlite_writer::SqliteValue::Text(evidence_quote.to_owned()) },
+                sqlite_writer::SqliteValue::Integer(now),
+            ],
+        )],
+    ).await.map_err(|error| (
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Claim review could not be persisted", "details": error.to_string() })),
+        Json(json!({ "error": "Claim review could not be persisted", "details": error })),
     ))?;
     Ok(Json(json!({
         "review_id": review_id,
@@ -3053,22 +3039,22 @@ async fn create_knowledge_claim(
     .to_string();
     let id = Uuid::new_v4().to_string();
     let now = unix_timestamp()?;
-    sqlx::query(
-        "INSERT INTO knowledge_claims
-         (id, artifact_id, claim_text, evidence_reference, validation_status, validation_notes, created_at_unix)
-         VALUES (?, ?, ?, ?, 'unverified', ?, ?)",
-    )
-    .bind(&id)
-    .bind(&artifact_id)
-    .bind(claim_text)
-    .bind(&evidence_reference)
-    .bind(request.validation_notes.as_deref())
-    .bind(now)
-    .execute(&state.agent_db)
-    .await
-    .map_err(|error| (
+    state.agent_writer.execute(
+        "knowledge.create_claim",
+        vec![sqlite_writer::WriteStatement::new(
+            "INSERT INTO knowledge_claims (id, artifact_id, claim_text, evidence_reference, validation_status, validation_notes, created_at_unix) VALUES (?, ?, ?, ?, 'unverified', ?, ?)",
+            vec![
+                sqlite_writer::SqliteValue::Text(id.clone()),
+                sqlite_writer::SqliteValue::Text(artifact_id.clone()),
+                sqlite_writer::SqliteValue::Text(claim_text.to_owned()),
+                sqlite_writer::SqliteValue::Text(evidence_reference.clone()),
+                request.validation_notes.as_deref().map(|value| sqlite_writer::SqliteValue::Text(value.to_owned())).unwrap_or(sqlite_writer::SqliteValue::Null),
+                sqlite_writer::SqliteValue::Integer(now),
+            ],
+        )],
+    ).await.map_err(|error| (
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Knowledge claim could not be saved", "details": error.to_string() })),
+        Json(json!({ "error": "Knowledge claim could not be saved", "details": error })),
     ))?;
     Ok(Json(json!({
         "claim_id": id,
