@@ -254,6 +254,9 @@ enum WriterOperation {
     CrossSystemProjectionRebuild {
         project_id: String,
     },
+    AgentMessagePublish {
+        command: crate::agent_message_bus::MessagePublishCommand,
+    },
 }
 
 #[derive(Default)]
@@ -1317,6 +1320,21 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_agent_message_publish_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::agent_message_bus::MessagePublishCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "agent_message.publish")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::AgentMessagePublish { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn execute(
         &self,
         requester: impl Into<String>,
@@ -1567,6 +1585,10 @@ async fn process_request_once(
             WriterOperation::CrossSystemProjectionRebuild { project_id } =>
                 crate::cross_system_ledger::rebuild_project_projection_in_transaction(
                     &mut *transaction, project_id
+                ).await,
+            WriterOperation::AgentMessagePublish { command } =>
+                crate::agent_message_bus::publish_message_in_transaction(
+                    &mut *transaction, command
                 ).await,
         };
         let event_result = match operation_result {
