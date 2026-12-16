@@ -2827,13 +2827,6 @@ pub async fn evaluate_memory_lifecycle_in_transaction(
     connection: &mut SqliteConnection,
     experience_id: &str,
 ) -> Result<Value, String> {
-    // Keep provenance evaluation and its lifecycle append on the same serialized
-    // snapshot so a concurrent delete cannot leave an orphan lifecycle event.
-    let mut tx = state
-        .agent_db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|error| format!("Memory lifecycle evaluation failed: {error}"))?;
     let row=sqlx::query("SELECT category,outcome,confidence,verification_status,source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,verified_at_unix,created_at FROM cognitive_experiences WHERE id=?")
         .bind(&experience_id).fetch_optional(&mut *connection).await.map_err(|error| format!("Memory lifecycle evaluation failed: {error}"))?
          .ok_or_else(|| "EXPERIENCE_NOT_FOUND: Cognitive experience not found".to_owned())?;
@@ -2882,6 +2875,14 @@ pub async fn evaluate_memory_lifecycle_in_transaction(
         .bind(&id).bind(&experience_id).bind(next_state).bind(reason).bind(evidence.to_string()).bind(now)
         .execute(&mut *connection).await.map_err(|error| format!("Memory lifecycle evaluation failed: {error}"))?;
 
+    Ok(json!({
+        "experience_id": experience_id,
+        "state": next_state,
+        "reason": reason,
+        "evidence": evidence,
+        "recorded": true,
+        "policy": "Evaluation never deletes memory. Quarantine and archive are reversible lifecycle states."
+    }))
 }
 
 pub async fn evaluate_memory_lifecycle(
