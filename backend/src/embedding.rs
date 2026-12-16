@@ -1277,7 +1277,7 @@ mod tests {
     async fn cached_provider_evicts_least_recently_used_vectors_by_byte_budget() {
         let inner = counting_provider(Duration::ZERO);
         let cached =
-            CachedEmbeddingProvider::new(inner.clone(), 140, Duration::from_secs(60));
+            CachedEmbeddingProvider::new(inner.clone(), 150, Duration::from_secs(60));
         cached
             .embed(&["first".to_string(), "second".to_string()])
             .await
