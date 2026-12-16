@@ -3954,22 +3954,21 @@ async fn extract_knowledge_source_version(
     let content_hash = hex::encode(sha2::Sha256::digest(content.as_bytes()));
     let artifact_id = Uuid::new_v4().to_string();
     let now = unix_timestamp()?;
-    sqlx::query(
-        "INSERT INTO knowledge_artifacts
-         (id, source_version_id, artifact_type, format, content, content_sha256, created_at_unix)
-         VALUES (?, ?, 'extracted_text', 'application/vnd.crai.extracted-sections+json', ?, ?, ?)
-         ON CONFLICT(source_version_id, artifact_type, content_sha256) DO NOTHING",
-    )
-    .bind(&artifact_id)
-    .bind(&version_id)
-    .bind(&content)
-    .bind(&content_hash)
-    .bind(now)
-    .execute(&state.agent_db)
-    .await
-    .map_err(|error| (
+    state.agent_writer.execute(
+        "knowledge.persist_extracted_artifact",
+        vec![sqlite_writer::WriteStatement::new(
+            "INSERT INTO knowledge_artifacts (id, source_version_id, artifact_type, format, content, content_sha256, created_at_unix) VALUES (?, ?, 'extracted_text', 'application/vnd.crai.extracted-sections+json', ?, ?, ?) ON CONFLICT(source_version_id, artifact_type, content_sha256) DO NOTHING",
+            vec![
+                sqlite_writer::SqliteValue::Text(artifact_id.clone()),
+                sqlite_writer::SqliteValue::Text(version_id.clone()),
+                sqlite_writer::SqliteValue::Text(content.clone()),
+                sqlite_writer::SqliteValue::Text(content_hash.clone()),
+                sqlite_writer::SqliteValue::Integer(now),
+            ],
+        )],
+    ).await.map_err(|error| (
         StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Extracted artifact could not be saved", "details": error.to_string() })),
+        Json(json!({ "error": "Extracted artifact could not be saved", "details": error })),
     ))?;
     let persisted_artifact_id: String = sqlx::query_scalar(
         "SELECT id FROM knowledge_artifacts
@@ -3993,21 +3992,23 @@ async fn extract_knowledge_source_version(
             *frequencies.entry(term).or_default() += 1;
         }
         let entries: Vec<(String, i64)> = frequencies.into_iter().collect();
-        for batch in entries.chunks(200) {
-            let mut builder = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-                "INSERT OR IGNORE INTO knowledge_artifact_terms
-                 (artifact_id, section_index, term, term_frequency) ",
-            );
-            builder.push_values(batch, |mut row, (term, frequency)| {
-                row.push_bind(&persisted_artifact_id)
-                    .push_bind(section_index as i64)
-                    .push_bind(term)
-                    .push_bind(*frequency);
-            });
-            builder.build().execute(&state.agent_db).await.map_err(|error| (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": "Incremental acquisition index could not be updated", "details": error.to_string() })),
-            ))?;
+        for batch in entries.chunks(32) {
+            let statements = batch.iter().map(|(term, frequency)| {
+                sqlite_writer::WriteStatement::new(
+                    "INSERT OR IGNORE INTO knowledge_artifact_terms (artifact_id, section_index, term, term_frequency) VALUES (?, ?, ?, ?)",
+                    vec![
+                        sqlite_writer::SqliteValue::Text(persisted_artifact_id.clone()),
+                        sqlite_writer::SqliteValue::Integer(section_index as i64),
+                        sqlite_writer::SqliteValue::Text(term.clone()),
+                        sqlite_writer::SqliteValue::Integer(*frequency),
+                    ],
+                )
+            }).collect();
+            state.agent_writer.execute("knowledge.index_extracted_artifact_terms", statements)
+                .await.map_err(|error| (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": "Incremental acquisition index could not be updated", "details": error })),
+                ))?;
         }
     }
     Ok(Json(json!({
