@@ -961,11 +961,17 @@ mod tests {
             lease_owner: None,
             lease_expires_at_unix_ms: None,
             error: None,
+            cancel_requested_at_unix_ms: None,
+            acknowledged_at_unix_ms: None,
         }
     }
 
     #[test]
     fn sqlite_failure_classifier_separates_pool_busy_and_locked() {
+        assert_eq!(
+            classify_sqlite_error(&sqlx::Error::PoolTimedOut),
+            SqliteFailureClass::PoolTimeout
+        );
         assert_eq!(
             classify_sqlite_failure_code(None, "pool acquire timed out"),
             SqliteFailureClass::Other
