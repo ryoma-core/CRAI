@@ -751,6 +751,48 @@ impl SqliteWriteQueue {
             .await
     }
 
+    /// Enqueue a durable request and wait for the worker's journal-admission
+    /// acknowledgement. Task callers provide a deadline so a saturated queue
+    /// cannot hold the caller beyond its Task Envelope lifetime.
+    async fn enqueue_persisted_request(
+        &self,
+        request: PersistedRequest,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<WriteTicket, String> {
+        let request_id = request.request_id.clone();
+        let encoded = serde_json::to_vec(&request)
+            .map_err(|error| format!("SQLite write request serialization failed: {error}"))?;
+        if encoded.len() > MAX_REQUEST_BYTES {
+            return Err("SQLite write request exceeds the 1 MiB limit".into());
+        }
+        let (accepted_tx, accepted_rx) = oneshot::channel();
+        let (completed_tx, completed_rx) = oneshot::channel();
+        let enqueue = self.sender.send(Enqueue {
+            request,
+            accepted: accepted_tx,
+            completed: completed_tx,
+        });
+        if let Some(deadline) = deadline {
+            tokio::time::timeout_at(deadline, enqueue)
+                .await
+                .map_err(|_| format!("SQLite Writer task {request_id} deadline expired while waiting for queue capacity"))?
+                .map_err(|_| "SQLite writer queue is unavailable".to_string())?;
+            tokio::time::timeout_at(deadline, accepted_rx)
+                .await
+                .map_err(|_| format!("SQLite Writer task {request_id} deadline expired while awaiting durable admission; reconcile by task ID"))?
+                .map_err(|_| "SQLite writer stopped before acknowledging admission".to_string())??;
+        } else {
+            enqueue.await
+                .map_err(|_| "SQLite writer queue is unavailable".to_string())?;
+            accepted_rx.await
+                .map_err(|_| "SQLite writer stopped before acknowledging admission".to_string())??;
+        }
+        Ok(WriteTicket {
+            request_id,
+            completed: completed_rx,
+        })
+    }
+
     /// Submit with a caller-owned ID so cancellation cannot make an admitted
     /// request untraceable. Reuse the same ID only when retrying the same intent.
     pub async fn submit_with_request_id(
@@ -813,34 +855,12 @@ impl SqliteWriteQueue {
         }
 
         let request = PersistedRequest {
-            request_id: request_id.clone(),
+            request_id,
             requester,
             statements,
             operation: None,
         };
-        let encoded = serde_json::to_vec(&request)
-            .map_err(|error| format!("SQLite write request serialization failed: {error}"))?;
-        if encoded.len() > MAX_REQUEST_BYTES {
-            return Err("SQLite write request exceeds the 1 MiB limit".into());
-        }
-        let (accepted_tx, accepted_rx) = oneshot::channel();
-        let (completed_tx, completed_rx) = oneshot::channel();
-        self.sender
-            .send(Enqueue {
-                request,
-                accepted: accepted_tx,
-                completed: completed_tx,
-            })
-            .await
-            .map_err(|_| "SQLite writer queue is unavailable".to_string())?;
-        accepted_rx
-            .await
-            .map_err(|_| "SQLite writer stopped before acknowledging admission".to_string())??;
-
-        Ok(WriteTicket {
-            request_id,
-            completed: completed_rx,
-        })
+        self.enqueue_persisted_request(request, None).await
     }
 
     /// Admit a trusted SQLite write under the shared versioned Task Protocol.
@@ -865,12 +885,17 @@ impl SqliteWriteQueue {
         if task.is_deadline_expired(now_unix_ms) {
             return Err(format!("SQLite task {} deadline has expired", task.task_id));
         }
-        self.submit_with_request_id(
-            task.task_id.clone(),
-            task.requester_id.clone(),
+        let admission_deadline = tokio::time::Instant::now()
+            + std::time::Duration::from_millis(
+                (task.deadline_at_unix_ms - now_unix_ms) as u64,
+            );
+        let request = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
             statements,
-        )
-        .await
+            operation: None,
+        };
+        self.enqueue_persisted_request(request, Some(admission_deadline)).await
     }
 
     /// Submit an authenticated external ledger ingest. The event and its
@@ -913,24 +938,7 @@ impl SqliteWriteQueue {
                 received_at_unix,
             }),
         };
-        let encoded = serde_json::to_vec(&persisted)
-            .map_err(|error| format!("SQLite Writer operation serialization failed: {error}"))?;
-        if encoded.len() > MAX_REQUEST_BYTES {
-            return Err("SQLite Writer operation exceeds the 1 MiB limit".into());
-        }
-        let (accepted_tx, accepted_rx) = oneshot::channel();
-        let (completed_tx, completed_rx) = oneshot::channel();
-        self.sender.send(Enqueue {
-            request: persisted,
-            accepted: accepted_tx,
-            completed: completed_tx,
-        }).await.map_err(|_| "SQLite writer queue is unavailable".to_string())?;
-        accepted_rx.await
-            .map_err(|_| "SQLite writer stopped before acknowledging admission".to_string())??;
-        Ok(WriteTicket {
-            request_id: task.task_id.clone(),
-            completed: completed_rx,
-        })
+        self.enqueue_persisted_request(persisted, Some(admission_deadline)).await
     }
 
     /// Submit the trusted cross-system ledger append as a typed durable
