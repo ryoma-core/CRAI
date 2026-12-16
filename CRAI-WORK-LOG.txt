@@ -1853,14 +1853,19 @@ Commits:
 - 27f68df51f49b77cafc8ee2bfb98cb4a77c7ed13 — typed patch lock recovery
   operation.
 
-Remaining Workspace operational transactions:
-- Apply/rollback of an individual patch proposal still have direct transactions
-  around filesystem replacement and DB status/audit transitions.
-- Project deletion still has separate User DB and Agent DB transactions; it
-  requires a two-database saga/compensation design under project_lifecycle_lock.
-- Patch batch create, approve, apply and rollback still contain direct
-  transactions and require Writer-owned typed operations.
-- P0-1 remains OPEN.
+Remaining Workspace operational transactions (status updated 2026-12-16):
+- Individual Patch Proposal apply/rollback now submit typed Writer operations
+  for DB status/audit transitions. Filesystem replacement remains outside the
+  SQLite transaction and uses hash-checked compensation.
+- Patch Batch create, approve, apply and rollback now submit typed Writer
+  operations. Batch apply/rollback keep filesystem I/O and hash verification
+  outside the DB transaction; all proposal/batch state changes, linked Agent
+  Run updates, acceptance invalidation where applicable, lineage and audit
+  records execute inside the Writer-owned transaction.
+- Project deletion still coordinates separate User DB and Agent DB
+  transactions and requires an explicit cross-database saga/compensation
+  contract under project_lifecycle_lock.
+- P0-1 remains OPEN pending full production write-path audit and runtime tests.
 
 Verification:
 - Re-fetched Workspace and SQLite Writer source after the changes.
@@ -1923,3 +1928,56 @@ Remaining Workspace operational write paths:
   requires an explicit cross-database saga/compensation contract.
 - Continue the source audit for any remaining direct production Pool writes.
 - P0-1 remains OPEN; no completion claim is made.
+
+2026-12-16 — Patch Batch Apply/Rollback SQLite Writer integration
+------------------------------------------------------------------
+- Added typed PatchBatchApplyCommand and PatchBatchRollbackCommand payloads
+  containing only bounded patch metadata and hashes, not file contents.
+- Added Writer-owned transaction handlers for Patch Batch apply and rollback.
+  Apply transaction updates every proposal, batch status, linked Agent Run
+  state, stale acceptance evidence, repair lineage and audit event atomically.
+  Rollback transaction updates every proposal, persists the rollback manifest,
+  repair lineage and audit event atomically.
+- Moved both handlers' multi-statement SQLite transactions out of Workspace
+  request handlers and into the single Agent SQLite Writer operation path.
+- Kept filesystem writes, read-back verification, per-proposal lock handling
+  and hash-guarded compensation outside the DB transaction. No claim is made
+  that filesystem and SQLite share an atomic transaction.
+- On Writer errors, handlers perform a read-only check of the durable batch
+  state/rollback marker before compensating, to resolve ambiguous commit
+  outcomes without blindly undoing a committed operation.
+- Added Task IPC dispatcher routes for workspace.patch_batch.apply and
+  workspace.patch_batch.rollback, targeting sqlite_writer.agent.
+
+Changed files:
+- backend/src/workspace.rs
+- backend/src/sqlite_writer.rs
+- backend/src/task_dispatcher.rs
+- CRAI-WORK-LOG.txt
+
+Commits:
+- d5f4041a5f29c0ccbb7210fa2075d003d3b72c0b — typed commands and transaction
+  helpers.
+- 7255ce0e1313aeec48ab8640ad33f132ad1771a0 — Writer variants, submit APIs
+  and transaction dispatch.
+- 1f10ce25456bb7947eeee177dfeaf238f433e2c6 — replace handler-owned batch
+  apply/rollback DB transactions with Writer tasks and ambiguity checks.
+- 8de47b93fffce120f86c71d0de4d19c92c1fb67c — expose both operations through
+  Task IPC Dispatcher.
+
+Source verification:
+- Re-fetched Workspace, SQLite Writer and Task Dispatcher after the changes.
+- Confirmed apply_patch_batch and rollback_patch_batch no longer call
+  .begin(), BEGIN IMMEDIATE or lock_transaction(); each submits exactly one
+  typed Writer operation.
+- Confirmed Writer variants, submission APIs, transaction execution branches
+  and IPC operation routes exist.
+- Rust formatting, compilation, unit/integration tests, Windows filesystem
+  failure tests and IPC runtime tests have NOT been run.
+- P0-1 remains OPEN. This is source-level verification, not runtime validation.
+
+Remaining Workspace work:
+- Project deletion still spans User DB and Agent DB and needs a durable
+  cross-database saga/compensation design.
+- Continue auditing all production direct Pool writes and transaction
+  acquisition sites, including non-Workspace modules.
