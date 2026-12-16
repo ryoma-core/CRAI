@@ -331,7 +331,7 @@ impl SqliteWriteQueue {
                 };
 
                 let inserted = sqlx::query(
-                    "INSERT INTO crai_write_requests(request_id,requester,statements_json,status) VALUES(?,?,?,'queued')",
+                    "INSERT OR IGNORE INTO crai_write_requests(request_id,requester,statements_json,status) VALUES(?,?,?,'queued')",
                 )
                 .bind(&envelope.request.request_id)
                 .bind(&envelope.request.requester)
@@ -339,10 +339,45 @@ impl SqliteWriteQueue {
                 .execute(&worker_pool)
                 .await;
 
-                if let Err(error) = inserted {
-                    let message = format!("SQLite write request admission failed: {error}");
-                    let _ = envelope.accepted.send(Err(message.clone()));
-                    let _ = envelope.completed.send(Err(message));
+                let inserted = match inserted {
+                    Ok(result) => result,
+                    Err(error) => {
+                        let message = format!("SQLite write request admission failed: {error}");
+                        let _ = envelope.accepted.send(Err(message.clone()));
+                        let _ = envelope.completed.send(Err(message));
+                        continue;
+                    }
+                };
+
+                if inserted.rows_affected() == 0 {
+                    // A retry with the same durable request ID must never execute
+                    // the write statements a second time. Return the recorded
+                    // terminal outcome, or report that another writer still owns
+                    // the pending request.
+                    let existing = sqlx::query(
+                        "SELECT status,result_json,error_text FROM crai_write_requests WHERE request_id=?",
+                    )
+                    .bind(&envelope.request.request_id)
+                    .fetch_optional(&worker_pool)
+                    .await;
+                    let duplicate_result = match existing {
+                        Ok(Some(row)) => {
+                            let status: String = row.try_get("status").unwrap_or_default();
+                            let result_json: Option<String> = row.try_get("result_json").unwrap_or(None);
+                            let error_text: Option<String> = row.try_get("error_text").unwrap_or(None);
+                            match status.as_str() {
+                                "completed" => result_json
+                                    .ok_or_else(|| "Completed SQLite request has no result payload".to_string())
+                                    .and_then(|value| serde_json::from_str::<WriteResult>(&value).map_err(|error| error.to_string())),
+                                "failed" => Err(error_text.unwrap_or_else(|| "Previous SQLite request failed".into())),
+                                _ => Err("SQLite request with this ID is already pending in another writer".into()),
+                            }
+                        }
+                        Ok(None) => Err("SQLite duplicate request record disappeared during lookup".into()),
+                        Err(error) => Err(format!("SQLite duplicate request lookup failed: {error}")),
+                    };
+                    let _ = envelope.accepted.send(Ok(()));
+                    let _ = envelope.completed.send(duplicate_result);
                     continue;
                 }
 
@@ -936,6 +971,26 @@ mod tests {
                 && name.starts_with("sqlite_")
                 && (kind == "table" || kind == "index")
         }));
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn duplicate_request_id_returns_original_result_without_reexecuting() {
+        let (pool, writer) = queue().await;
+        let statements = vec![WriteStatement::new(
+            "INSERT INTO queue_test(value) VALUES(?)",
+            vec![SqliteValue::Text("exactly-once".into())],
+        )];
+        let first = writer.submit_with_request_id("stable-request-1", "retry-test", statements.clone()).await.unwrap();
+        let first_result = first.wait().await.unwrap();
+        let duplicate = writer.submit_with_request_id("stable-request-1", "retry-test", statements).await.unwrap();
+        let duplicate_result = duplicate.wait().await.unwrap();
+
+        assert_eq!(first_result.request_id, duplicate_result.request_id);
+        assert_eq!(first_result.rows_affected, duplicate_result.rows_affected);
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM queue_test")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(count, 1, "a duplicate request ID must not execute its SQL twice");
         pool.close().await;
     }
 
