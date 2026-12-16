@@ -1008,6 +1008,25 @@ mod elasticsearch_workspace_e2e_tests {
             .await
             .unwrap();
 
+        // Bulk writes are intentionally asynchronous; explicitly refresh the
+        // three test indices to verify read-after-write behavior without
+        // forcing production Agent writes to wait for a shard refresh.
+        for kind in [
+            WorkspaceIndex::Evidence,
+            WorkspaceIndex::AgentResults,
+            WorkspaceIndex::Relationships,
+        ] {
+            let refresh_url = manager
+                .url(&format!("{}/_refresh", manager.index_name(kind)))
+                .unwrap();
+            let response = manager
+                .authenticated(manager.client.post(&refresh_url))
+                .send()
+                .await
+                .unwrap();
+            assert!(response.status().is_success());
+        }
+
         let context = manager
             .search_context_for_execution(&execution_id, "navigation workspace evidence", 10)
             .await
