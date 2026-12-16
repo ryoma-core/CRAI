@@ -1656,8 +1656,8 @@ mod elasticsearch_workspace_e2e_tests {
         }
 
         let (first_claim, second_claim) = tokio::join!(
-            manager.claim_task(&execution_id, "worker-a", Duration::from_secs(30)),
-            manager.claim_task(&execution_id, "worker-b", Duration::from_secs(30)),
+            manager.claim_task(&execution_id, "worker-a", Duration::from_secs(1)),
+            manager.claim_task(&execution_id, "worker-b", Duration::from_secs(1)),
         );
         let claims = [first_claim.unwrap(), second_claim.unwrap()];
         assert_eq!(
