@@ -30,7 +30,7 @@ fn now() -> i64 {
         .unwrap_or(0)
 }
 
-pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
+pub async fn initialize(pool: &sqlx::SqlitePool, writer: &crate::sqlite_writer::SqliteWriteQueue) -> Result<(), sqlx::Error> {
     sqlx::raw_sql(
         r#"
         CREATE TABLE IF NOT EXISTS asset_research_jobs (
@@ -224,18 +224,36 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
         .await?;
     }
 
-    // Preserve interrupted work; never replay outbound requests automatically after restart.
-    sqlx::query(
-        "UPDATE asset_research_jobs
-         SET status='interrupted',
-             error=COALESCE(error,'Backend restarted before research completed'),
-             completed_at_unix=?,updated_at_unix=?
-         WHERE status IN ('queued','running','cancel_requested')",
-    )
-    .bind(timestamp)
-    .bind(timestamp)
-    .execute(pool)
-    .await?;
+    // Reclaim partial output from interrupted jobs, then mark them interrupted.
+    // These operational writes go through the same durable single-writer queue.
+    writer.execute(
+        "asset_research.recover_interrupted_jobs",
+        vec![
+            crate::sqlite_writer::WriteStatement::new(
+                "DELETE FROM asset_design_briefs WHERE research_job_id IN (SELECT id FROM asset_research_jobs WHERE status IN ('queued','running','cancel_requested'))",
+                vec![],
+            ),
+            crate::sqlite_writer::WriteStatement::new(
+                "DELETE FROM asset_research_claim_relations WHERE research_job_id IN (SELECT id FROM asset_research_jobs WHERE status IN ('queued','running','cancel_requested'))",
+                vec![],
+            ),
+            crate::sqlite_writer::WriteStatement::new(
+                "DELETE FROM asset_research_claims WHERE research_job_id IN (SELECT id FROM asset_research_jobs WHERE status IN ('queued','running','cancel_requested'))",
+                vec![],
+            ),
+            crate::sqlite_writer::WriteStatement::new(
+                "DELETE FROM asset_research_sources WHERE research_job_id IN (SELECT id FROM asset_research_jobs WHERE status IN ('queued','running','cancel_requested'))",
+                vec![],
+            ),
+            crate::sqlite_writer::WriteStatement::new(
+                "UPDATE asset_research_jobs SET status='interrupted',error=COALESCE(error,'Backend restarted before research completed'),completed_at_unix=?,updated_at_unix=? WHERE status IN ('queued','running','cancel_requested')",
+                vec![
+                    crate::sqlite_writer::SqliteValue::Integer(timestamp),
+                    crate::sqlite_writer::SqliteValue::Integer(timestamp),
+                ],
+            ),
+        ],
+    ).await.map_err(|error| sqlx::Error::Protocol(format!("Asset Research recovery failed: {error}")))?;
 
     Ok(())
 }
@@ -2270,7 +2288,10 @@ mod tests {
         .await
         .unwrap();
 
-        initialize(&pool).await.unwrap();
+        let writer = crate::sqlite_writer::SqliteWriteQueue::start(pool.clone(), "asset-research-test")
+            .await
+            .unwrap();
+        initialize(&pool, &writer).await.unwrap();
 
         let status: String =
             sqlx::query_scalar("SELECT status FROM asset_research_jobs WHERE id='job-1'")
@@ -2296,7 +2317,8 @@ mod tests {
 
         assert_eq!(status, "interrupted");
         assert_eq!(license, "unknown");
-        assert_eq!(source_count, 1);
+        assert_eq!(source_count, 0);
         assert!(has_parent);
+        writer.shutdown().await.unwrap();
     }
 }
