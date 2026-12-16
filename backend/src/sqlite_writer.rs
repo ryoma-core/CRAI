@@ -260,6 +260,12 @@ enum WriterOperation {
     RuntimeAdmissionAttempt {
         command: crate::runtime_manager::RuntimeAdmissionAttemptCommand,
     },
+    WorkspacePatchProposalCreate {
+        command: crate::workspace::PatchProposalCreateCommand,
+    },
+    WorkspacePatchProposalApprove {
+        command: crate::workspace::PatchProposalApproveCommand,
+    },
 }
 
 #[derive(Default)]
@@ -1361,6 +1367,36 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_patch_proposal_create_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::workspace::PatchProposalCreateCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "workspace.patch_proposal.create")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::WorkspacePatchProposalCreate { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
+    pub async fn submit_patch_proposal_approve_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::workspace::PatchProposalApproveCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "workspace.patch_proposal.approve")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::WorkspacePatchProposalApprove { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn execute(
         &self,
         requester: impl Into<String>,
@@ -1618,6 +1654,14 @@ async fn process_request_once(
                 ).await,
             WriterOperation::RuntimeAdmissionAttempt { command } =>
                 crate::runtime_manager::runtime_admission_attempt_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::WorkspacePatchProposalCreate { command } =>
+                crate::workspace::create_patch_proposal_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::WorkspacePatchProposalApprove { command } =>
+                crate::workspace::approve_patch_proposal_in_transaction(
                     &mut *transaction, command
                 ).await,
         };
