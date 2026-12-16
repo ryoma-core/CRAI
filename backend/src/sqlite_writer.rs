@@ -1661,6 +1661,78 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn transient_external_write_lock_is_retried_without_duplicate_execution() {
+        use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
+        use std::time::Duration;
+
+        let path = std::env::temp_dir().join(format!("crai-sqlite-contention-{}.db", Uuid::new_v4()));
+        let options = SqliteConnectOptions::new()
+            .filename(&path)
+            .create_if_missing(true)
+            .journal_mode(SqliteJournalMode::Wal)
+            .busy_timeout(Duration::from_millis(40));
+        let pool = SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect_with(options.clone())
+            .await
+            .unwrap();
+        let blocker_pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE queue_test(id INTEGER PRIMARY KEY, value TEXT NOT NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let writer = SqliteWriteQueue::start(pool.clone(), "contention-test")
+            .await
+            .unwrap();
+
+        // Hold the writer serialization guard so the request journal can be
+        // admitted before a second process-like pool takes SQLite's write lock.
+        let writer_guard = writer.lock_transaction().await;
+        let ticket = writer
+            .submit(
+                "contention-retry-test",
+                vec![WriteStatement::new(
+                    "INSERT INTO queue_test(value) VALUES(?)",
+                    vec![SqliteValue::Text("once".into())],
+                )],
+            )
+            .await
+            .unwrap();
+        let mut blocker = blocker_pool.begin().await.unwrap();
+        sqlx::query("INSERT INTO queue_test(value) VALUES('blocker')")
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        drop(writer_guard);
+
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        blocker.commit().await.unwrap();
+
+        tokio::time::timeout(Duration::from_secs(3), ticket.wait())
+            .await
+            .expect("writer should recover after external lock is released")
+            .unwrap();
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM queue_test WHERE value='once'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 1, "retry must not duplicate the committed write");
+
+        writer.shutdown().await.unwrap();
+        pool.close().await;
+        blocker_pool.close().await;
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(path.with_extension("db-shm"));
+    }
+
+    #[tokio::test]
     async fn shutdown_stops_admission_drains_queue_and_checkpoints_wal() {
         let (pool, writer) = queue().await;
         let mut tickets = Vec::new();
