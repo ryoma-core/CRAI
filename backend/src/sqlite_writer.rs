@@ -365,6 +365,9 @@ enum WriterOperation {
     AgentResumeFailureCleanup {
         command: crate::agent_execution::FailDispatchAfterResumeClaimMissCommand,
     },
+    AgentRunFeedbackPersist {
+        command: crate::agent_execution::PersistAgentRunFeedbackCommand,
+    },
     WorkspacePatchBatchCreate {
         command: crate::workspace::PatchBatchCreateCommand,
     },
@@ -1640,6 +1643,21 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_persist_agent_run_feedback_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::agent_execution::PersistAgentRunFeedbackCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "agent.run.feedback.persist")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::AgentRunFeedbackPersist { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn submit_fail_dispatch_after_resume_claim_miss_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
@@ -2415,6 +2433,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::AgentResumeFailureCleanup { command } =>
                 crate::agent_execution::fail_dispatch_after_resume_claim_miss_in_writer_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::AgentRunFeedbackPersist { command } =>
+                crate::agent_execution::persist_agent_run_feedback_in_writer_transaction(
                     &mut *transaction, command
                 ).await,
             WriterOperation::AssetAgentEnroll { command } =>
