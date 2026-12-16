@@ -6544,6 +6544,7 @@ struct AgentRuntimePoolPermit {
 }
 
 impl AgentRuntimePoolPermit {
+    #[cfg(test)]
     fn new(
         pool: sqlx::SqlitePool,
         lease_id: String,
@@ -6557,6 +6558,7 @@ impl AgentRuntimePoolPermit {
         )
     }
 
+    #[cfg(test)]
     fn new_with_renewal_interval(
         pool: sqlx::SqlitePool,
         lease_id: String,
@@ -6684,9 +6686,7 @@ async fn submit_runtime_pool_lease_write(
 ) -> Result<crate::sqlite_writer::WriteResult, String> {
     let task = crate::workspace::workspace_writer_task(operation);
     let ticket = writer.submit_task(&task, statements).await?;
-    tokio::time::timeout(Duration::from_secs(30), ticket.wait())
-        .await
-        .map_err(|_| format!("Runtime capacity lease Writer task {operation} timed out"))?
+    ticket.wait().await
 }
 
 async fn claim_agent_runtime_pool_lease_queued(
@@ -6789,6 +6789,7 @@ async fn claim_agent_runtime_pool_lease(
     ).await
 }
 
+#[cfg(test)]
 async fn claim_agent_runtime_pool_lease_with_capacity(
     pool: sqlx::SqlitePool,
     runtime_url: String,
@@ -6803,6 +6804,7 @@ async fn claim_agent_runtime_pool_lease_with_capacity(
     .await
 }
 
+#[cfg(test)]
 async fn claim_agent_runtime_pool_lease_with_capacity_and_ttl(
     pool: sqlx::SqlitePool,
     runtime_url: String,
