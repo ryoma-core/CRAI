@@ -367,6 +367,9 @@ impl SqliteWriteQueue {
                 Err(error) => eprintln!("SQLite writer could not load pending requests: {error}"),
             }
 
+            // Terminal journal pruning is maintenance work, not part of every
+            // user write. Batch it to avoid an extra DELETE transaction per request.
+            let mut writes_since_prune = 0usize;
             let mut shutting_down = false;
             loop {
                 let envelope = if shutting_down {
@@ -412,19 +415,58 @@ impl SqliteWriteQueue {
                     }
                 };
 
-                let inserted = sqlx::query(
-                    "INSERT OR IGNORE INTO crai_write_requests(request_id,requester,statements_json,status) VALUES(?,?,?,'queued')",
-                )
-                .bind(&envelope.request.request_id)
-                .bind(&envelope.request.requester)
-                .bind(encoded.clone())
-                .execute(&worker_pool)
-                .await;
+                // Persist the request journal before acknowledging admission. This
+                // write is shared by independent Backend processes, so it must
+                // tolerate the same transient file-lock contention as business writes.
+                let mut admission_attempt = 0usize;
+                let inserted = loop {
+                    let attempt_result = async {
+                        let acquire_started = Instant::now();
+                        let mut connection = worker_pool.acquire().await?;
+                        worker_timing.record_acquire(acquire_started.elapsed());
+                        let query_started = Instant::now();
+                        let result = sqlx::query(
+                            "INSERT OR IGNORE INTO crai_write_requests(request_id,requester,statements_json,status) VALUES(?,?,?,'queued')",
+                        )
+                        .bind(&envelope.request.request_id)
+                        .bind(&envelope.request.requester)
+                        .bind(encoded.clone())
+                        .execute(&mut *connection)
+                        .await;
+                        worker_timing.record_query(query_started.elapsed());
+                        result
+                    }
+                    .await;
+
+                    match attempt_result {
+                        Ok(result) => break Ok(result),
+                        Err(error) => {
+                            worker_timing.record_failure(&error);
+                            let retryable = matches!(
+                                classify_sqlite_error(&error),
+                                SqliteFailureClass::PoolTimeout
+                                    | SqliteFailureClass::SqliteBusy
+                                    | SqliteFailureClass::SqliteLocked
+                            );
+                            if retryable && admission_attempt < SQLITE_CONTENTION_RETRY_LIMIT {
+                                let delay_ms =
+                                    20u64.saturating_mul(1u64 << admission_attempt.min(4));
+                                admission_attempt += 1;
+                                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                                continue;
+                            }
+                            break Err(error);
+                        }
+                    }
+                };
 
                 let inserted = match inserted {
                     Ok(result) => result,
                     Err(error) => {
-                        let message = format!("SQLite write request admission failed: {error}");
+                        let message = format!(
+                            "SQLite write request admission failed after {} contention retries: {error}",
+                            admission_attempt
+                        );
                         let _ = envelope.accepted.send(Err(message.clone()));
                         let _ = envelope.completed.send(Err(message));
                         continue;
@@ -476,8 +518,12 @@ impl SqliteWriteQueue {
                 let _ = envelope.accepted.send(Ok(()));
                 let _write_guard = worker_write_lock.clone().lock_owned().await;
                 let result = process_request(&worker_pool, &envelope.request, &worker_timing).await;
-                if let Err(error) = prune_terminal_requests(&worker_pool).await {
-                    eprintln!("SQLite writer could not prune terminal request history: {error}");
+                writes_since_prune = writes_since_prune.saturating_add(1);
+                if writes_since_prune >= 128 {
+                    if let Err(error) = prune_terminal_requests(&worker_pool).await {
+                        eprintln!("SQLite writer could not prune terminal request history: {error}");
+                    }
+                    writes_since_prune = 0;
                 }
                 let _ = envelope.completed.send(result);
             }
