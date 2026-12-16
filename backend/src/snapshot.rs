@@ -350,6 +350,7 @@ pub async fn create_snapshot(
     let manifest_json = serde_json::to_string(&manifest)
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
+    let _writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
