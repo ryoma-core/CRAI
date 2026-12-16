@@ -100,7 +100,6 @@ use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::Digest;
-use sqlx::Connection;
 use std::path::{Path, PathBuf};
 use std::{
     env,
@@ -7806,12 +7805,7 @@ async fn chat(
         // Project conversations receive the same task lifecycle and work-package
         // context as the Studio Workflow API. Reading task metadata is covered by
         // the existing project-scoped workspace.read grant.
-        let permission_future = agent_control::require_permission_with_pool(
-            state.agent_db.clone(),
-            project_id.to_owned(),
-            "workspace.read".to_owned(),
-            "project".to_owned(),
-        );
+        let permission_future = agent_control::require_permission(&state, project_id, "workspace.read", "project");
         assert_send_future(&permission_future);
         permission_future.await?;
         let agent_context_future = studio_workflow::build_agent_work_context(
@@ -11124,10 +11118,15 @@ async fn search_knowledge_vector_only(
     let retrieval = retriever
         .search_vector_only_typed(&query, request.top_k, Duration::from_secs(timeout_secs))
         .await;
+    let partial_retrieval_details = match &retrieval.outcome {
+        retriever::TypedRetrievalOutcome::Partial(details) => Some(details.clone()),
+        _ => None,
+    };
     let results = match retrieval.outcome {
         retriever::TypedRetrievalOutcome::Success | retriever::TypedRetrievalOutcome::Empty => {
             retrieval.results
         }
+        retriever::TypedRetrievalOutcome::Partial(_) => retrieval.results
         retriever::TypedRetrievalOutcome::Timeout => {
             return Err((
                 StatusCode::GATEWAY_TIMEOUT,
@@ -11149,7 +11148,9 @@ async fn search_knowledge_vector_only(
             ));
         }
     };
-    let retrieval_outcome = if results.is_empty() {
+    let retrieval_outcome = if partial_retrieval_details.is_some() {
+        "partial"
+    } else if results.is_empty() {
         "empty"
     } else {
         "success"
@@ -11174,6 +11175,7 @@ async fn search_knowledge_vector_only(
         "query": query,
         "retrieval_mode": "vector_only",
         "retrieval_outcome": retrieval_outcome,
+                "retrieval_warnings": partial_retrieval_details,
         "vector_index_state": retriever.vector_index_state(),
         "retriever_model": retriever.embedding_model_id(),
         "ann_model": retriever.ann_model_id(),
