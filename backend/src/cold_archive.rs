@@ -210,7 +210,21 @@ fn search_terms(value: &str) -> Vec<String> {
     terms
 }
 
+#[cfg(test)]
 pub(crate) async fn initialize(pool: &SqlitePool, root: &FsPath) -> Result<(), String> {
+    initialize_inner(pool, root).await
+}
+
+pub(crate) async fn initialize_queued(
+    pool: &SqlitePool,
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    root: &FsPath,
+) -> Result<(), String> {
+    let _writer_guard = writer.lock_transaction().await;
+    initialize_inner(pool, root).await
+}
+
+async fn initialize_inner(pool: &SqlitePool, root: &FsPath) -> Result<(), String> {
     fs::create_dir_all(root)
         .map_err(|error| format!("Cold Archive directory creation failed: {error}"))?;
     sqlx::raw_sql(
