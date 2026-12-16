@@ -2925,3 +2925,51 @@ Next Agent Execution targets:
 - Remaining Agent Action / response persistence and verification follow-up
   writes; distinguish read-only Pool acquisition from operational writes.
 - Re-audit Agent Execution for production Pool writes after each migration.
+
+
+2026-12-16 — Agent Execution Writer integration: round progress + resume dispatch
+--------------------------------------------------------------------------------
+- Added typed Writer operation AgentRoundProgressPersist and Task IPC route
+  agent.round.progress.persist. Both fenced resumable-round transaction paths
+  now submit through state.agent_writer:
+  - Persist current round/current action index in
+    agent_run_execution_state after validating the dispatch lease.
+  - Mark the completed action round in agent_run_rounds after validating the
+    same dispatch lease.
+- The dispatch fencing assertion and the associated round-state mutation now
+  share the Writer-owned transaction. The previous direct agent_db BEGIN /
+  COMMIT blocks were removed from execute_resumable_round.
+- Added typed Writer operation AgentDispatchResumeReacquire and Task IPC route
+  agent.dispatch.resume.reacquire. Resume dispatch reacquisition now performs
+  owner/epoch validation, dispatch lease transition, epoch retrieval and linked
+  Project Task transition within one Writer transaction.
+- Preserved the two resume modes: recovery-owned dispatches must retain their
+  owner/epoch and a live claimed lease; ordinary resumes may claim failed,
+  awaiting-approval or intentionally unbounded running dispatches and increment
+  the lease epoch. A failed claim remains a conflict and the existing
+  compensation Writer operation still handles the subsequent Agent Run resume
+  claim miss.
+- Re-fetched Agent Execution, SQLite Writer and Task Dispatcher. Source checks
+  confirm the two production transaction blocks were removed, both typed
+  Writer operations and submit APIs exist, and both Task IPC routes are wired.
+- No cargo fmt/check/clippy/tests, dispatch race tests, queue saturation /
+  recovery tests or Windows runtime validation were run. Source inspection
+  only; no test/build pass is claimed.
+
+Recent commits:
+- 3b71e0bb4184f5ae9dfb767ce6ab671721ef8960
+- b0126f33f5b10d80dc057abf7b82322edad00361
+- f0330d84827737bf3a9b13309dcb789c287a047d
+- 790f07a63b28f1b468f633cd2d122ca722982379
+- e53f7d82882ab877810ef356c18314aa8bc398f6
+- a586bf60279639aafbe212b3823f93f0a3dee067
+- 5a783ffdc6e81cced4d5597f30eb2d88c962f4d2
+- a72fabd49d809ca81321a889d8fbcf76e5dad782
+
+Next Agent Execution targets:
+- Remaining direct transactions in Agent Execution, especially role-state /
+  execution-stage legacy paths and action / checkpoint lifecycle writes.
+- Remaining resume and dispatch state transitions, stale-run recovery and
+  cancellation follow-up operations.
+- Continue distinguishing read-only Pool queries from production writes and
+  retain Pool-backed implementations only for cfg(test) fixtures.
