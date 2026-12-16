@@ -79,7 +79,9 @@ pub fn spawn_writer_telemetry(
                             metrics.transaction_max_micros
                         );
                     }
-                    Err(error) => eprintln!("SQLite writer telemetry [{name}] unavailable: {error}"),
+                    Err(error) => {
+                        eprintln!("SQLite writer telemetry [{name}] unavailable: {error}")
+                    }
                 }
             }
         }
