@@ -996,6 +996,7 @@ pub async fn complete_command(
         )
     })?;
     let timestamp = now();
+    let _writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
@@ -2061,6 +2062,7 @@ pub async fn create_job(
             "priority must be between 0 and 100",
         ));
     }
+    let _writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
@@ -2284,6 +2286,7 @@ pub async fn create_asset_revision(
 
     let id = Uuid::new_v4().to_string();
     let timestamp = now();
+    let _writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
@@ -2473,6 +2476,7 @@ pub async fn update_job_priority(
         ));
     }
     let timestamp = now();
+    let _writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
@@ -2643,6 +2647,7 @@ pub async fn approve_job(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
     let target_project_id = require_asset_project_write(&state, &project_id).await?;
+    let _writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
@@ -3358,6 +3363,7 @@ pub async fn report_job_result(
         ));
     }
 
+    let _writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
@@ -3890,6 +3896,7 @@ pub async fn promote_asset(
             "artifact_url":format!("/api/asset-projects/{project_id}/jobs/{job_id}/artifacts/asset.glb"),
             "sha256":digest,"destination_relative_path":existing_destination,"job_id":job_id
         });
+        let _writer_guard = state.agent_writer.lock_transaction().await;
         let mut retry_tx = state
             .agent_db
             .begin()
@@ -3953,6 +3960,7 @@ pub async fn promote_asset(
         "destination_relative_path":destination,
         "job_id":job_id
     });
+    let _writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
@@ -4019,6 +4027,7 @@ pub async fn cancel_job(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
     let target_project_id = require_asset_project_write(&state, &project_id).await?;
+    let _writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx = state
         .agent_db
         .begin()
