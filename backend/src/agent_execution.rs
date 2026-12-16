@@ -3486,8 +3486,6 @@ pub(crate) fn sensitive_project_path(value: &str) -> bool {
     .any(|suffix| filename.ends_with(suffix))
 }
 
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct CreateAgentRunAssetJobCommand {
     pub project_id: String,
@@ -3605,6 +3603,8 @@ async fn create_agent_run_asset_job_queued(
         .map_err(|error| format!("Decode Agent Run Asset Job result: {error}"))
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum AgentAction {
     InspectProjectFile {
         path: String,
@@ -4914,12 +4914,7 @@ fn dispatch_action(
                         .into(),
                 );
                 }
-                agent_control::require_permission_with_pool(
-                    state.agent_db.clone(),
-                    project_id.clone(),
-                    "workspace.write".to_owned(),
-                    "project".to_owned(),
-                )
+                agent_control::require_permission(&state, project_id, "workspace.write", "project")
                 .await
                 .map_err(|(_, Json(error))| {
                     error
@@ -5065,12 +5060,7 @@ fn dispatch_action(
                             .into(),
                     );
                 }
-                agent_control::require_permission_with_pool(
-                    state.agent_db.clone(),
-                    project_id.clone(),
-                    "workspace.write".to_owned(),
-                    "project".to_owned(),
-                )
+                agent_control::require_permission(&state, project_id, "workspace.write", "project")
                 .await
                 .map_err(|(_, Json(error))| {
                     error
@@ -13511,6 +13501,7 @@ pub async fn process_chat_response(
         "verification_required": awaiting_verification,
         "followup_status": followup_status,
         "repair_strategy_memory_warning":repair_strategy_memory_warning,
+        "action_experience_memory_warning":action_experience_memory_warning,
         "action_rounds": action_rounds,
         "max_action_rounds": 2,
         "max_additional_followup_steps": MAX_ADDITIONAL_FOLLOWUP_STEPS,
@@ -15894,14 +15885,15 @@ pub(crate) async fn resume_run_impl(
     )
     .await
     .err();
-    persist_action_experiences(
-        state.agent_db.clone(),
+    let action_experience_memory_warning = persist_action_experiences_queued(
+        &state.agent_writer,
         project_id.clone(),
         run_id.clone(),
         all_actions.clone(),
         results.clone(),
     )
-    .await;
+    .await
+    .err();
 
     let mut response = json!({
         "run_id":run_id,"status":status,"resumed":true,
