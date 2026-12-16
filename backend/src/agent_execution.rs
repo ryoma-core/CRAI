@@ -3338,6 +3338,105 @@ pub(crate) fn sensitive_project_path(value: &str) -> bool {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct CreateAgentRunAssetJobCommand {
+    pub project_id: String,
+    pub run_id: String,
+    pub action_key: String,
+    pub asset_project_id: String,
+    pub job_id: String,
+    pub job_type: String,
+    pub title: String,
+    pub brief: String,
+    pub parameters_json: String,
+    pub event_type: String,
+    pub created_at_unix: i64,
+}
+
+pub(crate) async fn create_agent_run_asset_job_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: CreateAgentRunAssetJobCommand,
+) -> Result<Value, String> {
+    if !matches!(command.event_type.as_str(), "agent.toolchain_job.requested" | "agent.asset_job.requested") {
+        return Err("Unsupported Agent Run Asset Job event type".into());
+    }
+    sqlx::query(
+        "INSERT INTO asset_jobs
+         (id,asset_project_id,agent_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix)
+         VALUES(?,?,NULL,?,?,?,?, 'awaiting_approval',?,?)",
+    )
+    .bind(command.job_id.clone())
+    .bind(command.asset_project_id.clone())
+    .bind(command.job_type.clone())
+    .bind(command.title.clone())
+    .bind(command.brief.clone())
+    .bind(command.parameters_json)
+    .bind(command.created_at_unix)
+    .bind(command.created_at_unix)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
+    sqlx::query(
+        "INSERT INTO agent_run_asset_jobs
+         (id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix)
+         VALUES(?,?,?,?,?,?,?)",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(command.project_id.clone())
+    .bind(command.run_id.clone())
+    .bind(command.action_key.clone())
+    .bind(command.asset_project_id.clone())
+    .bind(command.job_id.clone())
+    .bind(command.created_at_unix)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
+    agent_control::record_event_in_transaction_owned(
+        &mut *connection,
+        command.project_id.clone(),
+        command.event_type,
+        Some(command.run_id.clone()),
+        json!({
+            "job_id":command.job_id,
+            "asset_project_id":command.asset_project_id,
+            "job_type":command.job_type,
+            "action_key":command.action_key
+        }),
+    ).await.map_err(|error| error.to_string())?;
+    Ok(json!({
+        "job_id":command.job_id,
+        "asset_project_id":command.asset_project_id,
+        "job_type":command.job_type,
+        "status":"awaiting_approval",
+        "approval_required":true,
+        "message":"The job is queued for explicit approval in Asset Workspace; no command has executed yet."
+    }))
+}
+
+async fn create_agent_run_asset_job_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    project_id: String,
+    run_id: String,
+    action_key: String,
+    asset_project_id: String,
+    job_type: String,
+    title: String,
+    brief: String,
+    parameters_json: String,
+    event_type: String,
+) -> Result<Value, String> {
+    let command = CreateAgentRunAssetJobCommand {
+        project_id, run_id, action_key, asset_project_id,
+        job_id: Uuid::new_v4().to_string(), job_type, title, brief,
+        parameters_json, event_type, created_at_unix: now_unix(),
+    };
+    let task = crate::workspace::workspace_writer_task("agent.run.asset_job.create");
+    let ticket = writer.submit_create_agent_run_asset_job_task(&task, command).await?;
+    let result = ticket.wait().await.map_err(|error| format!("Create Agent Run Asset Job: {error}"))?;
+    serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+        .map_err(|error| format!("Decode Agent Run Asset Job result: {error}"))
+}
+
 enum AgentAction {
     InspectProjectFile {
         path: String,
@@ -4669,47 +4768,12 @@ fn dispatch_action(
                     true,
                     brief.len(),
                 )?;
-                let now = now_unix();
-                let job_id = Uuid::new_v4().to_string();
-                let mut tx_connection = state
-                    .agent_db
-                    .acquire()
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let mut tx = (&mut *tx_connection)
-                    .begin()
-                    .await
-                    .map_err(|error| error.to_string())?;
-                sqlx::query(
-                "INSERT INTO asset_jobs
-                 (id,asset_project_id,agent_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix)
-                 VALUES(?,?,NULL,?,?,?,?, 'awaiting_approval',?,?)"
-            ).bind(job_id.clone()).bind(asset_project_id.clone()).bind(job_type.clone()).bind(title.clone()).bind(brief.clone())
-                .bind(json!({}).to_string()).bind(now).bind(now)
-                .execute(&mut *tx).await.map_err(|error|error.to_string())?;
-                sqlx::query(
-                    "INSERT INTO agent_run_asset_jobs
-                 (id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix)
-                 VALUES(?,?,?,?,?,?,?)",
-                )
-                .bind(Uuid::new_v4().to_string())
-                .bind(project_id.clone())
-                .bind(run_id.clone())
-                .bind(action_key.clone())
-                .bind(asset_project_id.clone())
-                .bind(job_id.clone())
-                .bind(now)
-                .execute(&mut *tx)
-                .await
-                .map_err(|error| error.to_string())?;
-                agent_control::record_event_in_transaction_owned(&mut *tx, project_id.clone(), "agent.toolchain_job.requested".to_owned(), Some(run_id.clone()), json!({"job_id":job_id.clone(),"asset_project_id":asset_project_id.clone(),"job_type":job_type.clone(),"action_key":action_key.clone()})).await.map_err(|error|error.to_string())?;
-                tx.commit().await.map_err(|error| error.to_string())?;
-                Ok(json!({
-                    "job_id":job_id,"asset_project_id":asset_project_id,
-                    "job_type":job_type,"status":"awaiting_approval",
-                    "approval_required":true,
-                    "message":"The job is queued for explicit approval in Asset Workspace; no command has executed yet."
-                }))
+                create_agent_run_asset_job_queued(
+                    &state.agent_writer,
+                    project_id.clone(), run_id.clone(), action_key, asset_project_id,
+                    job_type, title, brief, json!({}).to_string(),
+                    "agent.toolchain_job.requested".to_owned(),
+                ).await
             }
             AgentAction::RequestAssetJob {
                 job_type,
@@ -4846,47 +4910,13 @@ fn dispatch_action(
                     true,
                     parameters.to_string().len(),
                 )?;
-                let now = now_unix();
-                let job_id = Uuid::new_v4().to_string();
-                let mut tx_connection = state
-                    .agent_db
-                    .acquire()
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let mut tx = (&mut *tx_connection)
-                    .begin()
-                    .await
-                    .map_err(|error| error.to_string())?;
-                sqlx::query(
-                "INSERT INTO asset_jobs
-                 (id,asset_project_id,agent_id,job_type,title,brief,parameters_json,status,created_at_unix,updated_at_unix)
-                 VALUES(?,?,NULL,?,?,?,?, 'awaiting_approval',?,?)"
-            ).bind(job_id.clone()).bind(asset_project_id.clone()).bind(job_type.clone()).bind(title.clone()).bind(brief.clone())
-                .bind(serde_json::to_string(&parameters).map_err(|error|error.to_string())?).bind(now).bind(now)
-                .execute(&mut *tx).await.map_err(|error|error.to_string())?;
-                sqlx::query(
-                    "INSERT INTO agent_run_asset_jobs
-                 (id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix)
-                 VALUES(?,?,?,?,?,?,?)",
-                )
-                .bind(Uuid::new_v4().to_string())
-                .bind(project_id.clone())
-                .bind(run_id.clone())
-                .bind(action_key.clone())
-                .bind(asset_project_id.clone())
-                .bind(job_id.clone())
-                .bind(now)
-                .execute(&mut *tx)
-                .await
-                .map_err(|error| error.to_string())?;
-                agent_control::record_event_in_transaction_owned(&mut *tx, project_id.clone(), "agent.asset_job.requested".to_owned(), Some(run_id.clone()), json!({"job_id":job_id.clone(),"asset_project_id":asset_project_id.clone(),"job_type":job_type.clone(),"action_key":action_key.clone()})).await.map_err(|error|error.to_string())?;
-                tx.commit().await.map_err(|error| error.to_string())?;
-                Ok(json!({
-                    "job_id":job_id,"asset_project_id":asset_project_id,
-                    "job_type":job_type,"status":"awaiting_approval",
-                    "approval_required":true,
-                    "message":"The job is queued for explicit approval in Asset Workspace; no command has executed yet."
-                }))
+                create_agent_run_asset_job_queued(
+                    &state.agent_writer,
+                    project_id.clone(), run_id.clone(), action_key, asset_project_id,
+                    job_type, title, brief,
+                    serde_json::to_string(&parameters).map_err(|error| error.to_string())?,
+                    "agent.asset_job.requested".to_owned(),
+                ).await
             }
             AgentAction::ProposePatchBatch {
                 title,
