@@ -7213,16 +7213,19 @@ async fn enforce_answer_gate(
                 .to_string();
                 match unix_timestamp() {
                     Ok(now) => {
-                        let saved = sqlx::query(
-                            "INSERT INTO knowledge_research_requests (id, query, scope_json, status, created_at_unix, updated_at_unix) VALUES (?, ?, ?, 'pending', ?, ?)"
-                        )
-                        .bind(request_id.clone())
-                        .bind(search_query.clone())
-                        .bind(scope.clone())
-                        .bind(now)
-                        .bind(now)
-                        .execute(&state.agent_db)
-                        .await;
+                        let saved = state.agent_writer.execute(
+                            "knowledge.queue_answer_gate_research",
+                            vec![sqlite_writer::WriteStatement::new(
+                                "INSERT INTO knowledge_research_requests (id, query, scope_json, status, created_at_unix, updated_at_unix) VALUES (?, ?, ?, 'pending', ?, ?)",
+                                vec![
+                                    sqlite_writer::SqliteValue::Text(request_id.clone()),
+                                    sqlite_writer::SqliteValue::Text(search_query.clone()),
+                                    sqlite_writer::SqliteValue::Text(scope.clone()),
+                                    sqlite_writer::SqliteValue::Integer(now),
+                                    sqlite_writer::SqliteValue::Integer(now),
+                                ],
+                            )],
+                        ).await;
                         if saved.is_ok() {
                             gap["request_id"] = json!(request_id);
                             gap["research_query"] = json!(search_query);
@@ -7767,27 +7770,26 @@ async fn chat(
                 "stage":"implement","action":"execute_claimed_task",
                 "reason":"Task was explicitly claimed by the durable DAG scheduler"
             });
-            let lease_extended = sqlx::query(
-                "UPDATE agent_task_dispatches
-                 SET lease_expires_at_unix=MAX(lease_expires_at_unix,?),updated_at_unix=?
-                 WHERE id=? AND project_id=? AND task_id=? AND status='claimed'
-                   AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>?",
-            )
-            .bind(now.saturating_add(agent_execution::MAX_AGENT_RUN_DURATION_SECONDS + 300))
-            .bind(now)
-            .bind(dispatch_id.clone())
-            .bind(project_id.to_owned())
-            .bind(task_id.clone())
-            .bind(lease_owner.clone())
-            .bind(lease_epoch)
-            .bind(now)
-            .execute(&agent_db)
-            .await
-            .map_err(|error| (
+            let lease_extended = state.agent_writer.execute(
+                "agent.extend_task_dispatch_lease",
+                vec![sqlite_writer::WriteStatement::new(
+                    "UPDATE agent_task_dispatches SET lease_expires_at_unix=MAX(lease_expires_at_unix,?),updated_at_unix=? WHERE id=? AND project_id=? AND task_id=? AND status='claimed' AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>?",
+                    vec![
+                        sqlite_writer::SqliteValue::Integer(now.saturating_add(agent_execution::MAX_AGENT_RUN_DURATION_SECONDS + 300)),
+                        sqlite_writer::SqliteValue::Integer(now),
+                        sqlite_writer::SqliteValue::Text(dispatch_id.clone()),
+                        sqlite_writer::SqliteValue::Text(project_id.to_owned()),
+                        sqlite_writer::SqliteValue::Text(task_id.clone()),
+                        sqlite_writer::SqliteValue::Text(lease_owner.clone()),
+                        sqlite_writer::SqliteValue::Integer(lease_epoch),
+                        sqlite_writer::SqliteValue::Integer(now),
+                    ],
+                )],
+            ).await.map_err(|error| (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error":"Failed to extend Agent dispatch lease","details":error.to_string()})),
+                Json(json!({"error":"Failed to extend Agent dispatch lease","details":error})),
             ))?;
-            if lease_extended.rows_affected() != 1 {
+            if lease_extended.rows_affected != 1 {
                 return Err((
                     StatusCode::CONFLICT,
                     Json(json!({"error":"Task dispatch lease changed before LLM invocation"})),
@@ -9695,15 +9697,18 @@ async fn chat(
         // owns a heartbeat task and must not be borrowed across this await.
         let guard_owner = guard.owner_instance_id().to_owned();
         let guard_token = guard.fencing_token();
-        let completion_update = sqlx::query(
-            "UPDATE query_executions SET generation_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
-        )
-        .bind(execution_id.clone())
-        .bind(state.backend_instance_id.clone())
-        .bind(guard_owner)
-        .bind(guard_token)
-        .execute(&user_db)
-        .await;
+        let completion_update = state.user_writer.execute(
+            "query_execution.mark_generation_completed",
+            vec![sqlite_writer::WriteStatement::new(
+                "UPDATE query_executions SET generation_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'",
+                vec![
+                    sqlite_writer::SqliteValue::Text(execution_id.clone()),
+                    sqlite_writer::SqliteValue::Text(state.backend_instance_id.clone()),
+                    sqlite_writer::SqliteValue::Text(guard_owner),
+                    sqlite_writer::SqliteValue::Integer(guard_token),
+                ],
+            )],
+        ).await;
         if let Err(error) = completion_update {
             eprintln!(
                 "Failed to persist generation completion timestamp for {execution_id}: {error}"
@@ -9785,15 +9790,18 @@ async fn chat(
     {
         let guard_owner = guard.owner_instance_id().to_owned();
         let guard_token = guard.fencing_token();
-        let review_update = sqlx::query(
-            "UPDATE query_executions SET review_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'"
-        )
-        .bind(execution_id.clone())
-        .bind(state.backend_instance_id.clone())
-        .bind(guard_owner)
-        .bind(guard_token)
-        .execute(&user_db)
-        .await;
+        let review_update = state.user_writer.execute(
+            "query_execution.mark_review_completed",
+            vec![sqlite_writer::WriteStatement::new(
+                "UPDATE query_executions SET review_completed_at=CURRENT_TIMESTAMP WHERE id=? AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND status='retrieved'",
+                vec![
+                    sqlite_writer::SqliteValue::Text(execution_id.clone()),
+                    sqlite_writer::SqliteValue::Text(state.backend_instance_id.clone()),
+                    sqlite_writer::SqliteValue::Text(guard_owner),
+                    sqlite_writer::SqliteValue::Integer(guard_token),
+                ],
+            )],
+        ).await;
         if let Err(error) = review_update {
             eprintln!(
                 "Failed to persist reviewer completion timestamp for {execution_id}: {error}"
