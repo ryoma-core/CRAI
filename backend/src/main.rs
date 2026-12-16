@@ -7716,7 +7716,7 @@ async fn acknowledge_cognitive_workspace_delivery(
     {
         Ok(deleted) => Ok(Json(json!({
             "execution_id": execution_id,
-            "cleanup": "completed",
+            "cleanup": if deleted > 0 { "completed" } else { "deferred_or_already_cleaned" },
             "deleted_records": deleted
         }))),
         Err(error) if error.contains("still active") => Err((
