@@ -1788,3 +1788,18 @@ Verification:
 - Remaining BEGIN IMMEDIATE and direct pool writes are test-only fallbacks.
 - No cargo fmt/check/test, multi-process fairness test, crash recovery test or
   Windows runtime validation was run.
+
+
+2026-12-16 — P0-1 Agent runtime observability helper Writer closure
+-------------------------------------------------------------------
+- The internal record_agent_runtime_event helper previously acquired the Agent
+  SqlitePool directly for its INSERT after validating the run/task context.
+- It now keeps the validation lookup read-only and submits the event INSERT
+  through the caller-provided Agent SQLite Writer queue.
+- The event identity, role allowlist, event/severity allowlists, duration
+  validation and bounded details payload remain unchanged.
+- The INSERT requires exactly one affected row and reports Writer failure to
+  its caller. No production direct connection acquisition remains in this
+  helper.
+- Commit: 13e85a6edd29f217863ff7591ea0eef54600db5a.
+- Source change only. No Rust compilation, formatting or tests were run.
