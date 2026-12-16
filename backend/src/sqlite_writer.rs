@@ -239,6 +239,9 @@ enum WriterOperation {
     EngineeringAcceptanceEvidence {
         command: crate::engineering_intelligence::AcceptanceEvidenceCommand,
     },
+    EngineeringCompletionJudge {
+        command: crate::engineering_intelligence::CompletionJudgeCommand,
+    },
 }
 
 #[derive(Default)]
@@ -1220,6 +1223,21 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_completion_judge_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::engineering_intelligence::CompletionJudgeCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "engineering.completion_judge")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::EngineeringCompletionJudge { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn execute(
         &self,
         requester: impl Into<String>,
@@ -1449,6 +1467,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::EngineeringAcceptanceEvidence { command } =>
                 crate::engineering_intelligence::attach_acceptance_evidence_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::EngineeringCompletionJudge { command } =>
+                crate::engineering_intelligence::run_completion_judge_in_transaction(
                     &mut *transaction, command
                 ).await,
         };
