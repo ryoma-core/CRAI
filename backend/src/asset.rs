@@ -511,18 +511,27 @@ pub async fn create_project(
             .await?;
     }
     let id = Uuid::new_v4().to_string();
-    state.agent_writer.execute(
-        "asset.create_project",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "INSERT INTO asset_projects(id,name,description,target_project_id) VALUES(?,?,?,?)",
-            vec![
-                crate::sqlite_writer::SqliteValue::Text(id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(name.to_owned()),
-                p.description.map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                target_project_id.clone().map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-            ],
-        )],
-    ).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    state
+        .agent_writer
+        .execute(
+            "asset.create_project",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "INSERT INTO asset_projects(id,name,description,target_project_id) VALUES(?,?,?,?)",
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(name.to_owned()),
+                    p.description
+                        .map(crate::sqlite_writer::SqliteValue::Text)
+                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                    target_project_id
+                        .clone()
+                        .map(crate::sqlite_writer::SqliteValue::Text)
+                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                ],
+            )],
+        )
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(
         json!({"id":id,"name":name,"target_project_id":target_project_id,"project_type":"asset","agent_status":"not_paired"}),
     ))
