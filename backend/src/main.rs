@@ -458,6 +458,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::io::Error::other(format!("Agent DB writer initialization failed: {error}"))
         })?;
 
+    database::spawn_writer_telemetry(user_writer.clone(), agent_writer.clone());
+
     // Fail startup unless both independent database journals are queryable.
     // This catches schema/bootstrap regressions before the HTTP server accepts work.
     let user_writer_metrics = user_writer.metrics().await.map_err(|error| {
