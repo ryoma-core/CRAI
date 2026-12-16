@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::{io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt}, sync::watch};
 
 pub const DEFAULT_PIPE_NAME: &str = r"\\.\pipe\crai-agent-ipc";
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
@@ -93,8 +93,22 @@ pub mod windows {
         pipe_name: &'static str,
         handler: TaskHandler,
     ) -> Result<(), String> {
+        let (_shutdown_sender, shutdown) = watch::channel(false);
+        serve_with_shutdown(pipe_name, handler, shutdown).await
+    }
+
+    /// Run the listener until its owner signals shutdown. A connected client
+    /// cannot pin shutdown indefinitely: each request has a bounded lifetime.
+    pub async fn serve_with_shutdown(
+        pipe_name: &'static str,
+        handler: TaskHandler,
+        mut shutdown: watch::Receiver<bool>,
+    ) -> Result<(), String> {
         let mut first_instance = true;
         loop {
+            if *shutdown.borrow() {
+                return Ok(());
+            }
             let mut server = match ServerOptions::new()
                 .first_pipe_instance(first_instance)
                 .create(pipe_name)
@@ -102,20 +116,38 @@ pub mod windows {
                 Ok(server) => server,
                 Err(error) => {
                     eprintln!("Named Pipe server creation failed; retrying: {error}");
-                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_millis(500)) => {},
+                        changed = shutdown.changed() => {
+                            if changed.is_err() || *shutdown.borrow() { return Ok(()); }
+                        }
+                    }
                     continue;
                 }
             };
             first_instance = false;
-            if let Err(error) = server.connect().await {
+            let connected = tokio::select! {
+                result = server.connect() => result,
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() { return Ok(()); }
+                    continue;
+                }
+            };
+            if let Err(error) = connected {
                 eprintln!("Named Pipe client connection failed; recreating server: {error}");
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 continue;
             }
             let handler = handler.clone();
             tokio::spawn(async move {
-                if let Err(error) = serve_connection(&mut server, handler).await {
-                    eprintln!("CRAI Named Pipe request failed: {error}");
+                let result = tokio::time::timeout(
+                    Duration::from_secs(30),
+                    serve_connection(&mut server, handler),
+                ).await;
+                match result {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => eprintln!("CRAI Named Pipe request failed: {error}"),
+                    Err(_) => eprintln!("CRAI Named Pipe request timed out; connection closed"),
                 }
             });
         }
