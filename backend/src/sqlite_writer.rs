@@ -221,6 +221,9 @@ enum WriterOperation {
     AgentControlSystemPermissionConsume {
         command: crate::agent_control::SystemPermissionConsumeCommand,
     },
+    CognitiveMemoryEvaluatePending {
+        limit: i64,
+    },
 }
 
 #[derive(Default)]
@@ -1102,6 +1105,24 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_cognitive_memory_evaluate_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        limit: i64,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "cognitive_memory.evaluate_pending")?;
+        if !(1..=1000).contains(&limit) {
+            return Err("Cognitive lifecycle evaluation limit must be between 1 and 1000".into());
+        }
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::CognitiveMemoryEvaluatePending { limit }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn execute(
         &self,
         requester: impl Into<String>,
@@ -1307,6 +1328,12 @@ async fn process_request_once(
                 crate::agent_control::apply_system_permission_consume_in_transaction(
                     &mut *transaction, command
                 ).await,
+            WriterOperation::CognitiveMemoryEvaluatePending { limit } => {
+                crate::engineering_intelligence::evaluate_pending_experiences_in_transaction(
+                    &mut *transaction, *limit
+                ).await.map(|evaluated| serde_json::json!({ "evaluated": evaluated }))
+                    .map_err(|error| format!("Cognitive lifecycle evaluation failed: {error}"))
+            },
         };
         let event_result = match operation_result {
             Ok(value) => value,
