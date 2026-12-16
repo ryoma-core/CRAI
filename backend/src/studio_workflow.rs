@@ -1406,9 +1406,6 @@ pub async fn claim_ready_tasks_in_transaction(
         .await
         .map_err(|error| format!("DAG claim transaction failed: {error}"))?;
         if enabled != Some(1) {
-            tx.rollback()
-                .await
-                .map_err(|error| format!("DAG claim transaction failed: {error}"))?;
             return Ok(json!({
                 "project_id":project_id,
                 "scheduler":"durable_dag_sequential_agent_v1",
@@ -1625,10 +1622,7 @@ pub async fn claim_ready_tasks_in_transaction(
         ).bind(project_id.clone()).bind(task_id.to_owned()).fetch_one(&mut *connection).await
             .map_err(|error| format!("DAG claim transaction failed: {error}"))?;
         let next_attempt = prior_attempt.checked_add(1).ok_or_else(|| {
-            api_error(
-                StatusCode::CONFLICT,
-                format!("Task {task_id} exhausted its dispatch attempt counter"),
-            )
+            format!("TASK_ATTEMPT_EXHAUSTED: Task {task_id} exhausted its dispatch attempt counter")
         })?;
         let dispatch_id = Uuid::new_v4().to_string();
         let parent_execution_id = Uuid::new_v4().to_string();
@@ -1682,6 +1676,7 @@ pub async fn claim_ready_tasks_in_transaction(
         "active_count":active_count,
         "available_capacity":available_capacity,
         "effective_parallelism":effective_parallelism,
+        "resource_decision":resource_decision,
         "claimed":claimed,
         "dag":dag
     }))
