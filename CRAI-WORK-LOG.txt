@@ -426,3 +426,32 @@ Next:
 - Remaining P0-8 gap: this transport API is not yet wired into each production
   Agent process lifecycle or a peer registry/discovery service. Do not mark
   peer-to-peer IPC complete.
+
+
+2026-12-16 — Initial SQLite write-path audit (P0-1)
+--------------------------------------------------
+Source findings from current master:
+- runtime_manager.rs production lease_with_priority() requires an Agent DB
+  SqliteWriteQueue and passes Some(writer) into the distributed admission
+  implementation. Its direct Pool write fallback is reachable through
+  #[cfg(test)] helpers in the current call graph, not the production path.
+  Keep this distinction; do not report it as a confirmed production bypass.
+- main.rs contains production cross-system ledger transactions that acquire
+  agent_writer.lock_transaction() and then call agent_db.begin() directly
+  (at the query-planned and retrieval-completed ledger event paths). These
+  transactions are serialized against the local writer queue but still bypass
+  the common Task Protocol / remote Writer Agent request path and need a
+  typed transactional Writer operation.
+- main.rs also has many direct calls to state.user_writer.execute() and
+  state.agent_writer.execute(). These use the current in-process writer queue,
+  but they are not yet proof that the operations cross the common Task Layer
+  and Windows peer IPC boundary.
+- The current task_dispatcher sqlite_writer route is narrow (working-memory
+  release/status) and is not a complete typed Writer Agent operation surface.
+- Therefore P0-1 remains OPEN. Existing local queue serialization is not the
+  same as the required common Task Layer -> Writer Agent architecture.
+
+No production DB write callsite was changed in this audit step. Next work is to
+define typed Writer commands for multi-statement/ledger operations, route them
+through the common task envelope, and only then remove direct transaction
+bypasses. Preserve test-only DB setup paths and existing DB contents.
