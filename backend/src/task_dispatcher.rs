@@ -12,11 +12,14 @@ pub fn ipc_handler(state: Arc<AppState>) -> agent_ipc::windows::TaskHandler {
     Arc::new(move |request| {
         let state = state.clone();
         Box::pin(async move {
-            let correlation_id = request.correlation_id;
-            match dispatch_task_workspace(&state, request.task).await {
+            let correlation_id = request.correlation_id.clone();
+            let task_id = request.task.task_id.clone();
+            let responder_id = request.task.target_id.clone();
+            let response = match dispatch_task_workspace(&state, request.task).await {
                 Ok(result) => agent_ipc::IpcResponse::success(correlation_id, result),
                 Err(error) => agent_ipc::IpcResponse::failure(correlation_id, error),
-            }
+            };
+            response.with_task_metadata(task_id, responder_id)
         })
     })
 }
