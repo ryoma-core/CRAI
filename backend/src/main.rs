@@ -8454,7 +8454,8 @@ async fn chat(
         let (mut chunks, retrieval_trace) = retriever
             .search_hybrid_queries_with_trace(queries.clone(), retrieval_top_k)
             .await;
-        let archive_fallback_attempted = chunks.len() < 2;
+        let knowledge_candidate_count = chunks.len();
+        let archive_fallback_attempted = knowledge_candidate_count < 2;
         let mut archive_fallback_hits = Vec::new();
         if archive_fallback_attempted {
             let archive_query = queries.join(" ");
@@ -8649,7 +8650,23 @@ async fn chat(
                 "retrieval_route_plan": retrieval_route_plan.as_json()
             }),
         );
+        let retrieval_status = if knowledge_candidate_count == 0
+            && retriever.generation_id().is_none()
+        {
+            "failed"
+        } else if knowledge_candidate_count == 0 && !archive_fallback_hits.is_empty() {
+            "partial"
+        } else if knowledge_candidate_count == 0 {
+            "no_results"
+        } else if !retrieval_trace.fallback_reasons.is_empty() {
+            "partial"
+        } else {
+            "complete"
+        };
         retrieval_run_metadata = Some(json!({
+            "status": retrieval_status,
+            "knowledge_candidate_count": knowledge_candidate_count,
+            "final_candidate_count": chunks.len(),
             "hook_lifecycle": retrieval_hook_event,
             "schema": "cr-retrieval-run/1.0.0",
             "parent_execution_id": parent_execution_id,
