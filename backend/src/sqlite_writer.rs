@@ -1099,10 +1099,15 @@ async fn process_request_once(
                 project_id,
                 request: event_request,
                 received_at_unix,
-            } => {
-                let actor = event_request.actor.clone().unwrap_or_else(|| {
-                    format!("external:{}", event_request.source.trim().to_ascii_lowercase())
-                });
+            } => async {
+                let actor = event_request.actor.as_deref()
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| format!(
+                        "external:{}",
+                        event_request.source.trim().to_ascii_lowercase()
+                    ));
                 let appended = crate::cross_system_ledger::append_trusted_event_in_transaction(
                     &mut *transaction,
                     project_id,
@@ -1120,13 +1125,12 @@ async fn process_request_once(
                             "source": event_request.source,
                             "event_type": event_request.event_type,
                             "external_event_id": event_request.external_event_id,
-                            "payload_sha256": "computed_by_trusted_ledger_append",
                             "evidence_count": event_request.evidence_refs.len()
                         }),
                     ).await.map_err(|error| format!("Cross-system ingest audit append failed: {error}"))?;
                 }
                 Ok(appended)
-            }
+            }.await
         };
         let event_result = match operation_result {
             Ok(value) => value,
