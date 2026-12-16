@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: crai-ci-windows-${{ github.ref }}
@@ -25,6 +25,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
@@ -40,21 +42,26 @@ jobs:
       - name: Rust formatting
         run: cargo fmt --manifest-path backend/Cargo.toml --all
 
-      - name: Capture rustfmt patch for repository reconciliation
-        if: always()
+      - name: Commit canonical rustfmt changes
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          $patch = Join-Path $env:RUNNER_TEMP 'crai-backend-rustfmt.patch'
-          git diff -- backend/src | Out-File -LiteralPath $patch -Encoding utf8
-          Write-Host "Captured rustfmt patch ($((Get-Item -LiteralPath $patch).Length) bytes)."
+          if (git diff --quiet -- backend/src) {
+            Write-Host 'Backend Rust sources already match rustfmt.'
+            exit 0
+          }
 
-      - name: Upload rustfmt patch
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: crai-backend-rustfmt-patch
-          path: ${{ runner.temp }}/crai-backend-rustfmt.patch
-          if-no-files-found: warn
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add backend/src
+          git commit -m 'style: format backend Rust sources [skip ci]'
+
+          $token = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("x-access-token:$env:GH_TOKEN"))
+          git -c "http.extraheader=AUTHORIZATION: basic $token" push origin HEAD:master
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Could not push the rustfmt-only commit to master.'
+          }
 
       - name: Backend cargo check
         run: cargo check --manifest-path backend/Cargo.toml --locked

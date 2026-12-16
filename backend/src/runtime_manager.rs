@@ -845,7 +845,7 @@ async fn acquire_distributed_admission_inner(
                 .await
                 .map_err(|error| format!("Read shared runtime admission queue head: {error}"))?;
                 let is_queue_head = queue_head.as_deref() == Some(waiter_id.as_str());
-    
+
                 let persisted_limit = sqlx::query_scalar::<_, i64>(
                     "SELECT max_in_flight FROM runtime_admission_limits WHERE endpoint_key = ?",
                 )
@@ -892,7 +892,7 @@ async fn acquire_distributed_admission_inner(
                     }
                     Some(_) => {}
                 }
-    
+
                 let mut acquired = false;
                 if is_queue_head {
                     for slot_index in 0..limit {
@@ -926,7 +926,7 @@ async fn acquire_distributed_admission_inner(
                     .commit()
                     .await
                     .map_err(|error| format!("Commit shared runtime admission slot: {error}"))?;
-    
+
                 }
                 #[cfg(not(test))]
                 {

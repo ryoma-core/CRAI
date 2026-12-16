@@ -3528,3 +3528,17 @@ Next:
   into master without hand-formatting or weakening the final formatting gate.
 - Restore cargo fmt --check after the generated patch is applied. The
   temporary formatter bootstrap is not the final CI policy.
+
+
+2026-12-17 — Windows rustfmt bootstrap: trailing whitespace and canonical commit
+---------------------------------------------------------------------------------
+- The formatter bootstrap artifact was generated, but cargo fmt stopped on
+  three whitespace-only lines in runtime_manager.rs (reported at lines 862,
+  909 and 943). Removed trailing whitespace from that file.
+- Updated the temporary Backend CI bootstrap to commit only rustfmt-generated
+  backend/src changes directly to master with [skip ci], then continue the
+  same run against the formatted working tree. Checkout credentials are not
+  persisted; the write-scoped token is exposed only to the explicit format
+  commit step.
+- This is a temporary reconciliation mechanism. Once the formatting debt is
+  committed, restore cargo fmt --check and contents:read before final CI runs.
