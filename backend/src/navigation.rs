@@ -660,27 +660,6 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
 
 }
 
-    }
-    tx.commit()
-        .await
-        .map_err(|error| format!("Navigation catalog transaction commit failed: {error}"))?;
-    Ok(json!({
-        "success": true,
-        "generation_id": generation_id,
-        "projects_indexed": projects_indexed,
-        "knowledge_items_indexed": items_indexed,
-        "knowledge_chunks_indexed": chunks_indexed,
-        "workspace_files_indexed": workspace_files_indexed,
-        "workspace_symbols_indexed": workspace_symbols_indexed,
-        "asset_projects_indexed": asset_projects_indexed,
-        "asset_jobs_indexed": asset_jobs_indexed,
-        "asset_artifacts_indexed": asset_artifacts_indexed,
-        "asset_research_jobs_indexed": research_jobs_indexed,
-        "catalog_mode": "incremental_upsert",
-        "payload_policy": "metadata_and_locators_only"
-    }))
-}
-
 #[cfg(test)]
 async fn record_trace(
     pool: &SqlitePool,
