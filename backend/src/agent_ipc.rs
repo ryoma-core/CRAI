@@ -410,3 +410,86 @@ mod tests {
         assert!(referenced.validate().is_ok());
     }
 }
+
+
+#[cfg(all(test, windows))]
+mod peer_tests {
+    use super::*;
+    use crate::task_protocol::{TaskEnvelope, TaskStatus, TASK_PROTOCOL_VERSION};
+    use serde_json::json;
+    use std::sync::Arc;
+    use tokio::sync::watch;
+
+    #[tokio::test]
+    async fn independently_addressed_agent_peer_returns_correlated_response() {
+        let actor_id = format!("agent-test-{}", uuid::Uuid::new_v4());
+        let responder_id = actor_id.clone();
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let handler: windows::TaskHandler = Arc::new(move |request| {
+            let responder_id = responder_id.clone();
+            Box::pin(async move {
+                IpcResponse::success(
+                    request.correlation_id,
+                    json!({"accepted": true, "operation": request.task.operation}),
+                )
+                .with_task_metadata(request.task.task_id, responder_id)
+            })
+        });
+        let server_actor_id = actor_id.clone();
+        let server = tokio::spawn(async move {
+            windows::serve_for_actor(&server_actor_id, handler, shutdown_rx)
+                .await
+                .unwrap();
+        });
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let task = TaskEnvelope {
+            protocol_version: TASK_PROTOCOL_VERSION.into(),
+            task_id: uuid::Uuid::new_v4().to_string(),
+            correlation_id: uuid::Uuid::new_v4().to_string(),
+            requester_id: "agent-caller".into(),
+            target_id: actor_id.clone(),
+            task_type: "agent".into(),
+            operation: "ping".into(),
+            payload: Some(json!({"small_control": true})),
+            payload_ref: None,
+            status: TaskStatus::Pending,
+            created_at_unix_ms: now,
+            deadline_at_unix_ms: now + 5_000,
+            attempt: 1,
+            max_attempts: 1,
+            lease_owner: None,
+            lease_expires_at_unix_ms: None,
+            error: None,
+            cancel_requested_at_unix_ms: None,
+            acknowledged_at_unix_ms: None,
+        };
+        let request = IpcRequest {
+            correlation_id: task.correlation_id.clone(),
+            task,
+        };
+        let response = windows::request_to_actor(
+            &actor_id,
+            &request,
+            Duration::from_secs(3),
+            5,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(response.correlation_id, request.correlation_id);
+        assert_eq!(response.task_id.as_deref(), Some(request.task.task_id.as_str()));
+        assert_eq!(response.responder_id.as_deref(), Some(actor_id.as_str()));
+        assert_eq!(response.status_byte, Some(0x01));
+        assert_eq!(response.result.as_ref().and_then(|value| value["accepted"].as_bool()), Some(true));
+
+        let _ = shutdown_tx.send(true);
+        tokio::time::timeout(Duration::from_secs(3), server)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+}
