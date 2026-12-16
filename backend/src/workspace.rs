@@ -197,6 +197,36 @@ fn workspace_writer_task(operation: &str) -> crate::task_protocol::TaskEnvelope 
     }
 }
 
+fn workspace_user_writer_task(operation: &str) -> crate::task_protocol::TaskEnvelope {
+    let task_id = Uuid::new_v4().to_string();
+    let created_at_unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(i64::MAX as u128) as i64;
+    crate::task_protocol::TaskEnvelope {
+        protocol_version: crate::task_protocol::TASK_PROTOCOL_VERSION.to_owned(),
+        task_id: task_id.clone(),
+        correlation_id: task_id,
+        requester_id: "backend.workspace".into(),
+        target_id: "sqlite_writer.user".into(),
+        task_type: "sqlite_writer".into(),
+        operation: operation.into(),
+        payload: None,
+        payload_ref: None,
+        status: crate::task_protocol::TaskStatus::Pending,
+        created_at_unix_ms,
+        deadline_at_unix_ms: created_at_unix_ms.saturating_add(30_000),
+        attempt: 1,
+        max_attempts: 3,
+        lease_owner: None,
+        lease_expires_at_unix_ms: None,
+        error: None,
+        cancel_requested_at_unix_ms: None,
+        acknowledged_at_unix_ms: None,
+    }
+}
+
 fn workspace_writer_result(
     result: crate::sqlite_writer::WriteResult,
 ) -> Result<Value, (StatusCode, Json<Value>)> {
@@ -1780,7 +1810,7 @@ pub async fn save_conversation(
         is_archived,
         messages: payload.messages,
     };
-    let task = workspace_writer_task("workspace.conversation.save");
+    let task = workspace_user_writer_task("workspace.conversation.save");
     let ticket = state.user_writer
         .submit_save_conversation_task(&task, command)
         .await
