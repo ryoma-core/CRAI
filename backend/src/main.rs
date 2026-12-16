@@ -8501,7 +8501,7 @@ async fn chat(
                 })
                 .collect::<Vec<_>>();
             if let Err(error) = workspace
-                .index_records(
+                .index_records_and_refresh(
                     cognitive_workspace::WorkspaceIndex::Documents,
                     document_records,
                 )
