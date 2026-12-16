@@ -1464,53 +1464,115 @@ impl WorkspaceManager {
         Ok(deleted)
     }
 
+    /// Convert expired orphan workspaces into fenced cleanup requests. Never
+    /// bulk-delete a workspace while an Agent task or enqueue reservation is active.
     pub async fn reclaim_expired(&self) -> Result<usize, String> {
         if !self.is_enabled() {
             return Ok(0);
         }
-        let ttl = self.ttl.as_secs().min(i64::MAX as u64) as i64;
-        let cutoff = unix_time().saturating_sub(ttl);
-        let mut deleted = 0usize;
-        for kind in WORKSPACE_INDEX_KINDS {
-            let url = self.url(&format!(
-                "{}/_delete_by_query?conflicts=proceed&refresh=true",
-                self.index_name(kind)
-            ))?;
-            let response = self
-                .authenticated(self.client.post(&url))
-                .json(&json!({
-                    "query": {
-                        "bool": {
-                            "should": [
-                                { "range": { "lease_expires_at_unix": { "lt": unix_time() } } },
-                                {
-                                    "bool": {
-                                        "must_not": [{ "exists": { "field": "lease_expires_at_unix" } }],
-                                        "filter": [{ "range": { "created_at_unix": { "lt": cutoff } } }]
-                                    }
-                                }
-                            ],
-                            "minimum_should_match": 1
-                        }
+        let now = unix_time();
+        let url = self.url(&format!(
+            "{}/_update_by_query?conflicts=proceed&refresh=true",
+            self.index_name(WorkspaceIndex::Metadata)
+        ))?;
+        self.authenticated(self.client.post(&url))
+            .json(&json!({
+                "query": {
+                    "bool": {
+                        "filter": [
+                            { "term": { "record_kind": "workspace_created" } },
+                            { "range": { "lease_expires_at_unix": { "lte": now } } }
+                        ]
                     }
-                }))
-                .send()
-                .await
-                .map_err(|error| format!("Expired workspace reclamation failed: {error}"))?;
-            let status = response.status();
-            let payload: Value = response
-                .json()
-                .await
-                .map_err(|error| format!("Expired workspace response was invalid: {error}"))?;
-            if !status.is_success() {
-                return Err(format!(
-                    "Expired workspace reclamation failed: HTTP {status}: {payload}"
-                ));
+                },
+                "script": {
+                    "lang": "painless",
+                    "source": "ctx._source.cleanup_requested = true; if (ctx._source.active_task_admissions == null || ctx._source.active_task_admissions.isEmpty()) { ctx._source.workspace_state = 'closing'; }"
+                }
+            }))
+            .send().await
+            .map_err(|error| format!("Expired workspace fencing failed: {error}"))?
+            .error_for_status()
+            .map_err(|error| format!("Expired workspace fencing failed: {error}"))?
+            .json::<Value>().await
+            .map_err(|error| format!("Expired workspace fencing response was invalid: {error}"))?;
+
+        self.cleanup_deferred_workspaces(500).await
+    }
+
+    /// Retry cleanup for workspaces whose delivery ACK or TTL cleanup arrived
+    /// while Agent tasks were still active. Task completion and this periodic
+    /// sweep are both allowed to finalize the same idempotent deletion.
+    pub async fn cleanup_deferred_workspaces(&self, max_docs: usize) -> Result<usize, String> {
+        if !self.is_enabled() {
+            return Ok(0);
+        }
+        let max_docs = max_docs.clamp(1, 5_000);
+        let url = self.url(&format!(
+            "{}/_search",
+            self.index_name(WorkspaceIndex::Metadata)
+        ))?;
+        let response: Value = self.authenticated(self.client.post(&url))
+            .json(&json!({
+                "size": max_docs,
+                "track_total_hits": false,
+                "query": {
+                    "bool": {
+                        "filter": [
+                            { "term": { "record_kind": "workspace_created" } },
+                            { "term": { "cleanup_requested": true } },
+                            { "term": { "workspace_state": "closing" } }
+                        ]
+                    }
+                },
+                "_source": ["workspace_id", "execution_id"]
+            }))
+            .send().await
+            .map_err(|error| format!("Deferred workspace cleanup scan failed: {error}"))?
+            .error_for_status()
+            .map_err(|error| format!("Deferred workspace cleanup scan failed: {error}"))?
+            .json().await
+            .map_err(|error| format!("Deferred workspace cleanup response was invalid: {error}"))?;
+        let hits = response.pointer("/hits/hits").and_then(Value::as_array)
+            .cloned().unwrap_or_default();
+        let mut deleted = 0usize;
+        for hit in hits {
+            let source = hit.get("_source").unwrap_or(&hit);
+            let workspace_id = source.get("workspace_id").and_then(Value::as_str);
+            let execution_id = source.get("execution_id").and_then(Value::as_str);
+            if let (Some(workspace_id), Some(execution_id)) = (workspace_id, execution_id) {
+                deleted = deleted.saturating_add(
+                    self.try_complete_deferred_cleanup(workspace_id, execution_id).await?
+                );
             }
-            deleted += payload.get("deleted").and_then(Value::as_u64).unwrap_or(0) as usize;
         }
         Ok(deleted)
     }
+
+    /// Start bounded periodic recovery for expired tasks and deferred workspace
+    /// cleanup. The worker is owned by the Backend runtime and exits on shutdown.
+    pub fn spawn_maintenance_worker(self: &Arc<Self>) {
+        let manager = self.clone();
+        tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(15));
+            loop {
+                interval.tick().await;
+                if !manager.is_enabled() {
+                    continue;
+                }
+                if let Err(error) = manager.reclaim_expired_tasks(500).await {
+                    eprintln!("Cognitive Workspace task recovery failed: {error}");
+                }
+                if let Err(error) = manager.cleanup_acknowledged_tasks(500).await {
+                    eprintln!("Cognitive Workspace acknowledged-task cleanup failed: {error}");
+                }
+                if let Err(error) = manager.reclaim_expired().await {
+                    eprintln!("Cognitive Workspace orphan cleanup failed: {error}");
+                }
+            }
+        });
+    }
+
 }
 
 pub struct WorkspaceLease {
