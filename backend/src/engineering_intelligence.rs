@@ -1766,7 +1766,7 @@ pub async fn get_resource_samples(
 }
 
 pub async fn record_llm_runtime_metrics(
-    pool: SqlitePool,
+    writer: crate::sqlite_writer::SqliteWriteQueue,
     project_id: String,
     model_id: Option<String>,
     request_latency_ms: Option<f64>,
@@ -1779,10 +1779,6 @@ pub async fn record_llm_runtime_metrics(
     task_id: Option<String>,
     dispatch_id: Option<String>,
 ) -> Result<(), String> {
-    let mut connection = pool
-        .acquire()
-        .await
-        .map_err(|error| format!("Acquire LLM metrics connection: {error}"))?;
     let metrics = [
         request_latency_ms,
         inference_latency_ms,
@@ -1799,44 +1795,62 @@ pub async fn record_llm_runtime_metrics(
         return Err("Invalid LLM runtime telemetry".into());
     }
     let now = now_unix();
-    sqlx::query(
-        "INSERT INTO engineering_llm_request_metrics(
-            id,project_id,model_id,request_latency_ms,inference_latency_ms,
-            ttft_ms,tokens_per_second,completion_tokens,queue_wait_ms,agent_role,task_id,dispatch_id,observed_at_unix
-         ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-    )
-    .bind(Uuid::new_v4().to_string())
-    .bind(project_id.clone())
-    .bind(model_id.map(|value| value.chars().take(128).collect::<String>()))
-    .bind(request_latency_ms)
-    .bind(inference_latency_ms)
-    .bind(ttft_ms)
-    .bind(tokens_per_second)
-    .bind(completion_tokens)
-    .bind(queue_wait_ms)
-    .bind(agent_role.map(|value| value.chars().take(64).collect::<String>()))
-    .bind(task_id.map(|value| value.chars().take(128).collect::<String>()))
-    .bind(dispatch_id.map(|value| value.chars().take(128).collect::<String>()))
-    .bind(now)
-    .execute(&mut *connection)
-    .await
-    .map_err(|error| format!("LLM runtime telemetry insert failed: {error}"))?;
-    sqlx::query(
-        "DELETE FROM engineering_llm_request_metrics
-         WHERE project_id=? AND (
-            observed_at_unix<?
-            OR id NOT IN (
-                SELECT id FROM engineering_llm_request_metrics
-                WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1000
-            )
-         )",
-    )
-    .bind(project_id.clone())
-    .bind(now.saturating_sub(7 * 24 * 60 * 60))
-    .bind(project_id.clone())
-    .execute(&mut *connection)
-    .await
-    .map_err(|error| format!("LLM runtime telemetry retention failed: {error}"))?;
+    let id = Uuid::new_v4().to_string();
+    writer.execute(
+        "engineering.llm_request_metrics.record",
+        vec![
+            crate::sqlite_writer::WriteStatement::new(
+                "INSERT INTO engineering_llm_request_metrics(
+                    id,project_id,model_id,request_latency_ms,inference_latency_ms,
+                    ttft_ms,tokens_per_second,completion_tokens,queue_wait_ms,agent_role,task_id,dispatch_id,observed_at_unix
+                 ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(id),
+                    crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+                    model_id.map(|value| crate::sqlite_writer::SqliteValue::Text(
+                        value.chars().take(128).collect::<String>()
+                    )).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                    request_latency_ms.map(crate::sqlite_writer::SqliteValue::Real)
+                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                    inference_latency_ms.map(crate::sqlite_writer::SqliteValue::Real)
+                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                    ttft_ms.map(crate::sqlite_writer::SqliteValue::Real)
+                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                    tokens_per_second.map(crate::sqlite_writer::SqliteValue::Real)
+                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                    completion_tokens.map(crate::sqlite_writer::SqliteValue::Integer)
+                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                    queue_wait_ms.map(crate::sqlite_writer::SqliteValue::Real)
+                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                    agent_role.map(|value| crate::sqlite_writer::SqliteValue::Text(
+                        value.chars().take(64).collect::<String>()
+                    )).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                    task_id.map(|value| crate::sqlite_writer::SqliteValue::Text(
+                        value.chars().take(128).collect::<String>()
+                    )).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                    dispatch_id.map(|value| crate::sqlite_writer::SqliteValue::Text(
+                        value.chars().take(128).collect::<String>()
+                    )).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                    crate::sqlite_writer::SqliteValue::Integer(now),
+                ],
+            ).expect_rows_affected(1),
+            crate::sqlite_writer::WriteStatement::new(
+                "DELETE FROM engineering_llm_request_metrics
+                 WHERE project_id=? AND (
+                    observed_at_unix<?
+                    OR id NOT IN (
+                        SELECT id FROM engineering_llm_request_metrics
+                        WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1000
+                    )
+                 )",
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Integer(now.saturating_sub(7 * 24 * 60 * 60)),
+                    crate::sqlite_writer::SqliteValue::Text(project_id),
+                ],
+            ),
+        ],
+    ).await.map_err(|error| format!("LLM runtime telemetry Writer transaction failed: {error}"))?;
     Ok(())
 }
 
