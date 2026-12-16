@@ -775,86 +775,147 @@ async fn archive_one_conversation(
     let is_archived: i64 = conversation
         .try_get("is_archived")
         .map_err(|error| error.to_string())?;
-    let _writer_guard = if let Some(writer) = writer.as_ref() { Some(writer.lock_transaction().await) } else { None };
-    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
-    sqlx::query(
-        "INSERT INTO cold_archives(id,format_version,codec,relative_path,archive_sha256,payload_sha256,\
-         compressed_size_bytes,uncompressed_size_bytes,record_count,status) \
-         VALUES (?,?,'zstd',?,?,?,?,?,?,'ready')")
-        .bind(archive_id.clone()).bind(FORMAT_VERSION).bind(relative.clone()).bind(archive_hash.clone())
-        .bind(payload_hash.clone()).bind(compressed.len() as i64).bind(payload.len() as i64)
-        .bind(records.len() as i64).execute(&mut *tx).await.map_err(|e| e.to_string())?;
-    sqlx::query(
-        "INSERT INTO cold_archive_conversations(archive_id,conversation_id,title,created_at,updated_at,message_count,is_archived) \
-         VALUES (?,?,?,?,?,?,?)")
-        .bind(archive_id.clone()).bind(conversation_id.clone()).bind(title.clone()).bind(created_at.clone()).bind(updated_at.clone())
-        .bind(messages.len() as i64).bind(is_archived)
-        .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    let mut statements = Vec::with_capacity(3 + messages.len() * 8);
+    statements.push(
+        crate::sqlite_writer::WriteStatement::new(
+            "INSERT INTO cold_archives(id,format_version,codec,relative_path,archive_sha256,payload_sha256,compressed_size_bytes,uncompressed_size_bytes,record_count,status) VALUES (?,?,'zstd',?,?,?,?,?,?,'ready')",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(archive_id.clone()),
+                crate::sqlite_writer::SqliteValue::Integer(FORMAT_VERSION as i64),
+                crate::sqlite_writer::SqliteValue::Text(relative.clone()),
+                crate::sqlite_writer::SqliteValue::Text(archive_hash.clone()),
+                crate::sqlite_writer::SqliteValue::Text(payload_hash.clone()),
+                crate::sqlite_writer::SqliteValue::Integer(compressed.len() as i64),
+                crate::sqlite_writer::SqliteValue::Integer(payload.len() as i64),
+                crate::sqlite_writer::SqliteValue::Integer(records.len() as i64),
+            ],
+        )
+        .expect_rows_affected(1),
+    );
+    statements.push(
+        crate::sqlite_writer::WriteStatement::new(
+            "INSERT INTO cold_archive_conversations(archive_id,conversation_id,title,created_at,updated_at,message_count,is_archived) VALUES (?,?,?,?,?,?,?)",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(archive_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(title.clone()),
+                crate::sqlite_writer::SqliteValue::Text(created_at.clone()),
+                crate::sqlite_writer::SqliteValue::Text(updated_at.clone()),
+                crate::sqlite_writer::SqliteValue::Integer(messages.len() as i64),
+                crate::sqlite_writer::SqliteValue::Integer(is_archived),
+            ],
+        )
+        .expect_rows_affected(1),
+    );
     for row in &messages {
-        let role: String = row.try_get("role").map_err(|e| e.to_string())?;
+        let role: String = row.try_get("role").map_err(|error| error.to_string())?;
         if role != "user" && role != "assistant" {
             continue;
         }
-        let message_id: String = row.try_get("id").map_err(|e| e.to_string())?;
-        let content: String = row.try_get("content").map_err(|e| e.to_string())?;
+        let message_id: String = row.try_get("id").map_err(|error| error.to_string())?;
+        let content: String = row.try_get("content").map_err(|error| error.to_string())?;
         for term in search_terms(&content) {
-            sqlx::query("INSERT OR IGNORE INTO cold_archive_terms(archive_id,conversation_id,message_id,term) VALUES (?,?,?,?)")
-                .bind(archive_id.clone()).bind(conversation_id.clone()).bind(message_id.clone()).bind(term)
-                .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+            statements.push(crate::sqlite_writer::WriteStatement::new(
+                "INSERT OR IGNORE INTO cold_archive_terms(archive_id,conversation_id,message_id,term) VALUES (?,?,?,?)",
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(archive_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(message_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(term),
+                ],
+            ));
         }
     }
-    let current_updated_at: Option<String> = sqlx::query_scalar(
-        "SELECT updated_at FROM conversations WHERE id=? AND project_id IS NULL",
-    )
-    .bind(conversation_id.clone())
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|e| e.to_string())?;
-    let current_message_count: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM messages WHERE conversation_id=?")
-            .bind(conversation_id.clone())
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|e| e.to_string())?;
-    let current_attachment_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM attachments a JOIN messages m ON m.id=a.message_id WHERE m.conversation_id=?",
-    ).bind(conversation_id.clone()).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
-    let linked_active_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM query_executions q JOIN messages m ON m.id=q.message_id \
-         WHERE m.conversation_id=? AND q.status NOT IN ('answered','failed','interrupted')",
-    )
-    .bind(conversation_id.clone())
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|e| e.to_string())?;
-    let any_active_execution: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM query_executions WHERE status IN ('planned','retrieved') \
-         AND lease_expires_at>CURRENT_TIMESTAMP",
-    )
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|e| e.to_string())?;
-    if current_updated_at.as_deref() != Some(original_updated_at.as_str())
-        || current_message_count != messages.len() as i64
-        || current_attachment_count != 0
-        || linked_active_count != 0
-        || any_active_execution != 0
-    {
-        return Err("Conversation or execution state changed while the archive was being prepared; retry later".into());
+    // The final conditional DELETE is the transaction's compare-and-swap. It
+    // rechecks every safety predicate under the Writer transaction so the
+    // archive cannot remove a conversation that changed during compression.
+    statements.push(
+        crate::sqlite_writer::WriteStatement::new(
+            "DELETE FROM conversations WHERE id=? AND project_id IS NULL AND updated_at=?              AND (SELECT COUNT(*) FROM messages WHERE conversation_id=?)=?              AND (SELECT COUNT(*) FROM attachments a JOIN messages m ON m.id=a.message_id WHERE m.conversation_id=?)=0              AND (SELECT COUNT(*) FROM query_executions q JOIN messages m ON m.id=q.message_id WHERE m.conversation_id=? AND q.status NOT IN ('answered','failed','interrupted'))=0              AND (SELECT COUNT(*) FROM query_executions WHERE status IN ('planned','retrieved') AND lease_expires_at>CURRENT_TIMESTAMP)=0",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(original_updated_at.clone()),
+                crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
+                crate::sqlite_writer::SqliteValue::Integer(messages.len() as i64),
+                crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
+            ],
+        )
+        .expect_rows_affected(1),
+    );
+
+    if let Some(writer) = writer.as_ref() {
+        writer.execute("cold-archive.archive", statements).await
+            .map_err(|error| {
+                if error.contains("expected 1 affected row(s), received 0") {
+                    "Conversation or execution state changed while the archive was being prepared; retry later".to_owned()
+                } else {
+                    error
+                }
+            })?;
+    } else {
+        #[cfg(test)]
+        {
+            let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+            sqlx::query(
+                "INSERT INTO cold_archives(id,format_version,codec,relative_path,archive_sha256,payload_sha256,compressed_size_bytes,uncompressed_size_bytes,record_count,status) VALUES (?,?,'zstd',?,?,?,?,?,?,'ready')",
+            ).bind(archive_id.clone()).bind(FORMAT_VERSION).bind(relative.clone())
+             .bind(archive_hash.clone()).bind(payload_hash.clone()).bind(compressed.len() as i64)
+             .bind(payload.len() as i64).bind(records.len() as i64)
+             .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+            sqlx::query(
+                "INSERT INTO cold_archive_conversations(archive_id,conversation_id,title,created_at,updated_at,message_count,is_archived) VALUES (?,?,?,?,?,?,?)",
+            ).bind(archive_id.clone()).bind(conversation_id.clone()).bind(title.clone())
+             .bind(created_at.clone()).bind(updated_at.clone()).bind(messages.len() as i64)
+             .bind(is_archived).execute(&mut *tx).await.map_err(|error| error.to_string())?;
+            for row in &messages {
+                let role: String = row.try_get("role").map_err(|error| error.to_string())?;
+                if role != "user" && role != "assistant" { continue; }
+                let message_id: String = row.try_get("id").map_err(|error| error.to_string())?;
+                let content: String = row.try_get("content").map_err(|error| error.to_string())?;
+                for term in search_terms(&content) {
+                    sqlx::query("INSERT OR IGNORE INTO cold_archive_terms(archive_id,conversation_id,message_id,term) VALUES (?,?,?,?)")
+                        .bind(archive_id.clone()).bind(conversation_id.clone()).bind(message_id.clone()).bind(term)
+                        .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+                }
+            }
+            let current_updated_at: Option<String> = sqlx::query_scalar(
+                "SELECT updated_at FROM conversations WHERE id=? AND project_id IS NULL",
+            ).bind(conversation_id.clone()).fetch_optional(&mut *tx).await.map_err(|error| error.to_string())?;
+            let current_message_count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM messages WHERE conversation_id=?",
+            ).bind(conversation_id.clone()).fetch_one(&mut *tx).await.map_err(|error| error.to_string())?;
+            let current_attachment_count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM attachments a JOIN messages m ON m.id=a.message_id WHERE m.conversation_id=?",
+            ).bind(conversation_id.clone()).fetch_one(&mut *tx).await.map_err(|error| error.to_string())?;
+            let linked_active_count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM query_executions q JOIN messages m ON m.id=q.message_id WHERE m.conversation_id=? AND q.status NOT IN ('answered','failed','interrupted')",
+            ).bind(conversation_id.clone()).fetch_one(&mut *tx).await.map_err(|error| error.to_string())?;
+            let any_active_execution: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM query_executions WHERE status IN ('planned','retrieved') AND lease_expires_at>CURRENT_TIMESTAMP",
+            ).fetch_one(&mut *tx).await.map_err(|error| error.to_string())?;
+            if current_updated_at.as_deref() != Some(original_updated_at.as_str())
+                || current_message_count != messages.len() as i64
+                || current_attachment_count != 0
+                || linked_active_count != 0
+                || any_active_execution != 0
+            {
+                return Err("Conversation or execution state changed while the archive was being prepared; retry later".into());
+            }
+            let deleted = sqlx::query(
+                "DELETE FROM conversations WHERE id=? AND project_id IS NULL AND updated_at=?",
+            ).bind(conversation_id.clone()).bind(original_updated_at.clone())
+             .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+            if deleted.rows_affected() != 1 {
+                return Err("Conversation ownership changed before archive commit".to_string());
+            }
+            tx.commit().await.map_err(|error| error.to_string())?;
+        }
+        #[cfg(not(test))]
+        {
+            return Err("Cold Archive requires the SQLite Writer queue".into());
+        }
     }
-    let deleted =
-        sqlx::query("DELETE FROM conversations WHERE id=? AND project_id IS NULL AND updated_at=?")
-            .bind(conversation_id.clone())
-            .bind(original_updated_at.clone())
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| e.to_string())?;
-    if deleted.rows_affected() != 1 {
-        return Err("Conversation ownership changed before archive commit".to_string());
-    }
-    // If commit returns an ambiguous I/O error, leave the published file in
-    // place. Startup reconciliation checks the catalog before deleting orphans.
-    tx.commit().await.map_err(|e| e.to_string())?;
     Ok((archive_id, messages.len()))
 }
 
