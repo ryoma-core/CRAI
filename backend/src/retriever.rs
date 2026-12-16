@@ -1115,7 +1115,7 @@ impl Retriever {
                     results,
                 }
             }
-            Ok((results, trace)) if results.is_empty() => TypedRetrievalResult {
+            Ok((results, _trace)) if results.is_empty() => TypedRetrievalResult {
                 outcome: TypedRetrievalOutcome::Empty,
                 results,
             },
