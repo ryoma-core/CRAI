@@ -7540,7 +7540,7 @@ impl StreamingLlmMetricsGuard {
             }
         };
         Some(runtime.spawn(async move {
-            if let Err(error) = engineering_intelligence::record_llm_runtime_metrics(
+            if let Err(error) = engineering_intelligence::record_llm_runtime_metrics_queued(
                 writer,
                 project_id,
                 model_id,
@@ -9673,7 +9673,7 @@ async fn chat(
         .map(str::to_owned)
     {
         // Keep project_id owned across awaits so this handler future remains Send.
-        if let Err(error) = engineering_intelligence::record_llm_runtime_metrics(
+        if let Err(error) = engineering_intelligence::record_llm_runtime_metrics_queued(
             state.agent_writer.clone(),
             project_id.to_owned(),
             payload
