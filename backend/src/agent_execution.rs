@@ -2890,6 +2890,7 @@ fn execution_stage_budget_seconds(stage: &str) -> i64 {
     }
 }
 
+#[cfg(test)]
 async fn set_execution_stage(
     pool: sqlx::SqlitePool,
     project_id: String,
@@ -2940,6 +2941,135 @@ async fn set_execution_stage(
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct SetAgentExecutionStageCommand {
+    pub project_id: String,
+    pub run_id: String,
+    pub stage: String,
+    #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default)]
+    pub dispatch_id: Option<String>,
+    #[serde(default)]
+    pub lease_owner: Option<String>,
+    #[serde(default)]
+    pub lease_epoch: Option<i64>,
+}
+
+pub(crate) async fn set_agent_execution_stage_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &SetAgentExecutionStageCommand,
+) -> Result<Value, String> {
+    let fence_parts = [
+        command.dispatch_id.is_some(),
+        command.lease_owner.is_some(),
+        command.lease_epoch.is_some(),
+    ];
+    if fence_parts.iter().any(|present| *present) {
+        if !fence_parts.iter().all(|present| *present) || command.task_id.is_none() {
+            return Err("Agent execution-stage dispatch fence identity is incomplete".into());
+        }
+        let guard = sqlx::query(
+            "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
+             WHERE id=? AND project_id=? AND task_id=? AND agent_run_id=?
+               AND status='running' AND lease_owner=? AND lease_epoch=?
+               AND lease_expires_at_unix>?",
+        )
+        .bind(command.dispatch_id.as_deref().unwrap_or_default())
+        .bind(command.project_id.clone())
+        .bind(command.task_id.as_deref().unwrap_or_default())
+        .bind(command.run_id.clone())
+        .bind(command.lease_owner.as_deref().unwrap_or_default())
+        .bind(command.lease_epoch.unwrap_or_default())
+        .bind(now_unix())
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| format!("Validate execution-stage dispatch lease: {error}"))?;
+        if guard.rows_affected() != 1 {
+            return Err("Dispatch lease expired or was reassigned; stale execution-stage update rejected".into());
+        }
+    } else if command.task_id.is_some() {
+        return Err("Task-scoped execution stage update is missing its dispatch lease identity".into());
+    }
+
+    let now = now_unix();
+    let budget = execution_stage_budget_seconds(command.stage.as_str());
+    sqlx::query(
+        "INSERT OR IGNORE INTO agent_run_execution_state
+         (run_id,project_id,plan_json,current_stage,current_round,current_action_index,
+          stage_budget_seconds,stage_started_at_unix,deadline_at_unix,updated_at_unix,revision)
+         SELECT id,project_id,?,'resume_recovery',0,0,?,?,?,?,1
+         FROM agent_runs WHERE id=? AND project_id=?",
+    )
+    .bind(execution_plan_document().to_string())
+    .bind(budget)
+    .bind(now)
+    .bind(now.saturating_add(budget))
+    .bind(now)
+    .bind(command.run_id.clone())
+    .bind(command.project_id.clone())
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| format!("Backfill Agent Run execution state: {error}"))?;
+    let updated = sqlx::query(
+        "UPDATE agent_run_execution_state
+         SET current_stage=?,
+             current_round=CASE WHEN ?='action_round_1' THEN 1 WHEN ?='action_round_2' THEN 2 ELSE current_round END,
+             current_action_index=CASE WHEN ? IN ('action_round_1','action_round_2') THEN 0 ELSE current_action_index END,
+             stage_budget_seconds=CASE WHEN current_stage<>? THEN ? ELSE stage_budget_seconds END,
+             stage_started_at_unix=CASE WHEN current_stage<>? THEN ? ELSE stage_started_at_unix END,
+             deadline_at_unix=CASE WHEN current_stage<>? THEN ? ELSE deadline_at_unix END,
+             updated_at_unix=?,revision=revision+1
+         WHERE run_id=? AND project_id=?",
+    )
+    .bind(command.stage.clone()).bind(command.stage.clone()).bind(command.stage.clone())
+    .bind(command.stage.clone()).bind(command.stage.clone()).bind(budget)
+    .bind(command.stage.clone()).bind(now).bind(command.stage.clone())
+    .bind(now.saturating_add(budget)).bind(now)
+    .bind(command.run_id.clone()).bind(command.project_id.clone())
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| format!("Persist Agent execution stage: {error}"))?;
+    if updated.rows_affected() != 1 {
+        return Err("Agent Run execution state is missing".into());
+    }
+    Ok(json!({"persisted":true,"run_id":command.run_id,"stage":command.stage}))
+}
+
+async fn set_execution_stage_fenced_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    project_id: String,
+    run_id: String,
+    stage: String,
+    request_payload: Value,
+) -> Result<(), String> {
+    let dispatch_id = request_payload.get("crai_task_dispatch_id")
+        .and_then(Value::as_str).filter(|value| !value.trim().is_empty()).map(str::to_owned);
+    let task_id = request_payload.get("crai_task_id")
+        .or_else(|| request_payload.get("crai_active_task_id"))
+        .and_then(Value::as_str).filter(|value| !value.trim().is_empty()).map(str::to_owned);
+    if dispatch_id.is_none() && task_id.is_some() {
+        return Err("Task-scoped execution stage update is missing its dispatch lease identity".into());
+    }
+    let (lease_owner, lease_epoch) = if dispatch_id.is_some() {
+        let owner = request_payload.get("crai_task_lease_owner")
+            .and_then(Value::as_str).filter(|value| !value.trim().is_empty())
+            .map(str::to_owned).ok_or_else(|| "Execution stage update has no lease owner".to_string())?;
+        let epoch = request_payload.get("crai_task_lease_epoch")
+            .and_then(Value::as_i64).filter(|epoch| *epoch >= 1)
+            .ok_or_else(|| "Execution stage update has no lease epoch".to_string())?;
+        (Some(owner), Some(epoch))
+    } else { (None, None) };
+    let command = SetAgentExecutionStageCommand {
+        project_id, run_id, stage, task_id, dispatch_id, lease_owner, lease_epoch,
+    };
+    let task = crate::workspace::workspace_writer_task("agent.execution.stage.set");
+    let ticket = writer.submit_set_agent_execution_stage_task(&task, command).await?;
+    ticket.wait().await.map_err(|error| format!("Persist Agent execution stage: {error}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
 async fn set_execution_stage_fenced(
     pool: sqlx::SqlitePool,
     project_id: String,
@@ -6845,8 +6975,8 @@ async fn run_tool_followup_inner(
         request_payload.clone(),
     )
     .await?;
-    set_execution_stage_fenced(
-        state.agent_db.clone(),
+    set_execution_stage_fenced_queued(
+        &state.agent_writer,
         project_id.to_owned(),
         run_id.to_owned(),
         stage.to_owned(),
@@ -12580,8 +12710,8 @@ async fn execute_resumable_round(
     } else {
         "action_round_2"
     };
-    set_execution_stage_fenced(
-        state.agent_db.clone(),
+    set_execution_stage_fenced_queued(
+        &state.agent_writer,
         project_id.clone(),
         run_id.clone(),
         stage.to_owned(),
