@@ -3245,3 +3245,46 @@ Next P0 targets:
 - Complete source-level API/IPC/operation parity review, then perform Windows
   cargo fmt/check/clippy/test validation only after the implementation is
   ready.
+
+
+2026-12-16 — Knowledge Graph ingest Writer integration + broader Pool audit
+----------------------------------------------------------------------------
+- Removed Knowledge Graph ingest's previous lock_transaction + direct
+  BEGIN IMMEDIATE transaction. Entity/alias resolution, source-claim
+  validation, temporal/confidence validation and relation upserts now execute
+  in one typed KnowledgeGraphIngest Writer transaction.
+- Added Task IPC route knowledge_graph.ingest. Invalid request/entity/source
+  references preserve BAD_REQUEST semantics; unsupported/rejected source
+  claims preserve CONFLICT semantics. Any validation failure after partial
+  entity work returns an error to the Writer so the whole transaction rolls
+  back.
+- Audited direct transaction sites across Agent Execution, Navigation,
+  Memory Lifecycle, Workspace, Compiler Check, Knowledge Graph, Asset,
+  Cognitive Memory, Cold Archive, Cross-System Ledger, Snapshot, and
+  Task Dispatcher.
+- The remaining explicit transactions found in those modules are startup
+  schema initialization, read-only snapshot/export transactions, or
+  cfg(test) fixtures. Runtime Cold Archive corruption marking already uses
+  the Writer when available; its Pool fallback is cfg(test)-only.
+- Workspace deletion, Compiler Check authorization/result/audit, Knowledge
+  Graph ingest and Navigation catalog sync now have typed Writer operations
+  and Task IPC routes.
+- No cargo fmt/check/clippy/tests or Windows runtime validation executed.
+  Source inspection only; no build/test pass claimed.
+
+Recent commits:
+- 9d4e789553741ad60ea56146639b7322a56719a7
+- adebece134b67de4e90cb0d5a0c3f9ce3247f8bb
+- 28074c84dfe890180419f5506dd067e9ae568da9
+- 384a44458623f3eb50ccf4227192c8a37be35420
+- 91fd6e1244534f397f64368e54240b2cb086b659
+- 8065fa1da16fc815bbddf20b89379789ad81064c
+- 58180968a871fa88844bc415f495fb718890a486
+- 4b61291edd7843d8f3e2e7c2df2d0af112b9ee8f
+
+Next audit:
+- Continue scanning the remaining modules for single-statement Pool writes
+  and non-transactional direct execute calls; verify startup DDL and read-only
+  transaction exceptions are genuinely outside the operational write path.
+- Complete Task IPC / WriterOperation parity and add regression tests for the
+  newly migrated operations before the full Windows test run.
