@@ -2155,7 +2155,7 @@ async fn set_knowledge_refresh_schedule(
             vec![
                 sqlite_writer::SqliteValue::Text(source_id.clone()),
                 sqlite_writer::SqliteValue::Integer(request.interval_seconds),
-                sqlite_writer::SqliteValue::Integer(i64::from(request.enabled)),
+                sqlite_writer::SqliteValue::Integer(if request.enabled { 1 } else { 0 }),
                 sqlite_writer::SqliteValue::Integer(request.interval_seconds),
             ],
         )],
