@@ -389,6 +389,23 @@ impl WorkspaceManager {
         Ok(indexed)
     }
 
+    async fn refresh_index(&self, kind: WorkspaceIndex) -> Result<(), String> {
+        let url = self.url(&format!("{}/_refresh", self.index_name(kind)))?;
+        let response = self
+            .authenticated(self.client.post(&url))
+            .send()
+            .await
+            .map_err(|error| format!("Elasticsearch workspace refresh failed: {error}"))?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            return Err(format!(
+                "Elasticsearch workspace refresh failed: HTTP {status}: {body}"
+            ));
+        }
+        Ok(())
+    }
+
     async fn search(
         &self,
         kind: WorkspaceIndex,
@@ -750,6 +767,23 @@ impl WorkspaceLease {
         self.manager
             .index_records(kind, &self.workspace_id, &self.execution_id, records)
             .await
+    }
+
+    /// Stage records and wait for visibility when the same execution must
+    /// immediately read them back. Other writes remain asynchronous.
+    pub async fn index_records_and_refresh(
+        &self,
+        kind: WorkspaceIndex,
+        records: Vec<Value>,
+    ) -> Result<usize, String> {
+        let indexed = self
+            .manager
+            .index_records(kind, &self.workspace_id, &self.execution_id, records)
+            .await?;
+        if indexed > 0 {
+            self.manager.refresh_index(kind).await?;
+        }
+        Ok(indexed)
     }
 
     pub async fn search(
