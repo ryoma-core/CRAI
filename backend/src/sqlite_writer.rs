@@ -398,6 +398,9 @@ enum WriterOperation {
     AgentExperienceEmbeddingCachePersist {
         command: crate::agent_execution::PersistExperienceEmbeddingConsolidationCommand,
     },
+    AgentArbitrationLabelSubmit {
+        command: crate::agent_execution::SubmitAgentArbitrationLabelCommand,
+    },
     WorkspacePatchBatchCreate {
         command: crate::workspace::PatchBatchCreateCommand,
     },
@@ -1838,6 +1841,21 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_agent_arbitration_label_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::agent_execution::SubmitAgentArbitrationLabelCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "agent.arbitration.label.submit")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::AgentArbitrationLabelSubmit { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn submit_fail_dispatch_after_resume_claim_miss_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
@@ -2657,6 +2675,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::AgentExperienceEmbeddingCachePersist { command } =>
                 crate::agent_execution::persist_experience_embedding_consolidation_in_writer_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::AgentArbitrationLabelSubmit { command } =>
+                crate::agent_execution::submit_agent_arbitration_label_in_writer_transaction(
                     &mut *transaction, command
                 ).await,
             WriterOperation::AssetAgentEnroll { command } =>
