@@ -324,7 +324,6 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             .await?;
         }
     }
-    let _ = evaluate_pending_experiences(pool, 1000).await?;
     Ok(())
 }
 
@@ -2347,6 +2346,16 @@ pub struct ManualAcceptanceEvidenceInput {
     operator_note: String,
     evidence_reference: String,
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ManualAcceptanceEvidenceCommand {
+    pub project_id: String,
+    pub task_id: String,
+    pub link_id: String,
+    pub passed: bool,
+    pub operator_note: String,
+    pub evidence_reference: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AcceptanceEvidenceCommand {
     pub project_id: String,
