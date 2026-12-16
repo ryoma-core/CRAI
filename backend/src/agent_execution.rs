@@ -12815,6 +12815,7 @@ fn hydrate_approved_job_results<'a>(
     }
 }
 
+#[cfg(test)]
 async fn fail_dispatch_after_resume_claim_miss(
     pool: &sqlx::SqlitePool,
     project_id: &str,
@@ -12911,6 +12912,61 @@ async fn fail_dispatch_after_resume_claim_miss(
     })?;
     Ok(true)
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct FailDispatchAfterResumeClaimMissCommand {
+    pub project_id: String,
+    pub dispatch_id: String,
+    pub lease_owner: String,
+    pub lease_epoch: i64,
+    pub now: i64,
+}
+
+pub(crate) async fn fail_dispatch_after_resume_claim_miss_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &FailDispatchAfterResumeClaimMissCommand,
+) -> Result<Value, String> {
+    let reset = sqlx::query(
+        "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
+         retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
+         WHERE id=? AND project_id=? AND lease_owner=? AND lease_epoch=?
+           AND status='running' AND lease_expires_at_unix>?",
+    ).bind(command.now).bind(command.now).bind(command.now)
+        .bind(command.dispatch_id.clone()).bind(command.project_id.clone())
+        .bind(command.lease_owner.clone()).bind(command.lease_epoch).bind(command.now)
+        .execute(&mut *connection).await.map_err(|error| format!("Could not reset failed Agent Task Dispatch: {error}"))?;
+    if reset.rows_affected() != 1 {
+        return Ok(json!({"reset":false}));
+    }
+    let task_update = sqlx::query(
+        "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
+         WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=? AND project_id=?)
+           AND project_id=? AND status='in_progress'",
+    ).bind(command.dispatch_id.clone()).bind(command.project_id.clone())
+        .bind(command.project_id.clone())
+        .execute(&mut *connection).await.map_err(|error| format!("Could not mark resumed Project Task failed: {error}"))?;
+    if task_update.rows_affected() != 1 {
+        return Err(format!("Dispatch {} was reset but its Project Task was not in_progress; transaction rolled back", command.dispatch_id));
+    }
+    Ok(json!({"reset":true}))
+}
+
+async fn fail_dispatch_after_resume_claim_miss_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    project_id: &str, dispatch_id: &str, lease_owner: &str, lease_epoch: i64, now: i64,
+) -> Result<bool, String> {
+    let command = FailDispatchAfterResumeClaimMissCommand {
+        project_id: project_id.to_owned(), dispatch_id: dispatch_id.to_owned(),
+        lease_owner: lease_owner.to_owned(), lease_epoch, now,
+    };
+    let task = crate::workspace::workspace_writer_task("agent.resume_failure.cleanup");
+    let ticket = writer.submit_fail_dispatch_after_resume_claim_miss_task(&task, command).await?;
+    let result = ticket.wait().await.map_err(|error| format!("Persist resume-failure cleanup: {error}"))?;
+    let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+        .map_err(|error| format!("Decode resume-failure cleanup result: {error}"))?;
+    Ok(payload.get("reset").and_then(Value::as_bool).unwrap_or(false))
+}
+
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct ClaimAgentRunResumeCommand {
@@ -13631,8 +13687,8 @@ pub(crate) async fn resume_run_impl(
                 .get("crai_task_lease_epoch")
                 .and_then(Value::as_i64)
                 .unwrap_or(0);
-            match fail_dispatch_after_resume_claim_miss(
-                &agent_db,
+            match fail_dispatch_after_resume_claim_miss_queued(
+                &state.agent_writer,
                 &project_id,
                 &dispatch_id,
                 &lease_owner,
@@ -13655,11 +13711,12 @@ pub(crate) async fn resume_run_impl(
             "Agent Run was resumed by another request or cancelled",
         ));
     }
-    set_execution_stage(
-        state.agent_db.clone(),
+    set_execution_stage_fenced_queued(
+        &state.agent_writer,
         project_id.clone(),
         run_id.clone(),
         "resume_recovery".to_owned(),
+        request_payload.clone(),
     )
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
