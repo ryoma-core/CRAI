@@ -1010,4 +1010,48 @@ mod tests {
         assert_eq!(status, "failed");
         pool.close().await;
     }
+
+    #[tokio::test]
+    async fn caller_owned_request_id_survives_waiter_cancellation() {
+        let (pool, writer) = queue().await;
+        let request_id = "caller-owned-request-1".to_string();
+        let guard = writer.lock_transaction().await;
+        let ticket = writer
+            .submit_with_request_id(
+                request_id.clone(),
+                "cancellation-test",
+                vec![WriteStatement::new(
+                    "INSERT INTO queue_test(value) VALUES(?)",
+                    vec![SqliteValue::Text("durable-after-cancel".into())],
+                )],
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(ticket.request_id(), request_id);
+        drop(ticket);
+
+        let queued = writer.status(&request_id).await.unwrap().unwrap();
+        assert_eq!(queued.status, "queued");
+        drop(guard);
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            let status = writer.status(&request_id).await.unwrap().unwrap();
+            if status.status == "completed" {
+                break;
+            }
+            assert_ne!(status.status, "failed", "request failed: {:?}", status.error);
+            assert!(tokio::time::Instant::now() < deadline);
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        let value: String = sqlx::query_scalar("SELECT value FROM queue_test")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(value, "durable-after-cancel");
+        pool.close().await;
+    }
+
 }
