@@ -1045,6 +1045,42 @@ mod tests {
     }
 
     #[test]
+    fn on_demand_jsonl_cache_streams_vectors_and_preserves_overrides() {
+        let root = std::env::temp_dir().join(format!("crai-embedding-lazy-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let source = root.join("source.jsonl");
+        let output = root.join("output.jsonl");
+        let mut original = EmbeddingStore::new("test-model").unwrap();
+        original.upsert([
+            record("chunk-a", "test-model", &[0.1, 0.2]),
+            record("chunk-b", "test-model", &[0.3, 0.4]),
+            record("chunk-c", "test-model", &[0.5, 0.6]),
+        ]).unwrap();
+        original.save(&source).unwrap();
+
+        let mut lazy = EmbeddingStore::load_on_demand(&source, "test-model").unwrap();
+        assert_eq!(lazy.len(), 3);
+        assert!(lazy.contains("chunk-a"));
+        assert!(lazy.get("chunk-a").is_none(), "lazy records must not retain decoded vectors");
+        assert_eq!(lazy.missing_ids(["chunk-a", "chunk-d"]), vec!["chunk-d"]);
+
+        lazy.upsert([
+            record("chunk-b", "test-model", &[0.7, 0.8]),
+            record("chunk-d", "test-model", &[0.9, 1.0]),
+        ]).unwrap();
+        lazy.retain_chunk_ids(["chunk-a", "chunk-b", "chunk-d"]);
+        lazy.save(&output).unwrap();
+
+        let loaded = EmbeddingStore::load(&output, "test-model").unwrap();
+        assert_eq!(loaded.len(), 3);
+        assert_eq!(loaded.get("chunk-a").unwrap().embedding, vec![0.1, 0.2]);
+        assert_eq!(loaded.get("chunk-b").unwrap().embedding, vec![0.7, 0.8]);
+        assert_eq!(loaded.get("chunk-d").unwrap().embedding, vec![0.9, 1.0]);
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn store_reuses_existing_chunk_embeddings() {
         let mut store = EmbeddingStore::new("test-model").unwrap();
         store
