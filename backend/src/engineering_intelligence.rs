@@ -2759,29 +2759,36 @@ pub async fn update_memory_lifecycle(
             "Invalid experience lifecycle transition",
         ));
     }
-    // Serialize lifecycle append against explicit experience deletion and other
-    // lifecycle writers. The existence check and append are one atomic decision.
-    let mut tx = state
-        .agent_db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM cognitive_experiences WHERE id=?")
-        .bind(&experience_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    if exists == 0 {
-        return Err(err(StatusCode::NOT_FOUND, "Cognitive experience not found"));
-    }
     let id = Uuid::new_v4().to_string();
     let now = now_unix();
-    sqlx::query("INSERT INTO cognitive_experience_lifecycle_events(id,experience_id,state,reason,evidence_json,evaluated_by,created_at_unix) VALUES(?,?,?,?,?,?,?)")
-        .bind(&id).bind(&experience_id).bind(&p.state).bind(p.reason.trim()).bind(p.evidence.to_string()).bind("control_operator").bind(now)
-        .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    tx.commit()
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    state.agent_writer.execute(
+        "cognitive-experience-lifecycle-append",
+        vec![
+            crate::sqlite_writer::WriteStatement::new(
+                "INSERT INTO cognitive_experience_lifecycle_events(id,experience_id,state,reason,evidence_json,evaluated_by,created_at_unix) SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM cognitive_experiences WHERE id=?)",
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(experience_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(p.state.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(p.reason.trim().to_owned()),
+                    crate::sqlite_writer::SqliteValue::Text(p.evidence.to_string()),
+                    crate::sqlite_writer::SqliteValue::Text("control_operator".into()),
+                    crate::sqlite_writer::SqliteValue::Integer(now),
+                    crate::sqlite_writer::SqliteValue::Text(experience_id.clone()),
+                ],
+            )
+            .expect_rows_affected(1),
+        ],
+    )
+    .await
+    .map_err(|error| {
+        let status = if error.contains("expected 1 affected row") {
+            StatusCode::NOT_FOUND
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
+        err(status, error)
+    })?;
     Ok(Json(
         json!({"id":id,"experience_id":experience_id,"state":p.state,"recorded":true,"policy":"Lifecycle changes are append-only; archived memories are retained, not silently deleted."}),
     ))
@@ -2816,22 +2823,20 @@ fn classify_memory_lifecycle(
     }
 }
 
-pub async fn evaluate_memory_lifecycle(
-    State(state): State<Arc<AppState>>,
-    Path(experience_id): Path<String>,
-    headers: HeaderMap,
-) -> ApiResult {
-    agent_control::require_control_auth(&headers)?;
+pub async fn evaluate_memory_lifecycle_in_transaction(
+    connection: &mut SqliteConnection,
+    experience_id: &str,
+) -> Result<Value, String> {
     // Keep provenance evaluation and its lifecycle append on the same serialized
     // snapshot so a concurrent delete cannot leave an orphan lifecycle event.
     let mut tx = state
         .agent_db
         .begin_with("BEGIN IMMEDIATE")
         .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|error| format!("Memory lifecycle evaluation failed: {error}"))?;
     let row=sqlx::query("SELECT category,outcome,confidence,verification_status,source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,verified_at_unix,created_at FROM cognitive_experiences WHERE id=?")
-        .bind(&experience_id).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-        .ok_or_else(||err(StatusCode::NOT_FOUND,"Cognitive experience not found"))?;
+        .bind(&experience_id).fetch_optional(&mut *connection).await.map_err(|error| format!("Memory lifecycle evaluation failed: {error}"))?
+         .ok_or_else(|| "EXPERIENCE_NOT_FOUND: Cognitive experience not found".to_owned())?;
     let category: String = row.get("category");
     let outcome: String = row.get("outcome");
     let confidence: f64 = row.get("confidence");
@@ -2865,9 +2870,9 @@ pub async fn evaluate_memory_lifecycle(
     );
     let age_days: f64 = sqlx::query_scalar("SELECT MAX(0.0,julianday('now')-julianday(?))")
         .bind(row.get::<String, _>("created_at"))
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *connection)
         .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|error| format!("Memory lifecycle evaluation failed: {error}"))?;
     let (next_state, reason) = classify_memory_lifecycle(outcome_class, confidence, age_days);
     let evidence = json!({"category":category,"outcome_class":outcome_class,
         "confidence":confidence,"verification_status":verification_status,"provenance_valid":provenance,"age_days":age_days});
@@ -2875,15 +2880,58 @@ pub async fn evaluate_memory_lifecycle(
     let now = now_unix();
     sqlx::query("INSERT INTO cognitive_experience_lifecycle_events(id,experience_id,state,reason,evidence_json,evaluated_by,created_at_unix) VALUES(?,?,?,?,?,'crai-memory-lifecycle-policy/1',?)")
         .bind(&id).bind(&experience_id).bind(next_state).bind(reason).bind(evidence.to_string()).bind(now)
-        .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    tx.commit()
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(Json(
-        json!({"experience_id":experience_id,"state":next_state,"reason":reason,"evidence":evidence,"recorded":true,
-        "policy":"Evaluation never deletes memory. Quarantine and archive are reversible lifecycle states."}),
-    ))
+        .execute(&mut *connection).await.map_err(|error| format!("Memory lifecycle evaluation failed: {error}"))?;
+
 }
+
+pub async fn evaluate_memory_lifecycle(
+    State(state): State<Arc<AppState>>,
+    Path(experience_id): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult {
+    agent_control::require_control_auth(&headers)?;
+    let task_id = Uuid::new_v4().to_string();
+    let created_at_unix_ms = now_unix().saturating_mul(1000).max(1);
+    let task = crate::task_protocol::TaskEnvelope {
+        protocol_version: crate::task_protocol::TASK_PROTOCOL_VERSION.to_owned(),
+        task_id: task_id.clone(),
+        correlation_id: task_id,
+        requester_id: "backend.engineering_intelligence".into(),
+        target_id: "sqlite_writer.agent".into(),
+        task_type: "sqlite_writer".into(),
+        operation: "cognitive_memory.evaluate_one".into(),
+        payload: None,
+        payload_ref: None,
+        status: crate::task_protocol::TaskStatus::Pending,
+        created_at_unix_ms,
+        deadline_at_unix_ms: created_at_unix_ms.saturating_add(30_000),
+        attempt: 1,
+        max_attempts: 3,
+        lease_owner: None,
+        lease_expires_at_unix_ms: None,
+        error: None,
+        cancel_requested_at_unix_ms: None,
+        acknowledged_at_unix_ms: None,
+    };
+    let ticket = state.agent_writer
+        .submit_cognitive_memory_evaluate_one_task(&task, experience_id)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let result = ticket.wait().await
+        .map_err(|error| {
+            if error.contains("EXPERIENCE_NOT_FOUND:") {
+                err(StatusCode::NOT_FOUND, error)
+            } else {
+                err(StatusCode::INTERNAL_SERVER_ERROR, error)
+            }
+        })?;
+    let payload = result.returned_text.as_deref()
+        .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "Memory lifecycle result is missing"))?;
+    let value = serde_json::from_str::<Value>(payload)
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(value))
+}
+
 
 pub async fn memory_lifecycle_status(
     State(state): State<Arc<AppState>>,
