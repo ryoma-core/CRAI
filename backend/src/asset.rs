@@ -893,83 +893,86 @@ pub async fn request_game_project_directory_registration(
     ))
 }
 
-pub async fn next_command(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
-    let timestamp = now();
-    // Serialize command recovery/claim with Agent revocation.
-    let mut tx = state
-        .agent_db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClaimAssetAgentCommand {
+    pub device_id: String,
+    pub asset_project_id: String,
+    pub timestamp_unix: i64,
+}
+
+pub async fn claim_asset_agent_command_in_transaction(
+    connection: &mut SqliteConnection,
+    command: &ClaimAssetAgentCommand,
+) -> Result<Value, String> {
     let active: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM asset_agents
          WHERE id=? AND asset_project_id=? AND status IN ('paired','online')",
     )
-    .bind(&device_id)
-    .bind(&project_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    .bind(&command.device_id).bind(&command.asset_project_id)
+    .fetch_one(&mut *connection).await
+    .map_err(|error| format!("Asset Agent active-state check failed: {error}"))?;
     if active != 1 {
-        return Err(err(StatusCode::UNAUTHORIZED, "Agent has been revoked"));
+        return Err("ASSET_AGENT_REVOKED: Agent has been revoked".into());
     }
-    // Recovery is based on the time the command was claimed, not its creation
-    // time. Old queued commands must not be immediately reissued after claim.
     sqlx::query(
         "UPDATE asset_agent_commands
          SET status='pending',claimed_at_unix=NULL
          WHERE agent_id=? AND status='running' AND claimed_at_unix < ?",
     )
-    .bind(&device_id)
-    .bind(timestamp.saturating_sub(900))
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    // UPDATE ... RETURNING is the atomic claim point. Competing pollers can
-    // never both receive the same pending command.
+    .bind(&command.device_id)
+    .bind(command.timestamp_unix.saturating_sub(900))
+    .execute(&mut *connection).await
+    .map_err(|error| format!("Asset command lease recovery failed: {error}"))?;
     let claimed = sqlx::query(
         "UPDATE asset_agent_commands
          SET status='running',claimed_at_unix=?,claim_epoch=claim_epoch+1
          WHERE id=(
              SELECT id FROM asset_agent_commands
              WHERE agent_id=? AND status='pending'
-             ORDER BY created_at_unix,id
-             LIMIT 1
-         )
-         AND agent_id=? AND status='pending'
+             ORDER BY created_at_unix,id LIMIT 1
+         ) AND agent_id=? AND status='pending'
          RETURNING id,command_type,payload_json,claim_epoch",
     )
-    .bind(timestamp)
-    .bind(&device_id)
-    .bind(&device_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    tx.commit()
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
+    .bind(command.timestamp_unix)
+    .bind(&command.device_id)
+    .bind(&command.device_id)
+    .fetch_optional(&mut *connection).await
+    .map_err(|error| format!("Asset command atomic claim failed: {error}"))?;
     if let Some(row) = claimed {
-        let id: String = row.get("id");
-        let kind: String = row.get("command_type");
-        let payload: String = row.get("payload_json");
-        let claim_epoch: i64 = row.get("claim_epoch");
-        Ok(Json(json!({
-            "command":{
-                "id":id,
-                "type":kind,
-                "claim_epoch":claim_epoch,
-                "payload":serde_json::from_str::<Value>(&payload).unwrap_or(json!({}))
-            }
-        })))
+        let id: String = row.try_get("id").map_err(|error| error.to_string())?;
+        let kind: String = row.try_get("command_type").map_err(|error| error.to_string())?;
+        let payload: String = row.try_get("payload_json").map_err(|error| error.to_string())?;
+        let claim_epoch: i64 = row.try_get("claim_epoch").map_err(|error| error.to_string())?;
+        Ok(json!({"command":{
+            "id":id,"type":kind,"claim_epoch":claim_epoch,
+            "payload":serde_json::from_str::<Value>(&payload).unwrap_or(json!({}))
+        }}))
     } else {
-        Ok(Json(json!({"command":null})))
+        Ok(json!({"command":null}))
     }
+}
+
+pub async fn next_command(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
+    let command = ClaimAssetAgentCommand {
+        device_id,
+        asset_project_id: project_id,
+        timestamp_unix: now(),
+    };
+    let task = crate::workspace::workspace_writer_task("asset.agent.command.claim");
+    let ticket = state.agent_writer.submit_claim_asset_agent_command_task(&task, command)
+        .await.map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    let result = ticket.wait().await.map_err(|error| {
+        let status = if error.contains("ASSET_AGENT_REVOKED") { StatusCode::UNAUTHORIZED }
+            else { StatusCode::INTERNAL_SERVER_ERROR };
+        err(status, error)
+    })?;
+    let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(response))
 }
 
 #[derive(Deserialize)]
