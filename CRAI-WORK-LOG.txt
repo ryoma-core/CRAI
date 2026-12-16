@@ -1982,3 +1982,74 @@ Remaining Workspace work:
   cross-database saga/compensation design.
 - Continue auditing all production direct Pool writes and transaction
   acquisition sites, including non-Workspace modules.
+
+2026-12-16 — DAG scheduler and Asset job lifecycle Writer migration
+--------------------------------------------------------------------
+- Routed the production stop_dag_scheduler state update through the Agent
+  SQLite Writer. Its subsequent scheduler/dispatch counts remain read-only.
+- Added typed Asset Writer commands and transaction helpers for:
+  - Asset job cancellation, including linked project audit and trusted ledger
+    append in the same transaction.
+  - Asset job priority update, including linked project audit and trusted
+    ledger append in the same transaction.
+  - Explicit Asset job approval, including linked project audit and trusted
+    ledger append in the same transaction.
+- Replaced the three HTTP handlers' direct transaction/WriterTransactionGuard
+  paths with deadline-bounded typed Writer submissions.
+- Added matching Task IPC Dispatcher routes:
+  asset.job.cancel, asset.job.priority.update, asset.job.approve.
+- Exposed the shared Workspace TaskEnvelope factory as pub(crate) so the
+  Asset module uses the same protocol envelope and sqlite_writer.agent target.
+
+Changed files:
+- backend/src/studio_workflow.rs
+- backend/src/asset.rs
+- backend/src/workspace.rs
+- backend/src/sqlite_writer.rs
+- backend/src/task_dispatcher.rs
+
+Commits:
+- 5d2e9ed576d4c3f3ae96c2b3670277107f34f3ed — DAG scheduler stop update.
+- e460757cba3775bdc40c2a5db43b2504f8786b14 — Asset cancellation transaction
+  helper and handler migration.
+- 0b89f54d6f36c7edc06e7f394cd222ee917e3ed5 — shared TaskEnvelope factory
+  visibility.
+- b1ec9361cc2879bf16919dadbe4467c04ae88374 — Asset cancellation uses shared
+  Writer task factory.
+- c98a8cd6977e4f425090ecdfa6a1864aeb27829f — cancellation Writer operation.
+- 4949828f3b470eced6917affb2fa819e1f3aca46 — cancellation IPC route.
+- a70ed4f83aee9733ddc1bc2efc98aedafed18e2c — Serialize import correction.
+- a238f5c163cc74c986b008bdb4e4bc9daaaf220e — Asset priority helper/handler.
+- a4e9dafb4d2129dcf179cc11c272eb9a4d60e6ff — priority Writer operation.
+- f97f8d8d72fb07970e31801427b19bf8b542ca9f — priority IPC route.
+- 4598f536db5325115a9dde7628fb9355b2eee95c — Asset approval helper/handler.
+- 8de3580ab73662da184a03d80090af32d0b87d79 — approval Writer operation.
+- 658d8799a85e5bf7ebec1ddcad1c57bfbac7902b — approval IPC route.
+
+Source verification:
+- Re-fetched Asset, Workspace, SQLite Writer, Task Dispatcher and Studio
+  Workflow sources.
+- Confirmed the three migrated Asset handlers contain no direct transaction
+  begin, BEGIN IMMEDIATE or WriterTransactionGuard and each submits one typed
+  Writer operation.
+- Confirmed all three Writer variants, submit APIs, transaction helpers and
+  IPC routes are present.
+- Confirmed stop_dag_scheduler no longer executes its UPDATE against the pool.
+- No Rust fmt/check/test or Windows runtime validation was run.
+- P0-1 remains OPEN.
+
+Audit findings still requiring classification/migration:
+- Asset: enroll_agent, next_command, next_job and revoke_agent use direct
+  BEGIN IMMEDIATE; complete_command, create_job, create_asset_revision,
+  update_job_priority/approve_job (now migrated), upload_artifact,
+  report_job_result and promote_asset contain additional transaction paths.
+- Agent Execution: numerous pool.acquire()/begin() paths remain. Determine
+  which are production persistence paths versus test-only helpers, then migrate
+  production checkpoints/state transitions to typed Writer operations.
+- Navigation: synchronize_catalog_queued currently takes a Writer guard but
+  executes its large catalog transaction directly on the pool.
+- Memory Lifecycle: initialize performs schema/backfill writes; queued
+  evidence/release paths exist, while test-only direct helpers remain.
+- Database startup migrations and schema bootstrap must be separated from
+  runtime operational writes and given an explicit bootstrap Writer policy.
+- Project deletion still needs a cross-database User/Agent saga contract.
