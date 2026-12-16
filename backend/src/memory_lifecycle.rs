@@ -154,11 +154,12 @@ pub async fn store_retrieval_items_queued(
             .map(|item| {
                 if item.source_kind.trim().is_empty() || item.source_id.trim().is_empty() {
                     return Err(
-                        "Working Memory retrieval items require source_kind and source_id".to_string()
+                        "Working Memory retrieval items require source_kind and source_id"
+                            .to_string(),
                     );
                 }
-                let metadata_json = serde_json::to_string(&item.metadata)
-                    .map_err(|error| error.to_string())?;
+                let metadata_json =
+                    serde_json::to_string(&item.metadata).map_err(|error| error.to_string())?;
                 let content_bytes = i64::try_from(item.content.len()).map_err(|_| {
                     "Working Memory retrieval content exceeds SQLite integer range".to_string()
                 })?;
@@ -184,7 +185,9 @@ pub async fn store_retrieval_items_queued(
         if statements.is_empty() {
             continue;
         }
-        let result = writer.execute("working-memory-evidence", statements).await?;
+        let result = writer
+            .execute("working-memory-evidence", statements)
+            .await?;
         stored = stored.saturating_add(result.rows_affected as usize);
     }
     Ok(stored)
