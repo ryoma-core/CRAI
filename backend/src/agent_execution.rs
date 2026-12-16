@@ -10910,6 +10910,7 @@ async fn guard_dispatch_lease_tx(
     }
     Ok(())
 }
+#[cfg(test)]
 async fn assert_dispatch_lease(
     pool: sqlx::SqlitePool,
     project_id: String,
@@ -10937,6 +10938,39 @@ async fn assert_dispatch_lease(
     .await?;
     tx.commit().await.map_err(|error| error.to_string())
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct AssertAgentDispatchLeaseCommand {
+    pub project_id: String,
+    pub run_id: String,
+    pub request_payload: Value,
+}
+
+pub(crate) async fn assert_agent_dispatch_lease_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &AssertAgentDispatchLeaseCommand,
+) -> Result<Value, String> {
+    if command.request_payload.get("crai_task_dispatch_id").and_then(Value::as_str).is_none() {
+        return Ok(json!({"valid":true,"fenced":false}));
+    }
+    guard_dispatch_lease_tx(
+        connection, command.project_id.clone(), command.run_id.clone(),
+        command.request_payload.clone(),
+    ).await?;
+    Ok(json!({"valid":true,"fenced":true}))
+}
+
+async fn assert_dispatch_lease_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    project_id: String, run_id: String, request_payload: Value,
+) -> Result<(), String> {
+    let command = AssertAgentDispatchLeaseCommand { project_id, run_id, request_payload };
+    let task = crate::workspace::workspace_writer_task("agent.dispatch_lease.assert");
+    let ticket = writer.submit_assert_agent_dispatch_lease_task(&task, command).await?;
+    ticket.wait().await.map_err(|error| format!("Assert Agent dispatch lease: {error}"))?;
+    Ok(())
+}
+
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct PersistAgentActionCheckpointCommand {
@@ -13090,8 +13124,8 @@ async fn execute_resumable_round(
                 object.insert("superseded_on_resume".into(), json!(true));
             }
         }
-        assert_dispatch_lease(
-            state.agent_db.clone(),
+        assert_dispatch_lease_queued(
+            &state.agent_writer,
             project_id.clone(),
             run_id.clone(),
             request_payload.clone(),
