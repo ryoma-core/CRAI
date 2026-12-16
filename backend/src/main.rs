@@ -415,15 +415,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     cognitive_memory::initialize(&databases.agent).await?;
     navigation::initialize(&databases.agent).await?;
     memory_lifecycle::initialize(&databases.user).await?;
-    match memory_lifecycle::reconcile_terminal_runs(&databases.user).await {
-        Ok(reclaimed) if reclaimed > 0 => {
-            println!("Working Memory recovery: {reclaimed} terminal run(s) reclaimed.");
-        }
-        Ok(_) => {}
-        Err(error) => {
-            eprintln!("Working Memory recovery deferred: {error}");
-        }
-    }
     let cold_archive_root = cold_archive_root_dir();
     cold_archive::initialize(&databases.user, &cold_archive_root)
         .await
@@ -459,6 +450,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             std::io::Error::other(format!("Agent DB writer initialization failed: {error}"))
         })?;
     asset_research::initialize(&databases.agent, &agent_writer).await?;
+    match memory_lifecycle::reconcile_terminal_runs_queued(&user_writer, &databases.user).await {
+        Ok(reclaimed) if reclaimed > 0 => {
+            println!("Working Memory recovery: {reclaimed} terminal run(s) reclaimed.");
+        }
+        Ok(_) => {}
+        Err(error) => eprintln!("Working Memory recovery deferred: {error}"),
+    }
 
     database::spawn_writer_telemetry(user_writer.clone(), agent_writer.clone());
 
