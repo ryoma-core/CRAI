@@ -420,7 +420,6 @@ mod crai_path_tests {
     }
 }
 
-#[tokio::main]
 async fn append_ledger_event_via_writer(
     writer: &sqlite_writer::SqliteWriteQueue,
     project_id: &str,
@@ -467,6 +466,7 @@ async fn append_ledger_event_via_writer(
         .map_err(|error| format!("SQLite Writer returned invalid ledger result: {error}"))
 }
 
+#[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     let _single_instance = acquire_single_instance_lock()?;
