@@ -6426,6 +6426,120 @@ fn unix_now_seconds() -> i64 {
         .min(i64::MAX as u64) as i64
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct RecordRuntimeProbeHealthCommand {
+    pub runtime_url: String,
+    pub succeeded: bool,
+    pub now_unix: i64,
+}
+
+pub(crate) async fn record_runtime_probe_health_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: RecordRuntimeProbeHealthCommand,
+) -> Result<Value, String> {
+    let endpoint = command.runtime_url.trim_end_matches('/').to_owned();
+    sqlx::query(
+        "INSERT INTO agent_runtime_probe_health(
+            runtime_url,consecutive_failures,open_until_unix,updated_at_unix,probe_lease_until_unix
+         ) VALUES(?,CASE WHEN ? THEN 0 ELSE 1 END,NULL,?,NULL)
+         ON CONFLICT(runtime_url) DO UPDATE SET
+            consecutive_failures=CASE
+                WHEN ? THEN 0
+                ELSE MIN(255,agent_runtime_probe_health.consecutive_failures+1)
+            END,
+            open_until_unix=CASE
+                WHEN ? THEN NULL
+                WHEN agent_runtime_probe_health.consecutive_failures+1>=3 THEN excluded.updated_at_unix+30
+                ELSE agent_runtime_probe_health.open_until_unix
+            END,
+            probe_lease_until_unix=NULL,
+            updated_at_unix=excluded.updated_at_unix",
+    )
+    .bind(endpoint.clone())
+    .bind(command.succeeded)
+    .bind(command.now_unix)
+    .bind(command.succeeded)
+    .bind(command.succeeded)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| format!("Persist Agent runtime probe health: {error}"))?;
+    sqlx::query(
+        "DELETE FROM agent_runtime_probe_health
+         WHERE runtime_url<>?
+           AND runtime_url NOT IN (
+             SELECT runtime_url FROM agent_runtime_probe_health
+             ORDER BY updated_at_unix DESC,runtime_url LIMIT 127
+           )",
+    )
+    .bind(endpoint)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| format!("Prune Agent runtime probe health: {error}"))?;
+    Ok(json!({"persisted":true}))
+}
+
+async fn record_runtime_probe_health_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    runtime_url: String,
+    succeeded: bool,
+) -> Result<(), String> {
+    if canonical_runtime_identity(&runtime_url).is_none() {
+        return Err("Refusing to persist an invalid Agent runtime endpoint identity".into());
+    }
+    let command = RecordRuntimeProbeHealthCommand {
+        runtime_url, succeeded, now_unix: unix_now_seconds(),
+    };
+    let task = crate::workspace::workspace_writer_task("agent.runtime_probe.health.persist");
+    let ticket = writer.submit_record_runtime_probe_health_task(&task, command).await?;
+    ticket.wait().await.map_err(|error| format!("Persist Agent runtime probe health: {error}"))?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ClaimRuntimeRecoveryProbeCommand {
+    pub runtime_url: String,
+    pub now_unix: i64,
+    pub lease_until_unix: i64,
+}
+
+pub(crate) async fn claim_runtime_recovery_probe_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: ClaimRuntimeRecoveryProbeCommand,
+) -> Result<Value, String> {
+    let claimed = sqlx::query(
+        "UPDATE agent_runtime_probe_health
+         SET probe_lease_until_unix=?
+         WHERE runtime_url=?
+           AND open_until_unix>?
+           AND (probe_lease_until_unix IS NULL OR probe_lease_until_unix<=?)",
+    )
+    .bind(command.lease_until_unix)
+    .bind(command.runtime_url.trim_end_matches('/').to_owned())
+    .bind(command.now_unix)
+    .bind(command.now_unix)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| format!("Claim Agent runtime recovery probe: {error}"))?;
+    Ok(json!({"claimed":claimed.rows_affected()==1}))
+}
+
+async fn claim_runtime_recovery_probe_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    runtime_url: String,
+    now_unix: i64,
+) -> Result<bool, String> {
+    let command = ClaimRuntimeRecoveryProbeCommand {
+        runtime_url, now_unix, lease_until_unix: now_unix.saturating_add(10),
+    };
+    let task = crate::workspace::workspace_writer_task("agent.runtime_probe.recovery.claim");
+    let ticket = writer.submit_claim_runtime_recovery_probe_task(&task, command).await?;
+    let result = ticket.wait().await.map_err(|error| format!("Claim Agent runtime recovery probe: {error}"))?;
+    let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+        .map_err(|error| format!("Decode Agent runtime recovery probe claim: {error}"))?;
+    Ok(payload.get("claimed").and_then(Value::as_bool).unwrap_or(false))
+}
+
+#[cfg(test)]
 async fn record_runtime_probe_health(
     pool: sqlx::SqlitePool,
     runtime_url: String,
@@ -6482,6 +6596,8 @@ async fn record_runtime_probe_health(
     Ok(())
 }
 
+
+
 fn filter_runtime_probe_candidates(
     candidates: Vec<String>,
     health: &std::collections::HashMap<String, RuntimeProbeHealth>,
@@ -6502,6 +6618,49 @@ fn filter_runtime_probe_candidates(
     eligible
 }
 
+async fn runtime_probe_candidates_queued(
+    pool: sqlx::SqlitePool,
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    candidates: Vec<String>,
+) -> Result<Vec<String>, String> {
+    let now_unix = unix_now_seconds();
+    let now = std::time::Instant::now();
+    let mut connection = pool.acquire().await
+        .map_err(|error| format!("Acquire runtime probe connection: {error}"))?;
+    let rows = sqlx::query(
+        "SELECT runtime_url,consecutive_failures,open_until_unix
+         FROM agent_runtime_probe_health",
+    ).fetch_all(&mut *connection).await
+        .map_err(|error| format!("Read Agent runtime probe health: {error}"))?;
+    let mut health = std::collections::HashMap::with_capacity(rows.len());
+    for row in rows {
+        let runtime_url: String = row.get("runtime_url");
+        let failures: i64 = row.get("consecutive_failures");
+        let open_until_unix: Option<i64> = row.get("open_until_unix");
+        let open_until = open_until_unix.filter(|until| *until > now_unix)
+            .map(|until| now + Duration::from_secs((until - now_unix) as u64));
+        health.insert(runtime_url, RuntimeProbeHealth {
+            consecutive_failures: failures.clamp(0, u8::MAX as i64) as u8,
+            open_until,
+        });
+    }
+    let all_open = !candidates.is_empty() && candidates.iter().all(|candidate| {
+        health.get(candidate).and_then(|state| state.open_until).is_some_and(|until| until > now)
+    });
+    if !all_open {
+        return Ok(filter_runtime_probe_candidates(candidates, &health, now));
+    }
+    // A short durable lease allows only one backend process to probe an endpoint
+    // when every configured circuit is open. The Writer serializes the claim.
+    for candidate in candidates {
+        if claim_runtime_recovery_probe_queued(writer, candidate.clone(), now_unix).await? {
+            return Ok(vec![candidate]);
+        }
+    }
+    Ok(Vec::new())
+}
+
+#[cfg(test)]
 async fn runtime_probe_candidates(
     pool: sqlx::SqlitePool,
     candidates: Vec<String>,
@@ -6570,6 +6729,8 @@ async fn runtime_probe_candidates(
     }
     Ok(Vec::new())
 }
+
+
 
 fn parse_agent_runtime_pool_capacity(value: Option<&str>) -> usize {
     value
@@ -6983,7 +7144,7 @@ async fn select_agent_runtime_candidate(
         .collect();
     // Open circuits suppress repeated five-second timeouts for unhealthy
     // endpoints. When every circuit is open, one bounded recovery probe remains.
-    let candidates = runtime_probe_candidates(pool.clone(), candidates).await?;
+    let candidates = runtime_probe_candidates_queued(pool.clone(), &writer, candidates).await?;
     // Probe the bounded candidate set concurrently. Sequential five-second
     // probes would add up to twenty seconds to one Agent dispatch.
     let mut probes = tokio::task::JoinSet::new();
@@ -7012,7 +7173,7 @@ async fn select_agent_runtime_candidate(
                 .get("selected_model")
                 .and_then(Value::as_str)
                 .is_some();
-        record_runtime_probe_health(pool.clone(), candidate.clone(), responsive).await?;
+        record_runtime_probe_health_queued(&writer, candidate.clone(), responsive).await?;
         let identity_verified =
             identity.get("identity_verified").and_then(Value::as_bool) == Some(true);
         let requested_model_matches = requested_model
