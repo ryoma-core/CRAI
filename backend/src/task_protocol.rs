@@ -150,6 +150,12 @@ impl TaskEnvelope {
         if self.max_attempts == 0 || self.attempt == 0 || self.attempt > self.max_attempts {
             return Err("task attempt must be within 1..=max_attempts".into());
         }
+        // Inline payload and Workspace reference are mutually exclusive. Accepting
+        // both creates ambiguous authority: peers could execute different inputs
+        // depending on which field their implementation prefers.
+        if self.payload.is_some() && self.payload_ref.is_some() {
+            return Err("task must use either payload or payload_ref, not both".into());
+        }
         if let Some(payload) = self.payload.as_ref() {
             if serde_json::to_vec(payload).map_err(|error| error.to_string())?.len() > MAX_INLINE_PAYLOAD_BYTES {
                 return Err("inline task payload exceeds 64 KiB; store it in Task Workspace and pass payload_ref".into());
@@ -305,6 +311,16 @@ mod tests {
         let mut task = envelope();
         task.payload = Some(Value::String("x".repeat(MAX_INLINE_PAYLOAD_BYTES + 1)));
         assert!(task.validate().unwrap_err().contains("Task Workspace"));
+    }
+
+    #[test]
+    fn rejects_ambiguous_inline_and_workspace_payloads() {
+        let mut task = envelope();
+        task.payload_ref = Some("workspace://tasks/input-1".into());
+        assert!(task.validate().unwrap_err().contains("either payload or payload_ref"));
+
+        task.payload = None;
+        assert!(task.validate().is_ok());
     }
 
     #[test]
