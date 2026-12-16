@@ -13659,6 +13659,133 @@ pub async fn cancel_run(
     ))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ReacquireAgentDispatchForResumeCommand {
+    pub project_id: String,
+    pub run_id: String,
+    pub dispatch_id: String,
+    pub recovery_lease_owner: Option<String>,
+    pub now_unix: i64,
+}
+
+pub(crate) async fn reacquire_agent_dispatch_for_resume_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: ReacquireAgentDispatchForResumeCommand,
+) -> Result<Value, String> {
+    let lease_owner = if let Some(owner) = command.recovery_lease_owner.as_ref() {
+        let expected_epoch: Option<i64> = sqlx::query_scalar(
+            "SELECT lease_epoch FROM agent_task_dispatches
+             WHERE id=? AND project_id=? AND agent_run_id=? AND lease_owner=?",
+        )
+        .bind(command.dispatch_id.clone())
+        .bind(command.project_id.clone())
+        .bind(command.run_id.clone())
+        .bind(owner.clone())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|error| error.to_string())?;
+        let expected_epoch = expected_epoch.ok_or_else(|| {
+            "CONFLICT: Recovery dispatch lease no longer exists".to_string()
+        })?;
+        let updated = sqlx::query(
+            "UPDATE agent_task_dispatches SET status='running',
+             lease_expires_at_unix=?,updated_at_unix=?
+             WHERE id=? AND project_id=? AND agent_run_id=?
+               AND status='claimed' AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>?",
+        )
+        .bind(command.now_unix.saturating_add(2 * 60 * 60))
+        .bind(command.now_unix)
+        .bind(command.dispatch_id.clone())
+        .bind(command.project_id.clone())
+        .bind(command.run_id.clone())
+        .bind(owner.clone())
+        .bind(expected_epoch)
+        .bind(command.now_unix)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| error.to_string())?;
+        if updated.rows_affected() != 1 {
+            return Ok(json!({"linked":false}));
+        }
+        owner.clone()
+    } else {
+        let owner = format!("resume:{}:{}", command.run_id, Uuid::new_v4());
+        let updated = sqlx::query(
+            "UPDATE agent_task_dispatches SET status='running',lease_owner=?,
+             lease_epoch=lease_epoch+1,lease_expires_at_unix=?,updated_at_unix=?
+             WHERE id=? AND project_id=? AND agent_run_id=?
+               AND (
+                   status IN ('failed','awaiting_approval')
+                   OR (status='running' AND lease_expires_at_unix=9223372036854775807)
+               )",
+        )
+        .bind(owner.clone())
+        .bind(command.now_unix.saturating_add(2 * 60 * 60))
+        .bind(command.now_unix)
+        .bind(command.dispatch_id.clone())
+        .bind(command.project_id.clone())
+        .bind(command.run_id.clone())
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| error.to_string())?;
+        if updated.rows_affected() != 1 {
+            return Ok(json!({"linked":false}));
+        }
+        owner
+    };
+    let resume_epoch: i64 = sqlx::query_scalar(
+        "SELECT lease_epoch FROM agent_task_dispatches
+         WHERE id=? AND project_id=? AND agent_run_id=? AND lease_owner=?",
+    )
+    .bind(command.dispatch_id.clone())
+    .bind(command.project_id.clone())
+    .bind(command.run_id.clone())
+    .bind(lease_owner.clone())
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
+    sqlx::query(
+        "UPDATE project_tasks SET status='in_progress',updated_at=CURRENT_TIMESTAMP
+         WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=? AND project_id=?)
+           AND project_id=? AND status IN ('failed','in_progress')",
+    )
+    .bind(command.dispatch_id)
+    .bind(command.project_id.clone())
+    .bind(command.project_id)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
+    Ok(json!({"linked":true,"lease_owner":lease_owner,"lease_epoch":resume_epoch}))
+}
+
+async fn reacquire_agent_dispatch_for_resume_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    project_id: String,
+    run_id: String,
+    dispatch_id: String,
+    recovery_lease_owner: Option<String>,
+    now_unix: i64,
+) -> Result<(String, i64), String> {
+    let command = ReacquireAgentDispatchForResumeCommand {
+        project_id, run_id, dispatch_id, recovery_lease_owner, now_unix,
+    };
+    let task = crate::workspace::workspace_writer_task("agent.dispatch.resume.reacquire");
+    let ticket = writer.submit_reacquire_agent_dispatch_for_resume_task(&task, command).await?;
+    let result = ticket.wait().await.map_err(|error| format!("Reacquire Agent Task Dispatch: {error}"))?;
+    let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+        .map_err(|error| format!("Decode resumed dispatch lease: {error}"))?;
+    if payload.get("linked").and_then(Value::as_bool) != Some(true) {
+        return Err("CONFLICT: Task dispatch is already owned by another resume attempt or is bound to another Agent Run".into());
+    }
+    let owner = payload.get("lease_owner").and_then(Value::as_str)
+        .ok_or_else(|| "Writer returned a resumed dispatch without a lease owner".to_string())?
+        .to_owned();
+    let epoch = payload.get("lease_epoch").and_then(Value::as_i64)
+        .filter(|epoch| *epoch >= 1)
+        .ok_or_else(|| "Writer returned a resumed dispatch without a positive lease epoch".to_string())?;
+    Ok((owner, epoch))
+}
+
 pub async fn resume_run(
     State(state): State<Arc<AppState>>,
     Path((project_id, run_id)): Path<(String, String)>,
@@ -13817,80 +13944,24 @@ pub(crate) async fn resume_run_impl(
         .and_then(Value::as_str)
         .map(str::to_owned)
     {
-        let now = now_unix();
-        let mut dispatch_tx = agent_db
-            .begin()
-            .await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        let linked = if let Some(lease_owner) = resume_lease_owner.clone() {
-            let expected_epoch: i64 = sqlx::query_scalar(
-                "SELECT lease_epoch FROM agent_task_dispatches
-                 WHERE id=? AND project_id=? AND agent_run_id=? AND lease_owner=?"
-            ).bind(dispatch_id.clone()).bind(project_id.clone()).bind(run_id.clone()).bind(lease_owner.clone())
-             .fetch_optional(&mut *dispatch_tx).await
-             .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
-             .ok_or_else(||api_error(StatusCode::CONFLICT,"Recovery dispatch lease no longer exists"))?;
-            sqlx::query(
-                "UPDATE agent_task_dispatches SET status='running',
-                 lease_expires_at_unix=?,updated_at_unix=?
-                 WHERE id=? AND project_id=? AND agent_run_id=?
-                   AND status='claimed' AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>?"
-            ).bind(now.saturating_add(2 * 60 * 60)).bind(now).bind(dispatch_id.to_owned())
-             .bind(project_id.clone()).bind(run_id.clone()).bind(lease_owner.clone()).bind(expected_epoch).bind(now)
-             .execute(&mut *dispatch_tx).await
-        } else {
-            let lease_owner = format!("resume:{}:{}",run_id,Uuid::new_v4());
-            let linked = sqlx::query(
-                "UPDATE agent_task_dispatches SET status='running',lease_owner=?,
-                 lease_epoch=lease_epoch+1,lease_expires_at_unix=?,updated_at_unix=?
-                 WHERE id=? AND project_id=? AND agent_run_id=?
-                   AND (
-                       status IN ('failed','awaiting_approval')
-                       OR (status='running' AND lease_expires_at_unix=9223372036854775807)
-                   )"
-            ).bind(lease_owner.clone()).bind(now.saturating_add(2 * 60 * 60)).bind(now).bind(dispatch_id.to_owned())
-             .bind(project_id.clone()).bind(run_id.clone()).execute(&mut *dispatch_tx).await;
-            resume_lease_owner = Some(lease_owner);
-            linked
-        }.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        if linked.rows_affected() != 1 {
-            let _ = dispatch_tx.rollback().await;
-            return Err(api_error(StatusCode::CONFLICT,"Task dispatch is already owned by another resume attempt or is bound to another Agent Run"));
-        }
-        let resume_epoch: i64 = sqlx::query_scalar(
-            "SELECT lease_epoch FROM agent_task_dispatches
-             WHERE id=? AND project_id=? AND agent_run_id=? AND lease_owner=?",
-        )
-        .bind(dispatch_id.to_owned())
-        .bind(project_id.clone())
-        .bind(run_id.clone())
-        .bind(resume_lease_owner.clone().unwrap_or_default())
-        .fetch_one(&mut *dispatch_tx)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        let resumed_lease_owner = resume_lease_owner.clone().ok_or_else(|| {
-            api_error(
-                StatusCode::CONFLICT,
-                "Resumed task dispatch has no lease owner token",
-            )
+        let (lease_owner, lease_epoch) = reacquire_agent_dispatch_for_resume_queued(
+            &state.agent_writer,
+            project_id.clone(),
+            run_id.clone(),
+            dispatch_id,
+            resume_lease_owner.clone(),
+            now_unix(),
+        ).await.map_err(|error| {
+            let (status, message) = if let Some(message) = error.strip_prefix("CONFLICT: ") {
+                (StatusCode::CONFLICT, message.to_owned())
+            } else {
+                (StatusCode::INTERNAL_SERVER_ERROR, error)
+            };
+            api_error(status, message)
         })?;
-        apply_dispatch_lease_identity(&mut request_payload, &resumed_lease_owner, resume_epoch)
+        apply_dispatch_lease_identity(&mut request_payload, &lease_owner, lease_epoch)
             .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
-        sqlx::query(
-            "UPDATE project_tasks SET status='in_progress',updated_at=CURRENT_TIMESTAMP
-             WHERE id=(SELECT task_id FROM agent_task_dispatches WHERE id=? AND project_id=?)
-               AND project_id=? AND status IN ('failed','in_progress')",
-        )
-        .bind(dispatch_id.to_owned())
-        .bind(project_id.clone())
-        .bind(project_id.clone())
-        .execute(&mut *dispatch_tx)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        dispatch_tx
-            .commit()
-            .await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        resume_lease_owner = Some(lease_owner);
     }
     let initial_answer: String = row.get("initial_answer");
     let mut tool_feedback: String = row.get("tool_feedback_text");
