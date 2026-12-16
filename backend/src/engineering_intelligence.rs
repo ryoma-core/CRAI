@@ -616,10 +616,21 @@ pub async fn update_resource_policy(
         ));
     }
     let now = now_unix();
-    sqlx::query("INSERT INTO engineering_resource_policies(project_id,max_parallelism,cpu_threshold_percent,memory_threshold_percent,gpu_memory_threshold_percent,min_free_memory_mb,updated_at_unix) VALUES(?,?,?,?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET max_parallelism=excluded.max_parallelism,cpu_threshold_percent=excluded.cpu_threshold_percent,memory_threshold_percent=excluded.memory_threshold_percent,gpu_memory_threshold_percent=excluded.gpu_memory_threshold_percent,min_free_memory_mb=excluded.min_free_memory_mb,updated_at_unix=excluded.updated_at_unix")
-        .bind(&project_id).bind(p.max_parallelism as i64).bind(p.cpu_threshold_percent).bind(p.memory_threshold_percent)
-        .bind(p.gpu_memory_threshold_percent).bind(p.min_free_memory_mb).bind(now).execute(&state.agent_db).await
-        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    state.agent_writer.execute(
+        "engineering_intelligence.update_resource_policy",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "INSERT INTO engineering_resource_policies(project_id,max_parallelism,cpu_threshold_percent,memory_threshold_percent,gpu_memory_threshold_percent,min_free_memory_mb,updated_at_unix) VALUES(?,?,?,?,?,?,?) ON CONFLICT(project_id) DO UPDATE SET max_parallelism=excluded.max_parallelism,cpu_threshold_percent=excluded.cpu_threshold_percent,memory_threshold_percent=excluded.memory_threshold_percent,gpu_memory_threshold_percent=excluded.gpu_memory_threshold_percent,min_free_memory_mb=excluded.min_free_memory_mb,updated_at_unix=excluded.updated_at_unix",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+                crate::sqlite_writer::SqliteValue::Integer(p.max_parallelism as i64),
+                crate::sqlite_writer::SqliteValue::Real(p.cpu_threshold_percent),
+                crate::sqlite_writer::SqliteValue::Real(p.memory_threshold_percent),
+                crate::sqlite_writer::SqliteValue::Real(p.gpu_memory_threshold_percent),
+                crate::sqlite_writer::SqliteValue::Integer(p.min_free_memory_mb),
+                crate::sqlite_writer::SqliteValue::Integer(now),
+            ],
+        )],
+    ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(
         json!({"project_id":project_id,"saved":true,"updated_at_unix":now}),
     ))
@@ -2028,10 +2039,23 @@ pub async fn create_acceptance_link(
     }
     let id = Uuid::new_v4().to_string();
     let now = now_unix();
-    let result=sqlx::query("INSERT INTO acceptance_test_links(id,project_id,task_id,criterion_id,criterion_text,test_kind,test_ref,status,created_at_unix,updated_at_unix) VALUES(?,?,?,?,?,?,?,'pending',?,?)")
-        .bind(&id).bind(&project_id).bind(&task_id).bind(p.criterion_id.trim()).bind(p.criterion_text.trim()).bind(p.test_kind).bind(p.test_ref.trim()).bind(now).bind(now)
-        .execute(&state.agent_db).await;
-    if let Err(e) = result {
+    if let Err(e) = state.agent_writer.execute(
+        "engineering_intelligence.create_acceptance_test_link",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "INSERT INTO acceptance_test_links(id,project_id,task_id,criterion_id,criterion_text,test_kind,test_ref,status,created_at_unix,updated_at_unix) VALUES(?,?,?,?,?,?,?,'pending',?,?)",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(task_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(p.criterion_id.trim().to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(p.criterion_text.trim().to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(p.test_kind),
+                crate::sqlite_writer::SqliteValue::Text(p.test_ref.trim().to_owned()),
+                crate::sqlite_writer::SqliteValue::Integer(now),
+                crate::sqlite_writer::SqliteValue::Integer(now),
+            ],
+        )],
+    ).await {
         return Err(err(StatusCode::CONFLICT, e));
     }
     Ok(Json(
@@ -3035,9 +3059,24 @@ pub async fn record_engineering_event(
     .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
     let id = Uuid::new_v4().to_string();
     let now = now_unix();
-    sqlx::query("INSERT INTO engineering_observability_events(id,project_id,run_id,task_id,component,event_type,severity,duration_ms,details_json,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?,?)")
-        .bind(&id).bind(&project_id).bind(p.run_id).bind(p.task_id).bind(p.component.trim()).bind(p.event_type.trim()).bind(&p.severity).bind(p.duration_ms).bind(p.details.to_string()).bind(now)
-        .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    state.agent_writer.execute(
+        "engineering_intelligence.record_observability_event",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "INSERT INTO engineering_observability_events(id,project_id,run_id,task_id,component,event_type,severity,duration_ms,details_json,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+                p.run_id.map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                p.task_id.map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                crate::sqlite_writer::SqliteValue::Text(p.component.trim().to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(p.event_type.trim().to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(p.severity.clone()),
+                p.duration_ms.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                crate::sqlite_writer::SqliteValue::Text(p.details.to_string()),
+                crate::sqlite_writer::SqliteValue::Integer(now),
+            ],
+        )],
+    ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(json!({"id":id,"recorded":true,"created_at_unix":now})))
 }
 
@@ -3356,9 +3395,18 @@ pub async fn run_fault_injection_plan(
         ));
     }
     let now = now_unix();
-    let claimed=sqlx::query("UPDATE engineering_fault_injection_runs SET status='running',updated_at_unix=? WHERE id=? AND project_id=? AND status='planned'")
-        .bind(now).bind(&plan_id).bind(&project_id).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if claimed.rows_affected() != 1 {
+    let claimed=state.agent_writer.execute(
+        "engineering_intelligence.claim_fault_injection",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "UPDATE engineering_fault_injection_runs SET status='running',updated_at_unix=? WHERE id=? AND project_id=? AND status='planned'",
+            vec![
+                crate::sqlite_writer::SqliteValue::Integer(now),
+                crate::sqlite_writer::SqliteValue::Text(plan_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+            ],
+        )],
+    ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if claimed.rows_affected != 1 {
         return Err(err(
             StatusCode::CONFLICT,
             "Fault-injection plan was concurrently claimed",
@@ -3372,9 +3420,19 @@ pub async fn run_fault_injection_plan(
         }
         Err(error) => ("failed", json!({"error":error,"passed":false})),
     };
-    sqlx::query("UPDATE engineering_fault_injection_runs SET status=?,result_json=?,updated_at_unix=? WHERE id=? AND project_id=? AND status='running'")
-        .bind(final_status).bind(result_json.to_string()).bind(now_unix()).bind(&plan_id).bind(&project_id)
-        .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    state.agent_writer.execute(
+        "engineering_intelligence.complete_fault_injection",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "UPDATE engineering_fault_injection_runs SET status=?,result_json=?,updated_at_unix=? WHERE id=? AND project_id=? AND status='running'",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(final_status.to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(result_json.to_string()),
+                crate::sqlite_writer::SqliteValue::Integer(now_unix()),
+                crate::sqlite_writer::SqliteValue::Text(plan_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+            ],
+        )],
+    ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(
         json!({"id":plan_id,"scenario":scenario,"status":final_status,"result":result_json,
         "execution_scope":"isolated_in_memory_fixture; production workers, leases and project data were not modified"}),
@@ -3396,8 +3454,20 @@ pub async fn plan_fault_injection(
     let id = Uuid::new_v4().to_string();
     let now = now_unix();
     let plan = json!({"scenario":p.scenario,"parameters":p.parameters,"execution_mode":"plan_only","requires_explicit_local_harness_enablement":true});
-    sqlx::query("INSERT INTO engineering_fault_injection_runs(id,project_id,scenario,status,plan_json,result_json,created_at_unix,updated_at_unix) VALUES(?,?,?,'planned',?,'{}',?,?)")
-        .bind(&id).bind(&project_id).bind(&p.scenario).bind(plan.to_string()).bind(now).bind(now).execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    state.agent_writer.execute(
+        "engineering_intelligence.plan_fault_injection",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "INSERT INTO engineering_fault_injection_runs(id,project_id,scenario,status,plan_json,result_json,created_at_unix,updated_at_unix) VALUES(?,?,?,'planned',?,'{}',?,?)",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(p.scenario.clone()),
+                crate::sqlite_writer::SqliteValue::Text(plan.to_string()),
+                crate::sqlite_writer::SqliteValue::Integer(now),
+                crate::sqlite_writer::SqliteValue::Integer(now),
+            ],
+        )],
+    ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(
         json!({"id":id,"status":"planned","plan":plan,"warning":"This endpoint records a test plan only. It does not kill workers, alter leases, or mutate production execution."}),
     ))
