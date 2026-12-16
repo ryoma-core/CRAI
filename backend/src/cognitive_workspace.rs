@@ -505,6 +505,226 @@ impl WorkspaceManager {
             .map(str::to_owned))
     }
 
+    /// Persist a versioned Agent/LLM task in the execution-scoped Elasticsearch workspace.
+    /// Elasticsearch create semantics make task IDs immutable and prevent overwriting.
+    pub async fn enqueue_task(
+        &self,
+        execution_id: &str,
+        task: &crate::task_protocol::TaskEnvelope,
+    ) -> Result<(), String> {
+        task.validate()?;
+        if task.status != crate::task_protocol::TaskStatus::Pending {
+            return Err("Task Workspace accepts only pending tasks".into());
+        }
+        if !self.is_enabled() {
+            return Err("Elasticsearch Task Workspace is disabled".into());
+        }
+        let workspace_id = self.find_workspace_id(execution_id).await?
+            .ok_or_else(|| format!("No active workspace for execution {execution_id}"))?;
+        let mut record = json!({
+            "record_kind": "agent_task",
+            "source_id": task.task_id,
+            "execution_id": execution_id,
+            "task": task,
+            "status": "pending",
+            "attempt": task.attempt,
+            "lease_owner": null,
+            "lease_expires_at_unix_ms": null,
+            "result": null,
+            "error": null,
+            "acknowledged_at_unix_ms": null,
+            "delete_after_unix": null
+        });
+        let object = record.as_object_mut()
+            .ok_or_else(|| "Task Workspace record must be a JSON object".to_string())?;
+        object.insert("workspace_id".into(), json!(workspace_id));
+        let now = unix_time();
+        object.insert("created_at_unix".into(), json!(now));
+        object.insert("lease_expires_at_unix".into(), json!(lease_expires_at(now, self.ttl)));
+        let id = workspace_record_id(&workspace_id, &record);
+        let url = self.url(&format!("{}/_create/{}?refresh=false",
+            self.index_name(WorkspaceIndex::Metadata), id))?;
+        let response = self.authenticated(self.client.put(&url)).json(&record).send().await
+            .map_err(|error| format!("Task Workspace enqueue failed: {error}"))?;
+        let status = response.status();
+        if status == StatusCode::CONFLICT {
+            return Err(format!("Task {} already exists", task.task_id));
+        }
+        if !status.is_success() {
+            let payload = response.text().await.unwrap_or_default();
+            return Err(format!("Task Workspace enqueue failed: HTTP {status}: {payload}"));
+        }
+        Ok(())
+    }
+
+    /// Atomically claim the oldest pending or expired-lease task for one execution.
+    /// The scripted update is the fence, so concurrent workers cannot both own a task.
+    pub async fn claim_task(
+        &self,
+        execution_id: &str,
+        worker_id: &str,
+        lease: Duration,
+    ) -> Result<Option<crate::task_protocol::TaskEnvelope>, String> {
+        if worker_id.trim().is_empty()
+            || worker_id.len() > crate::task_protocol::MAX_ACTOR_ID_BYTES
+        {
+            return Err("Task Workspace worker ID is invalid".into());
+        }
+        if !self.is_enabled() {
+            return Err("Elasticsearch Task Workspace is disabled".into());
+        }
+        let Some(workspace_id) = self.find_workspace_id(execution_id).await? else {
+            return Ok(None);
+        };
+        let index = self.index_name(WorkspaceIndex::Metadata);
+        let search_url = self.url(&format!("{index}/_search"))?;
+        let now_ms = unix_time_ms();
+        let candidates: Value = self.authenticated(self.client.post(&search_url))
+            .json(&json!({
+                "size": 32,
+                "sort": [{ "created_at_unix": "asc" }, { "_id": "asc" }],
+                "_source": ["task", "status"],
+                "query": {
+                    "bool": {
+                        "filter": [
+                            { "term": { "workspace_id": workspace_id } },
+                            { "term": { "execution_id": execution_id } },
+                            { "term": { "record_kind": "agent_task" } }
+                        ],
+                        "should": [
+                            { "term": { "status": "pending" } },
+                            {
+                                "bool": {
+                                    "filter": [
+                                        { "terms": { "status": ["claimed", "processing"] } },
+                                        { "range": { "lease_expires_at_unix_ms": { "lte": now_ms } } }
+                                    ]
+                                }
+                            }
+                        ],
+                        "minimum_should_match": 1
+                    }
+                }
+            }))
+            .send().await
+            .map_err(|error| format!("Task Workspace claim search failed: {error}"))?
+            .error_for_status()
+            .map_err(|error| format!("Task Workspace claim search failed: {error}"))?
+            .json().await
+            .map_err(|error| format!("Task Workspace claim response was invalid: {error}"))?;
+        let hits = candidates.pointer("/hits/hits").and_then(Value::as_array)
+            .ok_or_else(|| "Task Workspace claim response has no hits array".to_string())?;
+        let lease_ms = i64::try_from(lease.as_millis()).unwrap_or(i64::MAX).clamp(1_000, 3_600_000);
+        for hit in hits {
+            let id = hit.get("_id").and_then(Value::as_str)
+                .ok_or_else(|| "Task Workspace candidate has no document ID".to_string())?;
+            let mut task: crate::task_protocol::TaskEnvelope = serde_json::from_value(
+                hit.pointer("/_source/task").cloned()
+                    .ok_or_else(|| "Task Workspace candidate has no envelope".to_string())?
+            ).map_err(|error| format!("Task Workspace envelope was invalid: {error}"))?;
+            if task.is_deadline_expired(now_ms) || task.attempt >= task.max_attempts {
+                continue;
+            }
+            let update_url = self.url(&format!("{index}/_update/{id}?refresh=false"))?;
+            let response: Value = self.authenticated(self.client.post(&update_url))
+                .json(&json!({
+                    "script": {
+                        "lang": "painless",
+                        "source": "if ((ctx._source.status == 'pending' || ((ctx._source.status == 'claimed' || ctx._source.status == 'processing') && (ctx._source.lease_expires_at_unix_ms ?: 0) <= params.now)) && ctx._source.task.deadline_at_unix_ms > params.now && ctx._source.attempt < ctx._source.task.max_attempts) { ctx._source.status = 'claimed'; ctx._source.lease_owner = params.owner; ctx._source.lease_expires_at_unix_ms = params.expiry; ctx._source.attempt += 1; ctx._source.task.status = 'claimed'; ctx._source.task.lease_owner = params.owner; ctx._source.task.lease_expires_at_unix_ms = params.expiry; ctx._source.task.attempt = ctx._source.attempt; ctx._source.updated_at_unix_ms = params.now; } else { ctx.op = 'noop'; }",
+                        "params": { "now": now_ms, "expiry": now_ms.saturating_add(lease_ms), "owner": worker_id }
+                    }
+                }))
+                .send().await
+                .map_err(|error| format!("Task Workspace claim update failed: {error}"))?
+                .error_for_status()
+                .map_err(|error| format!("Task Workspace claim update failed: {error}"))?
+                .json().await
+                .map_err(|error| format!("Task Workspace claim response was invalid: {error}"))?;
+            if response.get("result").and_then(Value::as_str) == Some("updated") {
+                task.status = crate::task_protocol::TaskStatus::Claimed;
+                task.attempt = task.attempt.saturating_add(1);
+                task.lease_owner = Some(worker_id.to_owned());
+                task.lease_expires_at_unix_ms = Some(now_ms.saturating_add(lease_ms));
+                return Ok(Some(task));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Store a result only while the caller still owns its unexpired lease.
+    pub async fn finish_task(
+        &self,
+        execution_id: &str,
+        task_id: &str,
+        worker_id: &str,
+        result: Result<Value, crate::task_protocol::TaskError>,
+    ) -> Result<bool, String> {
+        let Some(workspace_id) = self.find_workspace_id(execution_id).await? else {
+            return Ok(false);
+        };
+        let id = workspace_record_id(&workspace_id, &json!({
+            "record_kind": "agent_task", "source_id": task_id
+        }));
+        let index = self.index_name(WorkspaceIndex::Metadata);
+        let url = self.url(&format!("{index}/_update/{id}?refresh=false"))?;
+        let (status, value, error) = match result {
+            Ok(value) => ("succeeded", Some(value), None),
+            Err(error) => ("failed", None, Some(error)),
+        };
+        let response: Value = self.authenticated(self.client.post(&url))
+            .json(&json!({
+                "script": {
+                    "lang": "painless",
+                    "source": "if ((ctx._source.status == 'claimed' || ctx._source.status == 'processing') && ctx._source.lease_owner == params.owner && ctx._source.lease_expires_at_unix_ms > params.now) { ctx._source.status = params.status; ctx._source.result = params.result; ctx._source.error = params.error; ctx._source.finished_at_unix_ms = params.now; ctx._source.task.status = params.status; ctx._source.task.lease_owner = null; ctx._source.task.lease_expires_at_unix_ms = null; } else { ctx.op = 'noop'; }",
+                    "params": {
+                        "owner": worker_id, "now": unix_time_ms(), "status": status,
+                        "result": value, "error": error
+                    }
+                }
+            }))
+            .send().await
+            .map_err(|error| format!("Task Workspace result update failed: {error}"))?
+            .error_for_status()
+            .map_err(|error| format!("Task Workspace result update failed: {error}"))?
+            .json().await
+            .map_err(|error| format!("Task Workspace result response was invalid: {error}"))?;
+        Ok(response.get("result").and_then(Value::as_str) == Some("updated"))
+    }
+
+    /// Retain acknowledged results for an explicit audit window before cleanup.
+    pub async fn acknowledge_task(
+        &self,
+        execution_id: &str,
+        task_id: &str,
+        retention: Duration,
+    ) -> Result<bool, String> {
+        let Some(workspace_id) = self.find_workspace_id(execution_id).await? else {
+            return Ok(false);
+        };
+        let id = workspace_record_id(&workspace_id, &json!({
+            "record_kind": "agent_task", "source_id": task_id
+        }));
+        let index = self.index_name(WorkspaceIndex::Metadata);
+        let url = self.url(&format!("{index}/_update/{id}?refresh=false"))?;
+        let now_ms = unix_time_ms();
+        let retention_secs = retention.as_secs().min(i64::MAX as u64) as i64;
+        let response: Value = self.authenticated(self.client.post(&url))
+            .json(&json!({
+                "script": {
+                    "lang": "painless",
+                    "source": "if (ctx._source.status == 'succeeded' || ctx._source.status == 'failed' || ctx._source.status == 'cancelled') { ctx._source.status = 'acknowledged'; ctx._source.acknowledged_at_unix_ms = params.now; ctx._source.delete_after_unix = (params.now / 1000) + params.retention; ctx._source.task.status = 'acknowledged'; ctx._source.task.acknowledged_at_unix_ms = params.now; } else { ctx.op = 'noop'; }",
+                    "params": { "now": now_ms, "retention": retention_secs }
+                }
+            }))
+            .send().await
+            .map_err(|error| format!("Task Workspace acknowledgement failed: {error}"))?
+            .error_for_status()
+            .map_err(|error| format!("Task Workspace acknowledgement failed: {error}"))?
+            .json().await
+            .map_err(|error| format!("Task Workspace acknowledgement response was invalid: {error}"))?;
+        Ok(response.get("result").and_then(Value::as_str) == Some("updated"))
+    }
+
     pub async fn index_for_execution(
         &self,
         kind: WorkspaceIndex,
