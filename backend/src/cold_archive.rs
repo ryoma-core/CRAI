@@ -229,6 +229,7 @@ pub(crate) async fn initialize_queued(
     recover_orphan_files(pool, root, Some(writer)).await
 }
 
+#[cfg(test)]
 async fn initialize_inner(pool: &SqlitePool, root: &FsPath) -> Result<(), String> {
     initialize_schema(pool, root).await?;
     recover_orphan_files(pool, root, None).await
@@ -404,7 +405,7 @@ async fn reconcile_orphan_archive(
             crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
             crate::sqlite_writer::SqliteValue::Text(title.clone()),
             crate::sqlite_writer::SqliteValue::Text(created_at.clone()),
-            crate::sqlite_writer::SqliteValue::Text(updated_at),
+            crate::sqlite_writer::SqliteValue::Text(updated_at.clone()),
             crate::sqlite_writer::SqliteValue::Integer(messages.len() as i64),
             crate::sqlite_writer::SqliteValue::Integer(is_archived),
             crate::sqlite_writer::SqliteValue::Text(archive_id.to_owned()),
@@ -428,15 +429,12 @@ async fn reconcile_orphan_archive(
         }
     }
     if let Some(writer) = writer {
-        writer.execute("cold-archive.reconcile-orphan", statements)
-            .await
-            .map_err(|error| {
-                if error.contains("expected 1 affected row(s), received 0") {
-                    "Orphan archive reconciliation skipped because its conversation became live".to_owned()
-                } else {
-                    format!("Orphan archive reconciliation Writer failed: {error}")
-                }
-            })?;
+        if let Err(error) = writer.execute("cold-archive.reconcile-orphan", statements).await {
+            if error.contains("expected 1 affected row(s), received 0") {
+                return Ok(false);
+            }
+            return Err(format!("Orphan archive reconciliation Writer failed: {error}"));
+        }
     } else {
         #[cfg(test)]
         {
