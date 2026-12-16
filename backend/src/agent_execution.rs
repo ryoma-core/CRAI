@@ -7272,6 +7272,7 @@ async fn run_tool_followup_inner(
         .to_string();
     let experience_query = format!("{} {}", current_question, previous_answer);
     let experience_future = build_project_experience_context(
+        state.agent_writer.clone(),
         state.agent_db.clone(),
         project_id.to_owned(),
         experience_query,
@@ -8040,6 +8041,218 @@ fn update_experience_digest_field(hasher: &mut Sha256, value: &[u8]) {
 
 /// Installs per-project change revisions for Agent Experience snapshots.
 /// The triggers make every SQL writer participate, including ON CONFLICT updates.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct RefreshProjectExperienceConsolidationCommand {
+    pub project_id: String,
+    pub now_unix: i64,
+}
+
+async fn ensure_agent_experience_revision_tracking_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+) -> Result<(), String> {
+    let schema_ready: bool = sqlx::query_scalar(
+        "SELECT
+            EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_experience_revisions')
+            AND (SELECT COUNT(*) FROM sqlite_master
+                 WHERE type='trigger' AND name IN (
+                    'trg_agent_experiences_revision_insert',
+                    'trg_agent_experiences_revision_update',
+                    'trg_agent_experiences_revision_delete'
+                 )) = 3
+            AND EXISTS(SELECT 1 FROM pragma_table_info('agent_experience_consolidations')
+                       WHERE name='source_revision')",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
+    if schema_ready { return Ok(()); }
+    sqlx::query(
+        "CREATE TABLE IF NOT EXISTS agent_experience_revisions (
+            project_id TEXT PRIMARY KEY,
+            revision INTEGER NOT NULL CHECK(revision >= 0)
+         )",
+    ).execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    let columns = sqlx::query("PRAGMA table_info(agent_experience_consolidations)")
+        .fetch_all(&mut *connection).await.map_err(|error| error.to_string())?;
+    let has_source_revision = columns.iter().any(|row| {
+        row.get::<String, _>("name").eq_ignore_ascii_case("source_revision")
+    });
+    if !has_source_revision {
+        sqlx::query(
+            "ALTER TABLE agent_experience_consolidations
+             ADD COLUMN source_revision INTEGER NOT NULL DEFAULT 0 CHECK(source_revision >= 0)",
+        ).execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    }
+    sqlx::query(
+        "INSERT OR IGNORE INTO agent_experience_revisions(project_id,revision)
+         SELECT project_id,1 FROM agent_experiences GROUP BY project_id",
+    ).execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    sqlx::query(
+        "INSERT OR IGNORE INTO agent_experience_revisions(project_id,revision)
+         SELECT project_id,1 FROM agent_experience_consolidations",
+    ).execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    sqlx::query(
+        "CREATE TRIGGER IF NOT EXISTS trg_agent_experiences_revision_insert
+         AFTER INSERT ON agent_experiences BEGIN
+           INSERT INTO agent_experience_revisions(project_id,revision)
+           VALUES(NEW.project_id,1)
+           ON CONFLICT(project_id) DO UPDATE SET revision=revision+1;
+         END",
+    ).execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    sqlx::query(
+        "CREATE TRIGGER IF NOT EXISTS trg_agent_experiences_revision_update
+         AFTER UPDATE ON agent_experiences BEGIN
+           INSERT INTO agent_experience_revisions(project_id,revision)
+           VALUES(NEW.project_id,1)
+           ON CONFLICT(project_id) DO UPDATE SET revision=revision+1;
+           INSERT OR IGNORE INTO agent_experience_revisions(project_id,revision)
+           VALUES(OLD.project_id,0);
+           UPDATE agent_experience_revisions SET revision=revision+1
+           WHERE project_id=OLD.project_id AND OLD.project_id<>NEW.project_id;
+         END",
+    ).execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    sqlx::query(
+        "CREATE TRIGGER IF NOT EXISTS trg_agent_experiences_revision_delete
+         AFTER DELETE ON agent_experiences BEGIN
+           INSERT OR IGNORE INTO agent_experience_revisions(project_id,revision)
+           VALUES(OLD.project_id,0);
+           UPDATE agent_experience_revisions SET revision=revision+1
+           WHERE project_id=OLD.project_id;
+         END",
+    ).execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+pub(crate) async fn refresh_project_experience_consolidation_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: RefreshProjectExperienceConsolidationCommand,
+) -> Result<Value, String> {
+    ensure_agent_experience_revision_tracking_in_writer_transaction(connection).await?;
+    let project_id = command.project_id;
+    let source_revision: i64 = sqlx::query_scalar(
+        "SELECT COALESCE((SELECT revision FROM agent_experience_revisions WHERE project_id=?),0)",
+    ).bind(project_id.clone()).fetch_one(&mut *connection).await
+        .map_err(|error| error.to_string())?;
+    let existing_snapshot = sqlx::query(
+        "SELECT source_revision,consolidated_json FROM agent_experience_consolidations WHERE project_id=?",
+    ).bind(project_id.clone()).fetch_optional(&mut *connection).await
+        .map_err(|error| error.to_string())?;
+    if let Some(existing) = existing_snapshot {
+        let existing_revision: i64 = existing.get("source_revision");
+        if existing_revision == source_revision {
+            let snapshot: String = existing.get("consolidated_json");
+            if let Ok(groups) = serde_json::from_str::<Vec<Value>>(&snapshot) {
+                return Ok(json!({"groups":groups}));
+            }
+        }
+    }
+    let rows = sqlx::query(
+        "SELECT id,action_type,outcome,summary,confidence,created_at_unix
+         FROM agent_experiences WHERE project_id=?
+         ORDER BY created_at_unix DESC,id DESC LIMIT 5000",
+    ).bind(project_id.clone()).fetch_all(&mut *connection).await
+        .map_err(|error| error.to_string())?;
+    let mut source_hasher = Sha256::new();
+    let mut observations = Vec::with_capacity(rows.len());
+    for row in rows {
+        let id: String = row.get("id");
+        let action_type: String = row.get("action_type");
+        let outcome: String = row.get("outcome");
+        let summary: String = row.get("summary");
+        let confidence: f64 = row.get("confidence");
+        let created_at: i64 = row.get("created_at_unix");
+        update_experience_digest_field(&mut source_hasher, id.as_bytes());
+        update_experience_digest_field(&mut source_hasher, action_type.as_bytes());
+        update_experience_digest_field(&mut source_hasher, outcome.as_bytes());
+        update_experience_digest_field(&mut source_hasher, summary.as_bytes());
+        source_hasher.update(confidence.to_bits().to_le_bytes());
+        source_hasher.update(created_at.to_le_bytes());
+        observations.push((action_type, outcome, summary, confidence, created_at));
+    }
+    let source_count = observations.len() as i64;
+    let source_digest = hex::encode(source_hasher.finalize());
+    let existing = sqlx::query_scalar::<_, String>(
+        "SELECT source_digest FROM agent_experience_consolidations WHERE project_id=?",
+    ).bind(project_id.clone()).fetch_optional(&mut *connection).await
+        .map_err(|error| error.to_string())?;
+    if existing.as_deref() == Some(source_digest.as_str()) {
+        let snapshot = sqlx::query_scalar::<_, String>(
+            "SELECT consolidated_json FROM agent_experience_consolidations WHERE project_id=?",
+        ).bind(project_id.clone()).fetch_one(&mut *connection).await
+            .map_err(|error| error.to_string())?;
+        if let Ok(groups) = serde_json::from_str::<Vec<Value>>(&snapshot) {
+            return Ok(json!({"groups":groups}));
+        }
+    }
+    let groups = consolidate_experience_snapshot(observations);
+    let snapshot = serde_json::to_string(&groups).map_err(|error| error.to_string())?;
+    sqlx::query(
+        "INSERT INTO agent_experience_consolidations(
+            project_id,source_count,source_digest,consolidated_json,consolidated_at_unix,source_revision
+         ) VALUES(?,?,?,?,?,?)
+         ON CONFLICT(project_id) DO UPDATE SET
+            source_count=excluded.source_count,source_digest=excluded.source_digest,
+            consolidated_json=excluded.consolidated_json,consolidated_at_unix=excluded.consolidated_at_unix,
+            source_revision=excluded.source_revision",
+    )
+    .bind(project_id).bind(source_count).bind(source_digest).bind(snapshot)
+    .bind(command.now_unix).bind(source_revision)
+    .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    Ok(json!({"groups":groups}))
+}
+
+async fn refresh_project_experience_consolidation_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    pool: sqlx::SqlitePool,
+    project_id: String,
+) -> Result<Vec<Value>, String> {
+    let schema_ready: bool = sqlx::query_scalar(
+        "SELECT
+            EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_experience_revisions')
+            AND (SELECT COUNT(*) FROM sqlite_master
+                 WHERE type='trigger' AND name IN (
+                    'trg_agent_experiences_revision_insert',
+                    'trg_agent_experiences_revision_update',
+                    'trg_agent_experiences_revision_delete'
+                 )) = 3
+            AND EXISTS(SELECT 1 FROM pragma_table_info('agent_experience_consolidations')
+                       WHERE name='source_revision')",
+    ).fetch_one(&pool).await.map_err(|error| error.to_string())?;
+    if schema_ready {
+        let cached = sqlx::query(
+            "SELECT COALESCE(revision_state.revision,0) AS current_revision,
+                consolidation.source_revision,consolidation.consolidated_json
+             FROM (SELECT ? AS project_id) requested
+             LEFT JOIN agent_experience_revisions revision_state
+               ON revision_state.project_id=requested.project_id
+             LEFT JOIN agent_experience_consolidations consolidation
+               ON consolidation.project_id=requested.project_id",
+        ).bind(project_id.clone()).fetch_one(&pool).await.map_err(|error| error.to_string())?;
+        let current_revision: i64 = cached.get("current_revision");
+        let cached_revision: Option<i64> = cached.try_get("source_revision").ok().flatten();
+        let cached_snapshot: Option<String> = cached.try_get("consolidated_json").ok().flatten();
+        if cached_revision == Some(current_revision) {
+            if let Some(snapshot) = cached_snapshot {
+                if let Ok(groups) = serde_json::from_str::<Vec<Value>>(&snapshot) {
+                    return Ok(groups);
+                }
+            }
+        }
+    }
+    let command = RefreshProjectExperienceConsolidationCommand {
+        project_id,
+        now_unix: now_unix(),
+    };
+    let task = crate::workspace::workspace_writer_task("agent.experience.consolidation.refresh");
+    let ticket = writer.submit_refresh_project_experience_consolidation_task(&task, command).await?;
+    let result = ticket.wait().await.map_err(|error| format!("Refresh Project Experience consolidation: {error}"))?;
+    let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+        .map_err(|error| format!("Decode Project Experience consolidation: {error}"))?;
+    serde_json::from_value(payload.get("groups").cloned().unwrap_or(Value::Null))
+        .map_err(|error| format!("Decode Project Experience groups: {error}"))
+}
+
+#[cfg(test)]
 async fn ensure_agent_experience_revision_tracking(
     pool: sqlx::SqlitePool,
 ) -> Result<(), sqlx::Error> {
@@ -8140,6 +8353,7 @@ async fn ensure_agent_experience_revision_tracking(
     tx.commit().await
 }
 
+#[cfg(test)]
 async fn refresh_project_experience_consolidation(
     pool: sqlx::SqlitePool,
     project_id: String,
@@ -8610,6 +8824,7 @@ async fn enrich_experience_groups_with_embeddings(
 }
 
 pub async fn build_project_experience_context(
+    writer: crate::sqlite_writer::SqliteWriteQueue,
     pool: sqlx::SqlitePool,
     project_id: String,
     question: String,
@@ -8621,7 +8836,7 @@ pub async fn build_project_experience_context(
         return String::new();
     }
     let consolidation_future =
-        refresh_project_experience_consolidation(pool.clone(), project_id.clone());
+        refresh_project_experience_consolidation_queued(&writer, pool.clone(), project_id.clone());
     assert_send_future(&consolidation_future);
     let mut groups = match consolidation_future.await {
         Ok(groups) => groups,
