@@ -215,7 +215,12 @@ fn configured_embedding_provider() -> Option<Arc<dyn EmbeddingProvider>> {
         api_key,
         embedding_request_timeout,
     ) {
-        Ok(provider) => Some(Arc::new(provider)),
+        Ok(provider) => {
+            let provider: Arc<dyn EmbeddingProvider> = Arc::new(provider);
+            Some(Arc::new(embedding::CachedEmbeddingProvider::from_environment(
+                provider,
+            )))
+        },
         Err(error) => {
             eprintln!("Embedding provider configuration invalid; BM25 remains active: {error}");
             None
@@ -262,10 +267,15 @@ fn configured_secondary_embedding_provider() -> Option<Arc<dyn EmbeddingProvider
         api_key,
         Duration::from_secs(timeout_secs),
     ) {
-        Ok(provider) => Some(Arc::new(EmbeddingProviderIdentity {
-            inner: Arc::new(provider),
-            model_id: model_identity,
-        })),
+        Ok(provider) => {
+            let provider: Arc<dyn EmbeddingProvider> = Arc::new(EmbeddingProviderIdentity {
+                inner: Arc::new(provider),
+                model_id: model_identity,
+            });
+            Some(Arc::new(embedding::CachedEmbeddingProvider::from_environment(
+                provider,
+            )))
+        },
         Err(error) => {
             eprintln!("Secondary embedding provider configuration invalid; secondary ANN remains inactive: {error}");
             None
