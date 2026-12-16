@@ -652,6 +652,7 @@ impl EmbeddingStore {
     /// Normal pipeline membership checks and saves do not call this eager API.
     pub fn into_records(self) -> Result<Vec<EmbeddingRecord>, String> {
         let mut records: Vec<EmbeddingRecord> = self.records.into_values().collect();
+        let mut seen = records.iter().map(|record| record.chunk_id.clone()).collect::<HashSet<_>>();
         if let Some(source) = self.lazy_source {
             let file = std::fs::File::open(&source.path)
                 .map_err(|error| format!("On-demand embedding source open failed: {error}"))?;
@@ -666,7 +667,7 @@ impl EmbeddingStore {
                     format!("On-demand embedding source became invalid at line {}: {error}", line_index + 1)
                 })?;
                 if source.offsets.contains_key(&record.chunk_id)
-                    && !records.iter().any(|loaded| loaded.chunk_id == record.chunk_id)
+                    && seen.insert(record.chunk_id.clone())
                 {
                     if source.compatible_model_id.as_deref() == Some(record.model_id.as_str()) {
                         record.model_id = self.model_id.clone();
