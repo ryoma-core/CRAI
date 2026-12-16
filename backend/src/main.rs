@@ -10960,15 +10960,12 @@ async fn search_knowledge_vector_only(
         .filter(|value| (1..=300).contains(value))
         .unwrap_or(60);
     let retrieval = retriever
-        .search_vector_only_typed(
-            &query,
-            request.top_k,
-            Duration::from_secs(timeout_secs),
-        )
+        .search_vector_only_typed(&query, request.top_k, Duration::from_secs(timeout_secs))
         .await;
     let results = match retrieval.outcome {
-        retriever::TypedRetrievalOutcome::Success
-        | retriever::TypedRetrievalOutcome::Empty => retrieval.results,
+        retriever::TypedRetrievalOutcome::Success | retriever::TypedRetrievalOutcome::Empty => {
+            retrieval.results
+        },
         retriever::TypedRetrievalOutcome::Timeout => {
             return Err((
                 StatusCode::GATEWAY_TIMEOUT,
@@ -10990,7 +10987,11 @@ async fn search_knowledge_vector_only(
             ));
         }
     };
-    let retrieval_outcome = if results.is_empty() { "empty" } else { "success" };
+    let retrieval_outcome = if results.is_empty() {
+        "empty"
+    } else {
+        "success"
+    };
     let response_results: Vec<Value> = results
         .into_iter()
         .map(|result| {
