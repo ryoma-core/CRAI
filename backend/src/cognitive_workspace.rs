@@ -826,6 +826,9 @@ impl WorkspaceManager {
         let url = self.url(&format!("{index}/_update/{id}?refresh=false"))?;
         let (status, value, error) = match result {
             Ok(value) => ("succeeded", Some(value), None),
+            Err(error) if error.code == crate::task_protocol::TaskErrorCode::Cancelled => {
+                ("cancelled", None, Some(error))
+            }
             Err(error) => ("failed", None, Some(error)),
         };
         let response: Value = self.authenticated(self.client.post(&url))
