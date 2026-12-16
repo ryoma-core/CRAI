@@ -4914,7 +4914,7 @@ fn dispatch_action(
                         .into(),
                 );
                 }
-                agent_control::require_permission(&state, project_id, "workspace.write", "project")
+                agent_control::require_permission(&state, &project_id, "workspace.write", "project")
                     .await
                     .map_err(|(_, Json(error))| {
                         error
@@ -5060,7 +5060,7 @@ fn dispatch_action(
                             .into(),
                     );
                 }
-                agent_control::require_permission(&state, project_id, "workspace.write", "project")
+                agent_control::require_permission(&state, &project_id, "workspace.write", "project")
                     .await
                     .map_err(|(_, Json(error))| {
                         error
@@ -11505,11 +11505,11 @@ async fn finalize_agent_run(
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    error_text = payload
+    *error_text = payload
         .get("error_text")
         .and_then(Value::as_str)
         .map(str::to_owned);
-    final_answer = payload
+    *final_answer = payload
         .get("final_answer")
         .and_then(Value::as_str)
         .unwrap_or_default()
@@ -13509,8 +13509,6 @@ pub async fn process_chat_response(
         "verification_required": awaiting_verification,
         "followup_status": followup_status,
         "repair_strategy_memory_warning":repair_strategy_memory_warning,
-        "action_experience_memory_warning":action_experience_memory_warning,
-        "action_experience_memory_warning":action_experience_memory_warning,
         "action_rounds": action_rounds,
         "max_action_rounds": 2,
         "max_additional_followup_steps": MAX_ADDITIONAL_FOLLOWUP_STEPS,
@@ -15910,6 +15908,7 @@ pub(crate) async fn resume_run_impl(
         "action_rounds":action_rounds,
         "additional_actions_deferred":deferred_actions,
         "repair_strategy_memory_warning":repair_strategy_memory_warning,
+        "action_experience_memory_warning":action_experience_memory_warning,
         "cancelled":cancelled,
         "actions":summarize_agent_actions(&all_actions),
         "results":compact_action_results(&results)
@@ -22137,7 +22136,7 @@ pub async fn submit_arbitration_label(
             "Arbitration label fields are invalid or exceed their bounds",
         ));
     }
-    agent_control::require_permission(&state, project_id, "workspace.write", "project").await?;
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
 
     let output: Option<String> = sqlx::query_scalar(
         "SELECT output_json FROM agent_run_role_states
