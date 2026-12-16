@@ -822,15 +822,15 @@ async fn ensure_projection_schema(pool: &SqlitePool) -> Result<(), String> {
 }
 
 /// Rebuilds a deterministic projection from a verified checkpoint. Invalid checkpoints recover from row zero.
-pub async fn rebuild_project_projection(
-    pool: &SqlitePool,
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProjectionRebuildCommand {
+    pub project_id: String,
+}
+
+pub async fn rebuild_project_projection_in_transaction(
+    connection: &mut SqliteConnection,
     project_id: &str,
 ) -> Result<Value, String> {
-    ensure_projection_schema(pool).await?;
-    let mut tx = pool
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|error| format!("Projection rebuild transaction begin failed: {error}"))?;
     let mut last_rowid = 0i64;
     let mut previous_hash: Option<String> = None;
     let mut source_counts = BTreeMap::<String, usize>::new();
@@ -844,7 +844,7 @@ pub async fn rebuild_project_projection(
             "SELECT rowid AS ledger_rowid,source,event_type,external_event_id,correlation_id,actor,
                     occurred_at_unix,payload_json,evidence_refs_json,previous_hash,event_hash,received_at_unix
              FROM cross_system_events WHERE project_id=? AND rowid>? ORDER BY rowid ASC LIMIT ?"
-        ).bind(project_id).bind(last_rowid).bind(PROJECTION_BATCH_SIZE).fetch_all(&mut *tx).await
+        ).bind(project_id).bind(last_rowid).bind(PROJECTION_BATCH_SIZE).fetch_all(&mut *connection).await
           .map_err(|error| format!("Projection ledger scan failed: {error}"))?;
         if rows.is_empty() {
             break;
@@ -886,14 +886,19 @@ pub async fn rebuild_project_projection(
          head_hash=excluded.head_hash,source_counts_json=excluded.source_counts_json,event_type_counts_json=excluded.event_type_counts_json,
          checkpoint_hash=excluded.checkpoint_hash,updated_at_unix=excluded.updated_at_unix"
     ).bind(project_id).bind(last_rowid).bind(&previous_hash).bind(&source_json).bind(&event_json).bind(&digest).bind(now_unix())
-     .execute(&mut *tx).await.map_err(|error| format!("Projection checkpoint persistence failed: {error}"))?;
-    tx.commit()
-        .await
-        .map_err(|error| format!("Projection rebuild transaction commit failed: {error}"))?;
+     .execute(&mut *connection).await.map_err(|error| format!("Projection checkpoint persistence failed: {error}"))?;
+
     Ok(json!({
-        "project_id":project_id,"status":"rebuilt","mode":rebuild_mode,"processed_events":processed,
-        "last_rowid":last_rowid,"head_hash":previous_hash,"source_counts":source_counts,
-        "event_type_counts":event_type_counts,"checkpoint_hash":digest,"recovery_reason":recovery_reason,
+        "project_id":project_id,
+        "status":"rebuilt",
+        "mode":rebuild_mode,
+        "processed_events":processed,
+        "last_rowid":last_rowid,
+        "head_hash":previous_hash,
+        "source_counts":source_counts,
+        "event_type_counts":event_type_counts,
+        "checkpoint_hash":digest,
+        "recovery_reason":recovery_reason,
         "ledger_mutated":false
     }))
 }
@@ -905,12 +910,45 @@ pub async fn rebuild_projection(
 ) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let _writer_guard = state.agent_writer.lock_transaction().await;
-    let report = rebuild_project_projection(&state.agent_db, &project_id)
+    ensure_projection_schema(&state.agent_db)
         .await
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error}))))?;
+    let task_id = Uuid::new_v4().to_string();
+    let created_at_unix_ms = unix_time().saturating_mul(1000).max(1);
+    let task = crate::task_protocol::TaskEnvelope {
+        protocol_version: crate::task_protocol::TASK_PROTOCOL_VERSION.to_owned(),
+        task_id: task_id.clone(),
+        correlation_id: task_id,
+        requester_id: "backend.cross_system_ledger".into(),
+        target_id: "sqlite_writer.agent".into(),
+        task_type: "sqlite_writer".into(),
+        operation: "cross_system.projection.rebuild".into(),
+        payload: None,
+        payload_ref: None,
+        status: crate::task_protocol::TaskStatus::Pending,
+        created_at_unix_ms,
+        deadline_at_unix_ms: created_at_unix_ms.saturating_add(120_000),
+        attempt: 1,
+        max_attempts: 3,
+        lease_owner: None,
+        lease_expires_at_unix_ms: None,
+        error: None,
+        cancel_requested_at_unix_ms: None,
+        acknowledged_at_unix_ms: None,
+    };
+    let ticket = state.agent_writer
+        .submit_projection_rebuild_task(&task, project_id)
+        .await
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error}))))?;
+    let result = ticket.wait().await
         .map_err(|error| (StatusCode::CONFLICT, Json(json!({"error":error}))))?;
-    Ok(Json(report))
+    let payload = result.returned_text.as_deref()
+        .ok_or_else(|| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":"Projection rebuild result is missing"}))))?;
+    let value = serde_json::from_str::<Value>(payload)
+        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
+    Ok(Json(value))
 }
+
 
 #[cfg(test)]
 mod projection_checkpoint_tests {
