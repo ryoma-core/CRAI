@@ -303,7 +303,9 @@ impl SqliteWriteQueue {
                     }
                 };
                 let Some(envelope) = envelope else {
-                    if shutting_down || receiver.is_closed() {
+                    if (shutting_down && receiver.is_empty())
+                        || (!shutting_down && receiver.is_closed())
+                    {
                         break;
                     }
                     continue;
@@ -1264,6 +1266,50 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(value, "durable-after-cancel");
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn shutdown_stops_admission_drains_queue_and_checkpoints_wal() {
+        let (pool, writer) = queue().await;
+        let mut tickets = Vec::new();
+        for index in 0..8 {
+            tickets.push(
+                writer
+                    .submit(
+                        "shutdown-drain",
+                        vec![WriteStatement::new(
+                            "INSERT INTO queue_test(value) VALUES(?)",
+                            vec![SqliteValue::Text(format!("shutdown-{index}"))],
+                        )],
+                    )
+                    .await
+                    .unwrap(),
+            );
+        }
+
+        let checkpoint = writer.shutdown().await.unwrap();
+        assert_eq!(checkpoint.0, 0);
+        for ticket in tickets {
+            ticket.wait().await.unwrap();
+        }
+
+        let rejected = writer
+            .execute(
+                "after-shutdown",
+                vec![WriteStatement::new(
+                    "INSERT INTO queue_test(value) VALUES(?)",
+                    vec![SqliteValue::Text("must-not-write".into())],
+                )],
+            )
+            .await;
+        assert!(rejected.is_err());
+
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM queue_test")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 8);
         pool.close().await;
     }
 
