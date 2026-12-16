@@ -421,6 +421,52 @@ mod crai_path_tests {
 }
 
 #[tokio::main]
+async fn append_ledger_event_via_writer(
+    writer: &sqlite_writer::SqliteWriteQueue,
+    project_id: &str,
+    requester_id: &str,
+    event: cross_system_ledger::EventIngestRequest,
+) -> Result<Value, String> {
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| format!("System clock is before UNIX epoch: {error}"))?
+        .as_millis()
+        .min(i64::MAX as u128) as i64;
+    let received_at_unix = now_ms / 1000;
+    let task = task_protocol::TaskEnvelope {
+        protocol_version: task_protocol::TASK_PROTOCOL_VERSION.to_owned(),
+        task_id: Uuid::new_v4().to_string(),
+        correlation_id: Uuid::new_v4().to_string(),
+        requester_id: requester_id.to_owned(),
+        target_id: "sqlite_writer.agent".to_owned(),
+        task_type: "sqlite_writer".to_owned(),
+        operation: "cross_system_ledger.append".to_owned(),
+        payload: Some(json!({ "project_id": project_id })),
+        payload_ref: None,
+        status: task_protocol::TaskStatus::Pending,
+        created_at_unix_ms: now_ms,
+        deadline_at_unix_ms: now_ms.saturating_add(120_000),
+        attempt: 1,
+        max_attempts: 3,
+        lease_owner: None,
+        lease_expires_at_unix_ms: None,
+        error: None,
+        cancel_requested_at_unix_ms: None,
+        acknowledged_at_unix_ms: None,
+    };
+    let ticket = writer.submit_ledger_event_task(
+        &task,
+        project_id.to_owned(),
+        event,
+        received_at_unix,
+    ).await?;
+    let result = ticket.wait().await?;
+    let encoded = result.returned_text
+        .ok_or_else(|| "SQLite Writer completed ledger task without an event result".to_string())?;
+    serde_json::from_str(&encoded)
+        .map_err(|error| format!("SQLite Writer returned invalid ledger result: {error}"))
+}
+
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     let _single_instance = acquire_single_instance_lock()?;
@@ -8456,19 +8502,10 @@ async fn chat(
             )
             .await?;
 
-            let _ledger_writer_guard = state.agent_writer.lock_transaction().await;
-            let mut ledger_tx = agent_db.begin().await.map_err(|error| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({
-                        "error": "Query execution ledger transaction could not start",
-                        "details": error.to_string()
-                    })),
-                )
-            })?;
-            let ledger_event = cross_system_ledger::append_trusted_event_in_transaction(
-                &mut *ledger_tx,
+            let ledger_event = append_ledger_event_via_writer(
+                &state.agent_writer,
                 &project_id,
+                "system:query-planner",
                 cross_system_ledger::EventIngestRequest {
                     source: "knowledge".into(),
                     event_type: "knowledge.query_execution.planned".into(),
@@ -8495,14 +8532,13 @@ async fn chat(
                             .expect("RetrievalRun ID was initialized"),
                     ],
                 },
-                unix_timestamp()?,
             )
             .await
             .map_err(|error| {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({
-                        "error": "Query execution ledger append failed",
+                        "error": "Query execution ledger Writer task failed",
                         "details": error
                     })),
                 )
@@ -8511,15 +8547,6 @@ async fn chat(
                 .get("id")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            ledger_tx.commit().await.map_err(|error| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({
-                        "error": "Query execution ledger commit failed",
-                        "details": error.to_string()
-                    })),
-                )
-            })?;
         }
 
         // Each planned query gets hybrid retrieval; RRF then combines the
@@ -8858,19 +8885,10 @@ async fn chat(
                     Json(json!({ "error": "Query execution ledger event ID was not persisted" })),
                 )
             })?;
-            let _ledger_writer_guard = state.agent_writer.lock_transaction().await;
-            let mut ledger_tx = agent_db.begin().await.map_err(|error| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({
-                        "error": "Retrieval ledger transaction could not start",
-                        "details": error.to_string()
-                    })),
-                )
-            })?;
-            cross_system_ledger::append_trusted_event_in_transaction(
-                &mut *ledger_tx,
+            append_ledger_event_via_writer(
+                &state.agent_writer,
                 &project_id,
+                "system:retrieval-engine",
                 cross_system_ledger::EventIngestRequest {
                     source: "knowledge".into(),
                     event_type: "knowledge.retrieval.completed".into(),
@@ -8900,24 +8918,14 @@ async fn chat(
                             .expect("RetrievalRun ID was initialized"),
                     ],
                 },
-                unix_timestamp()?,
             )
             .await
             .map_err(|error| {
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({
-                        "error": "Retrieval ledger append failed",
+                        "error": "Retrieval ledger Writer task failed",
                         "details": error
-                    })),
-                )
-            })?;
-            ledger_tx.commit().await.map_err(|error| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({
-                        "error": "Retrieval ledger commit failed",
-                        "details": error.to_string()
                     })),
                 )
             })?;
