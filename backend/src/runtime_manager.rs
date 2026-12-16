@@ -322,9 +322,16 @@ impl DistributedAdmissionLease {
                 vec![crate::sqlite_writer::SqliteValue::Text(self.lease_id.clone())],
             )]).await?;
         } else {
-            sqlx::query("DELETE FROM runtime_admission_leases WHERE lease_id = ?")
-                .bind(&self.lease_id).execute(&self.pool).await
-                .map_err(|error| format!("Release shared runtime admission lease: {error}"))?;
+            #[cfg(test)]
+            {
+                sqlx::query("DELETE FROM runtime_admission_leases WHERE lease_id = ?")
+                    .bind(&self.lease_id).execute(&self.pool).await
+                    .map_err(|error| format!("Release shared runtime admission lease: {error}"))?;
+            }
+            #[cfg(not(test))]
+            {
+                return Err("Runtime admission lease release requires the SQLite Writer queue".into());
+            }
         }
         Ok(())
     }
@@ -346,8 +353,15 @@ impl Drop for DistributedAdmissionLease {
                         ),
                     ]).await;
                 } else {
-                    let _ = sqlx::query("DELETE FROM runtime_admission_leases WHERE lease_id = ?")
-                        .bind(lease_id).execute(&pool).await;
+                    #[cfg(test)]
+                    {
+                        let _ = sqlx::query("DELETE FROM runtime_admission_leases WHERE lease_id = ?")
+                            .bind(lease_id).execute(&pool).await;
+                    }
+                    #[cfg(not(test))]
+                    {
+                        eprintln!("Runtime admission lease drop had no SQLite Writer; TTL recovery will reclaim it");
+                    }
                 }
             });
         }
@@ -427,12 +441,19 @@ async fn renew_distributed_admission_lease(
         ]).await?;
         Ok(result.rows_affected == 1)
     } else {
-        let result = sqlx::query(
-            "UPDATE runtime_admission_leases SET expires_at_unix = ? WHERE lease_id = ? AND expires_at_unix > ?",
-        ).bind(expires_at_unix).bind(lease_id).bind(now_unix)
-         .execute(pool).await
-         .map_err(|error| format!("Renew shared runtime admission lease: {error}"))?;
-        Ok(result.rows_affected() == 1)
+        #[cfg(test)]
+        {
+            let result = sqlx::query(
+                "UPDATE runtime_admission_leases SET expires_at_unix = ? WHERE lease_id = ? AND expires_at_unix > ?",
+            ).bind(expires_at_unix).bind(lease_id).bind(now_unix)
+             .execute(pool).await
+             .map_err(|error| format!("Renew shared runtime admission lease: {error}"))?;
+            Ok(result.rows_affected() == 1)
+        }
+        #[cfg(not(test))]
+        {
+            Err("Runtime admission lease renewal requires the SQLite Writer queue".into())
+        }
     }
 }
 
@@ -721,10 +742,17 @@ async fn acquire_distributed_admission_inner(
             ],
         )]).await?;
     } else {
-        sqlx::query("INSERT INTO runtime_admission_waiters (waiter_id,endpoint_key,expires_at_unix,priority,enqueued_at_unix) VALUES(?,?,?,?,?)")
-            .bind(&waiter_id).bind(endpoint_key).bind(waiter_expires_at)
-            .bind(priority.as_i64()).bind(enqueued_at_unix).execute(pool).await
-            .map_err(|error| format!("Register shared runtime admission waiter: {error}"))?;
+        #[cfg(test)]
+        {
+            sqlx::query("INSERT INTO runtime_admission_waiters (waiter_id,endpoint_key,expires_at_unix,priority,enqueued_at_unix) VALUES(?,?,?,?,?)")
+                .bind(&waiter_id).bind(endpoint_key).bind(waiter_expires_at)
+                .bind(priority.as_i64()).bind(enqueued_at_unix).execute(pool).await
+                .map_err(|error| format!("Register shared runtime admission waiter: {error}"))?;
+        }
+        #[cfg(not(test))]
+        {
+            return Err("Runtime admission waiter registration requires the SQLite Writer queue".into());
+        }
     }
     let acquisition = async {
         loop {
@@ -959,10 +987,17 @@ async fn acquire_distributed_admission_inner(
                     format!("{error}; failed to remove runtime admission waiter: {cleanup_error}")
                 })?;
             } else {
-                sqlx::query("DELETE FROM runtime_admission_waiters WHERE waiter_id = ?")
-                    .bind(&waiter_id).execute(pool).await.map_err(|cleanup_error| {
-                        format!("{error}; failed to remove runtime admission waiter: {cleanup_error}")
-                    })?;
+                #[cfg(test)]
+                {
+                    sqlx::query("DELETE FROM runtime_admission_waiters WHERE waiter_id = ?")
+                        .bind(&waiter_id).execute(pool).await.map_err(|cleanup_error| {
+                            format!("{error}; failed to remove runtime admission waiter: {cleanup_error}")
+                        })?;
+                }
+                #[cfg(not(test))]
+                {
+                    return Err(format!("{error}; runtime admission waiter cleanup requires the SQLite Writer queue"));
+                }
             }
             Err(error)
         }
