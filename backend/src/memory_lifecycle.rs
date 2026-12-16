@@ -795,12 +795,11 @@ mod tests {
         let reclaimed = reconcile_terminal_runs_queued(&writer).await.unwrap();
         assert_eq!(reclaimed, 1);
 
-        let remaining: Vec<String> = sqlx::query_scalar(
-            "SELECT run_id FROM working_memory_entries ORDER BY run_id",
-        )
-        .fetch_all(&pool)
-        .await
-        .unwrap();
+        let remaining: Vec<String> =
+            sqlx::query_scalar("SELECT run_id FROM working_memory_entries ORDER BY run_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
         assert_eq!(remaining, vec!["live-orphan".to_string()]);
         writer.shutdown().await.unwrap();
         pool.close().await;
