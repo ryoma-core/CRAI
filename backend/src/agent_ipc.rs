@@ -95,12 +95,23 @@ pub mod windows {
     ) -> Result<(), String> {
         let mut first_instance = true;
         loop {
-            let mut server = ServerOptions::new()
+            let mut server = match ServerOptions::new()
                 .first_pipe_instance(first_instance)
                 .create(pipe_name)
-                .map_err(|e| format!("Named Pipe server creation failed: {e}"))?;
+            {
+                Ok(server) => server,
+                Err(error) => {
+                    eprintln!("Named Pipe server creation failed; retrying: {error}");
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    continue;
+                }
+            };
             first_instance = false;
-            server.connect().await.map_err(|e| format!("Named Pipe client connection failed: {e}"))?;
+            if let Err(error) = server.connect().await {
+                eprintln!("Named Pipe client connection failed; recreating server: {error}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
             let handler = handler.clone();
             tokio::spawn(async move {
                 if let Err(error) = serve_connection(&mut server, handler).await {
