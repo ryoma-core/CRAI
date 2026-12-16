@@ -2593,3 +2593,84 @@ mod tests {
         assert!(!valid_temporal_interval(11, Some(10)));
     }
 }
+
+#[cfg(test)]
+mod writer_ingest_tests {
+    use super::{GraphEntityInput, GraphIngestRequest, GraphRelationInput, IngestKnowledgeGraphCommand};
+    use crate::sqlite_writer::SqliteWriteQueue;
+    use crate::workspace::workspace_writer_task;
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn invalid_source_claim_rolls_back_entities_inserted_earlier_in_the_writer_transaction() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query(
+            "CREATE TABLE knowledge_graph_entities(
+                id TEXT PRIMARY KEY,entity_type TEXT NOT NULL,canonical_name TEXT NOT NULL,
+                canonical_key TEXT NOT NULL,identity_key TEXT NOT NULL UNIQUE,aliases_json TEXT NOT NULL,
+                created_at_unix INTEGER NOT NULL,updated_at_unix INTEGER NOT NULL
+            )",
+        ).execute(&pool).await.unwrap();
+        sqlx::query(
+            "CREATE TABLE knowledge_graph_entity_aliases(
+                entity_id TEXT NOT NULL,entity_type TEXT NOT NULL,alias TEXT NOT NULL,
+                alias_key TEXT NOT NULL,created_at_unix INTEGER NOT NULL,
+                UNIQUE(entity_id,alias_key)
+            )",
+        ).execute(&pool).await.unwrap();
+        sqlx::query("CREATE TABLE knowledge_claims(id TEXT PRIMARY KEY,validation_status TEXT NOT NULL)")
+            .execute(&pool).await.unwrap();
+        sqlx::query(
+            "CREATE TABLE knowledge_graph_relations(
+                id TEXT PRIMARY KEY,subject_entity_id TEXT NOT NULL,predicate TEXT NOT NULL,
+                object_entity_id TEXT NOT NULL,source_claim_id TEXT NOT NULL,
+                extraction_confidence REAL NOT NULL,confidence REAL NOT NULL,
+                valid_from_unix INTEGER NOT NULL,valid_to_unix INTEGER,observed_at_unix INTEGER NOT NULL,
+                UNIQUE(subject_entity_id,predicate,object_entity_id,source_claim_id,valid_from_unix)
+            )",
+        ).execute(&pool).await.unwrap();
+
+        let writer = SqliteWriteQueue::start(pool.clone(), "knowledge-graph-writer-test")
+            .await.unwrap();
+        let command = IngestKnowledgeGraphCommand {
+            request: GraphIngestRequest {
+                entities: vec![
+                    GraphEntityInput {
+                        name: "Active Directory".into(),
+                        entity_type: "technology".into(),
+                        identity_key: "technology:active-directory".into(),
+                        aliases: vec!["AD".into()],
+                    },
+                ],
+                relations: vec![
+                    GraphRelationInput {
+                        subject_identity_key: "technology:active-directory".into(),
+                        predicate: "depends_on".into(),
+                        object_identity_key: "technology:missing".into(),
+                        source_claim_id: "missing-claim".into(),
+                        extraction_confidence: 0.9,
+                        valid_from_unix: None,
+                        valid_to_unix: None,
+                    },
+                ],
+            },
+            now_unix: 1_800_000_000,
+        };
+        let task = workspace_writer_task("knowledge_graph.ingest");
+        let ticket = writer.submit_ingest_knowledge_graph_task(&task, command).await.unwrap();
+        let error = ticket.wait().await.unwrap_err();
+        assert!(error.contains("Source claim not found"));
+        let entities: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM knowledge_graph_entities")
+            .fetch_one(&pool).await.unwrap();
+        let aliases: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM knowledge_graph_entity_aliases")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(entities, 0, "entity upsert must roll back with invalid relation input");
+        assert_eq!(aliases, 0, "alias upsert must roll back with invalid relation input");
+        writer.shutdown().await.unwrap();
+    }
+}
+
