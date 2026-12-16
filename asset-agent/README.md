@@ -38,6 +38,26 @@ $env:BLENDER_EXE = 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe'
 
 Keep the process running while CRAI requests a directory registration or runs an approved job. The folder picker appears on the Windows workstation, not in the browser.
 
+## Install the Windows Collector
+
+After pairing the Agent and building the release executable, install its per-user logon task from an elevated or ordinary PowerShell session:
+
+```powershell
+.\asset-agent\scripts\Install-Collector.ps1 `
+  -AgentExecutable .\asset-agent\target\release\crai-asset-agent.exe `
+  -BlenderExecutable 'C:\Program Files\Blender Foundation\Blender 4.5\blender.exe'
+```
+
+The scheduled task starts at the current user's logon, restarts failed exits, and ignores duplicate task launches. A named Windows mutex also prevents a second `run` process from polling the same paired Agent. The interactive logon trigger is required because directory registration can open a native folder picker.
+
+Remove the scheduled task with:
+
+```powershell
+.\asset-agent\scripts\Uninstall-Collector.ps1
+```
+
+Pass `-RemoveRunner` to delete the generated per-user launcher script as well.
+
 ## First smoke test
 
 1. Create an Asset Project and pair this agent.
