@@ -688,6 +688,22 @@ async fn dispatch_sqlite_writer(
             serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
                 .map_err(|error| TaskError::new(TaskErrorCode::Internal, error.to_string(), false))
         }
+        "knowledge_graph.ingest" if request.target_id == "sqlite_writer.agent" => {
+            let command: crate::knowledge_graph::IngestKnowledgeGraphCommand =
+                serde_json::from_value(payload.get("command").cloned().ok_or_else(|| {
+                    TaskError::new(TaskErrorCode::InvalidEnvelope, "Knowledge Graph ingest requires payload.command", false)
+                })?).map_err(|error| TaskError::new(
+                    TaskErrorCode::InvalidEnvelope, format!("Knowledge Graph ingest command is invalid: {error}"), false
+                ))?;
+            let ticket = writer.submit_ingest_knowledge_graph_task(request, command).await
+                .map_err(|error| TaskError::new(
+                    if error.contains("deadline") { TaskErrorCode::DeadlineExceeded } else { TaskErrorCode::QueueFull },
+                    error, true
+                ))?;
+            let result = ticket.wait().await.map_err(|error| TaskError::new(TaskErrorCode::PersistenceFailure, error, true))?;
+            serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+                .map_err(|error| TaskError::new(TaskErrorCode::Internal, error.to_string(), false))
+        }
         "agent.resume_failure.cleanup" if request.target_id == "sqlite_writer.agent" => {
             let command: crate::agent_execution::FailDispatchAfterResumeClaimMissCommand =
                 serde_json::from_value(payload.get("command").cloned().ok_or_else(|| {
