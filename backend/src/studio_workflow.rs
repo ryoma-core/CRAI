@@ -1219,6 +1219,95 @@ async fn renew_dispatch_lease_queued(
     Ok(result.rows_affected == 1)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DispatchFailureCommand {
+    pub dispatch_id: String,
+    pub project_id: String,
+    pub task_id: String,
+    pub lease_owner: String,
+    pub lease_epoch: i64,
+    pub failed_at_unix: i64,
+    pub http_status: u16,
+    pub error: String,
+}
+
+pub async fn fail_dispatch_in_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &DispatchFailureCommand,
+) -> Result<Value, String> {
+    let updated = sqlx::query(
+        "UPDATE agent_task_dispatches SET status='failed',updated_at_unix=?
+         WHERE id=? AND project_id=? AND lease_owner=? AND lease_epoch=?
+           AND status IN ('claimed','running') AND lease_expires_at_unix>=?",
+    )
+    .bind(command.failed_at_unix)
+    .bind(&command.dispatch_id)
+    .bind(&command.project_id)
+    .bind(&command.lease_owner)
+    .bind(command.lease_epoch)
+    .bind(command.failed_at_unix)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| format!("DAG dispatch failure update failed: {error}"))?;
+    if updated.rows_affected() != 1 {
+        return Ok(json!({ "updated": false, "stale_lease": true }));
+    }
+    let task_updated = mark_project_task_failed_in_transaction(
+        connection,
+        &command.project_id,
+        &command.task_id,
+    )
+    .await
+    .map_err(|error| format!("DAG dispatch task failure update failed: {error}"))?;
+    if !task_updated {
+        return Err("TASK_TRANSITION_CONFLICT: Project task was not in the expected in_progress state".into());
+    }
+    agent_control::record_event_in_transaction_owned(
+        connection,
+        command.project_id.clone(),
+        "agent_task.dispatch_failed".to_owned(),
+        Some(command.task_id.clone()),
+        json!({
+            "dispatch_id":command.dispatch_id,
+            "http_status":command.http_status,
+            "error":command.error
+        }),
+    )
+    .await
+    .map_err(|error| format!("DAG dispatch failure audit append failed: {error}"))?;
+    Ok(json!({ "updated": true, "dispatch_id": command.dispatch_id }))
+}
+
+fn dag_writer_task(operation: &str, timeout_ms: i64) -> crate::task_protocol::TaskEnvelope {
+    let task_id = Uuid::new_v4().to_string();
+    let created_at_unix_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(i64::MAX as u128) as i64;
+    crate::task_protocol::TaskEnvelope {
+        protocol_version: crate::task_protocol::TASK_PROTOCOL_VERSION.to_owned(),
+        task_id: task_id.clone(),
+        correlation_id: task_id,
+        requester_id: "backend.studio_workflow".into(),
+        target_id: "sqlite_writer.agent".into(),
+        task_type: "sqlite_writer".into(),
+        operation: operation.into(),
+        payload: None,
+        payload_ref: None,
+        status: crate::task_protocol::TaskStatus::Pending,
+        created_at_unix_ms,
+        deadline_at_unix_ms: created_at_unix_ms.saturating_add(timeout_ms),
+        attempt: 1,
+        max_attempts: 3,
+        lease_owner: None,
+        lease_expires_at_unix_ms: None,
+        error: None,
+        cancel_requested_at_unix_ms: None,
+        acknowledged_at_unix_ms: None,
+    }
+}
+
 async fn mark_project_task_failed_in_transaction(
     tx: &mut sqlx::SqliteConnection,
     project_id: &str,
@@ -1728,116 +1817,38 @@ async fn claim_ready_tasks_impl(
                     .unwrap_or_else(|| {
                         "DAG task Agent Run failed before a terminal response".to_owned()
                     });
-                let _writer_guard = state_for_task.agent_writer.lock_transaction().await;
-                let mut failure_connection = match acquire_scheduler_connection(
-                    state_for_task.agent_db.clone(),
-                )
-                .await
+                let command = DispatchFailureCommand {
+                    dispatch_id: dispatch_id.clone(),
+                    project_id: project_for_task.clone(),
+                    task_id: task_id.clone(),
+                    lease_owner: lease_owner.clone(),
+                    lease_epoch,
+                    failed_at_unix: now,
+                    http_status: status.as_u16(),
+                    error: message,
+                };
+                let task = dag_writer_task("studio_workflow.dispatch_failure", 30_000);
+                match state_for_task.agent_writer
+                    .submit_studio_dispatch_failure_task(&task, command)
+                    .await
                 {
-                    Ok(connection) => connection,
-                    Err(error) => {
-                        eprintln!(
-                            "DAG dispatch failure could not acquire a database connection for {dispatch_id}: {error}"
-                        );
-                        return;
-                    }
-                };
-                let mut failure_tx = match (&mut *failure_connection).begin().await {
-                    Ok(tx) => tx,
-                    Err(error) => {
-                        eprintln!(
-                            "DAG dispatch failure could not begin its transaction for {dispatch_id}: {error}"
-                        );
-                        return;
-                    }
-                };
-                let updated = sqlx::query(
-                    "UPDATE agent_task_dispatches SET status='failed',updated_at_unix=?
-                     WHERE id=? AND project_id=? AND lease_owner=? AND lease_epoch=?
-                       AND status IN ('claimed','running') AND lease_expires_at_unix>=?",
-                )
-                .bind(now)
-                .bind(dispatch_id.clone())
-                .bind(project_for_task.clone())
-                .bind(lease_owner.clone())
-                .bind(lease_epoch)
-                .bind(now)
-                .execute(&mut *failure_tx)
-                .await;
-                match updated {
-                    Ok(result) if result.rows_affected() == 1 => {
-                        match mark_project_task_failed_in_transaction(
-                            &mut *failure_tx,
-                            &project_for_task,
-                            &task_id,
-                        )
-                        .await
-                        {
-                            Ok(true) => {}
-                            Ok(false) => {
-                                eprintln!(
-                                    "DAG dispatch failure task transition affected no row for {task_id}; rolling back dispatch transition"
-                                );
-                                if let Err(rollback_error) = failure_tx.rollback().await {
-                                    eprintln!(
-                                        "DAG dispatch failure rollback failed for {dispatch_id}: {rollback_error}"
-                                    );
-                                }
-                                return;
-                            }
-                            Err(error) => {
-                                eprintln!(
-                                    "DAG dispatch failure task update failed for {task_id}; rolling back dispatch transition: {error}"
-                                );
-                                if let Err(rollback_error) = failure_tx.rollback().await {
-                                    eprintln!(
-                                        "DAG dispatch failure rollback failed for {dispatch_id}: {rollback_error}"
-                                    );
-                                }
-                                return;
+                    Ok(ticket) => match ticket.wait().await {
+                        Ok(result) => {
+                            if result.returned_text.as_deref()
+                                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                                .and_then(|value| value.get("updated").and_then(Value::as_bool))
+                                != Some(true)
+                            {
+                                eprintln!("DAG dispatch failure transition was fenced as stale: {dispatch_id}");
                             }
                         }
-                        if let Err(error) = agent_control::record_event_in_transaction_owned(
-                            &mut *failure_tx,
-                            project_for_task.clone(),
-                            "agent_task.dispatch_failed".to_owned(),
-                            Some(task_id.clone()),
-                            json!({"dispatch_id":dispatch_id,"http_status":status.as_u16(),"error":message}),
-                        ).await {
-                            eprintln!(
-                                "DAG dispatch failure event write failed for {dispatch_id}; rolling back state transition: {error}"
-                            );
-                            if let Err(rollback_error) = failure_tx.rollback().await {
-                                eprintln!(
-                                    "DAG dispatch failure rollback failed for {dispatch_id}: {rollback_error}"
-                                );
-                            }
-                            return;
-                        }
-                        if let Err(error) = failure_tx.commit().await {
-                            eprintln!(
-                                "DAG dispatch failure transaction could not be committed for {dispatch_id}: {error}"
-                            );
-                        }
-                    }
-                    Ok(_) => {
-                        // A stale owner/epoch or expired lease is a normal fenced no-op.
-                        if let Err(error) = failure_tx.rollback().await {
-                            eprintln!(
-                                "DAG stale dispatch failure transaction rollback failed for {dispatch_id}: {error}"
-                            );
-                        }
-                    }
-                    Err(error) => {
-                        eprintln!(
-                            "DAG dispatch failure state could not be persisted for {dispatch_id}: {error}"
-                        );
-                        if let Err(rollback_error) = failure_tx.rollback().await {
-                            eprintln!(
-                                "DAG dispatch failure rollback failed for {dispatch_id}: {rollback_error}"
-                            );
-                        }
-                    }
+                        Err(error) => eprintln!(
+                            "DAG dispatch failure Writer task failed for {dispatch_id}: {error}"
+                        ),
+                    },
+                    Err(error) => eprintln!(
+                        "DAG dispatch failure could not be submitted to Writer for {dispatch_id}: {error}"
+                    ),
                 }
             }
         });
