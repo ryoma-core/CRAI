@@ -426,7 +426,7 @@ pub async fn release_run_queued(
 }
 
 /// Reconcile terminal QueryExecutions through the User DB single-writer.
-pub async fn reconcile_terminal_runs_queued(
+pub pub async fn reconcile_terminal_runs_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
 ) -> Result<u64, String> {
     let result = writer
