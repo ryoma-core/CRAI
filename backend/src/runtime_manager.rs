@@ -305,6 +305,7 @@ impl ModelStatusCache {
 
 struct DistributedAdmissionLease {
     pool: SqlitePool,
+    writer: Option<crate::sqlite_writer::SqliteWriteQueue>,
     lease_id: String,
     stop: watch::Sender<bool>,
     lost: watch::Receiver<bool>,
@@ -315,11 +316,16 @@ impl DistributedAdmissionLease {
     /// Drop remains a best-effort fallback for cancellation and early returns.
     async fn release(&mut self) -> Result<(), String> {
         let _ = self.stop.send(true);
-        sqlx::query("DELETE FROM runtime_admission_leases WHERE lease_id = ?")
-            .bind(&self.lease_id)
-            .execute(&self.pool)
-            .await
-            .map_err(|error| format!("Release shared runtime admission lease: {error}"))?;
+        if let Some(writer) = self.writer.as_ref() {
+            writer.execute("runtime-admission-release-lease", vec![crate::sqlite_writer::WriteStatement::new(
+                "DELETE FROM runtime_admission_leases WHERE lease_id = ?",
+                vec![crate::sqlite_writer::SqliteValue::Text(self.lease_id.clone())],
+            )]).await?;
+        } else {
+            sqlx::query("DELETE FROM runtime_admission_leases WHERE lease_id = ?")
+                .bind(&self.lease_id).execute(&self.pool).await
+                .map_err(|error| format!("Release shared runtime admission lease: {error}"))?;
+        }
         Ok(())
     }
 }
@@ -328,13 +334,21 @@ impl Drop for DistributedAdmissionLease {
     fn drop(&mut self) {
         let _ = self.stop.send(true);
         let pool = self.pool.clone();
+        let writer = self.writer.clone();
         let lease_id = self.lease_id.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
-                let _ = sqlx::query("DELETE FROM runtime_admission_leases WHERE lease_id = ?")
-                    .bind(lease_id)
-                    .execute(&pool)
-                    .await;
+                if let Some(writer) = writer {
+                    let _ = writer.execute("runtime-admission-drop-lease", vec![
+                        crate::sqlite_writer::WriteStatement::new(
+                            "DELETE FROM runtime_admission_leases WHERE lease_id = ?",
+                            vec![crate::sqlite_writer::SqliteValue::Text(lease_id)],
+                        ),
+                    ]).await;
+                } else {
+                    let _ = sqlx::query("DELETE FROM runtime_admission_leases WHERE lease_id = ?")
+                        .bind(lease_id).execute(&pool).await;
+                }
             });
         }
     }
@@ -703,6 +717,7 @@ async fn acquire_distributed_admission_inner(
                 });
                 return Ok(DistributedAdmissionLease {
                     pool: pool.clone(),
+                    writer: writer.clone(),
                     lease_id,
                     stop,
                     lost: lost_rx,
