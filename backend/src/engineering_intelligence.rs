@@ -1765,7 +1765,7 @@ pub async fn get_resource_samples(
     })))
 }
 
-pub async fn record_llm_runtime_metrics(
+pub async fn record_llm_runtime_metrics_queued(
     writer: crate::sqlite_writer::SqliteWriteQueue,
     project_id: String,
     model_id: Option<String>,
@@ -1852,6 +1852,38 @@ pub async fn record_llm_runtime_metrics(
         ],
     ).await.map_err(|error| format!("LLM runtime telemetry Writer transaction failed: {error}"))?;
     Ok(())
+}
+
+#[cfg(test)]
+pub async fn record_llm_runtime_metrics(
+    pool: SqlitePool,
+    project_id: String,
+    model_id: Option<String>,
+    request_latency_ms: Option<f64>,
+    inference_latency_ms: Option<f64>,
+    ttft_ms: Option<f64>,
+    tokens_per_second: Option<f64>,
+    completion_tokens: Option<i64>,
+    queue_wait_ms: Option<f64>,
+    agent_role: Option<String>,
+    task_id: Option<String>,
+    dispatch_id: Option<String>,
+) -> Result<(), String> {
+    let writer = crate::sqlite_writer::SqliteWriteQueue::start(pool, "llm-metrics-test")
+        .await.map_err(|error| error.to_string())?;
+    let result = record_llm_runtime_metrics_queued(
+        writer.clone(), project_id, model_id, request_latency_ms, inference_latency_ms,
+        ttft_ms, tokens_per_second, completion_tokens, queue_wait_ms, agent_role, task_id,
+        dispatch_id,
+    ).await;
+    let shutdown = writer.shutdown().await;
+    if let Err(error) = shutdown {
+        return Err(match result {
+            Ok(()) => format!("LLM metrics Writer shutdown failed: {error}"),
+            Err(operation_error) => format!("{operation_error}; Writer shutdown failed: {error}"),
+        });
+    }
+    result
 }
 
 pub async fn get_resource_status(
