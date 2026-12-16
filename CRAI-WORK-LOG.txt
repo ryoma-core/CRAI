@@ -3417,3 +3417,45 @@ Next audit:
   dispatch races and migrated Agent lifecycle operations.
 - Only after implementation and tests are ready, run the Windows validation
   suite specified above.
+
+
+2026-12-17 — Engineering Intelligence adjacency audit: runtime probe Writer follow-up
+------------------------------------------------------------------------------------
+- Confirmed Engineering Intelligence Agent Execution Span start/finish paths
+  already submit through the shared Writer. Resource sample persistence also
+  enters its Writer transaction helper; the remaining direct Pool execution
+  in schema initialization is startup DDL/migration, while fault-injection
+  scenarios operate on isolated in-memory databases.
+- Follow-up inspection of Agent Runtime selection found two remaining
+  operational Pool writes: runtime probe health/circuit updates and the
+  all-circuits-open recovery probe lease claim. Both are now migrated to typed
+  Writer operations and Task IPC routes.
+- The runtime probe candidate health lookup remains read-only on the Pool.
+  Its connection is explicitly dropped before enqueueing a recovery claim,
+  preventing a self-deadlock when the SQLite pool has only one connection.
+- Regression coverage now creates independent Writer instances over the same
+  SQLite file and checks that only one can claim the recovery probe lease.
+  This test was added but has not been executed.
+- Source verification completed for production Writer call sites, operation
+  registration, IPC routes, test migration and removal of obsolete direct
+  Pool-write helpers.
+- No cargo fmt/check/clippy/tests or Windows runtime validation executed.
+
+Recent commits:
+- 7902ad379ca07e49ab78a9d9b54bb5523d109d9d
+- 355e4d2ba1bd112e45aa0df23f6dc6f71c6f6c94
+- 4967a50faf548b425e0154aa82d62259eab7e7ad
+- 3213c046310e16ca7a43e36d82ea594ac4e00976
+- 5f3d620a88b64175af08aec2f8d6fade6f6558db
+- 153e0f5f4596870aa6505330e405276feb26fe90
+- d7faa8bd3a167dc5dfef043293784a7bf4137194
+- aac2a467fac8a12cb138d07b9dbc10aea7627caf
+- 5bd2381c5494fd34135cb85d464533859b325fa6
+- 2e0d5a78164cd242aedfb3596e2b690d811a48c8
+
+Next:
+- Continue the log's cross-module direct Pool-write audit, prioritizing
+  remaining non-transactional writes and checking that startup schema work,
+  read-only queries and isolated fault-injection fixtures remain intentional.
+- Add focused Writer-path regression coverage for rollback and concurrent
+  admission before starting the full Windows verification suite.
