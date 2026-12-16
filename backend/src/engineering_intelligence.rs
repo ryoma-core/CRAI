@@ -853,6 +853,7 @@ pub async fn record_resource_sample(
 
     let id = Uuid::new_v4().to_string();
     let now = now_unix();
+    let _writer_guard = state.agent_writer.lock_transaction().await;
     let mut tx_connection = state
         .agent_db
         .acquire()
