@@ -774,3 +774,36 @@ Remaining:
 - Logical responder_id matching is correlation validation, not cryptographic
   peer authentication. Named Pipe ACLs / authenticated process identity and
   registry-backed endpoint discovery remain outstanding.
+
+2026-12-16 — P0-9 direct Agent A → B → C delegation test added
+--------------------------------------------------------------
+Implemented on master:
+- Added a Windows-only integration test that starts three independently
+  addressed Named Pipe listeners for logical Agents A, B and C.
+- Agent A receives a task from a caller, sends a direct peer request to B,
+  consumes B's correlated result, then sends a second direct request to C
+  containing B's result, and returns an aggregate response to the original
+  caller.
+- The test exercises direct actor addressing, nested request/response,
+  task/correlation identity validation, deadline bounds and orderly listener
+  shutdown without routing application messages through a central Dispatcher.
+- Corrected actor ID ownership in the test harness so the caller can address
+  Agent A after its listener task is spawned.
+
+Changed file:
+- backend/src/agent_ipc.rs
+
+Commits:
+- 682dbcf1c9b2de4c91bd075e0a4fbcfd3f0a26b1 — chained delegation test.
+- 026a7af561d3f39efd7550a761de6e654de64a08 — listener actor ownership fix.
+
+Verification:
+- Test is Windows-only and has NOT been executed. No cargo fmt/check/test
+  result is available. This test uses three independently hosted listeners
+  within one test process; it is not evidence of three separate OS processes.
+
+Remaining:
+- Production Agent runtime still needs a peer registry/endpoint discovery
+  contract and independent process lifecycle wiring.
+- Add actual multi-process Windows E2E and LLM-as-peer coverage before marking
+  P0-9 complete.
