@@ -10818,7 +10818,7 @@ pub(crate) async fn finalize_agent_run_in_writer_transaction(
         // Only genuinely legacy runs with no dispatch records remain advisory.
         let completion_judge_required =
             completion_judge_required_for_run(dispatched_task_count, mapped_acceptance_count);
-        let candidate_results = Value::Array(compact_action_results(results));
+        let candidate_results = Value::Array(compact_action_results(&results));
         match crate::engineering_intelligence::record_completion_judgement_in_transaction(
             &mut *connection,
             project_id.clone(),
@@ -10886,7 +10886,7 @@ pub(crate) async fn finalize_agent_run_in_writer_transaction(
         }
     }
     let now = now_unix();
-    let persisted_results = Value::Array(compact_action_results(results));
+    let persisted_results = Value::Array(compact_action_results(&results));
     let updated = sqlx::query(
         "UPDATE agent_runs SET status=?,actions_json=?,result_json=?,error_text=?,final_answer=?,
          updated_at_unix=?,finished_at_unix=? WHERE id=? AND project_id=? AND status='running'",
