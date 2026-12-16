@@ -403,7 +403,7 @@ impl SqliteWriteQueue {
                 )
                 .bind(&envelope.request.request_id)
                 .bind(&envelope.request.requester)
-                .bind(encoded)
+                .bind(encoded.clone())
                 .execute(&worker_pool)
                 .await;
 
@@ -423,22 +423,32 @@ impl SqliteWriteQueue {
                     // terminal outcome, or report that another writer still owns
                     // the pending request.
                     let existing = sqlx::query(
-                        "SELECT status,result_json,error_text FROM crai_write_requests WHERE request_id=?",
+                        "SELECT requester,statements_json,status,result_json,error_text FROM crai_write_requests WHERE request_id=?",
                     )
                     .bind(&envelope.request.request_id)
                     .fetch_optional(&worker_pool)
                     .await;
                     let duplicate_result = match existing {
                         Ok(Some(row)) => {
-                            let status: String = row.try_get("status").unwrap_or_default();
-                            let result_json: Option<String> = row.try_get("result_json").unwrap_or(None);
-                            let error_text: Option<String> = row.try_get("error_text").unwrap_or(None);
-                            match status.as_str() {
-                                "completed" => result_json
-                                    .ok_or_else(|| "Completed SQLite request has no result payload".to_string())
-                                    .and_then(|value| serde_json::from_str::<WriteResult>(&value).map_err(|error| error.to_string())),
-                                "failed" => Err(error_text.unwrap_or_else(|| "Previous SQLite request failed".into())),
-                                _ => Err("SQLite request with this ID is already pending in another writer".into()),
+                            let existing_requester: String =
+                                row.try_get("requester").unwrap_or_default();
+                            let existing_statements: String =
+                                row.try_get("statements_json").unwrap_or_default();
+                            if existing_requester != envelope.request.requester
+                                || existing_statements != encoded
+                            {
+                                Err("SQLite request ID is already bound to a different write intent".into())
+                            } else {
+                                let status: String = row.try_get("status").unwrap_or_default();
+                                let result_json: Option<String> = row.try_get("result_json").unwrap_or(None);
+                                let error_text: Option<String> = row.try_get("error_text").unwrap_or(None);
+                                match status.as_str() {
+                                    "completed" => result_json
+                                        .ok_or_else(|| "Completed SQLite request has no result payload".to_string())
+                                        .and_then(|value| serde_json::from_str::<WriteResult>(&value).map_err(|error| error.to_string())),
+                                    "failed" => Err(error_text.unwrap_or_else(|| "Previous SQLite request failed".into())),
+                                    _ => Err("SQLite request with this ID is already pending in another writer".into()),
+                                }
                             }
                         }
                         Ok(None) => Err("SQLite duplicate request record disappeared during lookup".into()),
