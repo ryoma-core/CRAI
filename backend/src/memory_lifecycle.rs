@@ -36,6 +36,18 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     .execute(pool)
     .await?;
 
+    // Upgrade previously non-expiring Working Memory rows to the configured
+    // TTL without touching their payloads or durable Knowledge records.
+    sqlx::query(
+        "UPDATE working_memory_entries
+         SET expires_at_unix = created_at_unix + ?
+         WHERE expires_at_unix = ?",
+    )
+    .bind(working_memory_ttl_seconds())
+    .bind(i64::MAX)
+    .execute(pool)
+    .await?;
+
     Ok(())
 }
 
@@ -67,7 +79,7 @@ pub async fn store_context(
     .bind(encoded)
     .bind(encoded_bytes)
     .bind(now)
-    .bind(i64::MAX)
+    .bind(now.saturating_add(working_memory_ttl_seconds()))
     .execute(&mut *connection)
     .await
     .map_err(|error| error.to_string())?;
