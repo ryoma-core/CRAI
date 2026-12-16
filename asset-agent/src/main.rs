@@ -4494,7 +4494,7 @@ fn acquire_collector_instance_lock() -> Result<CollectorInstanceLock, String> {
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
-    let handle = unsafe { CreateMutexW(ptr::null_mut(), 1, name.as_ptr()) };
+    let handle = unsafe { CreateMutexW(ptr::null_mut(), 0, name.as_ptr()) };
     if handle.is_null() {
         return Err(format!("Asset Agent single-instance mutex failed: {}", std::io::Error::last_os_error()));
     }
