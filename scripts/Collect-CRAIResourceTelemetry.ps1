@@ -178,13 +178,19 @@ function Get-CraiResourceSample {
 }
 
 do {
-    $sample = Get-CraiResourceSample
-    $uri = '{0}/api/projects/{1}/resource-samples' -f $ApiBaseUrl.TrimEnd('/'),[Uri]::EscapeDataString($ProjectId)
-    $result = Invoke-RestMethod -Method Post -Uri $uri -Headers $headers -ContentType 'application/json' -Body ($sample | ConvertTo-Json -Depth 8 -Compress)
-    $status = if ($result.diagnosis.status) { $result.diagnosis.status } else { 'unknown' }
-    Write-Host ("[{0}] CPU={1}% RAM={2}% Free={3}MB GPU={4}% VRAM={5}% DiskQ={6} Net={7}% Diagnosis={8}" -f
-        (Get-Date -Format o),$sample.cpu_percent,$sample.memory_percent,$sample.free_memory_mb,
-        $sample.gpu_utilization_percent,$sample.gpu_memory_percent,$sample.disk_queue_length,
-        $sample.network_utilization_percent,$status)
+    try {
+        $sample = Get-CraiResourceSample
+        $uri = '{0}/api/projects/{1}/resource-samples' -f $ApiBaseUrl.TrimEnd('/'),[Uri]::EscapeDataString($ProjectId)
+        $result = Invoke-RestMethod -Method Post -Uri $uri -Headers $headers -ContentType 'application/json' -Body ($sample | ConvertTo-Json -Depth 8 -Compress) -TimeoutSec 10
+        $status = if ($result.diagnosis.status) { $result.diagnosis.status } else { 'unknown' }
+        Write-Host ("[{0}] CPU={1}% RAM={2}% Free={3}MB GPU={4}% VRAM={5}% DiskQ={6} Net={7}% Diagnosis={8}" -f
+            (Get-Date -Format o),$sample.cpu_percent,$sample.memory_percent,$sample.free_memory_mb,
+            $sample.gpu_utilization_percent,$sample.gpu_memory_percent,$sample.disk_queue_length,
+            $sample.network_utilization_percent,$status)
+    }
+    catch {
+        Write-Warning ("[{0}] Resource telemetry sample failed; collector will retry: {1}" -f (Get-Date -Format o),$_.Exception.Message)
+        if ($Once) { throw }
+    }
     if (-not $Once) { Start-Sleep -Seconds $IntervalSeconds }
 } while (-not $Once)
