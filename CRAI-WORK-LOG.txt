@@ -879,3 +879,65 @@ Verification:
   to enqueue_persisted_request with its computed deadline.
 - Rust formatting, compilation and tests were NOT run. Queue saturation and
   deadline behavior still require Windows execution evidence.
+
+
+2026-12-16 — P1 Workspace final-response delivery acknowledgement
+-------------------------------------------------------------------
+Architecture clarification from the user:
+- Elasticsearch is a temporary execution workspace, not a permanent archive for
+  per-request prompt copies, retrieved documents, evidence bundles, intermediate
+  reasoning or Agent results.
+- Keep durable Knowledge sources, existing Item/Chunk/Generation records and
+  intentionally persistent memories untouched.
+- After the frontend has consumed the final answer and made it visible, it sends
+  an explicit delivery acknowledgement. The backend may then delete that
+  execution-scoped workspace, provided no Agent task remains pending, claimed
+  or processing.
+- If the browser disconnects, the acknowledgement is lost, cleanup fails, or
+  the process crashes, the workspace is reclaimed by the existing TTL/orphan
+  cleanup worker. Cleanup failure must not invalidate an answer already shown.
+- A backend handler returning a response is NOT proof that the browser received
+  it. WorkspaceLease Drop must not eagerly delete data at handler return.
+- Task results must not be deleted while another peer still owns active work.
+  ACK/retention and active lease state remain authoritative.
+
+Implementation:
+- WorkspaceLease Drop now only stops its heartbeat. It no longer starts a
+  fire-and-forget delete that could race HTTP response delivery.
+- Added WorkspaceManager::cleanup_execution_after_delivery(). It resolves the
+  execution workspace, checks for pending/claimed/processing Agent tasks, and
+  refuses eager deletion while any remain. If none remain, it deletes only
+  records carrying that workspace_id across the existing shared workspace
+  indices.
+- Added POST /api/cognitive/workspaces/{execution_id}/acknowledge. It returns
+  409 when Agent tasks are still active and 503 when Elasticsearch cleanup
+  cannot be completed. Both cases leave TTL cleanup as the fallback.
+- Chat responses now include crai_query_execution_id when an execution-scoped
+  workspace was created.
+- Frontend acknowledges only after it has consumed the response, rendered the
+  assistant message into application state, and attempted conversation
+  persistence. Cleanup errors are logged and do not replace a successful answer.
+
+Changed files:
+- backend/src/cognitive_workspace.rs
+- backend/src/main.rs
+- frontend/src/App.tsx
+
+Commits:
+- 76013494f65ec1ec3a2c60ee6e0f1e3bbc49f944 — explicit cleanup gate and safe
+  WorkspaceLease Drop behavior.
+- 9fab104bb693744ffddde01a915c83b6efb2c840 — response execution ID and ACK API.
+- cfc3fe3e8a87cd633d7281d9ce71f0c93551671d — frontend delivery ACK.
+
+Verification:
+- Source was re-fetched before editing and exact replacement anchors were
+  checked. The resulting source was committed to master.
+- No cargo fmt/check/test, frontend typecheck/build, Elasticsearch integration
+  test or browser E2E was run. This implementation is NOT yet verified.
+- Follow-up tests must cover: successful response then ACK/delete; active Agent
+  task blocks deletion; browser disconnect relies on TTL; ES unavailable during
+  ACK; duplicate ACK is idempotent; task creation/claim race with cleanup.
+- Important race still requiring hardening: an Agent enqueue could race the
+  active-task count unless workspace closing is fenced atomically before the
+  count/delete sequence. Do not mark lifecycle E2E complete until that fence
+  and the tests exist.
