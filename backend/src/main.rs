@@ -10594,6 +10594,14 @@ async fn start_knowledge_sync(
     let job_id = job.job_id.clone();
     let worker_state = state.clone();
     tokio::spawn(async move {
+        loop {
+            let backoff = worker_state.disk_io_pressure.background_backoff().await;
+            if backoff.is_zero() {
+                break;
+            }
+            eprintln!("Knowledge Sync deferred for {backoff:?} due to disk I/O pressure.");
+            tokio::time::sleep(backoff).await;
+        }
         match run_knowledge_pipeline(worker_state.clone(), pipeline::BuildMode::Incremental).await {
             Ok(response) if response.0.get("paused").and_then(Value::as_bool) == Some(true) => {}
             Ok(response) if response.0.get("success").and_then(Value::as_bool) == Some(true) => {
