@@ -643,10 +643,14 @@ async fn process_request(
                 .and_then(|row| row.try_get::<String, _>(0))
                 .map(|value| (1u64, 0i64, None, Some(value)))
         } else {
-            query
-                .execute(&mut *transaction)
-                .await
-                .map(|result| (result.rows_affected(), result.last_insert_rowid(), None, None))
+            query.execute(&mut *transaction).await.map(|result| {
+                (
+                    result.rows_affected(),
+                    result.last_insert_rowid(),
+                    None,
+                    None,
+                )
+            })
         };
         timing.record_query(query_started.elapsed());
         let (affected, inserted_rowid, returned_integer, returned_text) = match execution {
@@ -988,10 +992,12 @@ mod tests {
     #[tokio::test]
     async fn writer_chains_returned_text_inside_one_atomic_transaction() {
         let (pool, writer) = queue().await;
-        sqlx::query("CREATE TABLE writer_chain_sources(id TEXT PRIMARY KEY, canonical_url TEXT UNIQUE)")
-            .execute(&pool)
-            .await
-            .unwrap();
+        sqlx::query(
+            "CREATE TABLE writer_chain_sources(id TEXT PRIMARY KEY, canonical_url TEXT UNIQUE)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
         sqlx::query("CREATE TABLE writer_chain_versions(id TEXT PRIMARY KEY, source_id TEXT NOT NULL, payload TEXT NOT NULL)")
             .execute(&pool)
             .await
@@ -1025,12 +1031,11 @@ mod tests {
             .unwrap();
 
         assert_eq!(result.returned_text.as_deref(), Some("source-1|version-1"));
-        let source_id: String = sqlx::query_scalar(
-            "SELECT source_id FROM writer_chain_versions WHERE id='version-1'",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+        let source_id: String =
+            sqlx::query_scalar("SELECT source_id FROM writer_chain_versions WHERE id='version-1'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
         assert_eq!(source_id, "source-1");
         pool.close().await;
     }
