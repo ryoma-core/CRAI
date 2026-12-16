@@ -9958,6 +9958,58 @@ fn repair_verification_evidence(results: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct RecordRepairStrategyOutcomesCommand {
+    pub project_id: String,
+    pub run_id: String,
+    pub results: Vec<Value>,
+    pub run_status: String,
+}
+
+pub(crate) async fn record_repair_strategy_outcomes_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &RecordRepairStrategyOutcomesCommand,
+) -> Result<Value, String> {
+    let outcome = repair_outcome(&command.results, &command.run_status).to_owned();
+    let summary = truncate_text(
+        &command.results.iter().rev().take(8).map(Value::to_string).collect::<Vec<_>>().join(" | "),
+        1200,
+    );
+    let verification_evidence = if outcome == "verified_success" {
+        repair_verification_evidence(&command.results)
+    } else { Vec::new() };
+    if outcome == "verified_success" && verification_evidence.is_empty() {
+        return Err("Verified repair outcome has no structured post-failure evidence".into());
+    }
+    let verification_evidence_json = Value::Array(verification_evidence).to_string();
+    let verification_evidence_sha256 = crate::patch_engine::sha256_hex(verification_evidence_json.as_bytes());
+    let repair_run_status = match outcome.as_str() {
+        "verified_success" => "verified_success",
+        "unresolved" => "unresolved",
+        "awaiting_user_verification" | "unverified" => "awaiting_verification",
+        "pending" if command.run_status == "awaiting_approval" => "awaiting_approval",
+        _ => "active",
+    }.to_owned();
+    record_repair_strategy_outcomes_in_transaction(
+        connection, command.project_id.clone(), command.run_id.clone(),
+        outcome, summary, verification_evidence_json, verification_evidence_sha256,
+        repair_run_status,
+    ).await?;
+    Ok(json!({"persisted":true,"run_id":command.run_id}))
+}
+
+async fn record_repair_strategy_outcomes_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    project_id: String, run_id: String, results: Vec<Value>, run_status: String,
+) -> Result<(), String> {
+    let command = RecordRepairStrategyOutcomesCommand { project_id, run_id, results, run_status };
+    let task = crate::workspace::workspace_writer_task("agent.repair.outcomes.record");
+    let ticket = writer.submit_record_repair_strategy_outcomes_task(&task, command).await?;
+    ticket.wait().await.map_err(|error| format!("Record Agent repair outcomes: {error}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
 async fn record_repair_strategy_outcomes(
     pool: sqlx::SqlitePool,
     project_id: String,
@@ -11969,8 +12021,8 @@ pub async fn process_chat_response(
     if cancelled {
         followup_status = "cancelled";
     }
-    let repair_strategy_memory_warning = record_repair_strategy_outcomes(
-        state.agent_db.clone(),
+    let repair_strategy_memory_warning = record_repair_strategy_outcomes_queued(
+        &state.agent_writer,
         project_id.clone(),
         run_id.clone(),
         results.clone(),
@@ -12427,8 +12479,8 @@ pub async fn attach_verification(
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     }
 
-    let repair_memory_result = record_repair_strategy_outcomes(
-        state.agent_db.clone(),
+    let repair_memory_result = record_repair_strategy_outcomes_queued(
+        &state.agent_writer,
         project_id.to_owned(),
         run_id.to_owned(),
         results.as_array().cloned().unwrap_or_default(),
@@ -13960,8 +14012,8 @@ pub(crate) async fn resume_run_impl(
         };
         api_error(status, error)
     })?;
-    let repair_strategy_memory_warning = record_repair_strategy_outcomes(
-        state.agent_db.clone(),
+    let repair_strategy_memory_warning = record_repair_strategy_outcomes_queued(
+        &state.agent_writer,
         project_id.clone(),
         run_id.clone(),
         results.clone(),
