@@ -250,7 +250,8 @@ pub async fn store_retrieval_items_queued(
         run_id,
         items,
         WorkingMemoryBudget::from_environment(),
-    ).await
+    )
+    .await
 }
 
 async fn store_retrieval_items_queued_with_budget(
@@ -321,7 +322,7 @@ async fn store_retrieval_items_queued_with_budget(
                         crate::sqlite_writer::SqliteValue::Text(item.source_id.clone()),
                         crate::sqlite_writer::SqliteValue::Integer(content_bytes),
                         crate::sqlite_writer::SqliteValue::Integer(budget.global_bytes),
-                    ].into_iter().collect(),
+                    ],
                 ))
             })
             .collect::<Result<Vec<_>, String>>()?;
@@ -763,6 +764,100 @@ mod tests {
                 "unmatched-run".to_string()
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn queued_working_context_enforces_global_budget_atomically() {
+        let pool = test_pool().await;
+        let writer = crate::sqlite_writer::SqliteWriteQueue::start(pool.clone(), "budget-test")
+            .await
+            .unwrap();
+        let budget = WorkingMemoryBudget {
+            global_bytes: 24,
+            per_run_bytes: 24,
+        };
+
+        store_context_queued_with_budget(
+            &writer,
+            "budget-run-a".to_owned(),
+            None,
+            json!({"x":1}),
+            budget,
+        )
+        .await
+        .unwrap();
+
+        let rejected = store_context_queued_with_budget(
+            &writer,
+            "budget-run-b".to_owned(),
+            None,
+            json!({"y":2}),
+            budget,
+        )
+        .await;
+        assert!(rejected.is_err());
+
+        let runs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM working_memory_entries")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(runs, 1, "rejected contexts must not partially persist");
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn queued_retrieval_evidence_enforces_per_run_budget_and_rolls_back_batch() {
+        let pool = test_pool().await;
+        let writer = crate::sqlite_writer::SqliteWriteQueue::start(pool.clone(), "budget-test")
+            .await
+            .unwrap();
+        store_context_queued_with_budget(
+            &writer,
+            "budget-run".to_owned(),
+            None,
+            json!({"x":1}),
+            WorkingMemoryBudget {
+                global_bytes: 1024,
+                per_run_bytes: 64,
+            },
+        )
+        .await
+        .unwrap();
+
+        let items = vec![
+            RetrievalMemoryItem {
+                source_kind: "knowledge_chunk".into(),
+                source_id: "fits".into(),
+                content: "small".into(),
+                metadata: json!({}),
+            },
+            RetrievalMemoryItem {
+                source_kind: "knowledge_chunk".into(),
+                source_id: "exceeds".into(),
+                content: "x".repeat(128),
+                metadata: json!({}),
+            },
+        ];
+        let result = store_retrieval_items_queued_with_budget(
+            &writer,
+            "budget-run".to_owned(),
+            items,
+            WorkingMemoryBudget {
+                global_bytes: 1024,
+                per_run_bytes: 64,
+            },
+        )
+        .await;
+        assert!(result.is_err());
+
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM working_memory_retrieval_items WHERE run_id='budget-run'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 0, "an over-budget batch must roll back atomically");
+        pool.close().await;
     }
 
     #[tokio::test]
