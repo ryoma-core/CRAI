@@ -5,9 +5,9 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::{Row, SqlitePool};
 #[cfg(test)]
 use sqlx::Connection;
+use sqlx::{Row, SqlitePool};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,

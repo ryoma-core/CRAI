@@ -9,9 +9,9 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::{Row, SqliteConnection};
 #[cfg(test)]
 use sqlx::SqlitePool;
+use sqlx::{Row, SqliteConnection};
 use std::{
     env,
     path::PathBuf,
@@ -3999,8 +3999,7 @@ pub async fn report_job_result(
     let vision_failed = vision_report
         .as_ref()
         .is_some_and(|report| !vision_report_passes(report));
-    let effective_success =
-        p.success && !quality_failed && !verification_failed && !vision_failed;
+    let effective_success = p.success && !quality_failed && !verification_failed && !vision_failed;
     let mut failure_feedback = if !effective_success && p.cancelled != Some(true) {
         let mut parts = Vec::new();
         if let Some(error) = p.error.as_deref().filter(|v| !v.trim().is_empty()) {

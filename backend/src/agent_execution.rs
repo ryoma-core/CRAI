@@ -9,9 +9,9 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-use sqlx::Row;
 #[cfg(test)]
 use sqlx::Connection;
+use sqlx::Row;
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
