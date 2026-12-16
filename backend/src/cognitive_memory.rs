@@ -1440,7 +1440,11 @@ pub async fn list_experiences(
     State(state): State<Arc<AppState>>,
     Query(q): Query<ExperienceQuery>,
 ) -> ApiResult {
-    crate::engineering_intelligence::evaluate_pending_experiences(&state.agent_db, 128)
+    crate::engineering_intelligence::evaluate_pending_experiences_queued(
+        &state.agent_db,
+        &state.agent_writer,
+        128,
+    )
         .await
         .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let limit = q.limit.unwrap_or(50).clamp(1, 100);
