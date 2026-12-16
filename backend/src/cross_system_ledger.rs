@@ -725,192 +725,68 @@ pub async fn ingest_event(
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
 
     let received_at = now_unix();
-    let event = validate_event(request, received_at).map_err(|message| {
+    // Validate before queue admission so malformed external events fail fast.
+    // The Writer repeats validation inside its durable transaction before commit.
+    let validated = validate_event(request.clone(), received_at).map_err(|message| {
         (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(json!({"error":message})),
         )
     })?;
-
-    // Coordinate the chain-head transaction with queued Agent DB writes.
-    let _writer_guard = state.agent_writer.lock_transaction().await;
-    // Reserve SQLite's writer slot before reading the idempotency key or chain head.
-    // This serializes concurrent writers across backend processes, so a replay observes
-    // the first committed event instead of failing with a deferred read-to-write race.
-    let mut tx = state
-        .agent_db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|error| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error":error.to_string()})),
-            )
-        })?;
-
-    let existing = sqlx::query(
-        "SELECT id,event_hash,event_type,correlation_id,actor,occurred_at_unix,payload_json,evidence_refs_json
-         FROM cross_system_events
-         WHERE project_id=? AND source=? AND external_event_id=?",
-    )
-    .bind(&project_id)
-    .bind(&event.source)
-    .bind(&event.external_event_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| {
-        (
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|error| (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":error.to_string()})),
-        )
-    })?;
-
-    if let Some(row) = existing {
-        let id: String = row.get("id");
-        let hash: String = row.get("event_hash");
-        let persisted_digest = event_payload_sha256(
-            &row.get::<String, _>("payload_json"),
-            &row.get::<String, _>("evidence_refs_json"),
-        );
-        let identity = global_policy::ProducerEventIdentity {
-            source: event.source.clone(),
-            external_event_id: event.external_event_id.clone(),
-            event_type: event.event_type.clone(),
-            payload_sha256: event.payload_sha256.clone(),
-        };
-        let payload_disposition = global_policy::classify_producer_event(
-            &identity,
-            Some(&persisted_digest),
-        )
-        .map_err(|error| {
-            (
-                StatusCode::CONFLICT,
-                Json(json!({"error": format!("Producer adapter identity rejected: {error}")})),
-            )
-        })?;
-        let same_event = payload_disposition == global_policy::ProducerEventDisposition::Duplicate
-            && row.get::<String, _>("event_type") == event.event_type
-            && row.get::<Option<String>, _>("correlation_id") == event.correlation_id
-            && row.get::<String, _>("actor") == event.actor
-            && (!event.occurred_at_explicit
-                || row.get::<i64, _>("occurred_at_unix") == event.occurred_at_unix);
-        tx.rollback().await.ok();
-        if !same_event {
-            return Err((
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "error":"external_event_id was already used for a different event payload",
-                    "id":id,
-                    "idempotent_replay":false
-                })),
-            ));
-        }
-        let projection = match rebuild_project_projection(&state.agent_db, &project_id).await {
-            Ok(report) => json!({"status":"applied","report":report}),
-            Err(error) => json!({"status":"pending","error":error}),
-        };
-        return Ok(Json(json!({
-            "success":true,
-            "id":id,
-            "event_hash":hash,
-            "payload_sha256":persisted_digest,
-            "idempotent_replay":true,
-            "append_only":true,
-            "projection_consumer":projection
-        })));
-    }
-
-    let causation_id =
-        validate_causation_parent(&mut *tx, project_id.clone(), event.payload_json.clone())
-            .await
-            .map_err(|message| {
-                (
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    Json(json!({"error":message})),
-                )
-            })?;
-    let previous_hash: Option<String> = sqlx::query_scalar(
-        "SELECT event_hash FROM cross_system_events WHERE project_id=? ORDER BY rowid DESC LIMIT 1",
-    )
-    .bind(&project_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":error.to_string()})),
-        )
-    })?;
-
-    let id = Uuid::new_v4().to_string();
-    let hash = event_hash(
-        &id,
-        &project_id,
-        &event,
-        previous_hash.as_deref(),
+            Json(json!({"error":format!("System clock is before UNIX epoch: {error}")})),
+        ))?
+        .as_millis()
+        .min(i64::MAX as u128) as i64;
+    let task = crate::task_protocol::TaskEnvelope {
+        protocol_version: crate::task_protocol::TASK_PROTOCOL_VERSION.to_owned(),
+        task_id: Uuid::new_v4().to_string(),
+        correlation_id: Uuid::new_v4().to_string(),
+        requester_id: "system:cross-system-ingest".to_owned(),
+        target_id: "sqlite_writer.agent".to_owned(),
+        task_type: "sqlite_writer".to_owned(),
+        operation: "cross_system_ledger.ingest".to_owned(),
+        payload: Some(json!({"project_id":project_id})),
+        payload_ref: None,
+        status: crate::task_protocol::TaskStatus::Pending,
+        created_at_unix_ms: now_ms,
+        deadline_at_unix_ms: now_ms.saturating_add(120_000),
+        attempt: 1,
+        max_attempts: 3,
+        lease_owner: None,
+        lease_expires_at_unix_ms: None,
+        error: None,
+        cancel_requested_at_unix_ms: None,
+        acknowledged_at_unix_ms: None,
+    };
+    let ticket = state.agent_writer.submit_ledger_ingest_task(
+        &task,
+        project_id.clone(),
+        request,
         received_at,
-    );
-    sqlx::query(
-        "INSERT INTO cross_system_events(
-            id,project_id,source,event_type,external_event_id,correlation_id,actor,
-            occurred_at_unix,payload_json,evidence_refs_json,previous_hash,event_hash,received_at_unix
-         ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-    )
-    .bind(&id)
-    .bind(&project_id)
-    .bind(&event.source)
-    .bind(&event.event_type)
-    .bind(&event.external_event_id)
-    .bind(&event.correlation_id)
-    .bind(&event.actor)
-    .bind(event.occurred_at_unix)
-    .bind(&event.payload_json)
-    .bind(&event.evidence_refs_json)
-    .bind(&previous_hash)
-    .bind(&hash)
-    .bind(received_at)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| {
+    ).await.map_err(|error| {
         (
-            StatusCode::CONFLICT,
-            Json(json!({"error":error.to_string()})),
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"Cross-system ledger Writer admission failed","details":error})),
         )
     })?;
-
-    agent_control::record_event_in_transaction_as(
-        &mut *tx,
-        &project_id,
-        "cross_system.event_ingested",
-        Some(&id),
-        &event.actor,
-        json!({
-            "source":event.source,
-            "event_type":event.event_type,
-            "external_event_id":event.external_event_id,
-            "correlation_id":event.correlation_id,
-            "causation_id":causation_id,
-            "event_hash":hash
-        }),
-    )
-    .await
-    .map_err(|error| {
+    let result = ticket.wait().await.map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":error.to_string()})),
+            Json(json!({"error":"Cross-system ledger Writer execution failed","details":error})),
         )
     })?;
-
-    tx.commit().await.map_err(|error| {
-        (
+    let event_result: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+        .map_err(|error| (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":error.to_string()})),
-        )
-    })?;
+            Json(json!({"error":format!("Cross-system ledger Writer result is invalid: {error}")})),
+        ))?;
 
-    // Projection Consumer runs only after the append-only ledger transaction commits.
-    // A projection failure is reported as pending and can be repaired by the next
-    // ingestion/rebuild; it never rolls back or hides the durable source event.
+    // Projection Consumer runs only after the append-only event and its audit
+    // record have committed together in the Writer-owned transaction.
     let projection = match rebuild_project_projection(&state.agent_db, &project_id).await {
         Ok(report) => json!({"status":"applied","report":report}),
         Err(error) => json!({"status":"pending","error":error}),
@@ -918,12 +794,12 @@ pub async fn ingest_event(
 
     Ok(Json(json!({
         "success":true,
-        "id":id,
-        "event_hash":hash,
-        "payload_sha256":event.payload_sha256,
-        "previous_hash":previous_hash,
-        "causation_id":causation_id,
-        "idempotent_replay":false,
+        "id":event_result.get("id"),
+        "event_hash":event_result.get("event_hash"),
+        "payload_sha256":validated.payload_sha256,
+        "previous_hash":event_result.get("previous_hash"),
+        "causation_id":event_result.get("causation_id"),
+        "idempotent_replay":event_result.get("idempotent_replay").and_then(Value::as_bool).unwrap_or(false),
         "append_only":true,
         "projection_consumer":projection,
         "replay_available":false
