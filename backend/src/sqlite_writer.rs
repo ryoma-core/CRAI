@@ -305,6 +305,9 @@ enum WriterOperation {
     AssetAgentCommandClaim {
         command: crate::asset::ClaimAssetAgentCommand,
     },
+    AssetJobClaim {
+        command: crate::asset::ClaimAssetJobCommand,
+    },
     WorkspacePatchBatchCreate {
         command: crate::workspace::PatchBatchCreateCommand,
     },
@@ -1580,6 +1583,21 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_claim_asset_job_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::asset::ClaimAssetJobCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "asset.agent.job.claim")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::AssetJobClaim { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn submit_claim_asset_agent_command_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
@@ -1979,6 +1997,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::AssetAgentCommandClaim { command } =>
                 crate::asset::claim_asset_agent_command_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::AssetJobClaim { command } =>
+                crate::asset::claim_asset_job_in_transaction(
                     &mut *transaction, command
                 ).await,
             WriterOperation::WorkspacePatchBatchCreate { command } =>
