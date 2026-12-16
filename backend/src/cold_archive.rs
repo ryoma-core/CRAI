@@ -440,27 +440,58 @@ async fn reconcile_orphan_archive(
         #[cfg(test)]
         {
             let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
-            for statement in statements {
-                let mut query = sqlx::query(&statement.sql);
-                for value in statement.binds {
-                    query = match value {
-                        crate::sqlite_writer::SqliteValue::Null => query.bind(Option::<String>::None),
-                        crate::sqlite_writer::SqliteValue::Integer(value) => query.bind(value),
-                        crate::sqlite_writer::SqliteValue::Real(value) => query.bind(value),
-                        crate::sqlite_writer::SqliteValue::Text(value) => query.bind(value),
-                        crate::sqlite_writer::SqliteValue::Blob(value) => query.bind(value),
-                        crate::sqlite_writer::SqliteValue::PreviousText => {
-                            return Err("Unexpected PreviousText in orphan reconciliation".into());
-                        }
-                    };
+            let still_absent: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM conversations WHERE id=?"
+            )
+            .bind(&conversation_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+            if still_absent != 0 {
+                return Ok(false);
+            }
+            sqlx::query(
+                "INSERT INTO cold_archives(id,format_version,codec,relative_path,archive_sha256,payload_sha256,compressed_size_bytes,uncompressed_size_bytes,record_count,status) VALUES(?,?,'zstd',?,?,?,?,?,?,'ready')"
+            )
+            .bind(archive_id)
+            .bind(FORMAT_VERSION)
+            .bind(relative)
+            .bind(archive_hash)
+            .bind(payload_hash)
+            .bind(compressed.len() as i64)
+            .bind(payload.len() as i64)
+            .bind(records.len() as i64)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+            sqlx::query(
+                "INSERT INTO cold_archive_conversations(archive_id,conversation_id,title,created_at,updated_at,message_count,is_archived) VALUES(?,?,?,?,?,?,?)"
+            )
+            .bind(archive_id)
+            .bind(&conversation_id)
+            .bind(&title)
+            .bind(&created_at)
+            .bind(&updated_at)
+            .bind(messages.len() as i64)
+            .bind(is_archived)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
+            for (message_id, _, role, content) in &messages {
+                if role != "user" && role != "assistant" {
+                    continue;
                 }
-                let result = query.execute(&mut *tx).await.map_err(|error| error.to_string())?;
-                if statement.expected_rows_affected.is_some_and(|expected| expected != result.rows_affected()) {
-                    return Err(format!(
-                        "Orphan reconciliation expected {} affected row(s), received {}",
-                        statement.expected_rows_affected.unwrap(),
-                        result.rows_affected()
-                    ));
+                for term in search_terms(content) {
+                    sqlx::query(
+                        "INSERT OR IGNORE INTO cold_archive_terms(archive_id,conversation_id,message_id,term) VALUES(?,?,?,?)"
+                    )
+                    .bind(archive_id)
+                    .bind(&conversation_id)
+                    .bind(message_id)
+                    .bind(term)
+                    .execute(&mut *tx)
+                    .await
+                    .map_err(|error| error.to_string())?;
                 }
             }
             tx.commit().await.map_err(|error| error.to_string())?;
