@@ -1716,6 +1716,11 @@ mod tests {
             .await
             .expect("writer should recover after external lock is released")
             .unwrap();
+        let metrics = writer.metrics().await.unwrap();
+        assert!(
+            metrics.sqlite_busy_errors > 0,
+            "the test must observe at least one real SQLite BUSY retry"
+        );
         let count: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM queue_test WHERE value='once'",
         )
