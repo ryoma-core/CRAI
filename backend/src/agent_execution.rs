@@ -12912,6 +12912,53 @@ async fn fail_dispatch_after_resume_claim_miss(
     Ok(true)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ClaimAgentRunResumeCommand {
+    pub project_id: String,
+    pub run_id: String,
+    pub repair_budget_exhausted: bool,
+}
+
+pub(crate) async fn claim_agent_run_resume_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &ClaimAgentRunResumeCommand,
+) -> Result<Value, String> {
+    let now = now_unix();
+    let updated = sqlx::query(
+        "UPDATE agent_runs SET status='running',error_text=NULL,finished_at_unix=NULL,updated_at_unix=?
+         WHERE id=? AND project_id=? AND status IN ('failed','awaiting_approval') AND cancel_requested_at_unix IS NULL"
+    ).bind(now).bind(command.run_id.clone()).bind(command.project_id.clone())
+        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    if updated.rows_affected() != 1 {
+        return Ok(json!({"claimed":false}));
+    }
+    sqlx::query(
+        "UPDATE agent_repair_runs SET status='active',updated_at_unix=?
+         WHERE project_id=? AND run_id=? AND status IN ('interrupted','awaiting_approval')",
+    ).bind(now).bind(command.project_id.clone()).bind(command.run_id.clone())
+        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    agent_control::record_event_in_transaction_owned(
+        connection, command.project_id.clone(), "agent_run.resumed".to_owned(),
+        Some(command.run_id.clone()),
+        json!({"run_id":command.run_id,"repair_budget_exhausted":command.repair_budget_exhausted}),
+    ).await.map_err(|error| format!("Could not audit Agent Run resume: {error}"))?;
+    Ok(json!({"claimed":true}))
+}
+
+async fn claim_agent_run_resume_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    project_id: String, run_id: String, repair_budget_exhausted: bool,
+) -> Result<bool, String> {
+    let command = ClaimAgentRunResumeCommand { project_id, run_id, repair_budget_exhausted };
+    let task = crate::workspace::workspace_writer_task("agent.run.resume.claim");
+    let ticket = writer.submit_claim_agent_run_resume_task(&task, command).await?;
+    let result = ticket.wait().await.map_err(|error| format!("Claim Agent Run resume: {error}"))?;
+    let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+        .map_err(|error| format!("Decode Agent Run resume claim: {error}"))?;
+    Ok(payload.get("claimed").and_then(Value::as_bool).unwrap_or(false))
+}
+
+#[cfg(test)]
 async fn claim_agent_run_resume(
     pool: sqlx::SqlitePool,
     project_id: String,
@@ -12966,6 +13013,50 @@ async fn claim_agent_run_resume(
     Ok(true)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct RequestAgentRunCancelCommand {
+    pub project_id: String,
+    pub run_id: String,
+    pub requested_at_unix: i64,
+}
+
+pub(crate) async fn request_agent_run_cancel_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &RequestAgentRunCancelCommand,
+) -> Result<Value, String> {
+    let updated = sqlx::query(
+        "UPDATE agent_runs SET cancel_requested_at_unix=?,updated_at_unix=?
+         WHERE id=? AND project_id=? AND status='running' AND cancel_requested_at_unix IS NULL",
+    ).bind(command.requested_at_unix).bind(command.requested_at_unix)
+        .bind(command.run_id.clone()).bind(command.project_id.clone())
+        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    if updated.rows_affected() != 1 {
+        return Ok(json!({"requested":false}));
+    }
+    agent_control::record_event_in_transaction_owned(
+        connection, command.project_id.clone(), "agent_run.cancel_requested".to_owned(),
+        Some(command.run_id.clone()),
+        json!({"run_id":command.run_id,"requested_at_unix":command.requested_at_unix}),
+    ).await.map_err(|error| format!("Could not audit Agent Run cancellation: {error}"))?;
+    Ok(json!({"requested":true}))
+}
+
+async fn request_agent_run_cancel_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    project_id: &str, run_id: &str, requested_at_unix: i64,
+) -> Result<bool, String> {
+    let command = RequestAgentRunCancelCommand {
+        project_id: project_id.to_owned(), run_id: run_id.to_owned(), requested_at_unix,
+    };
+    let task = crate::workspace::workspace_writer_task("agent.run.cancel.request");
+    let ticket = writer.submit_request_agent_run_cancel_task(&task, command).await?;
+    let result = ticket.wait().await.map_err(|error| format!("Request Agent Run cancellation: {error}"))?;
+    let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+        .map_err(|error| format!("Decode Agent Run cancellation result: {error}"))?;
+    Ok(payload.get("requested").and_then(Value::as_bool).unwrap_or(false))
+}
+
+#[cfg(test)]
 fn request_agent_run_cancel(
     pool: &sqlx::SqlitePool,
     project_id: &str,
@@ -13191,7 +13282,7 @@ pub async fn cancel_run(
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let now = now_unix();
-    let updated = request_agent_run_cancel(&state.agent_db, &project_id, &run_id, now)
+    let updated = request_agent_run_cancel_queued(&state.agent_writer, &project_id, &run_id, now)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if updated {
@@ -13519,8 +13610,8 @@ pub(crate) async fn resume_run_impl(
         all_actions = plan_actions;
     }
 
-    let claimed = claim_agent_run_resume(
-        state.agent_db.clone(),
+    let claimed = claim_agent_run_resume_queued(
+        &state.agent_writer,
         project_id.clone(),
         run_id.clone(),
         repair_exhausted,
