@@ -1,0 +1,105 @@
+//! IPC dispatcher for execution-scoped Agent/LLM Task Workspace operations.
+use crate::{
+    agent_ipc,
+    task_protocol::{TaskEnvelope, TaskError, TaskErrorCode},
+    AppState,
+};
+use serde_json::{json, Value};
+use std::{sync::Arc, time::Duration};
+
+#[cfg(windows)]
+pub fn ipc_handler(state: Arc<AppState>) -> agent_ipc::windows::TaskHandler {
+    Arc::new(move |request| {
+        let state = state.clone();
+        Box::pin(async move {
+            let correlation_id = request.correlation_id;
+            match dispatch_task_workspace(&state, request.task).await {
+                Ok(result) => agent_ipc::IpcResponse::success(correlation_id, result),
+                Err(error) => agent_ipc::IpcResponse::failure(correlation_id, error),
+            }
+        })
+    })
+}
+
+#[cfg(windows)]
+async fn dispatch_task_workspace(
+    state: &AppState,
+    request: TaskEnvelope,
+) -> Result<Value, TaskError> {
+    if request.task_type != "task_workspace" {
+        return Err(TaskError::new(
+            TaskErrorCode::UnsupportedProtocol,
+            "IPC task_type must be task_workspace",
+            false,
+        ));
+    }
+    let payload = request.payload.as_ref().ok_or_else(|| {
+        TaskError::new(TaskErrorCode::InvalidEnvelope, "IPC task payload is required", false)
+    })?;
+    let required = |name: &str| -> Result<&str, TaskError> {
+        payload.get(name).and_then(Value::as_str).filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| TaskError::new(
+                TaskErrorCode::InvalidEnvelope,
+                format!("IPC payload field {name} is required"),
+                false,
+            ))
+    };
+    let execution_id = required("execution_id")?;
+
+    match request.operation.as_str() {
+        "enqueue" => {
+            let task: TaskEnvelope = serde_json::from_value(
+                payload.get("task").cloned().ok_or_else(|| TaskError::new(
+                    TaskErrorCode::InvalidEnvelope, "IPC payload.task is required", false
+                ))?
+            ).map_err(|error| TaskError::new(
+                TaskErrorCode::InvalidEnvelope, format!("IPC task envelope is invalid: {error}"), false
+            ))?;
+            state.workspace_manager.enqueue_task(execution_id, &task).await
+                .map_err(|error| TaskError::new(TaskErrorCode::PersistenceFailure, error, true))?;
+            Ok(json!({"accepted": true, "task_id": task.task_id}))
+        }
+        "claim" => {
+            let worker_id = required("worker_id")?;
+            let lease_secs = payload.get("lease_seconds").and_then(Value::as_u64).unwrap_or(60).clamp(1, 3600);
+            let task = state.workspace_manager.claim_task(execution_id, worker_id, Duration::from_secs(lease_secs)).await
+                .map_err(|error| TaskError::new(TaskErrorCode::DependencyUnavailable, error, true))?;
+            Ok(json!({"task": task}))
+        }
+        "finish" => {
+            let task_id = required("task_id")?;
+            let worker_id = required("worker_id")?;
+            let result = if let Some(error) = payload.get("error").filter(|value| !value.is_null()) {
+                let error: TaskError = serde_json::from_value(error.clone()).map_err(|error| {
+                    TaskError::new(TaskErrorCode::InvalidEnvelope, format!("IPC task error is invalid: {error}"), false)
+                })?;
+                Err(error)
+            } else {
+                Ok(payload.get("result").cloned().ok_or_else(|| {
+                    TaskError::new(TaskErrorCode::InvalidEnvelope, "IPC finish requires result or error", false)
+                })?)
+            };
+            let updated = state.workspace_manager.finish_task(execution_id, task_id, worker_id, result).await
+                .map_err(|error| TaskError::new(TaskErrorCode::PersistenceFailure, error, true))?;
+            if !updated {
+                return Err(TaskError::new(TaskErrorCode::LeaseExpired, "Task lease is expired or owned by another worker", true));
+            }
+            Ok(json!({"finished": true, "task_id": task_id}))
+        }
+        "acknowledge" => {
+            let task_id = required("task_id")?;
+            let retention_secs = payload.get("retention_seconds").and_then(Value::as_u64).unwrap_or(86_400).clamp(0, 2_592_000);
+            let updated = state.workspace_manager.acknowledge_task(execution_id, task_id, Duration::from_secs(retention_secs)).await
+                .map_err(|error| TaskError::new(TaskErrorCode::PersistenceFailure, error, true))?;
+            if !updated {
+                return Err(TaskError::new(TaskErrorCode::Conflict, "Task is not terminal or does not exist", false));
+            }
+            Ok(json!({"acknowledged": true, "task_id": task_id, "retention_seconds": retention_secs}))
+        }
+        operation => Err(TaskError::new(
+            TaskErrorCode::UnsupportedProtocol,
+            format!("Unsupported Task Workspace operation: {operation}"),
+            false,
+        )),
+    }
+}
