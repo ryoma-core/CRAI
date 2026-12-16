@@ -57,12 +57,18 @@ async fn dispatch_task_workspace(
             if agent_routing && task.target_id.trim().is_empty() {
                 return Err(TaskError::new(TaskErrorCode::InvalidEnvelope, "Agent task requires a target agent ID", false));
             }
+            if agent_routing && task.requester_id != request.requester_id {
+                return Err(TaskError::new(TaskErrorCode::InvalidEnvelope, "Agent task requester must match the IPC requester", false));
+            }
             state.workspace_manager.enqueue_task(execution_id, &task).await
                 .map_err(|error| TaskError::new(TaskErrorCode::PersistenceFailure, error, true))?;
             Ok(json!({"accepted": true, "task_id": task.task_id}))
         }
         "claim" => {
             let worker_id = required_string(payload, "worker_id")?;
+            if agent_routing && worker_id != request.requester_id {
+                return Err(TaskError::new(TaskErrorCode::InvalidEnvelope, "Agent claim worker_id must match the IPC requester", false));
+            }
             let lease_secs = payload.get("lease_seconds").and_then(Value::as_u64).unwrap_or(60).clamp(1, 3600);
             let task = if agent_routing {
                 state.workspace_manager.claim_task_for_target(
@@ -76,6 +82,9 @@ async fn dispatch_task_workspace(
         "finish" => {
             let task_id = required_string(payload, "task_id")?;
             let worker_id = required_string(payload, "worker_id")?;
+            if agent_routing && worker_id != request.requester_id {
+                return Err(TaskError::new(TaskErrorCode::InvalidEnvelope, "Agent finish worker_id must match the IPC requester", false));
+            }
             let result = if let Some(error) = payload.get("error").filter(|value| !value.is_null()) {
                 let error: TaskError = serde_json::from_value(error.clone()).map_err(|error| {
                     TaskError::new(TaskErrorCode::InvalidEnvelope, format!("IPC task error is invalid: {error}"), false)
