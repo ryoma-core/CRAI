@@ -1092,6 +1092,45 @@ pub fn require_permission(
 }
 
 #[cfg(test)]
+mod control_writer_contract_tests {
+    use super::{control_writer_api_error, control_writer_task};
+    use axum::http::StatusCode;
+
+    #[test]
+    fn wrapped_writer_domain_errors_preserve_http_status_codes() {
+        let (status, _) = control_writer_api_error(
+            "SQLite Writer typed operation task-1 failed: PROJECT_NOT_FOUND: Project not found".into()
+        );
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (status, _) = control_writer_api_error(
+            "SQLite Writer typed operation task-2 failed: PERMISSION_DENIED: Permission denied".into()
+        );
+        assert_eq!(status, StatusCode::FORBIDDEN);
+
+        let (status, _) = control_writer_api_error(
+            "SQLite Writer typed operation task-3 failed: GRANT_NOT_FOUND: Active permission grant not found".into()
+        );
+        assert_eq!(status, StatusCode::NOT_FOUND);
+
+        let (status, _) = control_writer_api_error(
+            "SQLite Writer typed operation task-4 failed: ONE_TIME_CONFLICT: Grant already consumed".into()
+        );
+        assert_eq!(status, StatusCode::CONFLICT);
+    }
+
+    #[test]
+    fn agent_control_writer_tasks_use_the_shared_sqlite_writer_contract() {
+        let task = control_writer_task("agent_control.permission.consume");
+        assert!(task.validate().is_ok());
+        assert_eq!(task.task_type, "sqlite_writer");
+        assert_eq!(task.target_id, "sqlite_writer.agent");
+        assert_eq!(task.operation, "agent_control.permission.consume");
+        assert_eq!(task.status, crate::task_protocol::TaskStatus::Pending);
+    }
+}
+
+#[cfg(test)]
 mod control_auth_tests {
     use super::control_token_matches;
 
