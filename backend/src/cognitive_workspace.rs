@@ -669,7 +669,7 @@ impl WorkspaceManager {
             if task.is_deadline_expired(now_ms) || (retry && task.attempt >= task.max_attempts) {
                 continue;
             }
-            let update_url = self.url(&format!("{index}/_update/{id}?refresh=false"))?;
+            let update_url = self.url(&format!("{index}/_update/{id}?retry_on_conflict=3&refresh=false"))?;
             let response: Value = self.authenticated(self.client.post(&update_url))
                 .json(&json!({
                     "script": {
