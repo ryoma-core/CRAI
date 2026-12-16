@@ -3288,3 +3288,40 @@ Next audit:
   transaction exceptions are genuinely outside the operational write path.
 - Complete Task IPC / WriterOperation parity and add regression tests for the
   newly migrated operations before the full Windows test run.
+
+
+2026-12-16 — Adaptive Project replanning Writer integration
+-----------------------------------------------------------
+- Removed adaptive_replanning::replan's direct Pool transaction and
+  lock-bypassing project/task writes. Project existence/revision checks,
+  task-state reads, active-dispatch lease checks, task detail updates, DAG
+  validation, revision snapshot insertion and audit event now execute inside
+  typed Writer operation ProjectPlanReplan.
+- Added Task IPC route project.plan.replan. Existing request size/shape checks
+  remain before enqueue. The Writer transaction preserves optimistic
+  expected_revision fencing, protected lifecycle states, active dispatch
+  rejection, dependency DAG validation and atomic revision/audit persistence.
+- Preserved HTTP semantics through explicit NOT_FOUND / CONFLICT result
+  categories. Any validation or task-state failure after earlier task updates
+  returns an error to the Writer so the entire multi-task replan rolls back.
+- Source inspection confirms the production replan endpoint no longer opens a
+  Pool transaction; the Writer operation and submit API are registered.
+- No cargo fmt/check/clippy/tests, concurrent revision race tests or Windows
+  runtime validation executed. Source inspection only; no build/test pass
+  claimed.
+
+Recent commits:
+- 5c5cfd7548bf04783eac751176681c2c92d4233d
+- ca6f85f60f7b0771594c04a4ffd2410c99d12c53
+- a0a79482e30a932928df0aad31bbfa9bef332ec5
+- cf791e2ded47ad1977f7bfef262152bbe2574df0
+- 9d4e789553741ad60ea56146639b7322a56719a7
+- adebece134b67de4e90cb0d5a0c3f9ce3247f8bb
+- 28074c84dfe890180419f5506dd067e9ae568da9
+- 384a44458623f3eb50ccf4227192c8a37be35420
+
+Next:
+- Continue direct Pool write audit for remaining project/task/Agent domains.
+- Review typed Writer operation error/result contracts and add focused
+  concurrency/rollback tests for the migrated workflows before full Windows
+  verification.
