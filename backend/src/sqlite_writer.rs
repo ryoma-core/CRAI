@@ -284,6 +284,9 @@ enum WriterOperation {
     WorkspacePatchProposalRollback {
         command: crate::workspace::PatchProposalRollbackCommand,
     },
+    WorkspacePatchBatchApprove {
+        command: crate::workspace::PatchBatchApproveCommand,
+    },
     WorkspacePatchBatchCreate {
         command: crate::workspace::PatchBatchCreateCommand,
     },
@@ -1514,6 +1517,21 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_patch_batch_approve_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::workspace::PatchBatchApproveCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "workspace.patch_batch.approve")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::WorkspacePatchBatchApprove { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn submit_patch_batch_create_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
@@ -1825,6 +1843,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::WorkspacePatchProposalRollback { command } =>
                 crate::workspace::rollback_patch_proposal_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::WorkspacePatchBatchApprove { command } =>
+                crate::workspace::approve_patch_batch_in_transaction(
                     &mut *transaction, command
                 ).await,
             WriterOperation::WorkspacePatchBatchCreate { command } =>
