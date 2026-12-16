@@ -388,6 +388,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn queued_retrieval_evidence_is_idempotent_and_execution_scoped() {
+        let pool = test_pool().await;
+        store_context(
+            pool.clone(),
+            "run-a".to_owned(),
+            Some("session-a".to_owned()),
+            json!({"context":"a"}),
+        )
+        .await
+        .unwrap();
+        store_context(
+            pool.clone(),
+            "run-b".to_owned(),
+            Some("session-a".to_owned()),
+            json!({"context":"b"}),
+        )
+        .await
+        .unwrap();
+        let writer = crate::sqlite_writer::SqliteWriteQueue::start(pool.clone(), "test")
+            .await
+            .unwrap();
+        let item = RetrievalMemoryItem {
+            source_kind: "knowledge_chunk".into(),
+            source_id: "chunk-queued".into(),
+            content: "temporary evidence".into(),
+            metadata: json!({"generation_id":"generation-test"}),
+        };
+        assert_eq!(
+            store_retrieval_items_queued(&writer, "run-a".into(), vec![item.clone()])
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            store_retrieval_items_queued(&writer, "run-a".into(), vec![item])
+                .await
+                .unwrap(),
+            1
+        );
+        let run_a = load_retrieval_items(&pool, "run-a").await.unwrap();
+        let run_b = load_retrieval_items(&pool, "run-b").await.unwrap();
+        assert_eq!(run_a.len(), 1);
+        assert_eq!(run_a[0].content, "temporary evidence");
+        assert!(run_b.is_empty());
+        pool.close().await;
+    }
+
+    #[tokio::test]
     async fn run_release_removes_only_the_selected_working_context() {
         let pool = test_pool().await;
         store_context(
