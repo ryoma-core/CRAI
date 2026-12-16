@@ -369,14 +369,9 @@ pub async fn create_plan(
         ));
     }
 
-    let mut tx = state
-        .agent_db
-        .begin()
-        .await
-        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id = ?")
         .bind(&project_id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&state.agent_db)
         .await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     if exists == 0 {
@@ -394,7 +389,7 @@ pub async fn create_plan(
          WHERE project_id = ? ORDER BY updated_at DESC, id LIMIT 500",
     )
     .bind(&project_id)
-    .fetch_all(&mut *tx)
+    .fetch_all(&state.agent_db)
     .await
     .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let mut memories = Vec::<(usize, String, Value)>::new();
@@ -432,6 +427,7 @@ pub async fn create_plan(
         .map(|_| Uuid::new_v4().to_string())
         .collect();
     let mut tasks = Vec::new();
+    let mut task_writes = Vec::with_capacity(payload.steps.len());
     for (index, step) in payload.steps.iter().enumerate() {
         let id = &task_ids[index];
         let dependencies = if index == 0 {
@@ -444,18 +440,19 @@ pub async fn create_plan(
             "priority":3,"depends_on":dependencies,
             "file_changes_require_explicit_user_approval":true
         });
-        sqlx::query("INSERT INTO project_tasks(id,project_id,title,details_json) VALUES(?,?,?,?)")
-            .bind(id)
-            .bind(&project_id)
-            .bind(step.trim())
-            .bind(details.to_string())
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        task_writes.push(crate::sqlite_writer::WriteStatement::new(
+            "INSERT INTO project_tasks(id,project_id,title,details_json) VALUES(?,?,?,?)",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(step.trim().to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(details.to_string()),
+            ],
+        ));
         tasks.push(json!({"id":id,"sequence":index+1,"title":step.trim(),"status":"planned",
             "priority":3,"depends_on":if index == 0 { Vec::<String>::new() } else { vec![task_ids[index-1].clone()] }}));
     }
-    tx.commit()
+    state.agent_writer.execute("workspace_planning.create_plan", task_writes)
         .await
         .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let audit_recorded = agent_control::record_event(
