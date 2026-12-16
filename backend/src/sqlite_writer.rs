@@ -278,6 +278,12 @@ enum WriterOperation {
     WorkspaceRecoverPatchLock {
         command: crate::workspace::RecoverPatchLockCommand,
     },
+    WorkspacePatchProposalApply {
+        command: crate::workspace::PatchProposalApplyCommand,
+    },
+    WorkspacePatchProposalRollback {
+        command: crate::workspace::PatchProposalRollbackCommand,
+    },
 }
 
 #[derive(Default)]
@@ -1475,6 +1481,36 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_patch_proposal_apply_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::workspace::PatchProposalApplyCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "workspace.patch_proposal.apply")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::WorkspacePatchProposalApply { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
+    pub async fn submit_patch_proposal_rollback_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::workspace::PatchProposalRollbackCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "workspace.patch_proposal.rollback")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::WorkspacePatchProposalRollback { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn execute(
         &self,
         requester: impl Into<String>,
@@ -1756,6 +1792,14 @@ async fn process_request_once(
                 ).await,
             WriterOperation::WorkspaceRecoverPatchLock { command } =>
                 crate::workspace::recover_patch_lock_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::WorkspacePatchProposalApply { command } =>
+                crate::workspace::apply_patch_proposal_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::WorkspacePatchProposalRollback { command } =>
+                crate::workspace::rollback_patch_proposal_in_transaction(
                     &mut *transaction, command
                 ).await,
         };
