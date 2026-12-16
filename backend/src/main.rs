@@ -72,6 +72,7 @@ mod snapshot;
 mod source_filter;
 mod sqlite_writer;
 mod task_protocol;
+#[cfg(windows)]
 mod task_dispatcher;
 mod structured_cfg;
 mod studio_workflow;
