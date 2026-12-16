@@ -33,6 +33,8 @@ pub struct WriteStatement {
     binds: Vec<SqliteValue>,
     #[serde(default)]
     expected_rows_affected: Option<u64>,
+    #[serde(default)]
+    returning_integer: bool,
 }
 
 impl WriteStatement {
@@ -42,7 +44,16 @@ impl WriteStatement {
             sql: sql.to_owned(),
             binds,
             expected_rows_affected: None,
+            returning_integer: false,
         }
+    }
+
+    /// Fetch the first returned column as an integer from an INSERT/UPDATE
+    /// RETURNING statement. This keeps generated fencing tokens inside the
+    /// serialized writer transaction instead of performing a direct pool read.
+    pub fn returning_integer(mut self) -> Self {
+        self.returning_integer = true;
+        self
     }
 
     pub fn expect_rows_affected(mut self, expected: u64) -> Self {
@@ -65,6 +76,8 @@ pub struct WriteResult {
     pub statements_executed: usize,
     pub rows_affected: u64,
     pub last_insert_rowid: i64,
+    #[serde(default)]
+    pub returned_integer: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -386,6 +399,7 @@ async fn process_request(
         .map_err(|error| format!("SQLite writer transaction begin failed: {error}"))?;
     let mut rows_affected = 0u64;
     let mut last_insert_rowid = 0i64;
+    let mut returned_integer_value = None;
 
     for statement in &request.statements {
         let mut query = sqlx::query(&statement.sql);
@@ -398,7 +412,18 @@ async fn process_request(
                 SqliteValue::Blob(value) => query.bind(value.clone()),
             };
         }
-        let result = match query.execute(&mut *transaction).await {
+        let execution = if statement.returning_integer {
+            query.fetch_one(&mut *transaction).await.map(|row| {
+                row.try_get::<i64, _>(0)
+                    .map(|value| (1u64, 0i64, Some(value)))
+            }).map_err(|error| error)
+            .and_then(|value| value)
+        } else {
+            query.execute(&mut *transaction).await.map(|result| {
+                (result.rows_affected(), result.last_insert_rowid(), None)
+            })
+        };
+        let (affected, inserted_rowid, returned_integer) = match execution {
             Ok(result) => result,
             Err(error) => {
                 let message = format!(
@@ -415,13 +440,13 @@ async fn process_request(
         };
         if statement
             .expected_rows_affected
-            .is_some_and(|expected| result.rows_affected() != expected)
+            .is_some_and(|expected| affected != expected)
         {
             let expected = statement.expected_rows_affected.unwrap_or_default();
             let message = format!(
                 "SQLite write request {} expected {expected} affected row(s), received {}",
                 request.request_id,
-                result.rows_affected()
+                affected
             );
             transaction
                 .rollback()
@@ -430,8 +455,16 @@ async fn process_request(
             mark_failed(pool, &request.request_id, &message).await?;
             return Err(message);
         }
-        rows_affected = rows_affected.saturating_add(result.rows_affected());
-        last_insert_rowid = result.last_insert_rowid();
+        rows_affected = rows_affected.saturating_add(affected);
+        last_insert_rowid = inserted_rowid;
+        if returned_integer.is_some() {
+            // At most one RETURNING integer is permitted per request so the
+            // caller receives an unambiguous operation result.
+            if returned_integer_value.is_some() {
+                return Err("SQLite write request returned multiple integer values".into());
+            }
+            returned_integer_value = returned_integer;
+        }
     }
 
     let result = WriteResult {
@@ -439,6 +472,7 @@ async fn process_request(
         statements_executed: request.statements.len(),
         rows_affected,
         last_insert_rowid,
+        returned_integer: returned_integer_value,
     };
     let encoded = serde_json::to_string(&result).map_err(|error| error.to_string())?;
     sqlx::query(
@@ -592,6 +626,24 @@ mod tests {
         let status = writer.status(&request_id).await.unwrap().unwrap();
         assert_eq!(status.status, "failed");
         assert!(status.error.is_some());
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn writer_returns_integer_from_returning_statement() {
+        let (pool, writer) = queue().await;
+        let result = writer
+            .execute(
+                "returning-test",
+                vec![WriteStatement::new(
+                    "INSERT INTO queue_test(value) VALUES(?) RETURNING id",
+                    vec![SqliteValue::Text("generated-id".into())],
+                ).returning_integer().expect_rows_affected(1)],
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.returned_integer, Some(1));
+        assert_eq!(result.rows_affected, 1);
         pool.close().await;
     }
 
