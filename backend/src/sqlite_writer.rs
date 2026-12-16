@@ -1461,6 +1461,7 @@ mod tests {
                 "INSERT INTO queue_test(value) VALUES(?)",
                 vec![SqliteValue::Text("recovered".into())],
             )],
+            operation: None,
         };
         sqlx::query(
             "INSERT INTO crai_write_requests(request_id,requester,statements_json,status) VALUES(?,?,?,'queued')",
