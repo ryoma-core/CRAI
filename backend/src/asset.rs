@@ -2949,6 +2949,45 @@ pub struct JobResult {
     log_tail: Option<String>,
     error: Option<String>,
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UploadAssetArtifactCommand {
+    pub id: String,
+    pub asset_project_id: String,
+    pub job_id: String,
+    pub filename: String,
+    pub content_type: String,
+    pub size_bytes: i64,
+    pub sha256: String,
+    pub storage_path: String,
+    pub timestamp_unix: i64,
+}
+
+pub async fn upload_asset_artifact_in_transaction(
+    connection: &mut SqliteConnection,
+    command: &UploadAssetArtifactCommand,
+) -> Result<Value, String> {
+    let previous_path: Option<String> = sqlx::query_scalar(
+        "SELECT storage_path FROM asset_artifacts
+         WHERE asset_project_id=? AND job_id=? AND filename=?",
+    ).bind(&command.asset_project_id).bind(&command.job_id).bind(&command.filename)
+     .fetch_optional(&mut *connection).await
+     .map_err(|error| format!("ASSET_ARTIFACT_PREVIOUS_PATH_READ_FAILED: {error}"))?;
+    sqlx::query(
+        "INSERT INTO asset_artifacts(
+            id,asset_project_id,job_id,filename,content_type,size_bytes,sha256,storage_path,created_at_unix
+         ) VALUES(?,?,?,?,?,?,?,?,?)
+         ON CONFLICT(job_id,filename) DO UPDATE SET
+            content_type=excluded.content_type,size_bytes=excluded.size_bytes,
+            sha256=excluded.sha256,storage_path=excluded.storage_path,
+            created_at_unix=excluded.created_at_unix",
+    ).bind(&command.id).bind(&command.asset_project_id).bind(&command.job_id)
+     .bind(&command.filename).bind(&command.content_type).bind(command.size_bytes)
+     .bind(&command.sha256).bind(&command.storage_path).bind(command.timestamp_unix)
+     .execute(&mut *connection).await
+     .map_err(|error| format!("ASSET_ARTIFACT_METADATA_UPSERT_FAILED: {error}"))?;
+    Ok(json!({"previous_storage_path":previous_path}))
+}
+
 pub async fn upload_artifact(
     State(state): State<Arc<AppState>>,
     Path((job_id, filename)): Path<(String, String)>,
@@ -3034,64 +3073,56 @@ pub async fn upload_artifact(
         return Err(err(StatusCode::INTERNAL_SERVER_ERROR, error));
     }
 
-    // Serialize metadata replacement. The database row always points to this
-    // upload's immutable file, even when two uploads of the same filename race.
-    let mut tx = match state.agent_db.begin_with("BEGIN IMMEDIATE").await {
-        Ok(tx) => tx,
+    // Publish immutable bytes first, then atomically point metadata at them
+    // through the shared Writer. The old blob is retired only after commit.
+    let storage_path = path.to_string_lossy().to_string();
+    let command = UploadAssetArtifactCommand {
+        id: Uuid::new_v4().to_string(),
+        asset_project_id: project_id.clone(),
+        job_id: job_id.clone(),
+        filename: filename.clone(),
+        content_type: content_type.to_owned(),
+        size_bytes: body.len() as i64,
+        sha256: digest.clone(),
+        storage_path: storage_path.clone(),
+        timestamp_unix: now(),
+    };
+    let task = crate::workspace::workspace_writer_task("asset.artifact.upload");
+    let ticket = match state.agent_writer.submit_upload_asset_artifact_task(&task, command).await {
+        Ok(ticket) => ticket,
         Err(error) => {
             let _ = tokio::fs::remove_file(&path).await;
-            return Err(err(StatusCode::INTERNAL_SERVER_ERROR, error));
+            return Err(err(StatusCode::SERVICE_UNAVAILABLE, error));
         }
     };
-    let previous_path: Option<String> = match sqlx::query_scalar(
-        "SELECT storage_path FROM asset_artifacts
-         WHERE asset_project_id=? AND job_id=? AND filename=?",
-    )
-    .bind(&project_id)
-    .bind(&job_id)
-    .bind(&filename)
-    .fetch_optional(&mut *tx)
-    .await
-    {
-        Ok(path) => path,
+    let result = match ticket.wait().await {
+        Ok(result) => result,
         Err(error) => {
-            tx.rollback().await.ok();
-            let _ = tokio::fs::remove_file(&path).await;
-            return Err(err(StatusCode::INTERNAL_SERVER_ERROR, error));
+            // A lost acknowledgement may follow a durable commit. Read the
+            // authoritative row before deciding whether the immutable blob
+            // can be compensated.
+            let committed_path: Option<String> = sqlx::query_scalar(
+                "SELECT storage_path FROM asset_artifacts
+                 WHERE asset_project_id=? AND job_id=? AND filename=?"
+            ).bind(&project_id).bind(&job_id).bind(&filename)
+             .fetch_optional(&state.agent_db).await
+             .map_err(|read_error| err(StatusCode::INTERNAL_SERVER_ERROR,
+                 format!("Writer result ambiguous ({error}); metadata reconciliation failed: {read_error}")))?;
+            if committed_path.as_deref() != Some(storage_path.as_str()) {
+                let _ = tokio::fs::remove_file(&path).await;
+                return Err(err(StatusCode::INTERNAL_SERVER_ERROR, error));
+            }
+            // Commit is durable; retain both current and prior immutable files.
+            return Ok(Json(json!({
+                "job_id":job_id,"filename":filename,"size_bytes":body.len(),
+                "sha256":digest,"url":format!("/api/asset-projects/{project_id}/jobs/{job_id}/artifacts/{filename}"),
+                "commit_reconciled":true
+            })));
         }
     };
-
-    if let Err(error) = sqlx::query(
-        "INSERT INTO asset_artifacts(
-            id,asset_project_id,job_id,filename,content_type,size_bytes,sha256,storage_path,created_at_unix
-         ) VALUES(?,?,?,?,?,?,?,?,?)
-         ON CONFLICT(job_id,filename) DO UPDATE SET
-            content_type=excluded.content_type,
-            size_bytes=excluded.size_bytes,
-            sha256=excluded.sha256,
-            storage_path=excluded.storage_path,
-            created_at_unix=excluded.created_at_unix",
-    )
-    .bind(Uuid::new_v4().to_string())
-    .bind(&project_id)
-    .bind(&job_id)
-    .bind(&filename)
-    .bind(content_type)
-    .bind(body.len() as i64)
-    .bind(&digest)
-    .bind(path.to_string_lossy().to_string())
-    .bind(now())
-    .execute(&mut *tx)
-    .await
-    {
-        tx.rollback().await.ok();
-        let _ = tokio::fs::remove_file(&path).await;
-        return Err(err(StatusCode::INTERNAL_SERVER_ERROR, error));
-    }
-
-    tx.commit()
-        .await
+    let metadata: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let previous_path = metadata.get("previous_storage_path").and_then(Value::as_str).map(str::to_owned);
 
     // Retire the previous immutable blob only after the replacement row commits.
     // Never follow a path outside this job's storage directory.
