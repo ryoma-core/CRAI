@@ -1152,10 +1152,13 @@ async fn process_request_once(
         let event_result = match operation_result {
             Ok(value) => value,
             Err(error) => {
-                let retryable = error.to_ascii_lowercase().contains("database is locked")
-                    || error.to_ascii_lowercase().contains("database is busy")
-                    || error.to_ascii_lowercase().contains("sqlite_busy")
-                    || error.to_ascii_lowercase().contains("sqlite_locked");
+                let normalized_error = error.to_ascii_lowercase();
+                let retryable = normalized_error.contains("database is locked")
+                    || normalized_error.contains("database table is locked")
+                    || normalized_error.contains("database schema is locked")
+                    || normalized_error.contains("database is busy")
+                    || normalized_error.contains("sqlite_busy")
+                    || normalized_error.contains("sqlite_locked");
                 let message = format!(
                     "SQLite Writer typed operation {} failed: {error}",
                     request.request_id
