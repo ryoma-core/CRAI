@@ -10764,7 +10764,7 @@ pub(crate) async fn finalize_agent_run_in_writer_transaction(
     }
     .to_string();
     if !cancelled && requested_status == "completed" {
-        if let Some((gate_status, reason)) = completion_gate_block(results) {
+        if let Some((gate_status, reason)) = completion_gate_block(&results) {
             status = gate_status.to_string();
             *error_text = Some(reason.to_string());
             *final_answer = format!("Agent Run did not pass the completion gate. {reason}");
