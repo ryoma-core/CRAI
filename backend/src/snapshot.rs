@@ -350,46 +350,92 @@ pub async fn create_snapshot(
     let manifest_json = serde_json::to_string(&manifest)
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
-    let _writer_guard = state.agent_writer.lock_transaction().await;
-    let mut tx = state
-        .agent_db
-        .begin()
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    sqlx::query(
-        "INSERT INTO snapshots (id, project_id, name, description, root_path, created_at_unix, file_count, total_bytes, manifest_sha256, manifest_json, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'complete')"
-    )
-    .bind(&snapshot_id).bind(&project_id).bind(&name).bind(&description)
-    .bind(&manifest.root_path).bind(manifest.created_at_unix as i64)
-    .bind(manifest.files.len() as i64).bind(total_bytes as i64).bind(&manifest_hash).bind(&manifest_json)
-    .execute(&mut *tx).await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let mut write_statements = Vec::with_capacity(2 + manifest.files.len() * 2);
+    write_statements.push(
+        crate::sqlite_writer::WriteStatement::new(
+            "INSERT INTO snapshots (id, project_id, name, description, root_path, created_at_unix, file_count, total_bytes, manifest_sha256, manifest_json, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'complete')",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(snapshot_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(name.clone()),
+                description.clone()
+                    .map(crate::sqlite_writer::SqliteValue::Text)
+                    .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                crate::sqlite_writer::SqliteValue::Text(manifest.root_path.clone()),
+                crate::sqlite_writer::SqliteValue::Integer(manifest.created_at_unix as i64),
+                crate::sqlite_writer::SqliteValue::Integer(manifest.files.len() as i64),
+                crate::sqlite_writer::SqliteValue::Integer(total_bytes as i64),
+                crate::sqlite_writer::SqliteValue::Text(manifest_hash.clone()),
+                crate::sqlite_writer::SqliteValue::Text(manifest_json.clone()),
+            ],
+        )
+        .expect_rows_affected(1),
+    );
 
     for file in &manifest.files {
-        sqlx::query(
-            "INSERT INTO snapshot_blobs (sha256, size_bytes) VALUES (?, ?) ON CONFLICT(sha256) DO NOTHING"
-        )
-        .bind(&file.sha256).bind(file.size_bytes as i64)
-        .execute(&mut *tx).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-        sqlx::query(
-            "INSERT INTO snapshot_files (snapshot_id, path, size_bytes, modified_unix, blob_sha256) VALUES (?, ?, ?, ?, ?)"
-        )
-        .bind(&snapshot_id).bind(&file.path).bind(file.size_bytes as i64)
-        .bind(file.modified_unix.map(|value| value as i64)).bind(&file.sha256)
-        .execute(&mut *tx).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        write_statements.push(crate::sqlite_writer::WriteStatement::new(
+            "INSERT INTO snapshot_blobs (sha256, size_bytes) VALUES (?, ?) ON CONFLICT(sha256) DO NOTHING",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(file.sha256.clone()),
+                crate::sqlite_writer::SqliteValue::Integer(file.size_bytes as i64),
+            ],
+        ));
+        write_statements.push(
+            crate::sqlite_writer::WriteStatement::new(
+                "INSERT INTO snapshot_files (snapshot_id, path, size_bytes, modified_unix, blob_sha256) VALUES (?, ?, ?, ?, ?)",
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(snapshot_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(file.path.clone()),
+                    crate::sqlite_writer::SqliteValue::Integer(file.size_bytes as i64),
+                    file.modified_unix
+                        .map(|value| crate::sqlite_writer::SqliteValue::Integer(value as i64))
+                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                    crate::sqlite_writer::SqliteValue::Text(file.sha256.clone()),
+                ],
+            )
+            .expect_rows_affected(1),
+        );
     }
 
-    agent_control::record_event_in_transaction(
-        &mut tx, &project_id, "snapshot.created", Some(&snapshot_id),
-        json!({"name":name,"file_count":manifest.files.len(),"total_bytes":total_bytes,"manifest_sha256":manifest_hash}),
-    ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Snapshot audit recording failed: {error}")))?;
-    tx.commit()
+    let audit_details = json!({
+        "name": name,
+        "file_count": manifest.files.len(),
+        "total_bytes": total_bytes,
+        "manifest_sha256": manifest_hash
+    });
+    let mut committed = false;
+    for attempt in 0..16 {
+        let audit_statement = agent_control::audit_event_write_statement(
+            &state.agent_db,
+            &project_id,
+            "snapshot.created",
+            Some(&snapshot_id),
+            "local_user",
+            audit_details.clone(),
+        )
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let mut statements = write_statements.clone();
+        statements.push(audit_statement);
+        match state.agent_writer.execute("snapshot.create", statements).await {
+            Ok(_) => {
+                committed = true;
+                break;
+            }
+            Err(error) if error.contains("expected 1 affected row(s), received 0") && attempt < 15 => {
+                tokio::task::yield_now().await;
+            }
+            Err(error) => {
+                return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
+            }
+        }
+    }
+    if !committed {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Snapshot audit hash chain changed repeatedly while committing",
+        ));
+    }
 
     Ok(Json(json!({
         "id": snapshot_id,
