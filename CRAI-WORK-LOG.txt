@@ -2866,3 +2866,62 @@ Next Agent Execution targets:
 - Verification attachment and remaining dispatch lifecycle writes.
 - Agent Action / response persistence and remaining production direct Pool
   transactions, with test-only fixtures classified separately.
+
+
+2026-12-16 — Agent Execution Writer integration: finalization + verification attachment
+---------------------------------------------------------------------------------------
+- Replaced the production Agent Run finalization Pool transaction with a typed
+  Writer operation, Task IPC route agent.run.finalize and a queued submit helper.
+- Finalization preserves the existing transaction contents and ordering:
+  dispatch lease fencing, cancellation state, completion gate, independent
+  completion judgement, Agent Run result/status update, dispatch transition,
+  linked Project Task transition, terminal execution stage and audit event.
+  These statements now execute inside the Writer-owned transaction.
+- The typed command carries the bounded finalization inputs and mutable result
+  state as owned data. The Writer result returns status, cancellation state,
+  results, error text and final answer; the API wrapper restores that state
+  before composing the response.
+- Updated both production finalization call sites to use state.agent_writer.
+  Updated the cancellation/finalization atomicity regression test to create a
+  Writer, exercise audit-trigger rollback, retry finalization and shut down the
+  Writer cleanly.
+- Replaced the production Verification Attachment direct Pool transaction
+  with typed operation AgentRunVerificationAttach and Task IPC route
+  agent.run.verification.attach.
+- Verification attachment retains run-state and pending-patch checks,
+  duplicate detection, Compiler Check ownership/freshness validation,
+  controlled_verification result append, Agent Run status/error update,
+  experience insertion, per-Patch-Batch semantic repair lineage and audit
+  event in one Writer transaction.
+- Duplicate attachment remains idempotent. Missing Run/Compiler Check returns
+  NOT_FOUND; stale/claimed checks and invalid run/patch states return CONFLICT.
+  Failed-check automatic Patch Batch rollback remains outside the attachment
+  transaction and retains the existing content-hash guard.
+- Re-fetched Agent Execution, SQLite Writer and Task Dispatcher. Source checks
+  confirm both Writer operations, submit APIs, IPC routes and production
+  finalization/verification paths. The two migrated transaction helpers contain
+  no Pool acquire, BEGIN, COMMIT or ROLLBACK calls.
+- No cargo fmt, cargo check, clippy, Rust tests, queue saturation/recovery,
+  multi-process races or Windows runtime validation were executed. The
+  finalization regression test was updated but not run. Implementation and
+  source inspection only; no test/build pass is claimed.
+
+Recent commits:
+- a72fabd49d809ca81321a889d8fbcf76e5dad782
+- b3cc60fd8274532bef62a863eedcfda1d3763b50
+- ed41b758b7ee50a55c328d16bc4ed6236c9aaad0
+- a0f8dc07390fbba357ac872f39761a5f5d054e52
+- 4d44a27324c02702b16d464a5d2c3b031ba4bfab
+- e3ff9e2a387556e17e87cdab5ab3a277b7b15821
+- 797f8f740fdc7e2dc3ed6c2a9b59216306fd7709
+- 69fa2a7c83fcd0caaef03d91bdeb15a9ab7d7bbb
+- a20b04180b9b4dc685272a78786abf3d484e7734
+- 0aedcddafd6b1dd3a9aadae1c85b884543f1afa2
+
+Next Agent Execution targets:
+- Dispatch lifecycle and execution-stage/checkpoint writes still using direct
+  Pool transactions, including fenced round progress updates and resume
+  dispatch reacquisition.
+- Remaining Agent Action / response persistence and verification follow-up
+  writes; distinguish read-only Pool acquisition from operational writes.
+- Re-audit Agent Execution for production Pool writes after each migration.
