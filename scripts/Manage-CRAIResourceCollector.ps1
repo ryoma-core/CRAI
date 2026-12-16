@@ -65,6 +65,13 @@ function Get-CollectorProcess {
 
 switch ($Action) {
     'Start' {
+        # Serialize concurrent logon/manual starts. Process-table recovery below
+        # handles crashes; this mutex closes the check-then-launch race.
+        $managerMutex = [Threading.Mutex]::new($false, 'Local\CRAI.ResourceCollector.Manager')
+        $lockAcquired = $false
+        try {
+            $lockAcquired = $managerMutex.WaitOne(10000)
+            if (-not $lockAcquired) { throw 'Timed out waiting for the CRAI collector manager lock.' }
         if ([string]::IsNullOrWhiteSpace($ProjectId)) { throw 'ProjectId is required for Start.' }
         $existing = Get-CollectorProcess
         if ($null -ne $existing) {
@@ -97,6 +104,10 @@ switch ($Action) {
             started_at = (Get-Date).ToUniversalTime().ToString('o')
         } | ConvertTo-Json | Set-Content -LiteralPath $statePath -Encoding UTF8
         Write-Output ('STARTED pid={0} project={1}' -f $child.Id,$ProjectId)
+        } finally {
+            if ($lockAcquired) { $managerMutex.ReleaseMutex() }
+            $managerMutex.Dispose()
+        }
     }
     'Stop' {
         $existing = Get-CollectorProcess
