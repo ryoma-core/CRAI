@@ -3542,3 +3542,23 @@ Next:
   commit step.
 - This is a temporary reconciliation mechanism. Once the formatting debt is
   committed, restore cargo fmt --check and contents:read before final CI runs.
+
+
+2026-12-17 — Second compile-repair pass: Workspace API and Writer payload ownership
+------------------------------------------------------------------------------------
+- Restored missing Workspace API handlers for project creation, project task
+  creation/update, project memory/change listing, and patch proposal/event reads.
+  Project/task mutations use the shared Agent Writer; read handlers remain
+  read-only Pool queries with project permission checks.
+- Added the missing Workspace API error envelope and split the accidentally
+  merged project-creation body back out of create_project_task.
+- Updated typed Writer dispatch to clone owned command payloads before passing
+  them into transaction handlers; fixed Agent finalization ownership, archive
+  Writer arguments, runtime event Writer arguments, and project-experience
+  context Writer arguments.
+- Fixed optional web-search engine persistence and integer-to-real relevance
+  conversion, plus the runtime admission serde contract.
+- Added a test-only Cognitive Memory lifecycle adapter; production lifecycle
+  evaluation remains on the shared Writer.
+- These changes are not yet validated by Cargo Check or Cargo Test. The next
+  Windows CI run is the source of truth for remaining compile failures.
