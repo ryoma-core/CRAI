@@ -10770,81 +10770,65 @@ async fn assert_dispatch_lease(
     tx.commit().await.map_err(|error| error.to_string())
 }
 
-async fn persist_action_checkpoint(
-    pool: sqlx::SqlitePool,
-    project_id: String,
-    run_id: String,
-    action_round: usize,
-    action_index: usize,
-    action_count: usize,
-    action: AgentAction,
-    actions: Vec<AgentAction>,
-    results: Vec<Value>,
-    request_payload: Value,
-) -> Result<(), String> {
-    let action_type = action_name(&action).to_string();
-    let action_value = serde_json::to_value(action).map_err(|error| error.to_string())?;
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PersistAgentActionCheckpointCommand {
+    pub project_id: String,
+    pub run_id: String,
+    pub action_round: usize,
+    pub action_index: usize,
+    pub action_count: usize,
+    pub action: AgentAction,
+    pub actions: Vec<AgentAction>,
+    pub results: Vec<Value>,
+    pub request_payload: Value,
+}
+
+pub(crate) async fn persist_agent_action_checkpoint_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &PersistAgentActionCheckpointCommand,
+) -> Result<Value, String> {
+    let action_type = action_name(&command.action).to_string();
+    let action_value = serde_json::to_value(&command.action).map_err(|error| error.to_string())?;
     let action_json = serde_json::to_string(&summarize_action_value(&action_value))
         .map_err(|error| error.to_string())?;
-    let actions_json = serde_json::to_string(&actions).map_err(|error| error.to_string())?;
-    let results_json = serde_json::to_string(&compact_action_results(&results))
+    let actions_json = serde_json::to_string(&command.actions).map_err(|error| error.to_string())?;
+    let results_json = serde_json::to_string(&compact_action_results(&command.results))
         .map_err(|error| error.to_string())?;
     let mut checkpoint_budget = MAX_TOOL_CONTENT_BUDGET_BYTES;
-    let result_json = results
-        .last()
+    let result_json = command.results.last()
         .map(|result| compact_action_result(result, &mut checkpoint_budget).to_string())
         .unwrap_or_else(|| "null".to_string());
-    let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let mut tx = (&mut *tx_connection)
-        .begin()
-        .await
-        .map_err(|error| error.to_string())?;
     guard_dispatch_lease_tx(
-        &mut *tx,
-        project_id.clone(),
-        run_id.clone(),
-        request_payload.clone(),
-    )
-    .await?;
+        connection, command.project_id.clone(), command.run_id.clone(),
+        command.request_payload.clone(),
+    ).await?;
     sqlx::query(
         "INSERT OR IGNORE INTO agent_run_checkpoints
          (id,run_id,project_id,action_round,action_index,action_type,action_json,result_json,created_at_unix)
          VALUES(?,?,?,?,?,?,?,?,?)"
-    )
-    .bind(Uuid::new_v4().to_string()).bind(run_id.clone()).bind(project_id.clone())
-    .bind(action_round as i64).bind(action_index as i64).bind(action_type)
-    .bind(action_json).bind(result_json).bind(now_unix())
-    .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+    ).bind(Uuid::new_v4().to_string()).bind(command.run_id.clone()).bind(command.project_id.clone())
+        .bind(command.action_round as i64).bind(command.action_index as i64).bind(action_type)
+        .bind(action_json).bind(result_json).bind(now_unix())
+        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
     let updated = sqlx::query(
         "UPDATE agent_runs SET actions_json=?,result_json=?,updated_at_unix=?
          WHERE id=? AND project_id=? AND status='running'",
-    )
-    .bind(actions_json)
-    .bind(results_json)
-    .bind(now_unix())
-    .bind(run_id.clone())
-    .bind(project_id.clone())
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| error.to_string())?;
+    ).bind(actions_json).bind(results_json).bind(now_unix())
+        .bind(command.run_id.clone()).bind(command.project_id.clone())
+        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
     if updated.rows_affected() != 1 {
-        return Err(
-            "Agent Run stopped accepting checkpoints before the action result was persisted".into(),
-        );
+        return Err("Agent Run stopped accepting checkpoints before the action result was persisted".into());
     }
     let round_update = sqlx::query(
         "UPDATE agent_run_rounds SET status=CASE WHEN ?+1>=action_count THEN 'completed' ELSE 'running' END,updated_at_unix=?
          WHERE run_id=? AND project_id=? AND action_round=?"
-    ).bind(action_index as i64).bind(now_unix()).bind(run_id.clone()).bind(project_id.clone())
-        .bind(action_round as i64).execute(&mut *tx).await.map_err(|error| error.to_string())?;
+    ).bind(command.action_index as i64).bind(now_unix()).bind(command.run_id.clone())
+        .bind(command.project_id.clone()).bind(command.action_round as i64)
+        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
     if round_update.rows_affected() != 1 {
         return Err("Agent action checkpoint has no persisted round plan".into());
     }
-    let stage = if action_round == 1 {
-        "action_round_1"
-    } else {
-        "action_round_2"
-    };
+    let stage = if command.action_round == 1 { "action_round_1" } else { "action_round_2" };
     let stage_budget = execution_stage_budget_seconds(stage);
     let stage_now = now_unix();
     sqlx::query(
@@ -10855,27 +10839,34 @@ async fn persist_action_checkpoint(
              deadline_at_unix=CASE WHEN current_stage=? THEN deadline_at_unix ELSE ? END,
              updated_at_unix=?,revision=revision+1
          WHERE run_id=? AND project_id=?",
-    )
-    .bind(stage.to_owned())
-    .bind(action_round as i64)
-    .bind((action_index + 1) as i64)
-    .bind(stage.to_owned())
-    .bind(stage_budget)
-    .bind(stage.to_owned())
-    .bind(stage_now)
-    .bind(stage.to_owned())
-    .bind(stage_now.saturating_add(stage_budget))
-    .bind(stage_now)
-    .bind(run_id.clone())
-    .bind(project_id.clone())
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| error.to_string())?;
-    if action_index + 1 > action_count {
+    ).bind(stage.to_owned()).bind(command.action_round as i64)
+        .bind((command.action_index + 1) as i64).bind(stage.to_owned()).bind(stage_budget)
+        .bind(stage.to_owned()).bind(stage_now).bind(stage.to_owned())
+        .bind(stage_now.saturating_add(stage_budget)).bind(stage_now)
+        .bind(command.run_id.clone()).bind(command.project_id.clone())
+        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    if command.action_index + 1 > command.action_count {
         return Err("Agent action index exceeds the persisted round plan".into());
     }
-    tx.commit().await.map_err(|error| error.to_string())
+    Ok(json!({"persisted":true,"action_round":command.action_round,"action_index":command.action_index}))
 }
+
+async fn persist_action_checkpoint_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    project_id: String, run_id: String, action_round: usize,
+    action_index: usize, action_count: usize, action: AgentAction,
+    actions: Vec<AgentAction>, results: Vec<Value>, request_payload: Value,
+) -> Result<(), String> {
+    let command = PersistAgentActionCheckpointCommand {
+        project_id, run_id, action_round, action_index, action_count, action,
+        actions, results, request_payload,
+    };
+    let task = crate::workspace::workspace_writer_task("agent.action_checkpoint.persist");
+    let ticket = writer.submit_persist_agent_action_checkpoint_task(&task, command).await?;
+    ticket.wait().await.map_err(|error| format!("Persist Agent action checkpoint: {error}"))?;
+    Ok(())
+}
+
 
 pub(crate) async fn recover_stale_agent_runs(
     pool: sqlx::SqlitePool,
@@ -12956,8 +12947,8 @@ async fn execute_resumable_round(
             Err(error) => json!({"index":global_index,"status":"failed","error":error}),
         };
         results.push(result);
-        persist_action_checkpoint(
-            state.agent_db.clone(),
+        persist_action_checkpoint_queued(
+            &state.agent_writer,
             project_id.clone(),
             run_id.clone(),
             action_round,
