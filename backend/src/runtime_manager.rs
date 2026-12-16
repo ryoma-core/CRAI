@@ -352,7 +352,6 @@ impl DistributedAdmissionLease {
 impl Drop for DistributedAdmissionLease {
     fn drop(&mut self) {
         let _ = self.stop.send(true);
-        let pool = self.pool.clone();
         let writer = self.writer.clone();
         let lease_id = self.lease_id.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
@@ -434,7 +433,7 @@ fn unix_time_seconds() -> Result<i64, String> {
 }
 
 async fn renew_distributed_admission_lease(
-    pool: &SqlitePool,
+    _pool: &SqlitePool,
     writer: Option<&crate::sqlite_writer::SqliteWriteQueue>,
     lease_id: &str,
     now_unix: i64,
