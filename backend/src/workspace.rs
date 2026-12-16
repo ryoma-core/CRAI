@@ -4693,3 +4693,60 @@ mod scheduler_diagnostics_tests {
         assert!(!dependency_graph_has_cycle(&graph));
     }
 }
+
+#[cfg(test)]
+mod project_delete_writer_tests {
+    use super::{workspace_writer_task, DeleteProjectCommand};
+    use crate::sqlite_writer::{SqliteWriteQueue, SqliteValue, WriteStatement};
+    use sqlx::sqlite::SqlitePoolOptions;
+
+    #[tokio::test]
+    async fn project_delete_is_fenced_by_patch_locks_and_commits_through_writer() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE projects(id TEXT PRIMARY KEY)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("CREATE TABLE project_patch_locks(id TEXT PRIMARY KEY, project_id TEXT NOT NULL)")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO projects(id) VALUES('project-delete-test')")
+            .execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO project_patch_locks(id,project_id) VALUES('lock-1','project-delete-test')")
+            .execute(&pool).await.unwrap();
+
+        let writer = SqliteWriteQueue::start(pool.clone(), "workspace-project-delete-test")
+            .await.unwrap();
+        let task = workspace_writer_task("workspace.project.delete");
+        let ticket = writer.submit_delete_project_task(
+            &task,
+            DeleteProjectCommand { project_id: "project-delete-test".to_owned() },
+        ).await.unwrap();
+        let error = ticket.wait().await.unwrap_err();
+        assert!(error.contains("ACTIVE_PATCH_LOCKS:1"));
+        let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id='project-delete-test'")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(remaining, 1, "failed deletion must roll back the project row");
+
+        writer.execute(
+            "test.remove_project_patch_lock",
+            vec![WriteStatement::new(
+                "DELETE FROM project_patch_locks WHERE project_id=?",
+                vec![SqliteValue::Text("project-delete-test".to_owned())],
+            )],
+        ).await.unwrap();
+        let task = workspace_writer_task("workspace.project.delete");
+        let ticket = writer.submit_delete_project_task(
+            &task,
+            DeleteProjectCommand { project_id: "project-delete-test".to_owned() },
+        ).await.unwrap();
+        let result = ticket.wait().await.unwrap();
+        assert!(result.returned_text.as_deref().unwrap_or_default().contains("project-delete-test"));
+        let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id='project-delete-test'")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(remaining, 0);
+        writer.shutdown().await.unwrap();
+    }
+}
+
