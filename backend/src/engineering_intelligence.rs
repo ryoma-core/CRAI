@@ -643,7 +643,7 @@ pub async fn update_resource_policy(
     ))
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResourceSampleInput {
     cpu_percent: f64,
     memory_percent: f64,
@@ -766,6 +766,140 @@ fn valid_process_attribution(value: &Value) -> bool {
     })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResourceSampleRecordCommand {
+    pub id: String,
+    pub project_id: String,
+    pub sample: ResourceSampleInput,
+    pub observed_at_unix: i64,
+}
+
+pub async fn record_resource_sample_in_transaction(
+    connection: &mut SqliteConnection,
+    command: &ResourceSampleRecordCommand,
+) -> Result<Value, String> {
+    let mut p = command.sample.clone();
+    let project_id = &command.project_id;
+    let id = &command.id;
+    let now = command.observed_at_unix;
+    let active_dispatches: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent_task_dispatches
+         WHERE project_id=? AND status IN ('claimed','running')
+           AND lease_expires_at_unix>=?",
+    )
+    .bind(project_id)
+    .bind(now)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| format!("Resource dispatch count failed: {error}"))?;
+    let planned_tasks: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM project_tasks WHERE project_id=? AND status='planned'",
+    )
+    .bind(project_id)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| format!("Resource task backlog count failed: {error}"))?;
+    p.active_jobs = Some(active_dispatches);
+    p.agent_running = Some(active_dispatches);
+    p.agent_queued = Some(planned_tasks);
+
+    let previous_sample = sqlx::query(
+        "SELECT diagnosis_json,observed_at_unix FROM engineering_resource_samples
+         WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1",
+    )
+    .bind(project_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| format!("Previous resource sample lookup failed: {error}"))?;
+    let previous_diagnosis = previous_sample.as_ref().and_then(|row| {
+        let observed_at: i64 = row.get("observed_at_unix");
+        (now.saturating_sub(observed_at) <= 120)
+            .then(|| row.get::<String, _>("diagnosis_json"))
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+    });
+    let previous_severity = previous_diagnosis.as_ref().and_then(|value| {
+        value.get("status").and_then(Value::as_str).map(str::to_string)
+    });
+    let previous_components = previous_diagnosis
+        .as_ref()
+        .and_then(|value| value.get("bottlenecks").and_then(Value::as_array))
+        .map(|items| items.iter().filter_map(|item| {
+            item.get("component").and_then(Value::as_str).map(str::to_string)
+        }).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let diagnosis = apply_resource_hysteresis(
+        previous_diagnosis.as_ref(),
+        &p,
+        diagnose_resource_sample(&p),
+    );
+    let current_severity = diagnosis.get("status").and_then(Value::as_str).unwrap_or("unknown");
+    let current_components = diagnosis.get("bottlenecks").and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(|item| {
+            item.get("component").and_then(Value::as_str).map(str::to_string)
+        }).collect::<Vec<_>>())
+        .unwrap_or_default();
+    let diagnosis_changed = previous_severity.as_deref() != Some(current_severity)
+        || previous_components != current_components;
+    if diagnosis_changed
+        && (current_severity != "normal"
+            || matches!(previous_severity.as_deref(), Some("warning" | "critical")))
+    {
+        let event_severity = match current_severity {
+            "critical" => "critical",
+            "warning" => "warning",
+            _ => "info",
+        };
+        sqlx::query(
+            "INSERT INTO engineering_observability_events(
+                id,project_id,component,event_type,severity,duration_ms,details_json,created_at_unix
+             ) VALUES(?,?,'resource_intelligence','bottleneck_state_changed',?,NULL,?,?)",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(project_id)
+        .bind(event_severity)
+        .bind(json!({
+            "previous_severity":previous_severity,
+            "current_severity":current_severity,
+            "previous_bottlenecks":previous_components,
+            "current_bottlenecks":current_components,
+            "diagnosis":diagnosis.clone()
+        }).to_string())
+        .bind(now)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| format!("Resource diagnosis event append failed: {error}"))?;
+    }
+    sqlx::query("INSERT INTO engineering_resource_samples(
+        id,project_id,cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,
+        gpu_utilization_percent,gpu_memory_used_mb,gpu_memory_total_mb,
+        disk_read_mb_s,disk_write_mb_s,disk_queue_length,disk_latency_ms,
+        network_rx_mb_s,network_tx_mb_s,network_utilization_percent,
+        process_cpu_percent,process_memory_mb,agent_running,agent_queued,
+        llm_in_flight,llm_queue_depth,llm_request_latency_ms,llm_ttft_ms,llm_inference_latency_ms,
+        llm_queue_wait_ms,llm_lease_duration_ms,llm_tokens_per_second,agent_attribution_json,process_attribution_json,
+        diagnosis_json,source,observed_at_unix
+    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+        .bind(id).bind(project_id).bind(p.cpu_percent).bind(p.memory_percent).bind(p.free_memory_mb)
+        .bind(p.gpu_memory_percent).bind(p.active_jobs.unwrap_or(0))
+        .bind(p.gpu_utilization_percent).bind(p.gpu_memory_used_mb).bind(p.gpu_memory_total_mb)
+        .bind(p.disk_read_mb_s).bind(p.disk_write_mb_s).bind(p.disk_queue_length).bind(p.disk_latency_ms)
+        .bind(p.network_rx_mb_s).bind(p.network_tx_mb_s).bind(p.network_utilization_percent)
+        .bind(p.process_cpu_percent).bind(p.process_memory_mb).bind(p.agent_running).bind(p.agent_queued)
+        .bind(p.llm_in_flight).bind(p.llm_queue_depth).bind(p.llm_request_latency_ms)
+        .bind(p.llm_ttft_ms).bind(p.llm_inference_latency_ms)
+        .bind(p.llm_queue_wait_ms).bind(p.llm_lease_duration_ms).bind(p.llm_tokens_per_second)
+        .bind(p.agent_attribution.as_ref().map(Value::to_string))
+        .bind(p.process_attribution.as_ref().map(Value::to_string))
+        .bind(diagnosis.to_string()).bind(p.source.trim()).bind(now)
+        .execute(&mut *connection).await
+        .map_err(|error| format!("Resource sample insert failed: {error}"))?;
+    sqlx::query("DELETE FROM engineering_resource_samples WHERE project_id=? AND (observed_at_unix<? OR id NOT IN (SELECT id FROM engineering_resource_samples WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1000))")
+        .bind(project_id).bind(now.saturating_sub(7*24*60*60)).bind(project_id)
+        .execute(&mut *connection).await
+        .map_err(|error| format!("Resource sample retention failed: {error}"))?;
+    Ok(json!({ "id": id, "observed_at_unix": now, "diagnosis": diagnosis }))
+}
+
 pub async fn record_resource_sample(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
@@ -832,165 +966,48 @@ pub async fn record_resource_sample(
             "Invalid resource telemetry sample",
         ));
     }
-    let active_dispatches: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM agent_task_dispatches
-         WHERE project_id=? AND status IN ('claimed','running')
-           AND lease_expires_at_unix>=?",
-    )
-    .bind(&project_id)
-    .bind(now_unix())
-    .fetch_one(&state.agent_db)
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    // Never trust a collector-supplied Agent count; durable dispatch state is
-    // authoritative for orchestration decisions.
-    let active_jobs = active_dispatches;
-    let planned_tasks: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM project_tasks WHERE project_id=? AND status='planned'",
-    )
-    .bind(&project_id)
-    .fetch_one(&state.agent_db)
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    p.active_jobs = Some(active_jobs);
-    p.agent_running = Some(active_jobs);
-    // Planned task count is backlog depth, not necessarily immediately runnable
-    // work because some tasks may still be waiting on dependency completion.
-    p.agent_queued = Some(planned_tasks);
-
     let id = Uuid::new_v4().to_string();
     let now = now_unix();
-    let _writer_guard = state.agent_writer.lock_transaction().await;
-    let mut tx_connection = state
-        .agent_db
-        .acquire()
+    let task_id = Uuid::new_v4().to_string();
+    let created_at_unix_ms = now.saturating_mul(1000).max(1);
+    let task = crate::task_protocol::TaskEnvelope {
+        protocol_version: crate::task_protocol::TASK_PROTOCOL_VERSION.to_owned(),
+        task_id: task_id.clone(),
+        correlation_id: task_id,
+        requester_id: "backend.engineering_intelligence".into(),
+        target_id: "sqlite_writer.agent".into(),
+        task_type: "sqlite_writer".into(),
+        operation: "engineering.resource_sample.record".into(),
+        payload: None,
+        payload_ref: None,
+        status: crate::task_protocol::TaskStatus::Pending,
+        created_at_unix_ms,
+        deadline_at_unix_ms: created_at_unix_ms.saturating_add(30_000),
+        attempt: 1,
+        max_attempts: 3,
+        lease_owner: None,
+        lease_expires_at_unix_ms: None,
+        error: None,
+        cancel_requested_at_unix_ms: None,
+        acknowledged_at_unix_ms: None,
+    };
+    let command = ResourceSampleRecordCommand {
+        id: id.clone(),
+        project_id: project_id.clone(),
+        sample: p.clone(),
+        observed_at_unix: now,
+    };
+    let ticket = state.agent_writer
+        .submit_resource_sample_record_task(&task, command)
         .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let mut tx = (&mut *tx_connection)
-        .begin()
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let previous_sample = sqlx::query(
-        "SELECT diagnosis_json,observed_at_unix FROM engineering_resource_samples
-         WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1",
-    )
-    .bind(&project_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let previous_diagnosis = previous_sample.as_ref().and_then(|row| {
-        let observed_at: i64 = row.get("observed_at_unix");
-        (now.saturating_sub(observed_at) <= 120)
-            .then(|| row.get::<String, _>("diagnosis_json"))
-            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-    });
-    let previous_severity = previous_diagnosis.as_ref().and_then(|value| {
-        value
-            .get("status")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-    });
-    let previous_components = previous_diagnosis
-        .as_ref()
-        .and_then(|value| value.get("bottlenecks").and_then(Value::as_array))
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| {
-                    item.get("component")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let diagnosis = apply_resource_hysteresis(
-        previous_diagnosis.as_ref(),
-        &p,
-        diagnose_resource_sample(&p),
-    );
-    let current_severity = diagnosis
-        .get("status")
-        .and_then(Value::as_str)
-        .unwrap_or("unknown");
-    let current_components = diagnosis
-        .get("bottlenecks")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(|item| {
-                    item.get("component")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-    let diagnosis_changed = previous_severity.as_deref() != Some(current_severity)
-        || previous_components != current_components;
-    if diagnosis_changed
-        && (current_severity != "normal"
-            || matches!(previous_severity.as_deref(), Some("warning" | "critical")))
-    {
-        let event_severity = match current_severity {
-            "critical" => "critical",
-            "warning" => "warning",
-            _ => "info",
-        };
-        sqlx::query(
-            "INSERT INTO engineering_observability_events(
-                id,project_id,component,event_type,severity,duration_ms,details_json,created_at_unix
-             ) VALUES(?,?,'resource_intelligence','bottleneck_state_changed',?,NULL,?,?)",
-        )
-        .bind(Uuid::new_v4().to_string())
-        .bind(&project_id)
-        .bind(event_severity)
-        .bind(
-            json!({
-                "previous_severity":previous_severity,
-                "current_severity":current_severity,
-                "previous_bottlenecks":previous_components,
-                "current_bottlenecks":current_components,
-                "diagnosis":diagnosis.clone()
-            })
-            .to_string(),
-        )
-        .bind(now)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    }
-    sqlx::query("INSERT INTO engineering_resource_samples(
-        id,project_id,cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,
-        gpu_utilization_percent,gpu_memory_used_mb,gpu_memory_total_mb,
-        disk_read_mb_s,disk_write_mb_s,disk_queue_length,disk_latency_ms,
-        network_rx_mb_s,network_tx_mb_s,network_utilization_percent,
-        process_cpu_percent,process_memory_mb,agent_running,agent_queued,
-        llm_in_flight,llm_queue_depth,llm_request_latency_ms,llm_ttft_ms,llm_inference_latency_ms,
-        llm_queue_wait_ms,llm_lease_duration_ms,llm_tokens_per_second,agent_attribution_json,process_attribution_json,
-        diagnosis_json,source,observed_at_unix
-    ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-        .bind(&id).bind(&project_id).bind(p.cpu_percent).bind(p.memory_percent).bind(p.free_memory_mb)
-        .bind(p.gpu_memory_percent).bind(p.active_jobs.unwrap_or(0))
-        .bind(p.gpu_utilization_percent).bind(p.gpu_memory_used_mb).bind(p.gpu_memory_total_mb)
-        .bind(p.disk_read_mb_s).bind(p.disk_write_mb_s).bind(p.disk_queue_length).bind(p.disk_latency_ms)
-        .bind(p.network_rx_mb_s).bind(p.network_tx_mb_s).bind(p.network_utilization_percent)
-        .bind(p.process_cpu_percent).bind(p.process_memory_mb).bind(p.agent_running).bind(p.agent_queued)
-        .bind(p.llm_in_flight).bind(p.llm_queue_depth).bind(p.llm_request_latency_ms)
-        .bind(p.llm_ttft_ms).bind(p.llm_inference_latency_ms)
-        .bind(p.llm_queue_wait_ms).bind(p.llm_lease_duration_ms).bind(p.llm_tokens_per_second)
-        .bind(p.agent_attribution.as_ref().map(Value::to_string))
-        .bind(p.process_attribution.as_ref().map(Value::to_string))
-        .bind(diagnosis.to_string()).bind(p.source.trim()).bind(now)
-        .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    // Keep a bounded seven-day window and at most 1,000 samples per project.
-    sqlx::query("DELETE FROM engineering_resource_samples WHERE project_id=? AND (observed_at_unix<? OR id NOT IN (SELECT id FROM engineering_resource_samples WHERE project_id=? ORDER BY observed_at_unix DESC,id DESC LIMIT 1000))")
-        .bind(&project_id).bind(now.saturating_sub(7*24*60*60)).bind(&project_id)
-        .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    tx.commit()
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let result = ticket.wait().await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let payload = result.returned_text.as_deref()
+        .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "Resource sample Writer result is missing"))?;
+    let recorded = serde_json::from_str::<Value>(payload)
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let diagnosis = recorded.get("diagnosis").cloned().unwrap_or(json!({}));
 
     // Runtime admission is host-wide. Use the worst fresh diagnosis across
     // projects so a low-pressure sample from another project cannot clear a
