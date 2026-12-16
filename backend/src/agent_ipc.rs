@@ -275,12 +275,12 @@ pub mod windows {
     /// Address a peer directly by its stable logical Agent ID.
     pub async fn request_to_actor(
         actor_id: &str,
-        request: &IpcRequest,
+        ipc_request: &IpcRequest,
         timeout: Duration,
         max_connect_attempts: usize,
     ) -> Result<IpcResponse, String> {
         let pipe_name = super::pipe_name_for_actor(actor_id)?;
-        request(&pipe_name, request, timeout, max_connect_attempts).await
+        request(&pipe_name, ipc_request, timeout, max_connect_attempts).await
     }
 
     /// Opens a fresh pipe for each request. Transient connection failures are
