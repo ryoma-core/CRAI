@@ -51,6 +51,7 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
+#[cfg(test)]
 pub async fn store_context(
     pool: SqlitePool,
     run_id: String,
@@ -208,6 +209,7 @@ pub struct RetrievalMemoryItem {
 /// Attach retrieved evidence to the owning Working Memory run. The composite
 /// key makes retries idempotent, while the FK guarantees release_run removes
 /// every temporary evidence row for exactly that QueryExecution.
+#[cfg(test)]
 pub async fn store_retrieval_items(
     pool: SqlitePool,
     run_id: String,
@@ -478,6 +480,7 @@ pub fn spawn_cleanup_worker_queued(
     });
 }
 
+#[cfg(test)]
 pub async fn release_run(pool: SqlitePool, run_id: String) -> Result<u64, sqlx::Error> {
     let mut connection = pool.acquire().await?;
     let result = sqlx::query("DELETE FROM working_memory_entries WHERE run_id = ?")
@@ -489,6 +492,7 @@ pub async fn release_run(pool: SqlitePool, run_id: String) -> Result<u64, sqlx::
 
 /// Reclaim expired Working Memory and rows whose authoritative QueryExecution
 /// is terminal. TTL is a safety net for orphaned runs after an abrupt shutdown.
+#[cfg(test)]
 pub async fn reconcile_terminal_runs(pool: &SqlitePool) -> Result<u64, sqlx::Error> {
     let mut connection = pool.acquire().await?;
     let result = sqlx::query(
@@ -504,6 +508,7 @@ pub async fn reconcile_terminal_runs(pool: &SqlitePool) -> Result<u64, sqlx::Err
     Ok(result.rows_affected())
 }
 
+#[cfg(test)]
 pub fn spawn_cleanup_worker(pool: SqlitePool) {
     tokio::spawn(async move {
         let mut ticker = interval(Duration::from_secs(60));
