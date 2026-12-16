@@ -400,6 +400,22 @@ async fn dispatch_sqlite_writer(
             serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
                 .map_err(|error| TaskError::new(TaskErrorCode::Internal, error.to_string(), false))
         }
+        "agent.execution.stage.set" if request.target_id == "sqlite_writer.agent" => {
+            let command: crate::agent_execution::SetAgentExecutionStageCommand =
+                serde_json::from_value(payload.get("command").cloned().ok_or_else(|| {
+                    TaskError::new(TaskErrorCode::InvalidEnvelope, "Agent execution-stage update requires payload.command", false)
+                })?).map_err(|error| TaskError::new(
+                    TaskErrorCode::InvalidEnvelope, format!("Agent execution-stage command is invalid: {error}"), false
+                ))?;
+            let ticket = writer.submit_set_agent_execution_stage_task(request, command).await
+                .map_err(|error| TaskError::new(
+                    if error.contains("deadline") { TaskErrorCode::DeadlineExceeded } else { TaskErrorCode::QueueFull },
+                    error, true
+                ))?;
+            let result = ticket.wait().await.map_err(|error| TaskError::new(TaskErrorCode::PersistenceFailure, error, true))?;
+            serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
+                .map_err(|error| TaskError::new(TaskErrorCode::Internal, error.to_string(), false))
+        }
         "agent.role_state.persist" if request.target_id == "sqlite_writer.agent" => {
             let command: crate::agent_execution::PersistAgentRoleStateCommand =
                 serde_json::from_value(payload.get("command").cloned().ok_or_else(|| {
