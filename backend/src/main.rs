@@ -11070,6 +11070,12 @@ mod workspace_patch_batch_http_tests {
             embedding_provider: None,
             user_db: pools.user.clone(),
             agent_db: pools.agent.clone(),
+            user_writer: sqlite_writer::SqliteWriteQueue::start(pools.user.clone(), "test-user")
+                .await
+                .unwrap(),
+            agent_writer: sqlite_writer::SqliteWriteQueue::start(pools.agent.clone(), "test-agent")
+                .await
+                .unwrap(),
             pipeline_lock: lock_order::TrackedMutex::new("pipeline", ()),
             snapshot_storage_lock: lock_order::TrackedMutex::new("snapshot_storage", ()),
             project_lifecycle_lock: lock_order::TrackedMutex::new("project_lifecycle", ()),
@@ -11910,6 +11916,12 @@ mod execution_trace_http_contract_tests {
             embedding_provider: None,
             user_db: pools.user.clone(),
             agent_db: pools.agent.clone(),
+            user_writer: sqlite_writer::SqliteWriteQueue::start(pools.user.clone(), "test-user")
+                .await
+                .unwrap(),
+            agent_writer: sqlite_writer::SqliteWriteQueue::start(pools.agent.clone(), "test-agent")
+                .await
+                .unwrap(),
             pipeline_lock: lock_order::TrackedMutex::new("pipeline", ()),
             snapshot_storage_lock: lock_order::TrackedMutex::new("snapshot_storage", ()),
             project_lifecycle_lock: lock_order::TrackedMutex::new("project_lifecycle", ()),
