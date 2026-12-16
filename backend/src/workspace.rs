@@ -1932,9 +1932,14 @@ pub async fn delete_project(
         }
     }
 
-    // Blob garbage collection is post-commit maintenance. It must never turn a
-    // confirmed project deletion into a failed DELETE response.
-    let reclaimed_blobs = match crate::snapshot::collect_orphaned_blobs(&state.agent_db).await {
+    // Blob garbage collection is post-commit maintenance. Release the
+    // lifecycle-held storage guard before the collector acquires it itself.
+    drop(_storage_guard);
+    let reclaimed_blobs = match crate::snapshot::collect_orphaned_blobs(
+        &state.agent_db,
+        &state.agent_writer,
+        &state.snapshot_storage_lock,
+    ).await {
         Ok(count) => count,
         Err(error) => {
             cleanup_warnings.push(format!("Snapshot Blob cleanup deferred: {error}"));
