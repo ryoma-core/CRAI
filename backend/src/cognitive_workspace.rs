@@ -948,6 +948,50 @@ impl WorkspaceManager {
         Ok(response.get("deleted").and_then(Value::as_u64).unwrap_or(0))
     }
 
+    /// Remove an execution-scoped workspace only after the client has
+    /// acknowledged receipt of the final response. Active Agent tasks prevent
+    /// eager deletion; the normal TTL reclaimer remains the crash/disconnect fallback.
+    pub async fn cleanup_execution_after_delivery(
+        &self,
+        execution_id: &str,
+    ) -> Result<usize, String> {
+        if !self.is_enabled() {
+            return Ok(0);
+        }
+        let Some(workspace_id) = self.find_workspace_id(execution_id).await? else {
+            return Ok(0);
+        };
+        let count_url = self.url(&format!(
+            "{}/_count",
+            self.index_name(WorkspaceIndex::Metadata)
+        ))?;
+        let count: Value = self.authenticated(self.client.post(&count_url))
+            .json(&json!({
+                "query": {
+                    "bool": {
+                        "filter": [
+                            { "term": { "workspace_id": workspace_id } },
+                            { "term": { "record_kind": "agent_task" } },
+                            { "terms": { "status": ["pending", "claimed", "processing"] } }
+                        ]
+                    }
+                }
+            }))
+            .send().await
+            .map_err(|error| format!("Workspace active-task check failed: {error}"))?
+            .error_for_status()
+            .map_err(|error| format!("Workspace active-task check failed: {error}"))?
+            .json().await
+            .map_err(|error| format!("Workspace active-task response was invalid: {error}"))?;
+        let active = count.get("count").and_then(Value::as_u64).unwrap_or(0);
+        if active > 0 {
+            return Err(format!(
+                "Workspace cleanup deferred: {active} Agent task(s) are still active"
+            ));
+        }
+        self.delete_workspace(&workspace_id).await
+    }
+
     pub async fn index_for_execution(
         &self,
         kind: WorkspaceIndex,
@@ -1381,20 +1425,11 @@ impl WorkspaceLease {
 
 impl Drop for WorkspaceLease {
     fn drop(&mut self) {
+        // Dropping the request-side lease is not proof that the client received
+        // the response. Stop heartbeats and leave data for explicit client ACK
+        // or TTL orphan reclamation; never race HTTP response delivery.
         if let Some(task) = self.heartbeat_task.take() {
             task.abort();
-        }
-        if !self.manager.is_enabled() {
-            return;
-        }
-        let manager = self.manager.clone();
-        let workspace_id = self.workspace_id.clone();
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                if let Err(error) = manager.delete_workspace(&workspace_id).await {
-                    eprintln!("Cognitive Workspace cleanup deferred for {workspace_id}: {error}");
-                }
-            });
         }
     }
 }
