@@ -455,3 +455,43 @@ No production DB write callsite was changed in this audit step. Next work is to
 define typed Writer commands for multi-statement/ledger operations, route them
 through the common task envelope, and only then remove direct transaction
 bypasses. Preserve test-only DB setup paths and existing DB contents.
+
+
+2026-12-16 — Backend direct peer endpoint lifecycle wiring (partial P0-8/P0-9)
+----------------------------------------------------------------------------
+Implemented on master:
+- Kept the existing default Named Pipe listener for backward compatibility.
+- Added a second actor-addressed Named Pipe listener using
+  serve_for_actor(). Its logical actor ID defaults to "crai.backend" and can
+  be overridden with CRAI_BACKEND_ACTOR_ID.
+- Both listeners share the same Task Protocol dispatcher handler, but each
+  has an independent shutdown signal and is awaited during graceful shutdown.
+- This exposes the running backend as a directly addressable peer without
+  forcing callers through the legacy pipe name or an LLM relay.
+
+Changed file:
+- backend/src/main.rs
+
+Commits:
+- df9adb49a939eb5fb652288405eed5eef945b0c4 — initial actor listener wiring.
+- 44fca38ba5279e4066f74ef61ae4d3de833cc9ad — fix actor ID ownership for the
+  spawned listener.
+
+Verification:
+- Re-fetched backend/src/main.rs and confirmed both listener startup paths
+  and both shutdown signals are present.
+- GitHub Actions push workflow lookup for commit
+  44fca38ba5279e4066f74ef61ae4d3de833cc9ad returned no workflow runs.
+- cargo fmt/check/test and Windows runtime IPC tests were NOT run.
+- This is backend peer endpoint exposure only. It does not yet implement
+  Agent process registration/discovery, per-Agent process lifecycle,
+  authenticated peer identity, or chained Agent A -> B -> C delegation.
+- The environment override must be configured consistently by callers.
+  The default logical endpoint is "crai.backend".
+
+Next:
+- Add a shared peer registry/discovery contract and lifecycle registration.
+- Implement independently hosted Agent listeners and direct peer invocation.
+- Continue P0-1 by routing production writes, including multi-statement
+  cross-system ledger transactions, through a typed durable Writer Task.
+- Do not mark P0-8/P0-9 complete based on this endpoint alone.
