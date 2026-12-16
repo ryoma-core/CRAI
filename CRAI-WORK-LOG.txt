@@ -1362,3 +1362,64 @@ Verification:
   DB reads/writes for the sample and diagnosis state.
 - No compiler, formatter, unit test, database concurrency test or Windows
   runtime test was run.
+
+
+2026-12-16 — Engineering Intelligence acceptance and completion Writer paths
+-----------------------------------------------------------------------------
+Completed the remaining three production WriterTransactionGuard bypasses in
+Engineering Intelligence.
+
+Acceptance execution evidence:
+- Added a typed engineering.acceptance.evidence Writer operation.
+- The transaction helper locks/revalidates the acceptance mapping, enforces the
+  allowlisted compiler/Cargo command, verifies the compiler check and latest
+  applied patch timestamp, updates evidence status, appends the audit event,
+  and records semantic repair lineage for every linked applied patch.
+- All mapping/check/freshness and lineage checks occur in the Writer-owned
+  transaction. Any failed validation rolls back the entire evidence update.
+
+Manual acceptance attestation:
+- Added a typed engineering.acceptance.manual_evidence Writer operation.
+- It revalidates the manual mapping, checks the latest patch timestamp at
+  execution time, updates the attestation, appends the audit event and records
+  semantic repair lineage in one transaction.
+- The handler still requires both the control token and project workspace.write
+  permission.
+
+Completion judgement:
+- Added a typed engineering.completion_judge Writer operation.
+- Run lookup, independent completion judgement, conditional
+  awaiting_user_verification -> completed/failed transition, project task
+  transition, run execution-state update and audit append now share the
+  Writer-owned transaction.
+- The status transition is guarded by the expected prior status and requires
+  exactly one affected Agent Run row; a concurrent state change rolls back.
+
+Source audit:
+- Engineering Intelligence production handlers no longer call
+  WriterTransactionGuard or open direct BEGIN/BEGIN IMMEDIATE transactions.
+- Remaining begin() occurrences in the module are test-only transaction
+  fixtures. Startup schema initialization remains a startup operation.
+- This closes the three Engineering Intelligence direct operational
+  transaction paths identified in the previous entry.
+
+Commits:
+- 066a36eb77bbc7c18214fa675c43ff9bbb899a99 — manual acceptance transaction
+  helper and Writer-backed handler.
+- 6a5234bcfb47c3bfdc4c427c8a3d7fccb72ebb6a — manual acceptance Writer variant.
+- 5f5e41afc3e51ff594dcbd9a9ddb931c37466f0f — controlled acceptance evidence
+  transaction helper and Writer-backed handler.
+- 04a78b250be19a1a32a88d1d5e49576c69ee5b72 — controlled acceptance Writer
+  variant.
+- b48182a1888d0a73fb37eba9b94371f4a20925d9 — completion judgement
+  transaction helper and Writer-backed handler.
+- 8749d2f2a7d3e7412e8210a3f6e3588d366fb2c4 — completion judgement Writer
+  variant.
+
+Verification:
+- Re-fetched Engineering Intelligence and SQLite Writer sources.
+- Confirmed zero production occurrences of WriterTransactionGuard and
+  BEGIN IMMEDIATE in Engineering Intelligence. Remaining begin() matches are
+  test fixtures.
+- No cargo fmt/check/test, SQL integration, concurrency test or Windows
+  runtime validation was executed. These migrations remain unverified.
