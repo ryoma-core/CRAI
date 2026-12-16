@@ -362,12 +362,15 @@ pub(crate) async fn authorize_compiler_check_start_in_writer_transaction(
     connection: &mut SqliteConnection,
     command: AuthorizeCompilerCheckStartCommand,
 ) -> Result<Value, String> {
+    let project_id = command.project_id;
+    let check_id = command.check_id;
+    let command_display = command.command_display;
 
     let project = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
         .bind(project_id.clone())
         .fetch_optional(&mut *connection)
         .await
-        .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not read project"))?;
+        .map_err(|error| format!("Could not read project: {error}"))?;
 
     let Some(project) = project else {
         append_audit_in_transaction(
@@ -378,12 +381,7 @@ pub(crate) async fn authorize_compiler_check_start_in_writer_transaction(
             json!({ "reason": "project_not_found", "command": command_display }),
         )
         .await
-        .map_err(|_| {
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Could not audit denied compiler check",
-            )
-        })?;
+        .map_err(|error| format!("Could not audit denied compiler check: {error}"))?;
         return Ok(json!({"authorized":false,"status":StatusCode::NOT_FOUND.as_u16(),"message":"Project not found"}));
     };
 
@@ -397,12 +395,7 @@ pub(crate) async fn authorize_compiler_check_start_in_writer_transaction(
             json!({ "reason": "project_root_missing", "command": command_display }),
         )
         .await
-        .map_err(|_| {
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Could not audit denied compiler check",
-            )
-        })?;
+        .map_err(|error| format!("Could not audit denied compiler check: {error}"))?;
         return Ok(json!({"authorized":false,"status":StatusCode::CONFLICT.as_u16(),"message":"Project directory is not connected"}));
     };
 
@@ -417,12 +410,7 @@ pub(crate) async fn authorize_compiler_check_start_in_writer_transaction(
                 json!({ "reason": "project_root_unavailable", "command": command_display }),
             )
             .await
-            .map_err(|_| {
-                api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Could not audit denied compiler check",
-                )
-            })?;
+            .map_err(|error| format!("Could not audit denied compiler check: {error}"))?;
             return Ok(json!({"authorized":false,"status":StatusCode::CONFLICT.as_u16(),"message":"Connected project directory is unavailable"}));
         }
     };
@@ -436,12 +424,7 @@ pub(crate) async fn authorize_compiler_check_start_in_writer_transaction(
             json!({ "reason": "project_root_not_directory", "command": command_display }),
         )
         .await
-        .map_err(|_| {
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Could not audit denied compiler check",
-            )
-        })?;
+        .map_err(|error| format!("Could not audit denied compiler check: {error}"))?;
         return Ok(json!({"authorized":false,"status":StatusCode::CONFLICT.as_u16(),"message":"Connected project root is not a directory"}));
     }
 
@@ -454,7 +437,7 @@ pub(crate) async fn authorize_compiler_check_start_in_writer_transaction(
     .bind(project_id.clone())
     .fetch_all(&mut *connection)
     .await
-    .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not read execution grants"))?;
+    .map_err(|error| format!("Could not read execution grants: {error}"))?;
 
     let grants: Vec<GrantCandidate> = rows
         .into_iter()
@@ -485,12 +468,7 @@ pub(crate) async fn authorize_compiler_check_start_in_writer_transaction(
                 }),
             )
             .await
-            .map_err(|_| {
-                api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Could not audit denied compiler check",
-                )
-            })?;
+            .map_err(|error| format!("Could not audit denied compiler check: {error}"))?;
             return Ok(json!({
                 "authorized":false,
                 "status":StatusCode::FORBIDDEN.as_u16(),
@@ -513,12 +491,7 @@ pub(crate) async fn authorize_compiler_check_start_in_writer_transaction(
         .bind(now_unix())
         .execute(&mut *connection)
         .await
-        .map_err(|_| {
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Could not consume execution grant",
-            )
-        })?;
+        .map_err(|error| format!("Could not consume execution grant: {error}"))?;
 
         if updated.rows_affected() != 1 {
             append_audit_in_transaction(
@@ -529,7 +502,7 @@ pub(crate) async fn authorize_compiler_check_start_in_writer_transaction(
                 json!({ "reason": "permission_changed_during_authorization", "command": command_display }),
             )
             .await
-            .map_err(|_| api_error(StatusCode::INTERNAL_SERVER_ERROR, "Could not audit denied compiler check"))?;
+            .map_err(|error| format!("Could not audit denied compiler check: {error}"))?;
             return Ok(json!({
                 "authorized":false,
                 "status":StatusCode::FORBIDDEN.as_u16(),
@@ -555,12 +528,7 @@ pub(crate) async fn authorize_compiler_check_start_in_writer_transaction(
         }),
     )
     .await
-    .map_err(|_| {
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "Could not persist execution audit; command was not started",
-        )
-    })?;
+    .map_err(|error| format!("Could not persist execution audit; command was not started: {error}"))?;
 
     Ok(json!({"authorized":true,"canonical_root":canonical_root.to_string_lossy()}))
 
