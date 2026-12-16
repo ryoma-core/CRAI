@@ -1423,3 +1423,88 @@ Verification:
   test fixtures.
 - No cargo fmt/check/test, SQL integration, concurrency test or Windows
   runtime validation was executed. These migrations remain unverified.
+
+
+2026-12-16 — P0-1 Studio Workflow / persistent DAG Writer migration
+--------------------------------------------------------------------
+Migrated the remaining production Studio Workflow transaction and worker
+mutation paths to the durable SQLite Writer.
+
+DAG claim transaction:
+- Added typed studio_workflow.claim_ready_tasks.
+- The Writer-owned transaction now performs scheduler-enabled checks,
+  scheduler row upsert, expired dispatch lease transitions, project task
+  requeue/failure transitions, global active-lease admission counting,
+  conditional task claims, dispatch record creation, audit append and
+  work-package assembly.
+- The handler receives the committed claim result and only then launches the
+  independent Agent Runs. The existing global concurrency gate and lease
+  fencing predicates remain in the transaction.
+- Scheduler-disabled requests return without making task claims.
+
+Dispatch failure:
+- Added typed studio_workflow.dispatch_failure.
+- The conditional dispatch failure update, project task failure transition and
+  audit event now share one Writer transaction. A stale owner/epoch is an
+  idempotent no-op; a task transition mismatch rolls back the dispatch update.
+
+Persistent recovery:
+- Added typed studio_workflow.recovery_failure for failed resumed runs.
+- The dispatch retry/backoff update and project task failure transition are
+  committed together.
+- Recovery lease acquisition is now submitted through the Writer queue with
+  the original owner/epoch/status/retry-after/global-capacity predicates.
+- Missing Agent Run recovery reset is also submitted through the Writer queue.
+- Idle scheduler deactivation is submitted through the Writer queue.
+- Lease heartbeat renewal and scheduler capacity observation already use
+  Writer submission; scheduler observation was corrected from direct
+  SqlitePool acquisition to Writer.execute.
+
+Source audit:
+- studio_workflow.rs now has zero production WriterTransactionGuard calls.
+- The remaining BEGIN IMMEDIATE occurrences are test-only concurrency and
+  rollback fixtures.
+- Direct acquired-connection access in the persistent worker is read-only
+  scanning/lookup. Production dispatch lease renewals and all worker UPDATEs
+  use the Writer queue.
+- renew_dispatch_lease remains a cfg(test) direct helper; production uses
+  renew_dispatch_lease_queued.
+
+Changed files:
+- backend/src/studio_workflow.rs
+- backend/src/engineering_intelligence.rs
+- backend/src/sqlite_writer.rs
+
+Commits:
+- e95e18085f70440ea040c8382437964383595eb1 — dispatch failure transaction
+  moved to Writer.
+- c2ad30c948f32bb58902c6883c1ff7bd232b2b39 — typed dispatch failure operation.
+- 4113001c33ae6b10eca2548cc04733262f88bb29 — persistent recovery failure
+  transaction moved to Writer.
+- 1a15add43a981d9679ff410f61b93e6a9c602e20 — typed recovery failure operation.
+- cb742b02a7a54ca082d375fbae010af7a78a1852 — DAG claim transaction moved to
+  Writer.
+- 71b097b6901b192a5c8150460d6b02e28e7083d5 — removed direct transaction
+  remnants from the claim helper.
+- 344d3395f1893958d7ec878d63dd7580dce55f16 — typed DAG claim operation.
+- 2cd6be2eb2cc0a9457ecc597da80d62cc8ddd6cd — fixed owned project ID in claim
+  audit append.
+- 767d0afe73575f850a60bdf248a7d0fa2261ccc5 — corrected command serialization
+  derives.
+- cc1b10cb294958272b003e0f47d96dfaeb3c7a09 — scheduler observation through
+  Writer.
+- 2828b8e18e15180c65604c18a08ecd3149beeab4 — DAG handler passes Writer queue
+  for scheduler observation.
+- 1d4358baa9f673cdae34225aabd4e951938d55b9 — idle scheduler deactivation
+  through Writer.
+- 4555a227df3204339a6c767773b2e33ce026a3b0 — recovery lease claim through
+  Writer.
+- 9ea63448be69687c0089f1e2b0ff319a44c05a47 — missing-run recovery reset
+  through Writer.
+
+Verification:
+- Re-fetched Studio Workflow and Writer source after the changes.
+- Confirmed zero production WriterTransactionGuard calls and only test-only
+  BEGIN IMMEDIATE fixtures remain in Studio Workflow.
+- No cargo fmt/check/test, Windows runtime, multi-process Agent or scheduler
+  concurrency test was executed. P0-1 remains OPEN pending runtime validation.
