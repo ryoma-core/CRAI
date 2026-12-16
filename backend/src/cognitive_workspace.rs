@@ -246,6 +246,10 @@ impl WorkspaceManager {
         if reclaimed > 0 {
             eprintln!("Cognitive Workspace recovery reclaimed {reclaimed} expired records.");
         }
+        let acknowledged_tasks = self.cleanup_acknowledged_tasks(500).await?;
+        if acknowledged_tasks > 0 {
+            eprintln!("Task Workspace startup cleanup removed {acknowledged_tasks} acknowledged tasks.");
+        }
 
         // Startup recovery handles records left by a previous crash. The
         // periodic pass also reclaims leases abandoned while this process stays up.
@@ -268,6 +272,13 @@ impl WorkspaceManager {
                     Err(error) => {
                         eprintln!("Cognitive Workspace background reclaimer failed: {error}");
                     }
+                }
+                match manager.cleanup_acknowledged_tasks(500).await {
+                    Ok(removed) if removed > 0 => {
+                        eprintln!("Task Workspace removed {removed} ACKed task records.");
+                    }
+                    Ok(_) => {}
+                    Err(error) => eprintln!("Task Workspace cleanup failed: {error}"),
                 }
             }
         });
@@ -723,6 +734,40 @@ impl WorkspaceManager {
             .json().await
             .map_err(|error| format!("Task Workspace acknowledgement response was invalid: {error}"))?;
         Ok(response.get("result").and_then(Value::as_str) == Some("updated"))
+    }
+
+    /// Delete a bounded batch of ACKed task results after their retention window.
+    pub async fn cleanup_acknowledged_tasks(&self, max_docs: usize) -> Result<u64, String> {
+        if !self.is_enabled() {
+            return Ok(0);
+        }
+        let max_docs = max_docs.clamp(1, 5_000);
+        let url = self.url(&format!(
+            "{}/_delete_by_query?conflicts=proceed&refresh=false&max_docs={max_docs}",
+            self.index_name(WorkspaceIndex::Metadata)
+        ))?;
+        let response: Value = self
+            .authenticated(self.client.post(&url))
+            .json(&json!({
+                "query": {
+                    "bool": {
+                        "filter": [
+                            { "term": { "record_kind": "agent_task" } },
+                            { "term": { "status": "acknowledged" } },
+                            { "range": { "delete_after_unix": { "lte": unix_time() } } }
+                        ]
+                    }
+                }
+            }))
+            .send()
+            .await
+            .map_err(|error| format!("Task Workspace cleanup failed: {error}"))?
+            .error_for_status()
+            .map_err(|error| format!("Task Workspace cleanup failed: {error}"))?
+            .json()
+            .await
+            .map_err(|error| format!("Task Workspace cleanup response was invalid: {error}"))?;
+        Ok(response.get("deleted").and_then(Value::as_u64).unwrap_or(0))
     }
 
     pub async fn index_for_execution(
