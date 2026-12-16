@@ -3299,6 +3299,157 @@ pub struct CreatePatchBatch {
 
 /// Creates one review unit containing multiple file proposals. Proposal creation
 /// is transactional: either every file diff is persisted or none is.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PatchBatchProposalRecord {
+    pub id: String,
+    pub ordinal: usize,
+    pub path: String,
+    pub expected_sha256: String,
+    pub proposed_sha256: String,
+    pub original_content: String,
+    pub proposed_content: String,
+    pub unified_diff: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PatchBatchCreateCommand {
+    pub batch_id: String,
+    pub project_id: String,
+    pub task_id: Option<String>,
+    pub title: String,
+    pub file_count: usize,
+    pub total_bytes: usize,
+    pub agent_action_key: Option<String>,
+    pub idempotency_hash: Option<String>,
+    pub impact_analysis: Value,
+    pub proposals: Vec<PatchBatchProposalRecord>,
+}
+
+pub async fn create_patch_batch_in_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &PatchBatchCreateCommand,
+) -> Result<Value, String> {
+    let inserted = sqlx::query(
+        "INSERT OR IGNORE INTO project_patch_batches
+         (id, project_id, task_id, title, status, file_count, total_bytes, agent_action_key, agent_action_hash)
+         VALUES (?, ?, ?, ?, 'proposed', ?, ?, ?, ?)",
+    )
+    .bind(&command.batch_id).bind(&command.project_id).bind(&command.task_id)
+    .bind(&command.title).bind(command.file_count as i64).bind(command.total_bytes as i64)
+    .bind(&command.agent_action_key).bind(&command.idempotency_hash)
+    .execute(&mut *connection).await
+    .map_err(|error| format!("Patch Batch insert failed: {error}"))?;
+    if inserted.rows_affected() == 0 {
+        if let (Some(key), Some(expected_hash)) = (
+            command.agent_action_key.as_deref(),
+            command.idempotency_hash.as_deref(),
+        ) {
+            let existing_hash: Option<String> = sqlx::query_scalar(
+                "SELECT agent_action_hash FROM project_patch_batches WHERE project_id=? AND agent_action_key=?",
+            )
+            .bind(&command.project_id).bind(key)
+            .fetch_optional(&mut *connection).await
+            .map_err(|error| format!("Patch Batch idempotency lookup failed: {error}"))?;
+            if existing_hash.as_deref() == Some(expected_hash) {
+                return Err("PATCH_BATCH_IDEMPOTENCY_REPLAY: matching action already committed".into());
+            }
+        }
+        return Err("PATCH_BATCH_CONFLICT: Patch Batch insert was ignored without a matching idempotent action".into());
+    }
+
+    let mut previews = Vec::with_capacity(command.proposals.len());
+    let mut current_fingerprint = Vec::with_capacity(command.proposals.len());
+    for proposal in &command.proposals {
+        sqlx::query("INSERT INTO project_patch_proposals (id, project_id, path, expected_sha256, proposed_sha256, original_content, proposed_content, unified_diff, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'proposed')")
+            .bind(&proposal.id).bind(&command.project_id).bind(&proposal.path)
+            .bind(&proposal.expected_sha256).bind(&proposal.proposed_sha256)
+            .bind(&proposal.original_content).bind(&proposal.proposed_content)
+            .bind(&proposal.unified_diff).execute(&mut *connection).await
+            .map_err(|error| format!("Patch Batch proposal insert failed: {error}"))?;
+        sqlx::query("INSERT INTO project_patch_batch_items (batch_id, proposal_id, ordinal) VALUES (?, ?, ?)")
+            .bind(&command.batch_id).bind(&proposal.id).bind(proposal.ordinal as i64)
+            .execute(&mut *connection).await
+            .map_err(|error| format!("Patch Batch item insert failed: {error}"))?;
+        current_fingerprint.push((
+            proposal.path.clone(),
+            proposal.expected_sha256.clone(),
+            proposal.proposed_sha256.clone(),
+        ));
+        previews.push(json!({
+            "patch_id":proposal.id,
+            "path":proposal.path,
+            "expected_sha256":proposal.expected_sha256,
+            "proposed_sha256":proposal.proposed_sha256,
+            "unified_diff":proposal.unified_diff
+        }));
+    }
+
+    if let Some(action_key) = command.agent_action_key.as_deref() {
+        if let Some((run_id, _)) = action_key.split_once(':') {
+            let previous_rows = sqlx::query(
+                "SELECT p.path,p.expected_sha256,p.proposed_sha256
+                 FROM agent_run_patch_batches l
+                 JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
+                 JOIN project_patch_batch_items i ON i.batch_id=b.id
+                 JOIN project_patch_proposals p ON p.id=i.proposal_id AND p.project_id=l.project_id
+                 WHERE l.run_id=? AND l.project_id=? AND b.status='rejected'",
+            )
+            .bind(run_id).bind(&command.project_id)
+            .fetch_all(&mut *connection).await
+            .map_err(|error| format!("Rejected patch fingerprint lookup failed: {error}"))?;
+            let rejected_fingerprints: std::collections::BTreeSet<(String, String, String)> =
+                previous_rows.into_iter().map(|row| (
+                    row.get::<String, _>("path"),
+                    row.get::<String, _>("expected_sha256"),
+                    row.get::<String, _>("proposed_sha256"),
+                )).collect();
+            if rejected_patch_fingerprint_matches(&current_fingerprint, &rejected_fingerprints) {
+                return Err("PATCH_BATCH_REJECTED_FINGERPRINT: identical rejected file changes cannot be proposed again".into());
+            }
+        }
+    }
+
+    sqlx::query("UPDATE project_patch_batches SET impact_analysis_json=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND project_id=?")
+        .bind(command.impact_analysis.to_string()).bind(&command.batch_id).bind(&command.project_id)
+        .execute(&mut *connection).await
+        .map_err(|error| format!("Patch Batch impact analysis update failed: {error}"))?;
+    crate::semantic_repair_lineage::record_in_transaction(
+        connection,
+        &command.project_id,
+        command.task_id.as_deref(),
+        &command.batch_id,
+        "proposed",
+        "Patch Batch proposal created",
+        json!({"title":command.title,"file_count":previews.len(),"total_bytes":command.total_bytes}),
+    )
+    .await
+    .map_err(|error| format!("Repair lineage proposal recording failed: {error}"))?;
+    agent_control::record_event_in_transaction(
+        connection,
+        &command.project_id,
+        "patch_batch.proposed",
+        Some(&command.batch_id),
+        json!({"title":command.title,"file_count":previews.len(),"total_bytes":command.total_bytes}),
+    )
+    .await
+    .map_err(|error| format!("Patch Batch audit append failed: {error}"))?;
+    Ok(json!({
+        "batch_id":command.batch_id,
+        "project_id":command.project_id,
+        "task_id":command.task_id,
+        "title":command.title,
+        "status":"proposed",
+        "file_count":previews.len(),
+        "total_bytes":command.total_bytes,
+        "files":previews,
+        "impact_analysis":command.impact_analysis,
+        "audit_recorded":true,
+        "approval_required":true,
+        "applied":false,
+        "idempotent_replay":false
+    }))
+}
+
 pub async fn create_patch_batch(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
@@ -3450,40 +3601,7 @@ pub async fn create_patch_batch(
 
     let mut total_bytes = 0usize;
     let batch_id = Uuid::new_v4().to_string();
-    let _agent_writer_guard = state.agent_writer.lock_transaction().await;
-    let mut tx = state
-        .agent_db
-        .begin()
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let inserted = sqlx::query("INSERT OR IGNORE INTO project_patch_batches (id, project_id, task_id, title, status, file_count, total_bytes, agent_action_key, agent_action_hash) VALUES (?, ?, ?, ?, 'proposed', ?, ?, ?, ?)")
-        .bind(&batch_id).bind(&project_id).bind(&payload.task_id).bind(title)
-        .bind(payload.files.len() as i64).bind(0_i64)
-        .bind(&payload.agent_action_key).bind(&idempotency_hash)
-        .execute(&mut *tx).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if inserted.rows_affected() == 0 {
-        tx.rollback()
-            .await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        if let (Some(key), Some(expected_hash)) = (
-            payload.agent_action_key.as_deref(),
-            idempotency_hash.as_deref(),
-        ) {
-            if let Some(existing) =
-                existing_agent_patch_batch_response(&state, &project_id, key, expected_hash).await?
-            {
-                return Ok(Json(existing));
-            }
-        }
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "Patch Batch insert was ignored without a matching idempotent action",
-        ));
-    }
-
-    let mut previews = Vec::new();
-    let mut current_fingerprint: Vec<(String, String, String)> = Vec::new();
+    let mut proposals = Vec::with_capacity(payload.files.len());
     for (ordinal, item) in payload.files.iter().enumerate() {
         let file = project_patch_file(&root, &item.path).await?;
         let current = tokio::fs::read(&file)
@@ -3505,132 +3623,72 @@ pub async fn create_patch_batch(
             (Some(content), None) => content.clone(),
             (None, Some(edits)) => {
                 let current_text = std::str::from_utf8(&current).map_err(|_| {
-                    api_error(
-                        StatusCode::BAD_REQUEST,
-                        "Text edits cannot target a binary or non-UTF-8 file",
-                    )
+                    api_error(StatusCode::BAD_REQUEST, "Text edits cannot target a binary or non-UTF-8 file")
                 })?;
                 apply_exact_text_edits(current_text, edits)
                     .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?
             }
-            _ => {
-                return Err(api_error(
-                    StatusCode::BAD_REQUEST,
-                    "Each patch file must contain exactly one patch representation",
-                ))
-            }
+            _ => return Err(api_error(StatusCode::BAD_REQUEST, "Each patch file must contain exactly one patch representation")),
         };
         total_bytes = total_bytes.saturating_add(proposed_content.len());
         if total_bytes > 5 * 1024 * 1024 {
-            return Err(api_error(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "Patch batch proposed content exceeds the 5 MiB total limit",
-            ));
+            return Err(api_error(StatusCode::PAYLOAD_TOO_LARGE, "Patch batch proposed content exceeds the 5 MiB total limit"));
         }
-        let proposal =
-            patch_engine::create_proposal(&item.path, &current, proposed_content.as_bytes())
-                .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
-        current_fingerprint.push((
-            proposal.path.clone(),
-            proposal.expected_sha256.clone(),
-            proposal.proposed_sha256.clone(),
-        ));
-        let patch_id = Uuid::new_v4().to_string();
-        sqlx::query("INSERT INTO project_patch_proposals (id, project_id, path, expected_sha256, proposed_sha256, original_content, proposed_content, unified_diff, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'proposed')")
-            .bind(&patch_id).bind(&project_id).bind(&proposal.path)
-            .bind(&proposal.expected_sha256).bind(&proposal.proposed_sha256)
-            .bind(&proposal.original_content).bind(&proposal.proposed_content)
-            .bind(&proposal.unified_diff).execute(&mut *tx).await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        sqlx::query("INSERT INTO project_patch_batch_items (batch_id, proposal_id, ordinal) VALUES (?, ?, ?)")
-            .bind(&batch_id).bind(&patch_id).bind(ordinal as i64)
-            .execute(&mut *tx).await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        previews.push(json!({
-            "patch_id": patch_id, "path": proposal.path,
-            "expected_sha256": proposal.expected_sha256,
-            "proposed_sha256": proposal.proposed_sha256,
-            "unified_diff": proposal.unified_diff
-        }));
+        let proposal = patch_engine::create_proposal(&item.path, &current, proposed_content.as_bytes())
+            .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
+        proposals.push(PatchBatchProposalRecord {
+            id: Uuid::new_v4().to_string(),
+            ordinal,
+            path: proposal.path,
+            expected_sha256: proposal.expected_sha256,
+            proposed_sha256: proposal.proposed_sha256,
+            original_content: proposal.original_content,
+            proposed_content: proposal.proposed_content,
+            unified_diff: proposal.unified_diff,
+        });
     }
-    if let Some(action_key) = payload.agent_action_key.as_deref() {
-        if let Some((run_id, _)) = action_key.split_once(':') {
-            let previous_rows = sqlx::query(
-                "SELECT p.path,p.expected_sha256,p.proposed_sha256
-                 FROM agent_run_patch_batches l
-                 JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
-                 JOIN project_patch_batch_items i ON i.batch_id=b.id
-                 JOIN project_patch_proposals p ON p.id=i.proposal_id AND p.project_id=l.project_id
-                 WHERE l.run_id=? AND l.project_id=? AND b.status='rejected'",
-            )
-            .bind(run_id)
-            .bind(&project_id)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-            let rejected_fingerprints: std::collections::BTreeSet<(String, String, String)> =
-                previous_rows
-                    .into_iter()
-                    .map(|row| {
-                        (
-                            row.get::<String, _>("path"),
-                            row.get::<String, _>("expected_sha256"),
-                            row.get::<String, _>("proposed_sha256"),
-                        )
-                    })
-                    .collect();
-            if rejected_patch_fingerprint_matches(&current_fingerprint, &rejected_fingerprints) {
-                tx.rollback()
-                    .await
-                    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-                return Err(api_error(
-                    StatusCode::CONFLICT,
-                    "This Agent Run already proposed and had these exact file changes rejected. Inspect the rejection and propose materially different content."
-                ));
-            }
-        }
-    }
-
-    sqlx::query("UPDATE project_patch_batches SET total_bytes=?,impact_analysis_json=?,updated_at=CURRENT_TIMESTAMP WHERE id=? AND project_id=?")
-        .bind(total_bytes as i64).bind(impact_analysis.to_string()).bind(&batch_id).bind(&project_id)
-        .execute(&mut *tx).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    crate::semantic_repair_lineage::record_in_transaction(
-        &mut *tx,
-        &project_id,
-        payload.task_id.as_deref(),
-        &batch_id,
-        "proposed",
-        "Patch Batch proposal created",
-        json!({"title":title,"file_count":previews.len(),"total_bytes":total_bytes}),
-    )
-    .await
-    .map_err(|error| {
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Repair lineage proposal recording failed: {error}"),
-        )
-    })?;
-    agent_control::record_event_in_transaction(
-        &mut tx,
-        &project_id,
-        "patch_batch.proposed",
-        Some(&batch_id),
-        json!({"title":title,"file_count":previews.len(),"total_bytes":total_bytes}),
-    )
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    tx.commit()
+    let command = PatchBatchCreateCommand {
+        batch_id,
+        project_id,
+        task_id: payload.task_id,
+        title: title.to_owned(),
+        file_count: payload.files.len(),
+        total_bytes,
+        agent_action_key: payload.agent_action_key,
+        idempotency_hash,
+        impact_analysis,
+        proposals,
+    };
+    let task = workspace_writer_task("workspace.patch_batch.create");
+    let ticket = state.agent_writer
+        .submit_patch_batch_create_task(&task, command.clone())
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let audit_recorded = true;
-    Ok(Json(json!({
-        "batch_id": batch_id, "project_id": project_id, "task_id": payload.task_id,
-        "title": title, "status": "proposed", "file_count": previews.len(),
-        "total_bytes": total_bytes, "files": previews, "impact_analysis":impact_analysis, "audit_recorded": audit_recorded,
-        "approval_required": true, "applied": false, "idempotent_replay": false
-    })))
+    match ticket.wait().await {
+        Ok(result) => Ok(Json(workspace_writer_result(result)?)),
+        Err(error) if error.contains("PATCH_BATCH_IDEMPOTENCY_REPLAY:") => {
+            if let (Some(key), Some(expected_hash)) = (
+                command.agent_action_key.as_deref(),
+                command.idempotency_hash.as_deref(),
+            ) {
+                if let Some(existing) = existing_agent_patch_batch_response(
+                    &state, &command.project_id, key, expected_hash
+                ).await? {
+                    return Ok(Json(existing));
+                }
+            }
+            Err(api_error(StatusCode::CONFLICT, error))
+        }
+        Err(error) if error.contains("PATCH_BATCH_REJECTED_FINGERPRINT:") => {
+            Err(api_error(StatusCode::CONFLICT, error))
+        }
+        Err(error) if error.contains("PATCH_BATCH_CONFLICT:") => {
+            Err(api_error(StatusCode::CONFLICT, error))
+        }
+        Err(error) => Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error)),
+    }
 }
+
 
 pub async fn list_patch_batches(
     State(state): State<Arc<AppState>>,
