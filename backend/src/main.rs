@@ -7444,7 +7444,7 @@ async fn enforce_answer_gate(
 }
 
 struct StreamingAgentSpanGuard {
-    pool: sqlx::SqlitePool,
+    writer: sqlite_writer::SqliteWriteQueue,
     binding: Option<(String, String, String, i64)>,
     finalized: bool,
 }
@@ -7455,7 +7455,7 @@ impl StreamingAgentSpanGuard {
         }
         if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = self.binding.as_ref() {
             if let Err(error) = engineering_intelligence::finish_agent_execution_span(
-                self.pool.clone(),
+                self.writer.clone(),
                 span_id.clone(),
                 dispatch_id.clone(),
                 lease_owner.clone(),
@@ -7479,11 +7479,11 @@ impl Drop for StreamingAgentSpanGuard {
         let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = self.binding.clone() else {
             return;
         };
-        let pool = self.pool.clone();
+        let writer = self.writer.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
                 let _ = engineering_intelligence::finish_agent_execution_span(
-                    pool,
+                    writer,
                     span_id,
                     dispatch_id,
                     lease_owner,
@@ -7953,7 +7953,7 @@ async fn chat(
                 ));
             }
             let span_id = engineering_intelligence::start_agent_execution_span(
-                agent_db.clone(),
+                state.agent_writer.clone(),
                 project_id.to_owned(),
                 task_id.clone(),
                 dispatch_id.clone(),
@@ -9477,7 +9477,7 @@ async fn chat(
         let span_guard = execution_span_binding
             .clone()
             .map(|binding| StreamingAgentSpanGuard {
-                pool: state.agent_db.clone(),
+                writer: state.agent_writer.clone(),
                 binding: Some(binding),
                 finalized: false,
             });
@@ -9586,7 +9586,7 @@ async fn chat(
             execution_span_binding.as_ref()
         {
             let _ = engineering_intelligence::finish_agent_execution_span(
-                agent_db.clone(),
+                state.agent_writer.clone(),
                 span_id.clone(),
                 dispatch_id.clone(),
                 lease_owner.clone(),
@@ -9619,7 +9619,7 @@ async fn chat(
     if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = execution_span_binding.as_ref()
     {
         let finalized = engineering_intelligence::finish_agent_execution_span(
-            agent_db.clone(),
+            state.agent_writer.clone(),
             span_id.clone(),
             dispatch_id.clone(),
             lease_owner.clone(),
