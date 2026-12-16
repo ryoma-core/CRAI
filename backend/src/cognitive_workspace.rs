@@ -1,8 +1,9 @@
 //! Ephemeral, execution-scoped cognitive workspaces backed by Elasticsearch.
 //!
 //! SQLite remains the source of truth for durable CRAI state. This module stores
-//! only temporary retrieval/reasoning material and deletes it when its execution
-//! lease ends. Shared indices are partitioned by workspace_id; we never create an
+//! only temporary retrieval/reasoning material. The frontend explicitly ACKs a
+//! delivered response for eager cleanup; TTL reclamation handles disconnects and
+//! crashes. Shared indices are partitioned by workspace_id; we never create an
 //! Elasticsearch index per user request.
 
 use reqwest::{Client, RequestBuilder, StatusCode};
@@ -970,7 +971,7 @@ impl WorkspaceManager {
                 "query": {
                     "bool": {
                         "filter": [
-                            { "term": { "workspace_id": workspace_id } },
+                            { "term": { "workspace_id": workspace_id.clone() } },
                             { "term": { "record_kind": "agent_task" } },
                             { "terms": { "status": ["pending", "claimed", "processing"] } }
                         ]
