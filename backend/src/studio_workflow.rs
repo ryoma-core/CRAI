@@ -2245,13 +2245,23 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                             .duration_since(UNIX_EPOCH)
                             .unwrap_or_default()
                             .as_secs() as i64;
-                        let reset = sqlx::query(
-                            "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
-                             retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
-                             WHERE id=? AND lease_owner=? AND lease_epoch=? AND status='claimed' AND lease_expires_at_unix>=?"
-                        ).bind(reset_now).bind(reset_now).bind(reset_now).bind(dispatch_id.clone())
-                         .bind(recovery_lease_owner.clone()).bind(recovery_epoch).bind(reset_now)
-                         .execute(&mut *connection).await;
+                        let reset = state.agent_writer.execute(
+                            "dag-worker-reset-missing-run",
+                            vec![crate::sqlite_writer::WriteStatement::new(
+                                "UPDATE agent_task_dispatches SET status='failed',lease_expires_at_unix=?,updated_at_unix=?,
+                                 retry_after_unix=? + MIN(900,30 * (1 << MIN(MAX(attempt - 1,0),5)))
+                                 WHERE id=? AND lease_owner=? AND lease_epoch=? AND status='claimed' AND lease_expires_at_unix>=?",
+                                vec![
+                                    crate::sqlite_writer::SqliteValue::Integer(reset_now),
+                                    crate::sqlite_writer::SqliteValue::Integer(reset_now),
+                                    crate::sqlite_writer::SqliteValue::Integer(reset_now),
+                                    crate::sqlite_writer::SqliteValue::Text(dispatch_id.clone()),
+                                    crate::sqlite_writer::SqliteValue::Text(recovery_lease_owner.clone()),
+                                    crate::sqlite_writer::SqliteValue::Integer(recovery_epoch),
+                                    crate::sqlite_writer::SqliteValue::Integer(reset_now),
+                                ],
+                            )],
+                        ).await;
                         if let Err(error) = reset {
                             eprintln!("Persistent DAG worker could not reset dispatch {dispatch_id} without a resumable run: {error}");
                         }
