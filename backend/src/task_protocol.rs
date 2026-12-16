@@ -75,7 +75,16 @@ pub struct TaskError {
 
 impl TaskError {
     pub fn new(code: TaskErrorCode, message: impl Into<String>, retryable: bool) -> Self {
-        let message: String = message.into().chars().take(MAX_ERROR_MESSAGE_BYTES).collect();
+        let message: String = message.into();
+        let message = if message.len() > MAX_ERROR_MESSAGE_BYTES {
+            let mut end = MAX_ERROR_MESSAGE_BYTES;
+            while !message.is_char_boundary(end) {
+                end -= 1;
+            }
+            message[..end].to_owned()
+        } else {
+            message
+        };
         Self { code, message, retryable: Some(retryable) }
     }
 }
@@ -263,6 +272,14 @@ mod tests {
             cancel_requested_at_unix_ms: None,
             acknowledged_at_unix_ms: None,
         }
+    }
+
+    #[test]
+    fn truncates_error_messages_by_utf8_byte_limit_without_splitting_codepoints() {
+        let error = TaskError::new(TaskErrorCode::Internal, "한".repeat(2_000), false);
+        assert!(error.message.len() <= MAX_ERROR_MESSAGE_BYTES);
+        assert!(error.message.is_char_boundary(error.message.len()));
+        assert_eq!(error.message, "한".repeat(MAX_ERROR_MESSAGE_BYTES / "한".len()));
     }
 
     #[test]
