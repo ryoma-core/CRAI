@@ -565,7 +565,13 @@ mod tests {
         assert!(objects
             .iter()
             .any(|(kind, name)| { kind == "index" && name == "idx_crai_write_requests_pending" }));
-        assert!(!objects.iter().any(|(_, name)| name.starts_with("sqlite_")));
+        // SQLite creates an internal sqlite_autoindex_* entry for the
+        // journal table's UNIQUE request_id constraint. That is expected and
+        // is not an application-owned schema object.
+        assert!(!objects.iter().any(|(kind, name)| {
+            !name.starts_with("sqlite_autoindex_") && name.starts_with("sqlite_")
+                && (kind == "table" || kind == "index")
+        }));
         pool.close().await;
     }
 
