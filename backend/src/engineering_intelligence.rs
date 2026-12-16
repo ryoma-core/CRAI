@@ -335,7 +335,7 @@ fn now_unix_ms() -> i64 {
 }
 
 pub async fn start_agent_execution_span(
-    pool: SqlitePool,
+    writer: crate::sqlite_writer::SqliteWriteQueue,
     project_id: String,
     task_id: String,
     dispatch_id: String,
@@ -345,7 +345,6 @@ pub async fn start_agent_execution_span(
     lease_owner: String,
     lease_epoch: i64,
 ) -> Result<String, String> {
-    let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
     if !bounded_text(&project_id, 128)
         || !bounded_text(&task_id, 128)
         || !bounded_text(&dispatch_id, 128)
@@ -358,49 +357,57 @@ pub async fn start_agent_execution_span(
     }
     let span_id = Uuid::new_v4().to_string();
     let now = now_unix();
-    let result = sqlx::query(
-        "INSERT INTO agent_execution_spans(
-            span_id,project_id,task_id,dispatch_id,agent_run_id,span_kind,agent_role,
-            lease_owner,lease_epoch,status,started_at_unix_ms
-         )
-         SELECT ?,?,?,?,?,?,?,?,?,'running',?
-         WHERE EXISTS (
-            SELECT 1 FROM agent_task_dispatches
-            WHERE id=? AND project_id=? AND task_id=?
-              AND lease_owner=? AND lease_epoch=?
-              AND lease_expires_at_unix>=? AND status IN ('claimed','running')
-              AND (? IS NULL OR agent_run_id=?)
-         )",
-    )
-    .bind(span_id.clone())
-    .bind(project_id.clone())
-    .bind(&task_id)
-    .bind(dispatch_id.clone())
-    .bind(agent_run_id.clone())
-    .bind(span_kind.clone())
-    .bind(agent_role.clone())
-    .bind(lease_owner.clone())
-    .bind(lease_epoch)
-    .bind(now_unix_ms())
-    .bind(dispatch_id.clone())
-    .bind(project_id.clone())
-    .bind(task_id.clone())
-    .bind(lease_owner.clone())
-    .bind(lease_epoch)
-    .bind(now)
-    .bind(agent_run_id.clone())
-    .bind(agent_run_id.clone())
-    .execute(&mut *connection)
-    .await
-    .map_err(|error| format!("Persist Agent execution span: {error}"))?;
-    if result.rows_affected() != 1 {
-        return Err("Dispatch lease changed or expired before Agent span creation".into());
-    }
+    writer.execute(
+        "engineering.agent_span.start",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "INSERT INTO agent_execution_spans(
+                span_id,project_id,task_id,dispatch_id,agent_run_id,span_kind,agent_role,
+                lease_owner,lease_epoch,status,started_at_unix_ms
+             )
+             SELECT ?,?,?,?,?,?,?,?,?,'running',?
+             WHERE EXISTS (
+                SELECT 1 FROM agent_task_dispatches
+                WHERE id=? AND project_id=? AND task_id=?
+                  AND lease_owner=? AND lease_epoch=?
+                  AND lease_expires_at_unix>=? AND status IN ('claimed','running')
+                  AND (? IS NULL OR agent_run_id=?)
+             )",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(span_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(task_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(dispatch_id.clone()),
+                agent_run_id.clone().map(crate::sqlite_writer::SqliteValue::Text)
+                    .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                crate::sqlite_writer::SqliteValue::Text(span_kind),
+                crate::sqlite_writer::SqliteValue::Text(agent_role),
+                crate::sqlite_writer::SqliteValue::Text(lease_owner.clone()),
+                crate::sqlite_writer::SqliteValue::Integer(lease_epoch),
+                crate::sqlite_writer::SqliteValue::Integer(now_unix_ms()),
+                crate::sqlite_writer::SqliteValue::Text(dispatch_id),
+                crate::sqlite_writer::SqliteValue::Text(project_id),
+                crate::sqlite_writer::SqliteValue::Text(task_id),
+                crate::sqlite_writer::SqliteValue::Text(lease_owner),
+                crate::sqlite_writer::SqliteValue::Integer(lease_epoch),
+                crate::sqlite_writer::SqliteValue::Integer(now),
+                agent_run_id.clone().map(crate::sqlite_writer::SqliteValue::Text)
+                    .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                agent_run_id.map(crate::sqlite_writer::SqliteValue::Text)
+                    .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            ],
+        ).expect_rows_affected(1)],
+    ).await.map_err(|error| {
+        if error.contains("expected 1 affected row(s), received 0") {
+            "Dispatch lease changed or expired before Agent span creation".to_owned()
+        } else {
+            format!("Persist Agent execution span through Writer: {error}")
+        }
+    })?;
     Ok(span_id)
 }
 
 pub async fn finish_agent_execution_span(
-    pool: SqlitePool,
+    writer: crate::sqlite_writer::SqliteWriteQueue,
     span_id: String,
     dispatch_id: String,
     lease_owner: String,
@@ -408,7 +415,6 @@ pub async fn finish_agent_execution_span(
     status: String,
     failure_stage: Option<String>,
 ) -> Result<bool, String> {
-    let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
     if !matches!(
         status.as_str(),
         "completed" | "failed" | "cancelled" | "interrupted"
@@ -416,37 +422,39 @@ pub async fn finish_agent_execution_span(
         return Err("Invalid Agent execution span terminal status".into());
     }
     let now = now_unix_ms();
-    let result = sqlx::query(
-        "UPDATE agent_execution_spans
-         SET status=?,ended_at_unix_ms=?,
-             duration_ms=MAX(0,?-started_at_unix_ms),failure_stage=?
-         WHERE span_id=? AND dispatch_id=? AND lease_owner=? AND lease_epoch=?
-           AND status='running'
-           AND EXISTS (
-             SELECT 1 FROM agent_task_dispatches d
-             WHERE d.id=? AND d.lease_owner=? AND d.lease_epoch=?
-               AND d.lease_expires_at_unix>=?
-               AND d.status IN ('claimed','running','completed','failed','cancelled')
-           )",
-    )
-    .bind(status)
-    .bind(now)
-    .bind(now)
-    .bind(failure_stage.map(|value| value.chars().take(128).collect::<String>()))
-    .bind(span_id)
-    // The dispatch identity is also used by the EXISTS fencing predicate below.
-    // Keep the owned values available until both predicates have been bound.
-    .bind(dispatch_id.clone())
-    .bind(lease_owner.clone())
-    .bind(lease_epoch)
-    .bind(dispatch_id)
-    .bind(lease_owner)
-    .bind(lease_epoch)
-    .bind(now_unix())
-    .execute(&mut *connection)
-    .await
-    .map_err(|error| format!("Finalize Agent execution span: {error}"))?;
-    Ok(result.rows_affected() == 1)
+    let result = writer.execute(
+        "engineering.agent_span.finish",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "UPDATE agent_execution_spans
+             SET status=?,ended_at_unix_ms=?,
+                 duration_ms=MAX(0,?-started_at_unix_ms),failure_stage=?
+             WHERE span_id=? AND dispatch_id=? AND lease_owner=? AND lease_epoch=?
+               AND status='running'
+               AND EXISTS (
+                 SELECT 1 FROM agent_task_dispatches d
+                 WHERE d.id=? AND d.lease_owner=? AND d.lease_epoch=?
+                   AND d.lease_expires_at_unix>=?
+                   AND d.status IN ('claimed','running','completed','failed','cancelled')
+               )",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(status),
+                crate::sqlite_writer::SqliteValue::Integer(now),
+                crate::sqlite_writer::SqliteValue::Integer(now),
+                failure_stage.map(|value| crate::sqlite_writer::SqliteValue::Text(
+                    value.chars().take(128).collect::<String>()
+                )).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                crate::sqlite_writer::SqliteValue::Text(span_id),
+                crate::sqlite_writer::SqliteValue::Text(dispatch_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(lease_owner.clone()),
+                crate::sqlite_writer::SqliteValue::Integer(lease_epoch),
+                crate::sqlite_writer::SqliteValue::Text(dispatch_id),
+                crate::sqlite_writer::SqliteValue::Text(lease_owner),
+                crate::sqlite_writer::SqliteValue::Integer(lease_epoch),
+                crate::sqlite_writer::SqliteValue::Integer(now_unix()),
+            ],
+        )],
+    ).await?;
+    Ok(result.rows_affected == 1)
 }
 
 #[derive(Deserialize)]
