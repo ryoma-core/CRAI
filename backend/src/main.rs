@@ -10965,7 +10965,7 @@ async fn search_knowledge_vector_only(
     let results = match retrieval.outcome {
         retriever::TypedRetrievalOutcome::Success | retriever::TypedRetrievalOutcome::Empty => {
             retrieval.results
-        },
+        }
         retriever::TypedRetrievalOutcome::Timeout => {
             return Err((
                 StatusCode::GATEWAY_TIMEOUT,
