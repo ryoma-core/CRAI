@@ -220,11 +220,21 @@ pub(crate) async fn initialize_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
     root: &FsPath,
 ) -> Result<(), String> {
-    let _writer_guard = writer.lock_transaction().await;
-    initialize_inner(pool, root).await
+    // Serialize startup DDL with queued operations, then release the gate
+    // before orphan reconciliation submits its own durable Writer request.
+    {
+        let _writer_guard = writer.lock_transaction().await;
+        initialize_schema(pool, root).await?;
+    }
+    recover_orphan_files(pool, root, Some(writer)).await
 }
 
 async fn initialize_inner(pool: &SqlitePool, root: &FsPath) -> Result<(), String> {
+    initialize_schema(pool, root).await?;
+    recover_orphan_files(pool, root, None).await
+}
+
+async fn initialize_schema(pool: &SqlitePool, root: &FsPath) -> Result<(), String> {
     fs::create_dir_all(root)
         .map_err(|error| format!("Cold Archive directory creation failed: {error}"))?;
     sqlx::raw_sql(
@@ -272,7 +282,7 @@ async fn initialize_inner(pool: &SqlitePool, root: &FsPath) -> Result<(), String
         sqlx::query("ALTER TABLE cold_archive_conversations ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0")
             .execute(pool).await.map_err(|error| error.to_string())?;
     }
-    recover_orphan_files(pool, root).await
+    Ok(())
 }
 
 /// Reconcile a fully published archive whose catalog transaction was interrupted.
@@ -281,6 +291,7 @@ async fn reconcile_orphan_archive(
     pool: &SqlitePool,
     root: &FsPath,
     relative: &str,
+    writer: Option<&crate::sqlite_writer::SqliteWriteQueue>,
 ) -> Result<bool, String> {
     let path = safe_archive_path(root, relative)?;
     let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
@@ -364,67 +375,110 @@ async fn reconcile_orphan_archive(
         .and_then(|value| value.strip_suffix(".jsonl.zst"))
         .ok_or_else(|| "Orphan archive filename is invalid".to_string())?;
     Uuid::parse_str(archive_id).map_err(|_| "Orphan archive ID is invalid".to_string())?;
-    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
-    let still_absent: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM conversations WHERE id=?")
-        .bind(&conversation_id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(|error| error.to_string())?;
-    if still_absent != 0 {
-        return Ok(false);
-    }
-    sqlx::query(
-        "INSERT INTO cold_archives(id,format_version,codec,relative_path,archive_sha256,payload_sha256,compressed_size_bytes,uncompressed_size_bytes,record_count,status) VALUES(?,?, 'zstd',?,?,?,?,?,?,'ready')",
-    )
-    .bind(archive_id)
-    .bind(FORMAT_VERSION)
-    .bind(relative)
-    .bind(sha256(&compressed))
-    .bind(sha256(&payload))
-    .bind(compressed.len() as i64)
-    .bind(payload.len() as i64)
-    .bind(records.len() as i64)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| error.to_string())?;
-    sqlx::query(
-        "INSERT INTO cold_archive_conversations(archive_id,conversation_id,title,created_at,updated_at,message_count,is_archived) VALUES(?,?,?,?,?,?,?)",
-    )
-    .bind(archive_id)
-    .bind(&conversation_id)
-    .bind(&title)
-    .bind(&created_at)
-    .bind(records.iter().find_map(|record| match record {
+    let archive_hash = sha256(&compressed);
+    let payload_hash = sha256(&payload);
+    let updated_at = records.iter().find_map(|record| match record {
         ArchiveRecord::Conversation { updated_at, .. } => Some(updated_at.as_str()),
         _ => None,
-    }).unwrap_or(&created_at))
-    .bind(messages.len() as i64)
-    .bind(is_archived)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| error.to_string())?;
+    }).unwrap_or(&created_at).to_owned();
+    let mut statements = Vec::new();
+    statements.push(crate::sqlite_writer::WriteStatement::new(
+        "INSERT INTO cold_archives(id,format_version,codec,relative_path,archive_sha256,payload_sha256,compressed_size_bytes,uncompressed_size_bytes,record_count,status) SELECT ?,?,'zstd',?,?,?,?,?,?,'ready' WHERE NOT EXISTS(SELECT 1 FROM conversations WHERE id=?)",
+        vec![
+            crate::sqlite_writer::SqliteValue::Text(archive_id.to_owned()),
+            crate::sqlite_writer::SqliteValue::Integer(FORMAT_VERSION),
+            crate::sqlite_writer::SqliteValue::Text(relative.to_owned()),
+            crate::sqlite_writer::SqliteValue::Text(archive_hash),
+            crate::sqlite_writer::SqliteValue::Text(payload_hash),
+            crate::sqlite_writer::SqliteValue::Integer(compressed.len() as i64),
+            crate::sqlite_writer::SqliteValue::Integer(payload.len() as i64),
+            crate::sqlite_writer::SqliteValue::Integer(records.len() as i64),
+            crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
+        ],
+    ).expect_rows_affected(1));
+    statements.push(crate::sqlite_writer::WriteStatement::new(
+        "INSERT INTO cold_archive_conversations(archive_id,conversation_id,title,created_at,updated_at,message_count,is_archived) SELECT ?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM cold_archives WHERE id=?) AND NOT EXISTS(SELECT 1 FROM conversations WHERE id=?)",
+        vec![
+            crate::sqlite_writer::SqliteValue::Text(archive_id.to_owned()),
+            crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
+            crate::sqlite_writer::SqliteValue::Text(title.clone()),
+            crate::sqlite_writer::SqliteValue::Text(created_at.clone()),
+            crate::sqlite_writer::SqliteValue::Text(updated_at),
+            crate::sqlite_writer::SqliteValue::Integer(messages.len() as i64),
+            crate::sqlite_writer::SqliteValue::Integer(is_archived),
+            crate::sqlite_writer::SqliteValue::Text(archive_id.to_owned()),
+            crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
+        ],
+    ).expect_rows_affected(1));
     for (message_id, _, role, content) in &messages {
         if role != "user" && role != "assistant" {
             continue;
         }
         for term in search_terms(content) {
-            sqlx::query(
+            statements.push(crate::sqlite_writer::WriteStatement::new(
                 "INSERT OR IGNORE INTO cold_archive_terms(archive_id,conversation_id,message_id,term) VALUES(?,?,?,?)",
-            )
-            .bind(archive_id)
-            .bind(&conversation_id)
-            .bind(message_id)
-            .bind(term)
-            .execute(&mut *tx)
-            .await
-            .map_err(|error| error.to_string())?;
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(archive_id.to_owned()),
+                    crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(message_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(term),
+                ],
+            ));
         }
     }
-    tx.commit().await.map_err(|error| error.to_string())?;
+    if let Some(writer) = writer {
+        writer.execute("cold-archive.reconcile-orphan", statements)
+            .await
+            .map_err(|error| {
+                if error.contains("expected 1 affected row(s), received 0") {
+                    "Orphan archive reconciliation skipped because its conversation became live".to_owned()
+                } else {
+                    format!("Orphan archive reconciliation Writer failed: {error}")
+                }
+            })?;
+    } else {
+        #[cfg(test)]
+        {
+            let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+            for statement in statements {
+                let mut query = sqlx::query(&statement.sql);
+                for value in statement.binds {
+                    query = match value {
+                        crate::sqlite_writer::SqliteValue::Null => query.bind(Option::<String>::None),
+                        crate::sqlite_writer::SqliteValue::Integer(value) => query.bind(value),
+                        crate::sqlite_writer::SqliteValue::Real(value) => query.bind(value),
+                        crate::sqlite_writer::SqliteValue::Text(value) => query.bind(value),
+                        crate::sqlite_writer::SqliteValue::Blob(value) => query.bind(value),
+                        crate::sqlite_writer::SqliteValue::PreviousText => {
+                            return Err("Unexpected PreviousText in orphan reconciliation".into());
+                        }
+                    };
+                }
+                let result = query.execute(&mut *tx).await.map_err(|error| error.to_string())?;
+                if statement.expected_rows_affected.is_some_and(|expected| expected != result.rows_affected()) {
+                    return Err(format!(
+                        "Orphan reconciliation expected {} affected row(s), received {}",
+                        statement.expected_rows_affected.unwrap(),
+                        result.rows_affected()
+                    ));
+                }
+            }
+            tx.commit().await.map_err(|error| error.to_string())?;
+        }
+        #[cfg(not(test))]
+        {
+            let _ = pool;
+            return Err("Production orphan reconciliation requires the SQLite Writer".into());
+        }
+    }
     Ok(true)
 }
 
-async fn recover_orphan_files(pool: &SqlitePool, root: &FsPath) -> Result<(), String> {
+async fn recover_orphan_files(
+    pool: &SqlitePool,
+    root: &FsPath,
+    writer: Option<&crate::sqlite_writer::SqliteWriteQueue>,
+) -> Result<(), String> {
     let registered = sqlx::query_scalar::<_, String>("SELECT relative_path FROM cold_archives")
         .fetch_all(pool)
         .await
@@ -457,7 +511,7 @@ async fn recover_orphan_files(pool: &SqlitePool, root: &FsPath) -> Result<(), St
             && name.ends_with(".jsonl.zst")
             && !registered.contains(name)
         {
-            match reconcile_orphan_archive(pool, root, name).await {
+            match reconcile_orphan_archive(pool, root, name, writer).await {
                 Ok(true) => eprintln!("Recovered Cold Archive catalog from orphan: {name}"),
                 Ok(false) => eprintln!(
                     "Cold Archive orphan retained because its conversation is still live: {name}"
