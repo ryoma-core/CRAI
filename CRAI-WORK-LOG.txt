@@ -3370,3 +3370,50 @@ Remaining implementation / verification:
 - Only after code and tests are ready, run the Windows validation suite:
   cargo fmt --check, cargo check, clippy, unit/integration tests, and the
   existing CRAI Tester / E2E harness.
+
+
+2026-12-17 — Agent runtime probe health and recovery lease Writer integration
+----------------------------------------------------------------------------
+- Migrated production runtime probe health persistence and bounded-registry
+  pruning into typed Writer operation RuntimeProbeHealthPersist.
+- Migrated the durable all-circuits-open recovery probe lease claim into typed
+  Writer operation RuntimeRecoveryProbeClaim. The conditional UPDATE remains
+  atomic; competing backend Writers cannot both claim the same live lease.
+- The runtime endpoint health SELECT remains a read-only Pool query. Only
+  operational writes are routed through the shared Writer.
+- Added Task IPC routes agent.runtime_probe.health.persist and
+  agent.runtime_probe.recovery.claim, plus typed submit APIs.
+- Updated the persisted circuit-breaker regression test to use the Writer
+  operations across separate Writer instances/pools, covering restart
+  persistence, competing recovery claims, and successful health reset.
+- Removed obsolete test-only Pool write helpers after migrating the regression
+  test. Re-fetched Agent Execution, SQLite Writer and Task Dispatcher; source
+  checks confirm production probe writes use Writer, both Writer operations
+  and IPC routes are registered, and the old Pool write helpers are absent.
+- The remaining direct Pool acquisitions in Agent Execution were reviewed:
+  the production paths are read-only context, metadata, candidate, load or
+  status reads; the remaining transaction-backed Pool helpers are cfg(test).
+- No cargo fmt/check/clippy/tests, cross-process runtime probe test execution,
+  queue saturation/recovery tests or Windows runtime validation were run.
+  Source inspection only; no build/test pass is claimed.
+
+Recent commits:
+- 4967a50faf548b425e0154aa82d62259eab7e7ad
+- 3213c046310e16ca7a43e36d82ea594ac4e00976
+- 5f3d620a88b64175af08aec2f8d6fade6f6558db
+- 153e0f5f4596870aa6505330e405276feb26fe90
+- d7faa8bd3a167dc5dfef043293784a7bf4137194
+- aac2a467fac8a12cb138d07b9dbc10aea7627caf
+- 5bd2381c5494fd34135cb85d464533859b325fa6
+- 2e0d5a78164cd242aedfb3596e2b690d811a48c8
+- 9b3ca8258635ae76fea47a2da82af3ff230632b5
+- 7a9e4561101d5a821b5b02310bfbaf31a93bda7b
+
+Next audit:
+- Continue the global direct Pool-write scan in Agent Execution's adjacent
+  Engineering Intelligence / execution-span lifecycle paths, then proceed
+  through remaining modules identified by CRAI-WORK-LOG.
+- Add focused regression tests for Writer rollback, queue saturation/recovery,
+  dispatch races and migrated Agent lifecycle operations.
+- Only after implementation and tests are ready, run the Windows validation
+  suite specified above.
