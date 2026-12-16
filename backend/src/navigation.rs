@@ -1351,6 +1351,7 @@ pub async fn search(
             state.archive_root.clone(),
             query.to_string(),
             8,
+            Some(&state.user_writer),
         )
         .await
         .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -1990,6 +1991,7 @@ pub async fn resolve(
                 archive_id.to_string(),
                 conversation_id.to_string(),
                 request.source_id.clone(),
+                &state.user_writer,
             )
             .await
             .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?
