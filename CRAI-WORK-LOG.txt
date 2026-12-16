@@ -2381,3 +2381,25 @@ Asset follow-up audit — 2026-12-16
 - This is a scoped source scan, not proof that every indirect write path or
   runtime race is covered. Asset area remains pending Rust compilation,
   integration/concurrency tests and a broader indirect-write audit.
+
+2026-12-16 — Agent Execution transaction inventory refresh
+---------------------------------------------------------
+- Started the next P0-1 area after completing the Asset result-report path.
+- Re-fetched backend/src/agent_execution.rs from master and scanned direct
+  transaction acquisition patterns. The current scan found 26 sites:
+  - 4 test-only transaction sites;
+  - 2 experience revision/consolidation schema or cache lifecycle sites that
+    need bootstrap/runtime classification;
+  - the remaining production candidates include Agent role state persistence,
+    execution-stage fencing, runtime capacity lease admission, round-plan and
+    checkpoint persistence, repair strategy/attempt state, Agent Run
+    finalization, dispatch lease assertions, chat response persistence,
+    verification attachment, resume/cancel transitions and resume-claim
+    recovery.
+- The first role-state path already has an in-transaction helper, but its
+  outer owned-pool wrapper and its fenced variant have separate production
+  call paths. They must be migrated without leaving production callers on the
+  direct-pool wrapper; test fixtures may retain isolated test-only helpers.
+- No Agent Execution source was changed in this inventory step. Do not count
+  this scan as a migration. Function-level classification and typed Writer
+  command design are the next work item. P0-1 remains OPEN.
