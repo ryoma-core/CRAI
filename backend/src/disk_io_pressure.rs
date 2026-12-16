@@ -1,6 +1,5 @@
 //! Windows physical-disk pressure sampling for background maintenance admission.
 use serde::Serialize;
-use serde_json::Value;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::RwLock;
 
