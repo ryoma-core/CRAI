@@ -6591,6 +6591,9 @@ async fn runtime_probe_candidates_queued(
     if !all_open {
         return Ok(filter_runtime_probe_candidates(candidates, &health, now));
     }
+    // Release the read connection before enqueueing a Writer operation. This is
+    // required for single-connection SQLite pools and avoids self-deadlock.
+    drop(connection);
     // A short durable lease allows only one backend process to probe an endpoint
     // when every configured circuit is open. The Writer serializes the claim.
     for candidate in candidates {
