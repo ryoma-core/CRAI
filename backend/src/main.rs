@@ -10954,19 +10954,43 @@ async fn search_knowledge_vector_only(
         ));
     }
 
-    let results = retriever
-        .search_vector_only(&query, request.top_k)
-        .await
-        .map_err(|error| {
-            (
+    let timeout_secs = env::var("CRAI_EMBEDDING_QUERY_TIMEOUT_SECS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| (1..=300).contains(value))
+        .unwrap_or(60);
+    let retrieval = retriever
+        .search_vector_only_typed(
+            &query,
+            request.top_k,
+            Duration::from_secs(timeout_secs),
+        )
+        .await;
+    let results = match retrieval.outcome {
+        retriever::TypedRetrievalOutcome::Success
+        | retriever::TypedRetrievalOutcome::Empty => retrieval.results,
+        retriever::TypedRetrievalOutcome::Timeout => {
+            return Err((
+                StatusCode::GATEWAY_TIMEOUT,
+                Json(json!({
+                    "error": "Vector-only retrieval timed out",
+                    "timeout_seconds": timeout_secs,
+                    "vector_index_state": retriever.vector_index_state()
+                })),
+            ));
+        }
+        retriever::TypedRetrievalOutcome::Failure(details) => {
+            return Err((
                 StatusCode::BAD_GATEWAY,
                 Json(json!({
                     "error": "Vector-only retrieval failed",
-                    "details": error,
+                    "details": details,
                     "vector_index_state": retriever.vector_index_state()
                 })),
-            )
-        })?;
+            ));
+        }
+    };
+    let retrieval_outcome = if results.is_empty() { "empty" } else { "success" };
     let response_results: Vec<Value> = results
         .into_iter()
         .map(|result| {
@@ -10986,6 +11010,7 @@ async fn search_knowledge_vector_only(
     Ok(Json(json!({
         "query": query,
         "retrieval_mode": "vector_only",
+        "retrieval_outcome": retrieval_outcome,
         "vector_index_state": retriever.vector_index_state(),
         "retriever_model": retriever.embedding_model_id(),
         "ann_model": retriever.ann_model_id(),
