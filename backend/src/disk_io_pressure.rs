@@ -41,7 +41,7 @@ impl DiskIoPressure {
         let pressure = Self::default();
         let worker = pressure.clone();
         tokio::spawn(async move {
-            let mut previous = DiskIoLevel::Unavailable;
+            let mut previous = DiskIoLevel::Normal;
             loop {
                 match sample_windows_disk().await {
                     Ok((latency, queue)) => {
