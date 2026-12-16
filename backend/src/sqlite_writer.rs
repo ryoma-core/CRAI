@@ -248,6 +248,9 @@ enum WriterOperation {
     StudioRecoveryFailure {
         command: crate::studio_workflow::RecoveryFailureCommand,
     },
+    StudioDagClaim {
+        command: crate::studio_workflow::DagClaimCommand,
+    },
 }
 
 #[derive(Default)]
@@ -1274,6 +1277,24 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_studio_dag_claim_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::studio_workflow::DagClaimCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "studio_workflow.claim_ready_tasks")?;
+        if !(1..=4).contains(&command.requested) || command.resource_parallelism > 4 {
+            return Err("Invalid DAG claim parallelism".into());
+        }
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::StudioDagClaim { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn execute(
         &self,
         requester: impl Into<String>,
@@ -1515,6 +1536,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::StudioRecoveryFailure { command } =>
                 crate::studio_workflow::fail_recovered_dispatch_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::StudioDagClaim { command } =>
+                crate::studio_workflow::claim_ready_tasks_in_transaction(
                     &mut *transaction, command
                 ).await,
         };
