@@ -173,6 +173,17 @@ pub mod windows {
         serve_with_shutdown(pipe_name, handler, shutdown).await
     }
 
+    /// Start an independently addressable listener for one logical Agent.
+    /// Other Agents can connect with request_to_actor(actor_id, ...).
+    pub async fn serve_for_actor(
+        actor_id: &str,
+        handler: TaskHandler,
+        shutdown: watch::Receiver<bool>,
+    ) -> Result<(), String> {
+        let pipe_name = super::pipe_name_for_actor(actor_id)?;
+        serve_with_shutdown(&pipe_name, handler, shutdown).await
+    }
+
     /// Run the listener until its owner signals shutdown. A connected client
     /// cannot pin shutdown indefinitely: each request has a bounded lifetime.
     pub async fn serve_with_shutdown(
