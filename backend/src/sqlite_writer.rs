@@ -1010,20 +1010,21 @@ mod tests {
                     )
                     .returning_text(),
                     WriteStatement::new(
-                        "INSERT INTO writer_chain_versions(id,source_id,payload) VALUES(?,?,?)",
+                        "INSERT INTO writer_chain_versions(id,source_id,payload) VALUES(?,?,?) RETURNING source_id || '|' || id",
                         vec![
                             SqliteValue::Text("version-1".into()),
                             SqliteValue::PreviousText,
                             SqliteValue::Text("archived".into()),
                         ],
                     )
+                    .returning_text()
                     .expect_rows_affected(1),
                 ],
             )
             .await
             .unwrap();
 
-        assert_eq!(result.returned_text.as_deref(), Some("source-1"));
+        assert_eq!(result.returned_text.as_deref(), Some("source-1|version-1"));
         let source_id: String = sqlx::query_scalar(
             "SELECT source_id FROM writer_chain_versions WHERE id='version-1'",
         )
