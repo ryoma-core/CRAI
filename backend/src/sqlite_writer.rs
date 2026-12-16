@@ -284,6 +284,9 @@ enum WriterOperation {
     WorkspacePatchProposalRollback {
         command: crate::workspace::PatchProposalRollbackCommand,
     },
+    WorkspacePatchBatchCreate {
+        command: crate::workspace::PatchBatchCreateCommand,
+    },
 }
 
 #[derive(Default)]
@@ -1511,6 +1514,28 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_patch_batch_create_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::workspace::PatchBatchCreateCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "workspace.patch_batch.create")?;
+        if command.proposals.is_empty()
+            || command.proposals.len() > 20
+            || command.file_count != command.proposals.len()
+            || command.total_bytes > 5 * 1024 * 1024
+        {
+            return Err("Invalid Patch Batch create command".into());
+        }
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::WorkspacePatchBatchCreate { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn execute(
         &self,
         requester: impl Into<String>,
@@ -1800,6 +1825,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::WorkspacePatchProposalRollback { command } =>
                 crate::workspace::rollback_patch_proposal_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::WorkspacePatchBatchCreate { command } =>
+                crate::workspace::create_patch_batch_in_transaction(
                     &mut *transaction, command
                 ).await,
         };
