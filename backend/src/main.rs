@@ -411,7 +411,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     engineering_intelligence::initialize(&databases.agent).await?;
     native_runtime_telemetry::initialize(&databases.agent).await?;
-    asset_research::initialize(&databases.agent).await?;
     knowledge_graph::initialize(&databases.agent).await?;
     cognitive_memory::initialize(&databases.agent).await?;
     navigation::initialize(&databases.agent).await?;
@@ -459,6 +458,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|error| {
             std::io::Error::other(format!("Agent DB writer initialization failed: {error}"))
         })?;
+    asset_research::initialize(&databases.agent, &agent_writer).await?;
 
     database::spawn_writer_telemetry(user_writer.clone(), agent_writer.clone());
 
