@@ -245,6 +245,9 @@ enum WriterOperation {
     StudioDispatchFailure {
         command: crate::studio_workflow::DispatchFailureCommand,
     },
+    StudioRecoveryFailure {
+        command: crate::studio_workflow::RecoveryFailureCommand,
+    },
 }
 
 #[derive(Default)]
@@ -1256,6 +1259,21 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_studio_recovery_failure_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::studio_workflow::RecoveryFailureCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "studio_workflow.recovery_failure")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::StudioRecoveryFailure { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn execute(
         &self,
         requester: impl Into<String>,
@@ -1493,6 +1511,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::StudioDispatchFailure { command } =>
                 crate::studio_workflow::fail_dispatch_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::StudioRecoveryFailure { command } =>
+                crate::studio_workflow::fail_recovered_dispatch_in_transaction(
                     &mut *transaction, command
                 ).await,
         };
