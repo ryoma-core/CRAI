@@ -151,18 +151,21 @@ async fn persist_vision_report(
         .await
         .map_err(|error| error.to_string())?;
     let digest = hex::encode(Sha256::digest(&bytes));
-    sqlx::query(
-        "INSERT OR REPLACE INTO asset_artifacts(id,asset_project_id,job_id,filename,content_type,size_bytes,sha256,storage_path,created_at_unix)
-         VALUES(?,?,?,'vision-report.json','application/json',?,?,?,?)"
-    )
-    .bind(Uuid::new_v4().to_string())
-    .bind(project_id)
-    .bind(job_id)
-    .bind(bytes.len() as i64)
-    .bind(digest)
-    .bind(path.to_string_lossy().to_string())
-    .bind(now())
-    .execute(&state.agent_db).await.map_err(|error| error.to_string())?;
+    state.agent_writer.execute(
+        "asset.persist_vision_report",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "INSERT OR REPLACE INTO asset_artifacts(id,asset_project_id,job_id,filename,content_type,size_bytes,sha256,storage_path,created_at_unix) VALUES(?,?,?,'vision-report.json','application/json',?,?,?,?)",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(Uuid::new_v4().to_string()),
+                crate::sqlite_writer::SqliteValue::Text(project_id.to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(job_id.to_owned()),
+                crate::sqlite_writer::SqliteValue::Integer(bytes.len() as i64),
+                crate::sqlite_writer::SqliteValue::Text(digest),
+                crate::sqlite_writer::SqliteValue::Text(path.to_string_lossy().to_string()),
+                crate::sqlite_writer::SqliteValue::Integer(now()),
+            ],
+        )],
+    ).await.map_err(|error| error.to_string())?;
     Ok(())
 }
 
@@ -464,16 +467,17 @@ async fn authenticate_agent(
         .ok_or_else(|| err(StatusCode::UNAUTHORIZED,"Agent token is not recognized or has been revoked"))?;
     let id: String = row.get("id");
     let project_id: String = row.get("asset_project_id");
-    let refreshed = sqlx::query(
-        "UPDATE asset_agents SET last_seen_unix=?,status='online'
-         WHERE id=? AND status IN ('paired','online')",
-    )
-    .bind(now())
-    .bind(&id)
-    .execute(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if refreshed.rows_affected() != 1 {
+    let refreshed = state.agent_writer.execute(
+        "asset.authenticate_agent",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "UPDATE asset_agents SET last_seen_unix=?,status='online' WHERE id=? AND status IN ('paired','online')",
+            vec![
+                crate::sqlite_writer::SqliteValue::Integer(now()),
+                crate::sqlite_writer::SqliteValue::Text(id.clone()),
+            ],
+        )],
+    ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if refreshed.rows_affected != 1 {
         return Err(err(
             StatusCode::UNAUTHORIZED,
             "Agent was revoked while authentication was in progress",
@@ -507,16 +511,18 @@ pub async fn create_project(
             .await?;
     }
     let id = Uuid::new_v4().to_string();
-    sqlx::query(
-        "INSERT INTO asset_projects(id,name,description,target_project_id) VALUES(?,?,?,?)",
-    )
-    .bind(&id)
-    .bind(name)
-    .bind(p.description)
-    .bind(&target_project_id)
-    .execute(&state.agent_db)
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    state.agent_writer.execute(
+        "asset.create_project",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "INSERT INTO asset_projects(id,name,description,target_project_id) VALUES(?,?,?,?)",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(name.to_owned()),
+                p.description.map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                target_project_id.clone().map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            ],
+        )],
+    ).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(
         json!({"id":id,"name":name,"target_project_id":target_project_id,"project_type":"asset","agent_status":"not_paired"}),
     ))
@@ -566,17 +572,17 @@ pub async fn update_target_project(
         crate::agent_control::require_permission(&state, project_id, "workspace.write", "project")
             .await?;
     }
-    let changed = sqlx::query(
-        "UPDATE asset_projects
-         SET target_project_id=?, updated_at=CURRENT_TIMESTAMP
-         WHERE id=?",
-    )
-    .bind(&target_project_id)
-    .bind(&id)
-    .execute(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if changed.rows_affected() == 0 {
+    let changed = state.agent_writer.execute(
+        "asset.update_project_target",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "UPDATE asset_projects SET target_project_id=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
+            vec![
+                target_project_id.clone().map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                crate::sqlite_writer::SqliteValue::Text(id.clone()),
+            ],
+        )],
+    ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if changed.rows_affected == 0 {
         return Err(err(StatusCode::NOT_FOUND, "Asset Project was not found"));
     }
     Ok(Json(json!({
@@ -603,9 +609,18 @@ pub async fn create_pairing_code(
     }
     let code = Uuid::new_v4().simple().to_string()[..16].to_uppercase();
     let timestamp = now();
-    sqlx::query("INSERT INTO asset_pairing_codes(code_hash,asset_project_id,expires_at_unix,created_at_unix) VALUES(?,?,?,?)")
-        .bind(hash(&code)).bind(&id).bind(timestamp+600).bind(timestamp)
-        .execute(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    state.agent_writer.execute(
+        "asset.create_pairing_code",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "INSERT INTO asset_pairing_codes(code_hash,asset_project_id,expires_at_unix,created_at_unix) VALUES(?,?,?,?)",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(hash(&code)),
+                crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                crate::sqlite_writer::SqliteValue::Integer(timestamp + 600),
+                crate::sqlite_writer::SqliteValue::Integer(timestamp),
+            ],
+        )],
+    ).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(
         json!({"project_id":id,"pairing_code":code,"expires_in_seconds":600}),
     ))
@@ -719,6 +734,29 @@ pub async fn heartbeat_agent(
     ))
 }
 
+async fn renew_agent_job_lease_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    device_id: &str,
+    project_id: &str,
+    job_id: &str,
+    timestamp: i64,
+) -> Result<bool, String> {
+    let renewed = writer.execute(
+        "asset.renew_agent_job_lease",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "UPDATE asset_jobs SET updated_at_unix=? WHERE id=? AND asset_project_id=? AND agent_id=? AND status='running' AND updated_at_unix>?",
+            vec![
+                crate::sqlite_writer::SqliteValue::Integer(timestamp),
+                crate::sqlite_writer::SqliteValue::Text(job_id.to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(project_id.to_owned()),
+                crate::sqlite_writer::SqliteValue::Text(device_id.to_owned()),
+                crate::sqlite_writer::SqliteValue::Integer(timestamp.saturating_sub(ASSET_JOB_LEASE_TTL_SECONDS)),
+            ],
+        )],
+    ).await?;
+    Ok(renewed.rows_affected == 1)
+}
+
 async fn renew_agent_job_lease(
     pool: &SqlitePool,
     device_id: &str,
@@ -748,10 +786,15 @@ pub async fn heartbeat_job(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let (device_id, project_id) = authenticate_agent(&state, &headers).await?;
     let timestamp = now();
-    let renewed =
-        renew_agent_job_lease(&state.agent_db, &device_id, &project_id, &job_id, timestamp)
-            .await
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let renewed = renew_agent_job_lease_queued(
+        &state.agent_writer,
+        &device_id,
+        &project_id,
+        &job_id,
+        timestamp,
+    )
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if !renewed {
         return Err(err(
             StatusCode::CONFLICT,
@@ -2567,12 +2610,19 @@ pub async fn add_conversation_message(
     }
     let id = Uuid::new_v4().to_string();
     let timestamp = now();
-    sqlx::query(
-        "INSERT INTO asset_conversation_messages(id,asset_project_id,job_id,role,content,created_at_unix)
-         VALUES(?,?,?,'user',?,?)"
-    ).bind(&id).bind(&project_id).bind(&request.job_id).bind(content).bind(timestamp)
-        .execute(&state.agent_db).await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    state.agent_writer.execute(
+        "asset.add_conversation_message",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "INSERT INTO asset_conversation_messages(id,asset_project_id,job_id,role,content,created_at_unix) VALUES(?,?,?,'user',?,?)",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+                request.job_id.clone().map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                crate::sqlite_writer::SqliteValue::Text(content.to_owned()),
+                crate::sqlite_writer::SqliteValue::Integer(timestamp),
+            ],
+        )],
+    ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(json!({
         "id": id,
         "asset_project_id": project_id,
