@@ -1125,6 +1125,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn duplicate_request_id_rejects_a_different_write_intent() {
+        let (pool, writer) = queue().await;
+        let first = writer
+            .submit_with_request_id(
+                "stable-request-conflict",
+                "retry-test",
+                vec![WriteStatement::new(
+                    "INSERT INTO queue_test(value) VALUES(?)",
+                    vec![SqliteValue::Text("original-intent".into())],
+                )],
+            )
+            .await
+            .unwrap();
+        first.wait().await.unwrap();
+
+        let conflicting = writer
+            .submit_with_request_id(
+                "stable-request-conflict",
+                "retry-test",
+                vec![WriteStatement::new(
+                    "INSERT INTO queue_test(value) VALUES(?)",
+                    vec![SqliteValue::Text("different-intent".into())],
+                )],
+            )
+            .await
+            .unwrap();
+        let error = conflicting.wait().await.unwrap_err();
+        assert!(error.contains("different write intent"));
+
+        let values: Vec<String> =
+            sqlx::query_scalar("SELECT value FROM queue_test ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(values, vec!["original-intent"]);
+        pool.close().await;
+    }
+
+    #[tokio::test]
     async fn startup_recovers_durable_queued_requests() {
         let pool = SqlitePoolOptions::new()
             .max_connections(2)
