@@ -1615,3 +1615,34 @@ Verification:
   the Writer serialization gate. A future startup lifecycle pass should move
   schema mutation into an explicit Writer bootstrap operation before enabling
   request admission.
+
+
+2026-12-16 — Cross-System Ledger projection rebuild Writer path
+----------------------------------------------------------------
+- Added typed cross_system.projection.rebuild Writer operation.
+- Projection rebuild now runs the full ledger scan, deterministic projection
+  materialization and checkpoint persistence inside the Writer-owned
+  transaction.
+- Both the explicit projection rebuild endpoint and the post-ingest
+  reconciliation path submit the same Writer task. The prior HTTP handler
+  WriterTransactionGuard + direct BEGIN IMMEDIATE transaction was removed.
+- Schema ensure remains a separate schema-initialization operation.
+- The direct transaction wrapper is now cfg(test) only so projection checkpoint
+  tests can continue exercising the transaction helper with an isolated pool.
+
+Changed files:
+- backend/src/cross_system_ledger.rs
+- backend/src/sqlite_writer.rs
+
+Commits:
+- 8a2bceb5819dfc23c86020f25f61b97e5de4356c — projection rebuild helper and
+  Writer-backed handler.
+- 04237e171dde9d122757693fe21fe7e7ddc4d418 — typed Writer operation.
+- 2a34808a0610e4df0bb60ded96ef4492aabe2b43 — reconciliation uses Writer;
+  direct transaction wrapper restricted to tests.
+
+Verification:
+- Re-fetched Cross-System Ledger and Writer sources. Confirmed the production
+  rebuild and reconciliation paths submit through Writer; direct rebuild
+  transaction helper wrapper is cfg(test).
+- No cargo fmt/check/test or projection concurrency test was run.
