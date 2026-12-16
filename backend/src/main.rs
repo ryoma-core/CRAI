@@ -153,7 +153,7 @@ fn acquire_single_instance_lock() -> std::io::Result<WindowsSingleInstance> {
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
-    let handle = unsafe { CreateMutexW(ptr::null_mut(), 1, name.as_ptr()) };
+    let handle = unsafe { CreateMutexW(ptr::null_mut(), 0, name.as_ptr()) };
     if handle.is_null() {
         return Err(io::Error::last_os_error());
     }
