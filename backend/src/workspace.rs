@@ -2202,7 +2202,7 @@ pub async fn update_project(
         )],
     ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
-    if result.rows_affected() == 0 {
+    if result.rows_affected == 0 {
         return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
     }
 
@@ -2720,7 +2720,7 @@ pub async fn delete_conversation(
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
-    if result.rows_affected() == 0 {
+    if result.rows_affected == 0 {
         return Err(api_error(StatusCode::NOT_FOUND, "Conversation not found"));
     }
 
@@ -2743,7 +2743,7 @@ pub async fn archive_conversation(
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
-    if result.rows_affected() == 0 {
+    if result.rows_affected == 0 {
         return Err(api_error(StatusCode::NOT_FOUND, "Conversation not found"));
     }
 
@@ -2798,7 +2798,7 @@ pub async fn restore_archive(
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
-    if result.rows_affected() == 0 {
+    if result.rows_affected == 0 {
         return Err(api_error(
             StatusCode::NOT_FOUND,
             "Archived conversation not found",
@@ -2827,7 +2827,7 @@ pub async fn delete_archive(
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
-    if result.rows_affected() == 0 {
+    if result.rows_affected == 0 {
         return Err(api_error(
             StatusCode::NOT_FOUND,
             "Archived conversation not found",
