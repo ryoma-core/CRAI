@@ -410,6 +410,9 @@ enum WriterOperation {
     WorkspaceProjectDelete {
         command: crate::workspace::DeleteProjectCommand,
     },
+    CompilerCheckResultPersist {
+        command: crate::compiler_check::PersistCompilerCheckResultCommand,
+    },
     WorkspacePatchBatchCreate {
         command: crate::workspace::PatchBatchCreateCommand,
     },
@@ -1910,6 +1913,21 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_persist_compiler_check_result_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::compiler_check::PersistCompilerCheckResultCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "compiler.check.result.persist")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::CompilerCheckResultPersist { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn submit_fail_dispatch_after_resume_claim_miss_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
@@ -2745,6 +2763,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::WorkspaceProjectDelete { command } =>
                 crate::workspace::delete_project_in_writer_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::CompilerCheckResultPersist { command } =>
+                crate::compiler_check::persist_compiler_check_result_in_writer_transaction(
                     &mut *transaction, command
                 ).await,
             WriterOperation::AssetAgentEnroll { command } =>
