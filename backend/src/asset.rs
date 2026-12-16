@@ -4000,7 +4000,7 @@ pub async fn report_job_result(
         .as_ref()
         .is_some_and(|report| !vision_report_passes(report));
     let effective_success = p.success && !quality_failed && !verification_failed && !vision_failed;
-    let mut failure_feedback = if !effective_success && p.cancelled != Some(true) {
+    let failure_feedback = if !effective_success && p.cancelled != Some(true) {
         let mut parts = Vec::new();
         if let Some(error) = p.error.as_deref().filter(|v| !v.trim().is_empty()) {
             parts.push(format!(
