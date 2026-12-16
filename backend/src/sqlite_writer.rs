@@ -371,6 +371,9 @@ enum WriterOperation {
     AgentRunFinalize {
         command: crate::agent_execution::FinalizeAgentRunCommand,
     },
+    AgentRunVerificationAttach {
+        command: crate::agent_execution::AttachAgentRunVerificationCommand,
+    },
     WorkspacePatchBatchCreate {
         command: crate::workspace::PatchBatchCreateCommand,
     },
@@ -1676,6 +1679,21 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_attach_agent_run_verification_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::agent_execution::AttachAgentRunVerificationCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "agent.run.verification.attach")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::AgentRunVerificationAttach { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn submit_fail_dispatch_after_resume_claim_miss_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
@@ -2459,6 +2477,10 @@ async fn process_request_once(
                 ).await,
             WriterOperation::AgentRunFinalize { command } =>
                 crate::agent_execution::finalize_agent_run_in_writer_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::AgentRunVerificationAttach { command } =>
+                crate::agent_execution::attach_agent_run_verification_in_writer_transaction(
                     &mut *transaction, command
                 ).await,
             WriterOperation::AssetAgentEnroll { command } =>
