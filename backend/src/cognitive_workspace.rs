@@ -789,7 +789,7 @@ impl WorkspaceManager {
             "record_kind": "agent_task", "source_id": task_id
         }));
         let index = self.index_name(WorkspaceIndex::Metadata);
-        let url = self.url(&format!("{index}/_update/{id}?refresh=false"))?;
+        let url = self.url(&format!("{index}/_update/{id}?retry_on_conflict=3&refresh=false"))?;
         let now_ms = unix_time_ms();
         let response: Value = self.authenticated(self.client.post(&url))
             .json(&json!({
@@ -823,7 +823,7 @@ impl WorkspaceManager {
             "record_kind": "agent_task", "source_id": task_id
         }));
         let index = self.index_name(WorkspaceIndex::Metadata);
-        let url = self.url(&format!("{index}/_update/{id}?refresh=false"))?;
+        let url = self.url(&format!("{index}/_update/{id}?retry_on_conflict=3&refresh=false"))?;
         let (status, value, error) = match result {
             Ok(value) => ("succeeded", Some(value), None),
             Err(error) if error.code == crate::task_protocol::TaskErrorCode::Cancelled => {
@@ -865,7 +865,7 @@ impl WorkspaceManager {
             "record_kind": "agent_task", "source_id": task_id
         }));
         let index = self.index_name(WorkspaceIndex::Metadata);
-        let url = self.url(&format!("{index}/_update/{id}?refresh=false"))?;
+        let url = self.url(&format!("{index}/_update/{id}?retry_on_conflict=3&refresh=false"))?;
         let now_ms = unix_time_ms();
         let retention_secs = retention.as_secs().min(i64::MAX as u64) as i64;
         let response: Value = self.authenticated(self.client.post(&url))
