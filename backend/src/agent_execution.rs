@@ -15607,61 +15607,65 @@ mod tests {
         .execute(&pool)
         .await
         .unwrap();
-
+        let writer = crate::sqlite_writer::SqliteWriteQueue::start(
+            pool.clone(), "runtime-probe-writer-1",
+        ).await.unwrap();
         for _ in 0..3 {
-            super::record_runtime_probe_health(pool.clone(), "http://runtime-a".to_owned(), false)
-                .await
-                .unwrap();
+            super::record_runtime_probe_health_queued(
+                &writer, "http://runtime-a".to_owned(), false,
+            ).await.unwrap();
         }
+        writer.shutdown().await.unwrap();
         pool.close().await;
 
-        // A fresh pool simulates a backend process restart. Circuit state must
-        // still suppress the unhealthy endpoint while retaining a recovery route.
+        // A fresh pool and Writer simulate a backend process restart.
         let restarted_pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(database_options.clone())
+            .await
+            .unwrap();
+        let restarted_writer = crate::sqlite_writer::SqliteWriteQueue::start(
+            restarted_pool.clone(), "runtime-probe-writer-2",
+        ).await.unwrap();
+        let selected = super::runtime_probe_candidates_queued(
+            restarted_pool.clone(), &restarted_writer,
+            vec!["http://runtime-a".into(), "http://runtime-b".into()],
+        ).await.unwrap();
+        assert_eq!(selected, vec!["http://runtime-b".to_string()]);
+
+        // A second independent Writer models another backend process. Only one
+        // process may claim the short recovery lease for the open endpoint.
+        let competing_pool = SqlitePoolOptions::new()
             .max_connections(1)
             .connect_with(database_options)
             .await
             .unwrap();
-        let selected = super::runtime_probe_candidates(
-            restarted_pool.clone(),
-            vec!["http://runtime-a".into(), "http://runtime-b".into()],
-        )
-        .await
-        .unwrap();
-        assert_eq!(selected, vec!["http://runtime-b".to_string()]);
-
-        // With only the open endpoint in scope, one process claims its
-        // recovery lease and a competing process receives no probe candidate.
-        let recovery = super::runtime_probe_candidates(
-            restarted_pool.clone(),
+        let competing_writer = crate::sqlite_writer::SqliteWriteQueue::start(
+            competing_pool.clone(), "runtime-probe-writer-3",
+        ).await.unwrap();
+        let recovery = super::runtime_probe_candidates_queued(
+            restarted_pool.clone(), &restarted_writer,
             vec!["http://runtime-a".into()],
-        )
-        .await
-        .unwrap();
+        ).await.unwrap();
         assert_eq!(recovery, vec!["http://runtime-a".to_string()]);
-        let competing_recovery = super::runtime_probe_candidates(
-            restarted_pool.clone(),
+        let competing_recovery = super::runtime_probe_candidates_queued(
+            competing_pool.clone(), &competing_writer,
             vec!["http://runtime-a".into()],
-        )
-        .await
-        .unwrap();
+        ).await.unwrap();
         assert!(competing_recovery.is_empty());
 
-        super::record_runtime_probe_health(
-            restarted_pool.clone(),
-            "http://runtime-a".to_owned(),
-            true,
-        )
-        .await
-        .unwrap();
-        let recovered = super::runtime_probe_candidates(
-            restarted_pool.clone(),
+        super::record_runtime_probe_health_queued(
+            &competing_writer, "http://runtime-a".to_owned(), true,
+        ).await.unwrap();
+        let recovered = super::runtime_probe_candidates_queued(
+            restarted_pool.clone(), &restarted_writer,
             vec!["http://runtime-a".into()],
-        )
-        .await
-        .unwrap();
+        ).await.unwrap();
         assert_eq!(recovered, vec!["http://runtime-a".to_string()]);
 
+        competing_writer.shutdown().await.unwrap();
+        restarted_writer.shutdown().await.unwrap();
+        competing_pool.close().await;
         restarted_pool.close().await;
         let _ = std::fs::remove_file(database_path);
     }
