@@ -2489,3 +2489,61 @@ Next Agent Execution targets:
 - Continue by transaction group: runtime capacity lease admission, round-plan
   and checkpoint persistence, repair strategy/attempt state, Agent Run
   finalization, cancellation/resume and verification attachment.
+
+2026-12-16 — Agent Execution Writer integration: fenced role state + stage
+---------------------------------------------------------------------------
+- Re-read the Master Execution Checklist and current Agent Execution, SQLite
+  Writer and Task Dispatcher sources before continuing.
+- Extended PersistAgentRoleStateCommand with explicit task and dispatch lease
+  identity. The Writer transaction now validates dispatch id, project, task,
+  run, running status, lease owner, lease epoch and expiry before any role-state
+  mutation. A stale or reassigned lease aborts the Writer transaction.
+- Moved fenced role-state persistence into the same Writer-owned transaction:
+  role state, task role state, shared Agent Workspace updates and terminal
+  role-message publication remain atomic. The production model-request paths
+  (running, completed, warning and failure checkpoints) now submit through
+  agent_writer. Pool-based fenced helpers are retained only under cfg(test)
+  for existing regression fixtures.
+- Added SetAgentExecutionStageCommand and
+  set_agent_execution_stage_in_writer_transaction. Lazy execution-state
+  backfill, stage transition, round/action cursor changes, budget timestamps
+  and dispatch lease validation now run in one Writer transaction.
+- Migrated both production execution-stage call sites to agent_writer and
+  added Writer operation, submit API and Task IPC route
+  agent.execution.stage.set. Pool-based stage helpers remain test-only.
+- Re-fetched all changed files from master. Source checks confirm both typed
+  commands, transaction helpers, Writer variants, submit APIs, dispatch
+  handlers and IPC routes are present. Production call sites use the Writer
+  wrappers; the old pool-fenced functions are cfg(test)-only.
+- A fresh syntactic scan of agent_execution.rs still finds 32 direct
+  transaction-acquisition patterns. This count includes test-only helpers and
+  test fixtures; it is not a production-only count. The earlier inventory's
+  "26 total / 4 test-only" count was inaccurate. Function-level classification
+  and migration of the remaining production candidates are still required.
+- No cargo fmt, cargo check, clippy, unit/integration tests, Windows runtime
+  tests, queue saturation/recovery tests or shutdown tests were executed.
+  These changes are source-level only and must not be treated as build/test
+  verification. Agent Execution remains incomplete; Master checklist states
+  remain unchanged.
+
+Commits:
+- f9af50b11d7d75e9da915fdcebbe8cdf4f276648 — dispatch-fenced role-state
+  transaction moved into Writer.
+- b3587d27f2b0eb3b85963788e2fc3bf72f2b0eb3b — preserve task identity for
+  terminal message publication.
+- 8d836fab47ecbcf85bf174686b3a4abe4e9d74ff — production fenced role-state
+  call sites routed through Writer.
+- b94abf0aab9d6aa7b240c69bd655a48611fee4b5 — typed role-state command
+  definition restored after helper extraction.
+- 396a1c5d8d6749979c4ecfa3d013967b89a97322 — execution-stage transaction
+  helper and queued wrapper.
+- f4b6dcb8721311d290f581d2dd22ef003ae0e4f8 — Writer operation/API for stage.
+- eaa3c0b7a229a40607b666d00ee0c1f973130575 — Task IPC route for stage.
+
+Next Agent Execution targets:
+- Runtime capacity lease admission and renewal.
+- Round-plan, action append and checkpoint persistence, including nested
+  transaction at the checkpoint path.
+- Repair strategy/attempt state and Agent Run finalization.
+- Dispatch lease assertions, chat response persistence, verification
+  attachment, cancellation/resume transitions and resume-claim recovery.
