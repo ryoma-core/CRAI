@@ -791,22 +791,20 @@ pub async fn cancel_job(
     authorize_project(&state, &headers, &asset_project_id, true).await?;
 
     let timestamp = now();
-    let result = sqlx::query(
-        "UPDATE asset_research_jobs
-         SET status=CASE WHEN status='queued' THEN 'cancelled' ELSE 'cancel_requested' END,
-             completed_at_unix=CASE WHEN status='queued' THEN ? ELSE completed_at_unix END,
-             updated_at_unix=?
-         WHERE id=? AND asset_project_id=? AND status IN ('queued','running')",
-    )
-    .bind(timestamp)
-    .bind(timestamp)
-    .bind(&research_job_id)
-    .bind(&asset_project_id)
-    .execute(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let result = state.agent_writer.execute(
+        "asset_research.cancel_job",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "UPDATE asset_research_jobs SET status=CASE WHEN status='queued' THEN 'cancelled' ELSE 'cancel_requested' END,completed_at_unix=CASE WHEN status='queued' THEN ? ELSE completed_at_unix END,updated_at_unix=? WHERE id=? AND asset_project_id=? AND status IN ('queued','running')",
+            vec![
+                crate::sqlite_writer::SqliteValue::Integer(timestamp),
+                crate::sqlite_writer::SqliteValue::Integer(timestamp),
+                crate::sqlite_writer::SqliteValue::Text(research_job_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(asset_project_id.clone()),
+            ],
+        )],
+    ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
-    if result.rows_affected() == 0 {
+    if result.rows_affected == 0 {
         return Err(err(StatusCode::CONFLICT, "Research Job is not cancellable"));
     }
 
@@ -836,26 +834,22 @@ pub async fn update_brief(
 
     let digest = hex::encode(Sha256::digest(input.content.as_bytes()));
     let timestamp = now();
-    let result = sqlx::query(
-        "UPDATE asset_design_briefs
-         SET content=?,content_sha256=?,updated_at_unix=?
-         WHERE research_job_id=? AND asset_project_id=? AND status='draft'
-           AND EXISTS(
-               SELECT 1 FROM asset_research_jobs
-               WHERE id=? AND status='succeeded'
-           )",
-    )
-    .bind(&input.content)
-    .bind(digest)
-    .bind(timestamp)
-    .bind(&research_job_id)
-    .bind(&asset_project_id)
-    .bind(&research_job_id)
-    .execute(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let result = state.agent_writer.execute(
+        "asset_research.update_brief",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "UPDATE asset_design_briefs SET content=?,content_sha256=?,updated_at_unix=? WHERE research_job_id=? AND asset_project_id=? AND status='draft' AND EXISTS(SELECT 1 FROM asset_research_jobs WHERE id=? AND status='succeeded')",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(input.content.clone()),
+                crate::sqlite_writer::SqliteValue::Text(digest),
+                crate::sqlite_writer::SqliteValue::Integer(timestamp),
+                crate::sqlite_writer::SqliteValue::Text(research_job_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(asset_project_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(research_job_id.clone()),
+            ],
+        )],
+    ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
-    if result.rows_affected() == 0 {
+    if result.rows_affected == 0 {
         return Err(err(
             StatusCode::CONFLICT,
             "Only a completed Research Job with a draft brief can be edited",
@@ -876,25 +870,21 @@ pub async fn approve_brief(
     authorize_project(&state, &headers, &asset_project_id, true).await?;
 
     let timestamp = now();
-    let result = sqlx::query(
-        "UPDATE asset_design_briefs
-         SET status='approved',approved_at_unix=?,updated_at_unix=?
-         WHERE research_job_id=? AND asset_project_id=? AND status='draft'
-           AND EXISTS(
-               SELECT 1 FROM asset_research_jobs
-               WHERE id=? AND status='succeeded'
-           )",
-    )
-    .bind(timestamp)
-    .bind(timestamp)
-    .bind(&research_job_id)
-    .bind(&asset_project_id)
-    .bind(&research_job_id)
-    .execute(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let result = state.agent_writer.execute(
+        "asset_research.approve_brief",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "UPDATE asset_design_briefs SET status='approved',approved_at_unix=?,updated_at_unix=? WHERE research_job_id=? AND asset_project_id=? AND status='draft' AND EXISTS(SELECT 1 FROM asset_research_jobs WHERE id=? AND status='succeeded')",
+            vec![
+                crate::sqlite_writer::SqliteValue::Integer(timestamp),
+                crate::sqlite_writer::SqliteValue::Integer(timestamp),
+                crate::sqlite_writer::SqliteValue::Text(research_job_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(asset_project_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(research_job_id.clone()),
+            ],
+        )],
+    ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
-    if result.rows_affected() == 0 {
+    if result.rows_affected == 0 {
         return Err(err(
             StatusCode::CONFLICT,
             "A completed draft Design Brief is required for approval",
