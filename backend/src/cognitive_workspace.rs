@@ -701,7 +701,7 @@ impl WorkspaceManager {
             .json(&json!({
                 "script": {
                     "lang": "painless",
-                    "source": "if (ctx._source.workspace_state == 'active' && !(ctx._source.cleanup_requested ?: false)) { List admissions = ctx._source.active_task_admissions; if (admissions == null) { admissions = new ArrayList(); ctx._source.active_task_admissions = admissions; } if (!admissions.contains(params.admission_id)) { admissions.add(params.admission_id); } } else { ctx.op = 'noop'; }",
+                    "source": "if ((ctx._source.workspace_state ?: 'active') == 'active' && !(ctx._source.cleanup_requested ?: false)) { List admissions = ctx._source.active_task_admissions; if (admissions == null) { admissions = new ArrayList(); ctx._source.active_task_admissions = admissions; } if (!admissions.contains(params.admission_id)) { admissions.add(params.admission_id); } } else { ctx.op = 'noop'; }",
                     "params": { "admission_id": admission_id }
                 }
             }))
