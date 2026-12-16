@@ -631,6 +631,90 @@ pub async fn rollback_patch_proposal_in_transaction(
     }))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PatchBatchApproveCommand {
+    pub project_id: String,
+    pub batch_id: String,
+}
+
+pub async fn approve_patch_batch_in_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &PatchBatchApproveCommand,
+) -> Result<Value, String> {
+    let row = sqlx::query(
+        "SELECT status, file_count FROM project_patch_batches WHERE id = ? AND project_id = ?",
+    )
+    .bind(&command.batch_id)
+    .bind(&command.project_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| format!("Patch batch lookup failed: {error}"))?
+    .ok_or_else(|| "PATCH_BATCH_NOT_FOUND: Patch batch not found".to_owned())?;
+    let status: String = row.try_get("status")
+        .map_err(|error| format!("Patch batch status read failed: {error}"))?;
+    let expected_count: i64 = row.try_get("file_count")
+        .map_err(|error| format!("Patch batch file count read failed: {error}"))?;
+    if status != "proposed" {
+        return Err("PATCH_BATCH_CONFLICT: Only proposed batches can be approved".into());
+    }
+
+    let result = sqlx::query(
+        "UPDATE project_patch_proposals SET status = 'approved', updated_at = CURRENT_TIMESTAMP
+         WHERE id IN (
+             SELECT proposal_id FROM project_patch_batch_items WHERE batch_id = ?
+         ) AND status = 'proposed'",
+    )
+    .bind(&command.batch_id)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| format!("Patch proposal approval failed: {error}"))?;
+    if result.rows_affected() as i64 != expected_count {
+        return Err("PATCH_BATCH_CONFLICT: Batch contains a missing or non-proposed file patch".into());
+    }
+
+    let batch_update = sqlx::query(
+        "UPDATE project_patch_batches SET status = 'approved', updated_at = CURRENT_TIMESTAMP
+         WHERE id = ? AND project_id = ? AND status = 'proposed'",
+    )
+    .bind(&command.batch_id)
+    .bind(&command.project_id)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| format!("Patch batch approval state update failed: {error}"))?;
+    if batch_update.rows_affected() != 1 {
+        return Err("PATCH_BATCH_CONFLICT: Patch batch changed before approval could be committed".into());
+    }
+
+    crate::semantic_repair_lineage::record_in_transaction(
+        connection,
+        &command.project_id,
+        None,
+        &command.batch_id,
+        "approved",
+        "Patch Batch explicitly approved for supervised application",
+        json!({"file_count":expected_count}),
+    )
+    .await
+    .map_err(|error| format!("Repair lineage approval recording failed: {error}"))?;
+    agent_control::record_event_in_transaction(
+        connection,
+        &command.project_id,
+        "patch_batch.approved",
+        Some(&command.batch_id),
+        json!({"file_count":expected_count}),
+    )
+    .await
+    .map_err(|error| format!("Patch batch approval audit recording failed: {error}"))?;
+
+    Ok(json!({
+        "batch_id":command.batch_id,
+        "status":"approved",
+        "file_count":expected_count,
+        "applied":false,
+        "audit_recorded":true
+    }))
+}
+
 async fn release_patch_lock(state: &AppState, patch_id: &str) {
     let _ = state.agent_writer.execute(
         "workspace.release_patch_lock",
@@ -4204,83 +4288,28 @@ pub async fn approve_patch_batch(
     Path((project_id, batch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let _agent_writer_guard = state.agent_writer.lock_transaction().await;
-    let mut tx = state
-        .agent_db
-        .begin()
+    let command = PatchBatchApproveCommand {
+        project_id: project_id.clone(),
+        batch_id: batch_id.clone(),
+    };
+    let task = workspace_writer_task("workspace.patch_batch.approve");
+    let ticket = state.agent_writer
+        .submit_patch_batch_approve_task(&task, command)
         .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let row = sqlx::query(
-        "SELECT status, file_count FROM project_patch_batches WHERE id = ? AND project_id = ?",
-    )
-    .bind(&batch_id)
-    .bind(&project_id)
-    .fetch_optional(&mut *tx)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch batch not found"))?;
-    let status: String = row.get("status");
-    let expected_count: i64 = row.get("file_count");
-    if status != "proposed" {
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "Only proposed batches can be approved",
-        ));
-    }
-    let result = sqlx::query("UPDATE project_patch_proposals SET status = 'approved', updated_at = CURRENT_TIMESTAMP WHERE id IN (SELECT proposal_id FROM project_patch_batch_items WHERE batch_id = ?) AND status = 'proposed'")
-        .bind(&batch_id).execute(&mut *tx).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if result.rows_affected() as i64 != expected_count {
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "Batch contains a missing or non-proposed file patch",
-        ));
-    }
-    let batch_update = sqlx::query("UPDATE project_patch_batches SET status = 'approved', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ? AND status = 'proposed'")
-        .bind(&batch_id).bind(&project_id).execute(&mut *tx).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if batch_update.rows_affected() != 1 {
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "Patch batch changed before approval could be committed",
-        ));
-    }
-    crate::semantic_repair_lineage::record_in_transaction(
-        &mut *tx,
-        &project_id,
-        None,
-        &batch_id,
-        "approved",
-        "Patch Batch explicitly approved for supervised application",
-        json!({"file_count":expected_count}),
-    )
-    .await
-    .map_err(|error| {
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Repair lineage approval recording failed: {error}"),
-        )
+        .map_err(|error| api_error(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    let result = ticket.wait().await.map_err(|error| {
+        let status = if error.contains("PATCH_BATCH_NOT_FOUND") {
+            StatusCode::NOT_FOUND
+        } else if error.contains("PATCH_BATCH_CONFLICT") {
+            StatusCode::CONFLICT
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
+        api_error(status, error)
     })?;
-    agent_control::record_event_in_transaction(
-        &mut *tx,
-        &project_id,
-        "patch_batch.approved",
-        Some(&batch_id),
-        json!({"file_count":expected_count}),
-    )
-    .await
-    .map_err(|error| {
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Could not persist patch batch approval audit event: {error}"),
-        )
-    })?;
-    tx.commit()
-        .await
+    let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(
-        json!({"batch_id": batch_id, "status": "approved", "file_count": expected_count, "applied": false, "audit_recorded":true}),
-    ))
+    Ok(Json(response))
 }
 
 /// Applies every approved file in a batch as one supervised operation.
