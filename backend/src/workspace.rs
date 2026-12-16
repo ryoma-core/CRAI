@@ -1885,19 +1885,21 @@ pub async fn delete_project(
         }
     }
 
-    let cleanup_statement = crate::sqlite_writer::WriteStatement::new(
-        "DELETE FROM conversations WHERE project_id = ?",
-        vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
-    );
     if let Err(commit_error) = state.user_writer.execute(
         "workspace.delete_project_conversations",
-        vec![cleanup_statement.clone()],
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "DELETE FROM conversations WHERE project_id = ?",
+            vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
+        )],
     ).await {
         // The Agent DB project is already gone. Retry this idempotent User DB
         // cleanup and verify the final state instead of leaving stale links.
         match state.user_writer.execute(
             "workspace.reconcile_project_archive_cleanup",
-            vec![cleanup_statement],
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "DELETE FROM conversations WHERE project_id = ?",
+                vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
+            )],
         ).await {
             Ok(_) => cleanup_warnings.push(format!(
                 "User DB conversation cleanup returned an error; fallback cleanup was applied: {commit_error}"
