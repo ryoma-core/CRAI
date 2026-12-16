@@ -45,6 +45,23 @@ async fn dispatch_task_workspace(
     })?;
     let execution_id = required_string(payload, "execution_id")?;
 
+    // Agent-routed operations may inspect or mutate only tasks created by the
+    // authenticated IPC requester. The task's requester is immutable after enqueue.
+    let task_id_for_auth = payload.get("task_id").and_then(Value::as_str);
+    if agent_routing && matches!(request.operation.as_str(), "cancel" | "status" | "acknowledge") {
+        let task_id = task_id_for_auth.ok_or_else(|| {
+            TaskError::new(TaskErrorCode::InvalidEnvelope, "IPC payload.task_id is required", false)
+        })?;
+        let status = state.workspace_manager.task_status(execution_id, task_id).await
+            .map_err(|error| TaskError::new(TaskErrorCode::DependencyUnavailable, error, true))?
+            .ok_or_else(|| TaskError::new(TaskErrorCode::NotFound, "Task does not exist", false))?;
+        let owner = status.get("task").and_then(|task| task.get("requester_id"))
+            .and_then(Value::as_str);
+        if owner != Some(request.requester_id.as_str()) {
+            return Err(TaskError::new(TaskErrorCode::InvalidEnvelope, "Agent task is owned by another IPC requester", false));
+        }
+    }
+
     match request.operation.as_str() {
         "enqueue" => {
             let task: TaskEnvelope = serde_json::from_value(
