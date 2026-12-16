@@ -212,12 +212,7 @@ pub async fn record(
 
     let telemetry_id = Uuid::new_v4().to_string();
     let now = chrono_unix();
-    let mut tx = state
-        .agent_db
-        .begin()
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    sqlx::query(
+    let mut statements = vec![crate::sqlite_writer::WriteStatement::new(
         r#"INSERT INTO native_runtime_telemetry (
             id, project_id, runtime_instance_id, model_fingerprint, process_id,
             observed_at_unix_ms, kv_capacity_bytes, kv_used_bytes, kv_occupied_cells,
@@ -227,45 +222,68 @@ pub async fn record(
             moe_prefetch_misses, layer_count, created_at_unix
         ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(project_id, runtime_instance_id, observed_at_unix_ms) DO NOTHING"#,
-    )
-    .bind(&telemetry_id)
-    .bind(&project_id)
-    .bind(&input.runtime_instance_id)
-    .bind(&input.model_fingerprint)
-    .bind(input.process_id)
-    .bind(input.observed_at_unix_ms)
-    .bind(input.kv_capacity_bytes)
-    .bind(input.kv_used_bytes)
-    .bind(input.kv_occupied_cells)
-    .bind(input.kv_total_cells)
-    .bind(&input.kv_type_k)
-    .bind(&input.kv_type_v)
-    .bind(input.moe_cache_capacity_bytes)
-    .bind(input.moe_cache_resident_bytes)
-    .bind(input.moe_cache_hits)
-    .bind(input.moe_cache_misses)
-    .bind(input.moe_cache_evictions)
-    .bind(input.moe_cpu_fallbacks)
-    .bind(input.moe_transfer_bytes)
-    .bind(input.moe_transfer_duration_us)
-    .bind(input.moe_prefetch_hits)
-    .bind(input.moe_prefetch_misses)
-    .bind(input.layers.len() as i64)
-    .bind(now)
-    .execute(&mut *tx)
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        vec![
+            crate::sqlite_writer::SqliteValue::Text(telemetry_id.clone()),
+            crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
+            crate::sqlite_writer::SqliteValue::Text(input.runtime_instance_id.clone()),
+            crate::sqlite_writer::SqliteValue::Text(input.model_fingerprint.clone()),
+            crate::sqlite_writer::SqliteValue::Integer(input.process_id),
+            crate::sqlite_writer::SqliteValue::Integer(input.observed_at_unix_ms),
+            input.kv_capacity_bytes.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input.kv_used_bytes.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input.kv_occupied_cells.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input.kv_total_cells.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input.kv_type_k.clone().map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input.kv_type_v.clone().map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input.moe_cache_capacity_bytes.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input.moe_cache_resident_bytes.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input.moe_cache_hits.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input.moe_cache_misses.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input.moe_cache_evictions.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input.moe_cpu_fallbacks.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input.moe_transfer_bytes.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input.moe_transfer_duration_us.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input.moe_prefetch_hits.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            input.moe_prefetch_misses.map(crate::sqlite_writer::SqliteValue::Integer).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+            crate::sqlite_writer::SqliteValue::Integer(input.layers.len() as i64),
+            crate::sqlite_writer::SqliteValue::Integer(now),
+        ],
+    )];
+    for layer in &input.layers {
+        statements.push(crate::sqlite_writer::WriteStatement::new(
+            r#"INSERT INTO native_moe_layer_telemetry (
+                telemetry_id,layer_index,expert_count,resident_expert_count,
+                invocation_count,cache_hit_count,cache_miss_count,eviction_count,
+                transfer_bytes,transfer_duration_us,cpu_fallback_count
+            )
+            SELECT ?,?,?,?,?,?,?,?,?,?,?
+            WHERE EXISTS (SELECT 1 FROM native_runtime_telemetry WHERE id=?)"#,
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(telemetry_id.clone()),
+                crate::sqlite_writer::SqliteValue::Integer(layer.layer_index),
+                crate::sqlite_writer::SqliteValue::Integer(layer.expert_count),
+                crate::sqlite_writer::SqliteValue::Integer(layer.resident_expert_count),
+                crate::sqlite_writer::SqliteValue::Integer(layer.invocation_count),
+                crate::sqlite_writer::SqliteValue::Integer(layer.cache_hit_count),
+                crate::sqlite_writer::SqliteValue::Integer(layer.cache_miss_count),
+                crate::sqlite_writer::SqliteValue::Integer(layer.eviction_count),
+                crate::sqlite_writer::SqliteValue::Integer(layer.transfer_bytes),
+                crate::sqlite_writer::SqliteValue::Integer(layer.transfer_duration_us),
+                crate::sqlite_writer::SqliteValue::Integer(layer.cpu_fallback_count),
+                crate::sqlite_writer::SqliteValue::Text(telemetry_id.clone()),
+            ],
+        ));
+    }
+    state.agent_writer.execute("native-runtime-telemetry-persist", statements)
+        .await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     let inserted: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM native_runtime_telemetry WHERE id=?")
             .bind(&telemetry_id)
-            .fetch_one(&mut *tx)
+            .fetch_one(&state.agent_db)
             .await
             .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     if inserted == 0 {
-        tx.rollback()
-            .await
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         return Ok(Json(json!({
             "success": true,
             "duplicate": true,
@@ -274,32 +292,6 @@ pub async fn record(
         })));
     }
 
-    for layer in &input.layers {
-        sqlx::query(
-            r#"INSERT INTO native_moe_layer_telemetry (
-                telemetry_id, layer_index, expert_count, resident_expert_count,
-                invocation_count, cache_hit_count, cache_miss_count, eviction_count,
-                transfer_bytes, transfer_duration_us, cpu_fallback_count
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?)"#,
-        )
-        .bind(&telemetry_id)
-        .bind(layer.layer_index)
-        .bind(layer.expert_count)
-        .bind(layer.resident_expert_count)
-        .bind(layer.invocation_count)
-        .bind(layer.cache_hit_count)
-        .bind(layer.cache_miss_count)
-        .bind(layer.eviction_count)
-        .bind(layer.transfer_bytes)
-        .bind(layer.transfer_duration_us)
-        .bind(layer.cpu_fallback_count)
-        .execute(&mut *tx)
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    }
-    tx.commit()
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     Ok(Json(json!({
         "success": true,
