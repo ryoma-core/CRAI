@@ -2442,3 +2442,50 @@ Asset follow-up audit — 2026-12-16
 - 매 작업 전후 이 체크리스트와 아래 작업 일지를 갱신한다. 전체 완료
   선언은 모든 P0와 사용자가 요구한 P1 검증이 끝난 뒤에만 한다.
 
+2026-12-16 — Master checklist established; Agent role-state Writer slice
+-----------------------------------------------------------------------
+- Added the user's 11-item P0/P1 table as the Master Execution Checklist.
+  All states were initially retained exactly as requested. The checklist
+  defines evidence-based completion: implementation, source audit, build/tests
+  and platform-specific validation are tracked separately.
+- Preserved project invariants in the checklist: do not mutate existing Chunk,
+  Item or Generation data; keep Cognitive Workspace working context temporary
+  with TTL/cleanup; route operational SQLite writes through the shared Writer;
+  classify bootstrap/migration/test paths separately.
+- Began Agent Execution integration with the role-state persistence slice.
+- Added PersistAgentRoleStateCommand and
+  persist_agent_role_state_in_writer_transaction, reusing the existing
+  persist_agent_role_state_in_transaction logic so project/task identity
+  checks, shared Agent Workspace updates and role-state revision semantics
+  remain in the same transaction.
+- Replaced the owned-pool role-state wrapper with a deadline-bounded typed
+  Writer submission. Migrated the production initial Architect checkpoint
+  and post-change Reviewer/Tester failure checkpoints to agent_writer.
+- Added Writer operation AgentRoleStatePersist, submit API and Task IPC route
+  agent.role_state.persist.
+- Re-fetched Agent Execution, SQLite Writer and Task Dispatcher from master.
+  Source checks confirm the migrated wrapper has no pool acquire or direct
+  transaction, and the typed command/helper/Writer operation/API/dispatch/IPC
+  route are present. The initial Architect, Reviewer and Tester production
+  call paths now submit through agent_writer.
+- Remaining Agent Execution bypasses include the dispatch-fenced role-state
+  transaction and the other direct transaction sites inventoried above.
+  This slice is not a complete Agent Execution migration.
+- Rust fmt/check/clippy/tests and Windows runtime validation were not run.
+  Source-level checks only. All Master Execution Checklist items remain
+  uncompleted until their full acceptance criteria are met.
+
+Commits:
+- f43902793acc0255dd98db466ea9a364e659dada — Master Execution Checklist.
+- 441d95d09234b5fd0ad6d66684d585c4e1166d21 — Agent Execution role-state
+  production call-site migration.
+- fd77d0167101e1580c4f2ed7587884b2e21ebf7f — typed Writer operation/API.
+- 2e36ca4fa771d11eff739f8429654707a006b47a — Task IPC route.
+
+Next Agent Execution targets:
+- Migrate persist_agent_role_state_fenced while preserving dispatch lease
+  fencing and atomic role/task/shared-workspace writes.
+- Migrate set_execution_stage_fenced and its un-fenced fallback.
+- Continue by transaction group: runtime capacity lease admission, round-plan
+  and checkpoint persistence, repair strategy/attempt state, Agent Run
+  finalization, cancellation/resume and verification attachment.
