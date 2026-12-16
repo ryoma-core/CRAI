@@ -3515,3 +3515,16 @@ Next:
   exceptions.
 - Windows CI has not yet passed formatting or advanced to compilation/tests
   on this revision; continue from the next triggered run.
+
+
+2026-12-17 — Temporary Windows rustfmt bootstrap
+-------------------------------------------------
+- GitHub Actions run 788 confirmed the adaptive-replanning syntax fixes and
+  reached rustfmt. It exposed formatting drift across 28 Backend Rust source
+  files from earlier [skip ci] implementation commits.
+- Temporarily changed the Backend CI formatting step to run rustfmt and upload
+  the resulting git diff as a workflow artifact. This lets the Windows runner
+  produce the canonical rustfmt output and allows the patch to be reconciled
+  into master without hand-formatting or weakening the final formatting gate.
+- Restore cargo fmt --check after the generated patch is applied. The
+  temporary formatter bootstrap is not the final CI policy.
