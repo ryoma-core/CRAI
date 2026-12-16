@@ -8650,19 +8650,18 @@ async fn chat(
                 "retrieval_route_plan": retrieval_route_plan.as_json()
             }),
         );
-        let retrieval_status = if knowledge_candidate_count == 0
-            && retriever.generation_id().is_none()
-        {
-            "failed"
-        } else if knowledge_candidate_count == 0 && !archive_fallback_hits.is_empty() {
-            "partial"
-        } else if knowledge_candidate_count == 0 {
-            "no_results"
-        } else if !retrieval_trace.fallback_reasons.is_empty() {
-            "partial"
-        } else {
-            "complete"
-        };
+        let retrieval_status =
+            if knowledge_candidate_count == 0 && retriever.generation_id().is_none() {
+                "failed"
+            } else if knowledge_candidate_count == 0 && !archive_fallback_hits.is_empty() {
+                "partial"
+            } else if knowledge_candidate_count == 0 {
+                "no_results"
+            } else if !retrieval_trace.fallback_reasons.is_empty() {
+                "partial"
+            } else {
+                "complete"
+            };
         retrieval_run_metadata = Some(json!({
             "status": retrieval_status,
             "knowledge_candidate_count": knowledge_candidate_count,
