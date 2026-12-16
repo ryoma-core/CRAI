@@ -1163,6 +1163,25 @@ async fn persist_agent_role_state(
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PersistAgentRoleStateCommand {
+    pub project_id: String,
+    pub run_id: String,
+    pub role: String,
+    pub stage: String,
+    pub cycle: usize,
+    pub status: String,
+    pub output: Value,
+    #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default)]
+    pub dispatch_id: Option<String>,
+    #[serde(default)]
+    pub lease_owner: Option<String>,
+    #[serde(default)]
+    pub lease_epoch: Option<i64>,
+}
+
 pub(crate) async fn persist_agent_role_state_in_writer_transaction(
     connection: &mut sqlx::SqliteConnection,
     command: &PersistAgentRoleStateCommand,
