@@ -570,6 +570,7 @@ async fn archive_one_conversation(
     pool: SqlitePool,
     root: PathBuf,
     conversation_id: String,
+    writer: Option<crate::sqlite_writer::SqliteWriteQueue>,
 ) -> Result<(String, usize), String> {
     let conversation = sqlx::query(
         "SELECT id,title,created_at,updated_at,project_id,is_archived FROM conversations WHERE id=?")
@@ -848,6 +849,16 @@ async fn compact_eligible(
     days: i64,
     limit: usize,
 ) -> Result<CompactStats, String> {
+    compact_eligible_with_writer(pool, root, days, limit, None).await
+}
+
+async fn compact_eligible_with_writer(
+    pool: SqlitePool,
+    root: PathBuf,
+    days: i64,
+    limit: usize,
+    writer: Option<crate::sqlite_writer::SqliteWriteQueue>,
+) -> Result<CompactStats, String> {
     if !(180..=36500).contains(&days) {
         return Err("older_than_days must be between 180 and 36500".into());
     }
@@ -917,7 +928,7 @@ async fn compact_eligible(
         deferred_by_limit: eligible_count.saturating_sub(ids.len() as i64).max(0) as usize,
     };
     for id in ids {
-        match archive_one_conversation(pool.clone(), root.clone(), id.clone()).await {
+        match archive_one_conversation(pool.clone(), root.clone(), id.clone(), writer.clone()).await {
             Ok((archive_id, count)) => {
                 stats.conversations_archived += 1;
                 stats.messages_archived += count;
