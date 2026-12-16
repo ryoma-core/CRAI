@@ -9112,8 +9112,8 @@ async fn run_additional_action_cycles(
         );
         *deferred_actions |= deferred;
         if next_actions.is_empty() {
-            persist_run_feedback(
-                state.agent_db.clone(),
+            persist_run_feedback_queued(
+                &state.agent_writer,
                 project_id.clone(),
                 run_id.clone(),
                 feedback.clone(),
@@ -9124,8 +9124,8 @@ async fn run_additional_action_cycles(
         }
         if !action_budget_allows(all_actions.len(), next_actions.len()) {
             *deferred_actions = true;
-            persist_run_feedback(
-                state.agent_db.clone(),
+            persist_run_feedback_queued(
+                &state.agent_writer,
                 project_id.clone(),
                 run_id.clone(),
                 feedback.clone(),
@@ -9312,8 +9312,8 @@ async fn run_additional_action_cycles(
             truncate_text(&tester_feedback,6000),
             consensus
         ));
-        persist_run_feedback(
-            state.agent_db.clone(),
+        persist_run_feedback_queued(
+            &state.agent_writer,
             project_id.clone(),
             run_id.clone(),
             feedback.clone(),
@@ -10810,6 +10810,41 @@ async fn finalize_agent_run(
     Ok((status, cancelled))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PersistAgentRunFeedbackCommand {
+    pub project_id: String,
+    pub run_id: String,
+    pub tool_feedback: String,
+}
+
+pub(crate) async fn persist_agent_run_feedback_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &PersistAgentRunFeedbackCommand,
+) -> Result<Value, String> {
+    let updated = sqlx::query(
+        "UPDATE agent_runs SET tool_feedback_text=?,updated_at_unix=?
+         WHERE id=? AND project_id=? AND status='running'",
+    ).bind(command.tool_feedback.clone()).bind(now_unix())
+        .bind(command.run_id.clone()).bind(command.project_id.clone())
+        .execute(&mut *connection).await.map_err(|error| error.to_string())?;
+    if updated.rows_affected() != 1 {
+        return Err("Agent Run stopped accepting tool feedback".into());
+    }
+    Ok(json!({"persisted":true,"run_id":command.run_id}))
+}
+
+async fn persist_run_feedback_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    project_id: String, run_id: String, tool_feedback: String,
+) -> Result<(), String> {
+    let command = PersistAgentRunFeedbackCommand { project_id, run_id, tool_feedback };
+    let task = crate::workspace::workspace_writer_task("agent.run.feedback.persist");
+    let ticket = writer.submit_persist_agent_run_feedback_task(&task, command).await?;
+    ticket.wait().await.map_err(|error| format!("Persist Agent Run feedback: {error}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
 async fn persist_run_feedback(
     pool: sqlx::SqlitePool,
     project_id: String,
@@ -11740,8 +11775,8 @@ pub async fn process_chat_response(
                 deferred_actions |= deferred;
                 followup_status = "completed";
                 if next_actions.is_empty() {
-                    if let Err(error) = persist_run_feedback(
-                        state.agent_db.clone(),
+                    if let Err(error) = persist_run_feedback_queued(
+                        &state.agent_writer,
                         project_id.clone(),
                         run_id.clone(),
                         analysis.clone(),
@@ -11758,8 +11793,8 @@ pub async fn process_chat_response(
                         message.insert("content".to_string(), json!(analysis));
                     }
                 } else if !action_budget_allows(actions.len(), next_actions.len()) {
-                    if let Err(error) = persist_run_feedback(
-                        state.agent_db.clone(),
+                    if let Err(error) = persist_run_feedback_queued(
+                        &state.agent_writer,
                         project_id.clone(),
                         run_id.clone(),
                         analysis.clone(),
@@ -13856,8 +13891,8 @@ pub(crate) async fn resume_run_impl(
                     if !next_actions.is_empty() {
                         deferred_actions = true;
                     }
-                    if let Err(error) = persist_run_feedback(
-                        state.agent_db.clone(),
+                    if let Err(error) = persist_run_feedback_queued(
+                        &state.agent_writer,
                         project_id.to_owned(),
                         run_id.to_owned(),
                         analysis.to_owned(),
@@ -13989,8 +14024,8 @@ pub(crate) async fn resume_run_impl(
                         deferred_actions |= deferred;
                         tool_feedback = analysis.clone();
                         if next_actions.is_empty() {
-                            if let Err(error) = persist_run_feedback(
-                                state.agent_db.clone(),
+                            if let Err(error) = persist_run_feedback_queued(
+                                &state.agent_writer,
                                 project_id.clone(),
                                 run_id.clone(),
                                 analysis.clone(),
@@ -14063,8 +14098,8 @@ pub(crate) async fn resume_run_impl(
                             }
                         } else {
                             deferred_actions = true;
-                            if let Err(error) = persist_run_feedback(
-                                state.agent_db.clone(),
+                            if let Err(error) = persist_run_feedback_queued(
+                                &state.agent_writer,
                                 project_id.clone(),
                                 run_id.clone(),
                                 analysis.clone(),
