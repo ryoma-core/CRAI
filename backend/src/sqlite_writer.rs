@@ -203,6 +203,15 @@ enum WriterOperation {
         request: crate::cross_system_ledger::EventIngestRequest,
         received_at_unix: i64,
     },
+    AgentControlGrantCreate {
+        command: crate::agent_control::GrantCreateCommand,
+    },
+    AgentControlGrantRevoke {
+        command: crate::agent_control::GrantRevokeCommand,
+    },
+    AgentControlPermissionConsume {
+        command: crate::agent_control::PermissionConsumeCommand,
+    },
 }
 
 #[derive(Default)]
@@ -994,6 +1003,51 @@ impl SqliteWriteQueue {
             .await
     }
 
+    pub async fn submit_agent_control_grant_create_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::agent_control::GrantCreateCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "agent_control.grant.create")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::AgentControlGrantCreate { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
+    pub async fn submit_agent_control_grant_revoke_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::agent_control::GrantRevokeCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "agent_control.grant.revoke")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::AgentControlGrantRevoke { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
+    pub async fn submit_agent_control_permission_consume_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::agent_control::PermissionConsumeCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "agent_control.permission.consume")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::AgentControlPermissionConsume { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn execute(
         &self,
         requester: impl Into<String>,
@@ -1001,6 +1055,33 @@ impl SqliteWriteQueue {
     ) -> Result<WriteResult, String> {
         self.submit(requester, statements).await?.wait().await
     }
+}
+
+fn validate_typed_writer_task(
+    task: &crate::task_protocol::TaskEnvelope,
+    expected_operation: &str,
+) -> Result<tokio::time::Instant, String> {
+    task.validate()
+        .map_err(|error| format!("Invalid SQLite Writer task envelope: {error}"))?;
+    if task.task_type != "sqlite_writer"
+        || task.target_id != "sqlite_writer.agent"
+        || task.operation != expected_operation
+        || task.status != crate::task_protocol::TaskStatus::Pending
+    {
+        return Err(format!("Invalid SQLite Writer task contract for {expected_operation}"));
+    }
+    let now_unix_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| format!("System clock is before UNIX epoch: {error}"))?
+        .as_millis()
+        .min(i64::MAX as u128) as i64;
+    if task.is_deadline_expired(now_unix_ms) {
+        return Err(format!("SQLite task {} deadline has expired", task.task_id));
+    }
+    Ok(tokio::time::Instant::now()
+        + std::time::Duration::from_millis(
+            (task.deadline_at_unix_ms - now_unix_ms) as u64,
+        ))
 }
 
 async fn load_pending(pool: &SqlitePool) -> Result<Vec<PersistedRequest>, sqlx::Error> {
@@ -1147,7 +1228,20 @@ async fn process_request_once(
                     ).await.map_err(|error| format!("Cross-system ingest audit append failed: {error}"))?;
                 }
                 Ok(appended)
-            }.await
+
+            },
+            WriterOperation::AgentControlGrantCreate { command } =>
+                crate::agent_control::apply_grant_create_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::AgentControlGrantRevoke { command } =>
+                crate::agent_control::apply_grant_revoke_in_transaction(
+                    &mut *transaction, command
+                ).await,
+            WriterOperation::AgentControlPermissionConsume { command } =>
+                crate::agent_control::apply_permission_consume_in_transaction(
+                    &mut *transaction, command
+                ).await            }.await
         };
         let event_result = match operation_result {
             Ok(value) => value,
