@@ -37,6 +37,55 @@ async fn open_pool(path: &Path, max_connections: u32) -> Result<SqlitePool, sqlx
         .await
 }
 
+pub fn spawn_writer_telemetry(
+    user: crate::sqlite_writer::SqliteWriteQueue,
+    agent: crate::sqlite_writer::SqliteWriteQueue,
+) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(Duration::from_secs(30));
+        interval.tick().await;
+        loop {
+            interval.tick().await;
+            for (name, writer) in [("user", &user), ("agent", &agent)] {
+                match writer.metrics().await {
+                    Ok(metrics) => {
+                        let acquire_avg = if metrics.acquire_count == 0 {
+                            0
+                        } else {
+                            metrics.acquire_total_micros / metrics.acquire_count
+                        };
+                        let query_avg = if metrics.query_count == 0 {
+                            0
+                        } else {
+                            metrics.query_total_micros / metrics.query_count
+                        };
+                        let transaction_avg = if metrics.transaction_count == 0 {
+                            0
+                        } else {
+                            metrics.transaction_total_micros / metrics.transaction_count
+                        };
+                        eprintln!(
+                            "SQLite writer [{name}]: queued={}, capacity={}/{}, completed={}, failed={}, acquire_avg/max_us={}/{}, query_avg/max_us={}/{}, transaction_avg/max_us={}/{}",
+                            metrics.queued_requests,
+                            metrics.queue_capacity.saturating_sub(metrics.queue_available_slots),
+                            metrics.queue_capacity,
+                            metrics.completed_requests,
+                            metrics.failed_requests,
+                            acquire_avg,
+                            metrics.acquire_max_micros,
+                            query_avg,
+                            metrics.query_max_micros,
+                            transaction_avg,
+                            metrics.transaction_max_micros
+                        );
+                    }
+                    Err(error) => eprintln!("SQLite writer telemetry [{name}] unavailable: {error}"),
+                }
+            }
+        }
+    });
+}
+
 pub fn spawn_pool_telemetry(user: SqlitePool, agent: SqlitePool) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(30));
