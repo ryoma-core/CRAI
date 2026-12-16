@@ -576,6 +576,80 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn startup_recovers_durable_queued_requests() {
+        let pool = SqlitePoolOptions::new()
+            .max_connections(2)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE queue_test(id INTEGER PRIMARY KEY, value TEXT NOT NULL)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            r#"
+            CREATE TABLE crai_write_requests (
+                sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                request_id TEXT NOT NULL UNIQUE,
+                requester TEXT NOT NULL,
+                statements_json TEXT NOT NULL,
+                status TEXT NOT NULL CHECK(status IN ('queued','completed','failed')),
+                result_json TEXT,
+                error_text TEXT,
+                created_at_unix INTEGER NOT NULL DEFAULT (unixepoch()),
+                completed_at_unix INTEGER
+            );
+            CREATE INDEX idx_crai_write_requests_pending
+                ON crai_write_requests(status, sequence);
+            "#,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let request_id = Uuid::new_v4().to_string();
+        let persisted = PersistedRequest {
+            request_id: request_id.clone(),
+            requester: "crash-recovery-test".into(),
+            statements: vec![WriteStatement::new(
+                "INSERT INTO queue_test(value) VALUES(?)",
+                vec![SqliteValue::Text("recovered".into())],
+            )],
+        };
+        sqlx::query(
+            "INSERT INTO crai_write_requests(request_id,requester,statements_json,status) VALUES(?,?,?,'queued')",
+        )
+        .bind(&request_id)
+        .bind(&persisted.requester)
+        .bind(serde_json::to_string(&persisted).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        let writer = SqliteWriteQueue::start(pool.clone(), "recovery-test")
+            .await
+            .unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            if let Some(status) = writer.status(&request_id).await.unwrap() {
+                if status.status == "completed" {
+                    break;
+                }
+                assert_ne!(status.status, "failed", "recovered request failed: {:?}", status.error);
+            }
+            assert!(tokio::time::Instant::now() < deadline, "queued request was not recovered");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        let value: String = sqlx::query_scalar("SELECT value FROM queue_test")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(value, "recovered");
+        pool.close().await;
+    }
+
+    #[tokio::test]
     async fn queued_writes_wait_for_direct_transaction_guard() {
         let (pool, writer) = queue().await;
         let guard = writer.lock_transaction().await;
