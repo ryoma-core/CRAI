@@ -18,7 +18,7 @@ use tokio::sync::{mpsc, oneshot, Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 
 const DEFAULT_QUEUE_CAPACITY: usize = 256;
-const MAX_STATEMENTS_PER_REQUEST: usize = 32;
+const MAX_STATEMENTS_PER_REQUEST: usize = 512;
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
