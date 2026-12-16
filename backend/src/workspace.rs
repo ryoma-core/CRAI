@@ -1598,7 +1598,12 @@ pub async fn create_project(
     }
     let canonical_root = tokio::fs::canonicalize(requested_root)
         .await
-        .map_err(|error| api_error(StatusCode::BAD_REQUEST, format!("Project root path is unavailable: {error}")))?;
+        .map_err(|error| {
+            api_error(
+                StatusCode::BAD_REQUEST,
+                format!("Project root path is unavailable: {error}"),
+            )
+        })?;
     if !canonical_root.is_dir() {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
@@ -1829,16 +1834,20 @@ pub async fn get_patch_events(
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let items: Vec<Value> = rows
         .into_iter()
-        .map(|row| json!({
-            "id": row.get::<String,_>("id"),
-            "event_type": row.get::<String,_>("event_type"),
-            "from_status": row.get::<Option<String>,_>("from_status"),
-            "to_status": row.get::<String,_>("to_status"),
-            "actor": row.get::<String,_>("actor"),
-            "created_at": row.get::<String,_>("created_at")
-        }))
+        .map(|row| {
+            json!({
+                "id": row.get::<String,_>("id"),
+                "event_type": row.get::<String,_>("event_type"),
+                "from_status": row.get::<Option<String>,_>("from_status"),
+                "to_status": row.get::<String,_>("to_status"),
+                "actor": row.get::<String,_>("actor"),
+                "created_at": row.get::<String,_>("created_at")
+            })
+        })
         .collect();
-    Ok(Json(json!({"project_id":project_id,"patch_id":patch_id,"items":items})))
+    Ok(Json(
+        json!({"project_id":project_id,"patch_id":patch_id,"items":items}),
+    ))
 }
 
 pub async fn list_project_memory(
@@ -1870,7 +1879,9 @@ pub async fn list_project_memory(
         })
         .collect();
     let total = items.len();
-    Ok(Json(json!({"project_id":project_id,"items":items,"total":total})))
+    Ok(Json(
+        json!({"project_id":project_id,"items":items,"total":total}),
+    ))
 }
 
 pub async fn list_project_changes(
@@ -1888,18 +1899,22 @@ pub async fn list_project_changes(
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let items: Vec<Value> = rows
         .into_iter()
-        .map(|row| json!({
-            "id": row.get::<String,_>("id"),
-            "scan_id": row.get::<Option<String>,_>("scan_id"),
-            "path": row.get::<String,_>("path"),
-            "change_type": row.get::<String,_>("change_type"),
-            "before_sha256": row.get::<Option<String>,_>("before_sha256"),
-            "after_sha256": row.get::<Option<String>,_>("after_sha256"),
-            "origin": row.get::<String,_>("origin"),
-            "created_at": row.get::<String,_>("created_at")
-        }))
+        .map(|row| {
+            json!({
+                "id": row.get::<String,_>("id"),
+                "scan_id": row.get::<Option<String>,_>("scan_id"),
+                "path": row.get::<String,_>("path"),
+                "change_type": row.get::<String,_>("change_type"),
+                "before_sha256": row.get::<Option<String>,_>("before_sha256"),
+                "after_sha256": row.get::<Option<String>,_>("after_sha256"),
+                "origin": row.get::<String,_>("origin"),
+                "created_at": row.get::<String,_>("created_at")
+            })
+        })
         .collect();
-    Ok(Json(json!({"project_id":project_id,"items":items,"total":items.len()})))
+    Ok(Json(
+        json!({"project_id":project_id,"items":items,"total":items.len()}),
+    ))
 }
 
 pub async fn update_project_task(
@@ -1909,26 +1924,31 @@ pub async fn update_project_task(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     if !valid_task_status(&payload.status) {
-        return Err(api_error(StatusCode::BAD_REQUEST, "Unsupported project task status"));
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Unsupported project task status",
+        ));
     }
-    let row = sqlx::query(
-        "SELECT status,details_json FROM project_tasks WHERE id=? AND project_id=?",
-    )
-    .bind(&task_id)
-    .bind(&project_id)
-    .fetch_optional(&state.agent_db)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project task not found"))?;
+    let row =
+        sqlx::query("SELECT status,details_json FROM project_tasks WHERE id=? AND project_id=?")
+            .bind(&task_id)
+            .bind(&project_id)
+            .fetch_optional(&state.agent_db)
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project task not found"))?;
     let current_status: String = row.get("status");
     if !valid_task_transition(&current_status, &payload.status) {
         return Err(api_error(
             StatusCode::CONFLICT,
-            format!("Invalid project task transition: {current_status} -> {}", payload.status),
+            format!(
+                "Invalid project task transition: {current_status} -> {}",
+                payload.status
+            ),
         ));
     }
     let mut details = row
-        .get::<Option<String>,_>("details_json")
+        .get::<Option<String>, _>("details_json")
         .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
@@ -1942,7 +1962,10 @@ pub async fn update_project_task(
         details["verification_evidence"] = json!(evidence.trim());
     }
     if payload.status == "verified"
-        && details.get("verification_evidence").and_then(Value::as_str).is_none()
+        && details
+            .get("verification_evidence")
+            .and_then(Value::as_str)
+            .is_none()
     {
         return Err(api_error(
             StatusCode::BAD_REQUEST,
@@ -1964,7 +1987,8 @@ pub async fn update_project_task(
                     crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
                     crate::sqlite_writer::SqliteValue::Text(current_status),
                 ],
-            ).expect_rows_affected(1)],
+            )
+            .expect_rows_affected(1)],
         )
         .await
         .map_err(|error| api_error(StatusCode::CONFLICT, error))?;

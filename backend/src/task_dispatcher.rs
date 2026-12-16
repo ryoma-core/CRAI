@@ -420,15 +420,16 @@ async fn dispatch_sqlite_writer(
                 result.returned_text.as_deref().unwrap_or("{}"),
             )
             .map_err(|error| TaskError::new(TaskErrorCode::Internal, error.to_string(), false))?;
-            let projection = match crate::cross_system_ledger::rebuild_project_projection_via_writer(
-                &state,
-                required_string(payload, "project_id")?,
-            )
-            .await
-            {
-                Ok(report) => json!({"status":"applied","report":report}),
-                Err(error) => json!({"status":"pending","error":error}),
-            };
+            let projection =
+                match crate::cross_system_ledger::rebuild_project_projection_via_writer(
+                    &state,
+                    required_string(payload, "project_id")?,
+                )
+                .await
+                {
+                    Ok(report) => json!({"status":"applied","report":report}),
+                    Err(error) => json!({"status":"pending","error":error}),
+                };
             Ok(json!({
                 "request_id": result.request_id,
                 "event": event_result,

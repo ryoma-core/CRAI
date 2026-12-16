@@ -1917,7 +1917,11 @@ async fn search_knowledge_sources(
                     sqlite_writer::SqliteValue::Text(candidate.url.clone()),
                     sqlite_writer::SqliteValue::Text(candidate.domain.clone()),
                     sqlite_writer::SqliteValue::Text(candidate.snippet.clone()),
-                    candidate.engine.clone().map(sqlite_writer::SqliteValue::Text).unwrap_or(sqlite_writer::SqliteValue::Null),
+                    candidate
+                        .engine
+                        .clone()
+                        .map(sqlite_writer::SqliteValue::Text)
+                        .unwrap_or(sqlite_writer::SqliteValue::Null),
                     candidate
                         .published_at
                         .clone()

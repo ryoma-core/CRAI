@@ -1445,8 +1445,8 @@ pub async fn list_experiences(
         &state.agent_writer,
         128,
     )
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let limit = q.limit.unwrap_or(50).clamp(1, 100);
     let needle = q.q.as_deref().unwrap_or("").trim();
     if needle.len() > 512 {

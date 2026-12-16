@@ -3966,13 +3966,9 @@ pub async fn plan_fault_injection(
 }
 
 #[cfg(test)]
-async fn evaluate_pending_experiences(
-    pool: &SqlitePool,
-    limit: i64,
-) -> Result<usize, sqlx::Error> {
+async fn evaluate_pending_experiences(pool: &SqlitePool, limit: i64) -> Result<usize, sqlx::Error> {
     let mut transaction = pool.begin().await?;
-    let evaluated =
-        evaluate_pending_experiences_in_transaction(&mut transaction, limit).await?;
+    let evaluated = evaluate_pending_experiences_in_transaction(&mut transaction, limit).await?;
     transaction.commit().await?;
     Ok(evaluated)
 }

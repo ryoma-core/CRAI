@@ -259,7 +259,10 @@ fn deduplicate_evidence_refs(value: &mut Value) -> Result<(), &'static str> {
     let mut seen = HashSet::with_capacity(references.len());
     references.retain(|reference| {
         let kind = reference.get("kind").and_then(Value::as_str).unwrap_or("");
-        let locator = reference.get("locator").and_then(Value::as_str).unwrap_or("");
+        let locator = reference
+            .get("locator")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         seen.insert((kind.to_owned(), locator.to_owned()))
     });
     Ok(())

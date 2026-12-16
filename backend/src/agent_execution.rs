@@ -4915,16 +4915,16 @@ fn dispatch_action(
                 );
                 }
                 agent_control::require_permission(&state, project_id, "workspace.write", "project")
-                .await
-                .map_err(|(_, Json(error))| {
-                    error
-                        .get("error")
-                        .and_then(Value::as_str)
-                        .unwrap_or(
-                            "workspace.write permission is required to create a Toolchain Job",
-                        )
-                        .to_string()
-                })?;
+                    .await
+                    .map_err(|(_, Json(error))| {
+                        error
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or(
+                                "workspace.write permission is required to create a Toolchain Job",
+                            )
+                            .to_string()
+                    })?;
                 crate::cross_system_ledger::global_policy::evaluate_job_creation(
                     "toolchain",
                     &job_type,
@@ -5061,14 +5061,16 @@ fn dispatch_action(
                     );
                 }
                 agent_control::require_permission(&state, project_id, "workspace.write", "project")
-                .await
-                .map_err(|(_, Json(error))| {
-                    error
-                        .get("error")
-                        .and_then(Value::as_str)
-                        .unwrap_or("workspace.write permission is required to create a Asset Job")
-                        .to_string()
-                })?;
+                    .await
+                    .map_err(|(_, Json(error))| {
+                        error
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or(
+                                "workspace.write permission is required to create a Asset Job",
+                            )
+                            .to_string()
+                    })?;
                 crate::cross_system_ledger::global_policy::evaluate_job_creation(
                     "asset",
                     &job_type,
@@ -7922,7 +7924,7 @@ async fn run_tool_followup_inner(
         let error = format!("Agent follow-up prompt exceeds llama.cpp context budget: {budget}");
         if let Err(record_error) = crate::engineering_intelligence::record_agent_runtime_event(
             state.agent_db.clone(),
-        &state.agent_writer,
+            &state.agent_writer,
             project_id.to_owned(),
             run_id.to_owned(),
             observability_task_id.map(str::to_owned),
@@ -8009,7 +8011,7 @@ async fn run_tool_followup_inner(
                 .min(i64::MAX as u128) as i64;
             if let Err(record_error) = crate::engineering_intelligence::record_agent_runtime_event(
                 state.agent_db.clone(),
-        &state.agent_writer,
+                &state.agent_writer,
                 project_id.to_owned(),
                 run_id.to_owned(),
                 observability_task_id.map(str::to_owned),
