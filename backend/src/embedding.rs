@@ -4,7 +4,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
-    io::{BufRead, BufReader, Write},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     pin::Pin,
     time::{Duration, Instant},
@@ -427,6 +427,13 @@ pub struct EmbeddingStore {
     model_id: String,
     dimensions: Option<usize>,
     records: HashMap<String, EmbeddingRecord>,
+    lazy_source: Option<LazyEmbeddingSource>,
+}
+
+struct LazyEmbeddingSource {
+    path: PathBuf,
+    offsets: HashMap<String, (u64, u64)>,
+    compatible_model_id: Option<String>,
 }
 
 impl EmbeddingStore {
@@ -440,12 +447,86 @@ impl EmbeddingStore {
             model_id,
             dimensions: None,
             records: HashMap::new(),
+            lazy_source: None,
         })
     }
 
     pub fn load(path: &Path, model_id: impl Into<String>) -> Result<Self, String> {
         Self::load_with_model_alias(path, model_id, None)
     }
+
+    pub fn load_on_demand(path: &Path, model_id: impl Into<String>) -> Result<Self, String> {
+        Self::load_on_demand_with_model_alias(path, model_id, None)
+    }
+
+    pub fn load_on_demand_with_model_alias(
+        path: &Path,
+        model_id: impl Into<String>,
+        compatible_model_id: Option<&str>,
+    ) -> Result<Self, String> {
+        let model_id = model_id.into();
+        let mut store = Self::new(model_id.clone())?;
+        if !path.exists() {
+            return Ok(store);
+        }
+        let file = std::fs::File::open(path)
+            .map_err(|error| format!("Embedding store open failed: {error}"))?;
+        let mut reader = BufReader::new(file);
+        let mut offsets = HashMap::new();
+        let mut line = Vec::new();
+        let mut byte_offset = 0u64;
+        let mut line_index = 0usize;
+        let mut expected_dimensions = None;
+        loop {
+            line.clear();
+            let line_bytes = reader.read_until(b'\n', &mut line).map_err(|error| {
+                format!("Embedding store read failed at line {}: {error}", line_index + 1)
+            })?;
+            if line_bytes == 0 {
+                break;
+            }
+            line_index += 1;
+            let raw = std::str::from_utf8(&line).map_err(|error| {
+                format!("Embedding store UTF-8 error at line {line_index}: {error}")
+            })?;
+            if !raw.trim().is_empty() {
+                let mut record: EmbeddingRecord = serde_json::from_str(raw).map_err(|error| {
+                    format!("Invalid embedding record at line {line_index}: {error}")
+                })?;
+                if compatible_model_id == Some(record.model_id.as_str()) {
+                    record.model_id = model_id.clone();
+                }
+                store.validate_record(&record).map_err(|error| {
+                    format!("Invalid embedding record at line {line_index}: {error}")
+                })?;
+                match expected_dimensions {
+                    Some(expected) if expected != record.dimensions => {
+                        return Err(format!(
+                            "Embedding dimension mismatch: expected {expected}, got {}",
+                            record.dimensions
+                        ));
+                    }
+                    None => expected_dimensions = Some(record.dimensions),
+                    _ => {}
+                }
+                if offsets.insert(record.chunk_id.clone(), (byte_offset, line_bytes as u64)).is_some() {
+                    return Err(format!(
+                        "Duplicate embedding chunk ID '{}' at line {line_index}",
+                        record.chunk_id
+                    ));
+                }
+            }
+            byte_offset = byte_offset.saturating_add(line_bytes as u64);
+        }
+        store.dimensions = expected_dimensions;
+        store.lazy_source = Some(LazyEmbeddingSource {
+            path: path.to_path_buf(),
+            offsets,
+            compatible_model_id: compatible_model_id.map(str::to_owned),
+        });
+        Ok(store)
+    }
+
 
     /// Loads records produced under a previous model ID and normalizes that ID
     /// only when the caller has independently verified model-file identity.
