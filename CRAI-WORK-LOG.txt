@@ -2367,3 +2367,17 @@ Remaining Asset runtime transaction migrations:
 - None identified in the current report-result/promotion/revision/job/agent
   lifecycle paths after this migration. Re-audit Asset for newly introduced
   or overlooked direct operational writes before declaring its area complete.
+
+Asset follow-up audit — 2026-12-16
+----------------------------------
+- Re-scanned backend/src/asset.rs after the result-report migration.
+- Direct BEGIN / BEGIN IMMEDIATE / lock_transaction hits are confined to
+  test-only transaction fixtures. The remaining standalone lease-renew helper
+  is an unused legacy pool helper; the production heartbeat handler calls
+  renew_agent_job_lease_queued, which submits through SqliteWriteQueue.
+- Direct connection execution hits belong to typed transaction helpers or
+  test setup. No additional production Asset handler transaction bypass was
+  identified in this scan.
+- This is a scoped source scan, not proof that every indirect write path or
+  runtime race is covered. Asset area remains pending Rust compilation,
+  integration/concurrency tests and a broader indirect-write audit.
