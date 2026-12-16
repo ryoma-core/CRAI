@@ -1679,3 +1679,68 @@ Verification:
   lease-fenced publish operation executes through Writer.
 - No cargo fmt/check/test, lease race test, sequence concurrency test or
   Windows IPC integration test was run.
+
+
+2026-12-16 — P0-1 Engineering telemetry and Agent execution spans through Writer
+----------------------------------------------------------------------------------
+Migrated the remaining request-path writes for Agent execution spans and LLM
+request telemetry to the durable SQLite Writer.
+
+Agent execution spans:
+- Span creation now submits a Writer statement with the original INSERT ...
+  SELECT lease-fencing predicate. A span is inserted only when dispatch ID,
+  project, task, owner, epoch, lease expiry, status and optional Agent Run
+  identity all match at Writer execution time.
+- Span completion now submits a Writer statement with the existing owner/epoch
+  and dispatch lease EXISTS fence. Stale workers remain unable to finalize a
+  span after lease ownership changes.
+- The streaming response guard now owns a clone of the Writer queue. Normal
+  completion, HTTP failure and client-stream cancellation all use the same
+  Writer-backed finalization path.
+- Existing SQL-backed span tests retain cfg(test) compatibility wrappers. Those
+  wrappers start a temporary Writer queue and invoke the production queued
+  implementation, so they exercise the same persistence route.
+
+LLM request telemetry:
+- Both streaming and non-streaming chat completion paths now submit telemetry
+  through the Agent DB Writer.
+- Metric validation and field truncation are preserved.
+- Metric insertion and the seven-day / 1,000-row-per-project retention DELETE
+  now execute in one Writer transaction. A retention failure rolls back the
+  corresponding insert instead of leaving a partially completed telemetry
+  operation.
+- Streaming cancellation still detaches the best-effort persistence task, but
+  that task now writes through the durable queue.
+
+Changed files:
+- backend/src/engineering_intelligence.rs
+- backend/src/main.rs
+
+Commits:
+- b143ea4224050b8c633517f2199c412b6abbb9bd — Agent span start/finish through
+  Writer.
+- 68631ba0e57cd1f81b96458b50fe6d9d210f2721 — Writer-backed test compatibility
+  wrappers for existing span tests.
+- ca0e41adba3c1ed6dcaf5684df498d949fdd452a — streaming and non-streaming
+  Agent span lifecycle uses Writer queue.
+- 192ac3668230dabbae21996b9c8cd930b1a8c72e — LLM telemetry insert and
+  retention through Writer.
+- e5d3b14df1c65ab344e51324745e74698b5976bf — Writer-backed test compatibility
+  wrapper for existing LLM telemetry test.
+- 1be23e9c94e212216c3020dd91cdf34e19895825 — streaming and non-streaming
+  LLM telemetry handlers use Writer queue.
+- 70e00204bf28c571a260a9e22eccd5b068512d3b — Streaming LLM metrics guard owns
+  Writer queue.
+
+Verification:
+- Re-fetched engineering_intelligence.rs and main.rs after the edits.
+- Source inspection confirms production span start/finish and LLM request
+  telemetry paths call the Writer-backed APIs; their production functions no
+  longer acquire SqlitePool connections directly.
+- Existing unit tests were kept pointed at the Writer-backed implementations
+  through cfg(test) wrappers, but were not executed in this session.
+- No cargo fmt/check/test, Windows runtime, cancellation, queue saturation or
+  multi-process concurrency test was run. No CI pass is claimed.
+- P0-1 remains OPEN. Independent Writer Agent process separation, exhaustive
+  DB Acquire/Query/Transaction instrumentation and remaining startup/legacy
+  maintenance write paths still require completion and validation.
