@@ -2649,6 +2649,51 @@ pub async fn add_conversation_message(
     })))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApproveAssetJobCommand {
+    pub asset_project_id: String,
+    pub job_id: String,
+    pub target_project_id: Option<String>,
+    pub timestamp_unix: i64,
+}
+
+pub async fn approve_asset_job_in_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &ApproveAssetJobCommand,
+) -> Result<Value, String> {
+    let result = sqlx::query(
+        "UPDATE asset_jobs SET status='queued',updated_at_unix=?
+         WHERE id=? AND asset_project_id=? AND status='awaiting_approval'",
+    )
+    .bind(command.timestamp_unix).bind(&command.job_id).bind(&command.asset_project_id)
+    .execute(&mut *connection).await
+    .map_err(|error| format!("Asset job approval update failed: {error}"))?;
+    if result.rows_affected() == 0 {
+        return Err("ASSET_JOB_APPROVAL_CONFLICT: Job not found or is not awaiting approval".into());
+    }
+    if let Some(target_id) = command.target_project_id.as_deref() {
+        crate::agent_control::record_event_in_transaction(
+            connection, target_id, "asset.job.approved", Some(&command.job_id),
+            json!({"asset_project_id":command.asset_project_id,"approval":"explicit_user_action"}),
+        ).await.map_err(|error| format!("Asset job approval audit failed: {error}"))?;
+        crate::cross_system_ledger::append_trusted_event_in_transaction(
+            connection, target_id,
+            crate::cross_system_ledger::EventIngestRequest {
+                source:"asset".into(),
+                event_type:"asset.job.approved".into(),
+                external_event_id:format!("{}:approved",command.job_id),
+                correlation_id:Some(command.job_id.clone()),
+                actor:Some("asset-workspace".into()),
+                occurred_at_unix:Some(command.timestamp_unix),
+                payload:json!({"asset_project_id":command.asset_project_id,"job_id":command.job_id,"status":"queued"}),
+                evidence_refs:vec![format!("asset-job:{}",command.job_id)],
+            },
+            command.timestamp_unix,
+        ).await.map_err(|error| format!("Asset job approval ledger append failed: {error}"))?;
+    }
+    Ok(json!({"id":command.job_id,"status":"queued","audit_recorded":command.target_project_id.is_some()}))
+}
+
 pub async fn approve_job(
     State(state): State<Arc<AppState>>,
     Path((project_id, job_id)): Path<(String, String)>,
@@ -2656,55 +2701,25 @@ pub async fn approve_job(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
     let target_project_id = require_asset_project_write(&state, &project_id).await?;
-    let _writer_guard = state.agent_writer.lock_transaction().await;
-    let mut tx = state
-        .agent_db
-        .begin()
-        .await
+    let command = ApproveAssetJobCommand {
+        asset_project_id: project_id.clone(),
+        job_id: job_id.clone(),
+        target_project_id,
+        timestamp_unix: now(),
+    };
+    let task = crate::workspace::workspace_writer_task("asset.job.approve");
+    let ticket = state.agent_writer.submit_approve_asset_job_task(&task, command)
+        .await.map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    let result = ticket.wait().await.map_err(|error| {
+        let status = if error.contains("ASSET_JOB_APPROVAL_CONFLICT") { StatusCode::CONFLICT }
+            else { StatusCode::INTERNAL_SERVER_ERROR };
+        err(status, error)
+    })?;
+    let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let result=sqlx::query("UPDATE asset_jobs SET status='queued',updated_at_unix=? WHERE id=? AND asset_project_id=? AND status='awaiting_approval'")
-        .bind(now()).bind(&job_id).bind(&project_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if result.rows_affected() == 0 {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "Job not found or is not awaiting approval",
-        ));
-    }
-    if let Some(target_id) = target_project_id.as_deref() {
-        crate::agent_control::record_event_in_transaction(
-            &mut *tx,
-            target_id,
-            "asset.job.approved",
-            Some(&job_id),
-            json!({"asset_project_id":project_id,"approval":"explicit_user_action"}),
-        )
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        crate::cross_system_ledger::append_trusted_event_in_transaction(
-            &mut *tx,
-            target_id,
-            crate::cross_system_ledger::EventIngestRequest {
-                source: "asset".into(),
-                event_type: "asset.job.approved".into(),
-                external_event_id: format!("{job_id}:approved"),
-                correlation_id: Some(job_id.clone()),
-                actor: Some("asset-workspace".into()),
-                occurred_at_unix: Some(now()),
-                payload: json!({"asset_project_id":project_id,"job_id":job_id,"status":"queued"}),
-                evidence_refs: vec![format!("asset-job:{job_id}")],
-            },
-            now(),
-        )
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    }
-    tx.commit()
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(
-        json!({"id":job_id,"status":"queued","audit_recorded":target_project_id.is_some()}),
-    ))
+    Ok(Json(response))
 }
+
 const MAX_GLOBAL_ACTIVE_ASSET_JOBS: i64 = 1;
 
 fn host_resource_pressure_blocks_asset_dispatch(diagnosis: &Value) -> bool {
