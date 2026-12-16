@@ -1559,7 +1559,6 @@ mod tests {
         parse_model_status, runtime_max_in_flight_from, runtime_queue_timeout_from, RuntimeProfile,
     };
     use serde_json::json;
-    use std::time::Instant;
 
     #[test]
     fn model_status_cache_enforces_lru_capacity_and_refreshes_recency() {
