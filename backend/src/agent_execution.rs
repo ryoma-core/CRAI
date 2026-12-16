@@ -13681,8 +13681,8 @@ pub(crate) async fn resume_run_impl(
                             } else {
                                 let mut combined_actions = all_actions.clone();
                                 combined_actions.extend(next_actions.iter().cloned());
-                                match persist_round_plan(
-                                    state.clone(),
+                                match persist_round_plan_queued(
+                                    &state.agent_writer,
                                     project_id.clone(),
                                     run_id.clone(),
                                     2,
