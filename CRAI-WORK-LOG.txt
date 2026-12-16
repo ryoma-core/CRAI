@@ -2113,3 +2113,36 @@ Remaining Asset runtime transactions:
 - promote_asset (including retry/reconciliation path)
 These require typed commands while preserving their existing file/hash and
 cross-system consistency contracts.
+
+
+2026-12-16 — P0-1 remaining-path audit refresh
+--------------------------------------------
+- Re-read this work log before continuing the migration; the previously listed
+  six Asset operations remain outstanding and were not treated as complete.
+- Re-fetched the current master versions of Asset, SQLite Writer, Task
+  Dispatcher, Agent Execution, Navigation, Memory Lifecycle, Database and
+  Cold Archive before classifying the remaining transaction sites.
+- Current source-level inventory (not yet migrated):
+  - Asset runtime transactions remain in complete_command, create_job,
+    create_asset_revision, report_job_result and promote_asset. upload_artifact
+    still has a direct metadata write that must be reviewed together with its
+    filesystem publication/reconciliation flow.
+  - Agent Execution contains 93 transaction/write-pattern hits in the broad
+    source scan. This includes production and test code; each function must be
+    classified before changing it. Test fixtures and isolated in-memory tests
+    are not production Writer bypasses.
+  - Navigation catalog synchronization takes a Writer guard but still opens
+    a Pool transaction at the catalog synchronization path. A separate
+    transaction site also exists and requires function-level classification.
+  - Memory Lifecycle has one production transaction site in initialization /
+    lifecycle setup and needs an explicit bootstrap-versus-runtime decision.
+  - Database has startup migration/bootstrap transactions and test-only
+    transactions. Startup DDL/backfill is not automatically an operational
+    write path, but it must be explicitly owned by the bootstrap lifecycle.
+  - Cold Archive has initialization and operational transactions. The latter
+    must be moved behind typed Writer operations; initialization must remain
+    clearly separated from runtime writes.
+- No source files were changed in this audit refresh. No migration is claimed
+  by this entry. P0-1 remains OPEN.
+- Rust fmt/check/test, Windows integration tests, queue saturation/recovery,
+  and shutdown/handle validation remain NOT RUN.
