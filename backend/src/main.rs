@@ -1796,156 +1796,85 @@ async fn search_knowledge_sources(
     agent_control::require_system_permission(&state, "knowledge.acquire").await?;
     let query = request.query.trim().to_owned();
     if query.is_empty() || query.len() > 2048 {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "error": "Web search query must contain 1 to 2048 bytes"
-            })),
-        ));
+        return Err((StatusCode::BAD_REQUEST, Json(json!({"error":"Web search query must contain 1 to 2048 bytes"}))));
     }
-    let agent_db = state.agent_db.clone();
-    let endpoint = env::var("CRAI_SEARCH_ENDPOINT").map_err(|_| {
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "error": "No search provider is configured",
-                "details": "Set CRAI_SEARCH_ENDPOINT to a SearXNG /search endpoint"
-            })),
-        )
-    })?;
+    let endpoint = env::var("CRAI_SEARCH_ENDPOINT").map_err(|_| (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error":"No search provider is configured","details":"Set CRAI_SEARCH_ENDPOINT to a SearXNG /search endpoint"})),
+    ))?;
     let request_id = request.request_id;
-    if let Some(id) = request_id.clone() {
-        let mut connection = agent_db.acquire().await.map_err(|error| (
+    if let Some(id) = request_id.as_deref() {
+        state.agent_writer.execute("knowledge.mark_research_searching", vec![
+            sqlite_writer::WriteStatement::new(
+                "UPDATE knowledge_research_requests SET status='searching',error=NULL,updated_at_unix=? WHERE id=?",
+                vec![sqlite_writer::SqliteValue::Integer(unix_timestamp()?), sqlite_writer::SqliteValue::Text(id.to_owned())],
+            ).expect_rows_affected(1),
+        ]).await.map_err(|error| (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Research request connection failed", "details": error.to_string() })),
+            Json(json!({"error":"Research request status could not be updated","details":error})),
         ))?;
-        let updated = sqlx::query(
-            "UPDATE knowledge_research_requests
-             SET status = 'searching', error = NULL, updated_at_unix = ?
-             WHERE id = ?",
-        )
-        .bind(unix_timestamp()?)
-        .bind(id.clone())
-        .execute(&mut *connection)
-        .await
-        .map_err(|error| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Research request status could not be updated", "details": error.to_string() })),
-        ))?;
-        if updated.rows_affected() == 0 {
-            return Err((
-                StatusCode::NOT_FOUND,
-                Json(json!({
-                    "error": "Research request was not found"
-                })),
-            ));
-        }
     }
+
     let provider = knowledge_search::SearxngProvider::new(endpoint);
-    match knowledge_search::KnowledgeSearchProvider::search(&provider, &query, request.limit).await
-    {
+    match knowledge_search::KnowledgeSearchProvider::search(&provider, &query, request.limit).await {
         Ok(candidates) => {
             let now = unix_timestamp()?;
             let mut persisted_candidates = Vec::with_capacity(candidates.len());
             for mut candidate in candidates {
-                let mut connection = agent_db.acquire().await.map_err(|error| (
+                let mut binds = vec![
+                    sqlite_writer::SqliteValue::Text(candidate.candidate_id.clone()),
+                    request_id.as_ref().map(|id| sqlite_writer::SqliteValue::Text(id.clone())).unwrap_or(sqlite_writer::SqliteValue::Null),
+                    sqlite_writer::SqliteValue::Text(candidate.title.clone()),
+                    sqlite_writer::SqliteValue::Text(candidate.url.clone()),
+                    sqlite_writer::SqliteValue::Text(candidate.domain.clone()),
+                    sqlite_writer::SqliteValue::Text(candidate.snippet.clone()),
+                    sqlite_writer::SqliteValue::Text(candidate.engine.clone()),
+                    candidate.published_at.clone().map(sqlite_writer::SqliteValue::Text).unwrap_or(sqlite_writer::SqliteValue::Null),
+                    sqlite_writer::SqliteValue::Real(candidate.relevance_score),
+                    sqlite_writer::SqliteValue::Integer(now),
+                ];
+                state.agent_writer.execute("knowledge.persist_research_candidate", vec![
+                    sqlite_writer::WriteStatement::new(
+                        "INSERT INTO knowledge_research_candidates (id,research_request_id,title,canonical_url,domain,snippet,search_engine,published_at,relevance_score,status,created_at_unix) VALUES (?,?,?,?,?,?,?,?,?,'discovered',?) ON CONFLICT(research_request_id,canonical_url) DO UPDATE SET title=excluded.title,domain=excluded.domain,snippet=excluded.snippet,search_engine=excluded.search_engine,published_at=excluded.published_at,relevance_score=excluded.relevance_score",
+                        std::mem::take(&mut binds),
+                    ),
+                ]).await.map_err(|error| (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": "Candidate persistence connection failed", "details": error.to_string() })),
+                    Json(json!({"error":"Search candidates could not be persisted","details":error})),
                 ))?;
-                sqlx::query(
-                    "INSERT INTO knowledge_research_candidates
-                     (id, research_request_id, title, canonical_url, domain, snippet,
-                      search_engine, published_at, relevance_score, status, created_at_unix)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'discovered', ?)
-                     ON CONFLICT(research_request_id, canonical_url) DO UPDATE SET
-                        title = excluded.title,
-                        domain = excluded.domain,
-                        snippet = excluded.snippet,
-                        search_engine = excluded.search_engine,
-                        published_at = excluded.published_at,
-                        relevance_score = excluded.relevance_score",
-                )
-                .bind(candidate.candidate_id.clone())
-                .bind(request_id.clone())
-                .bind(candidate.title.clone())
-                .bind(candidate.url.clone())
-                .bind(candidate.domain.clone())
-                .bind(candidate.snippet.clone())
-                .bind(candidate.engine.clone())
-                .bind(candidate.published_at.clone())
-                .bind(candidate.relevance_score)
-                .bind(now)
-                .execute(&mut *connection)
-                .await
-                .map_err(|error| (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": "Search candidates could not be persisted", "details": error.to_string() })),
-                ))?;
-                if let Some(request_id) = request_id.clone() {
-                    let persisted_id: String = sqlx::query_scalar(
-                        "SELECT id FROM knowledge_research_candidates
-                         WHERE research_request_id = ? AND canonical_url = ?",
-                    )
-                    .bind(request_id.clone())
-                    .bind(candidate.url.clone())
-                    .fetch_one(&mut *connection)
-                    .await
-                    .map_err(|error| (
+                if let Some(id) = request_id.as_deref() {
+                    candidate.candidate_id = sqlx::query_scalar(
+                        "SELECT id FROM knowledge_research_candidates WHERE research_request_id=? AND canonical_url=?",
+                    ).bind(id).bind(&candidate.url).fetch_one(&state.agent_db).await.map_err(|error| (
                         StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(json!({ "error": "Persisted candidate ID could not be loaded", "details": error.to_string() })),
+                        Json(json!({"error":"Persisted candidate ID could not be loaded","details":error.to_string()})),
                     ))?;
-                    candidate.candidate_id = persisted_id;
                 }
                 persisted_candidates.push(candidate);
             }
-            let candidates = persisted_candidates;
-            if let Some(id) = request_id.clone() {
-                let mut connection = agent_db.acquire().await.map_err(|error| (
+            if let Some(id) = request_id.as_deref() {
+                state.agent_writer.execute("knowledge.mark_research_completed", vec![
+                    sqlite_writer::WriteStatement::new(
+                        "UPDATE knowledge_research_requests SET status='completed',error=NULL,updated_at_unix=? WHERE id=?",
+                        vec![sqlite_writer::SqliteValue::Integer(unix_timestamp()?),sqlite_writer::SqliteValue::Text(id.to_owned())],
+                    ).expect_rows_affected(1),
+                ]).await.map_err(|error| (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": "Research completion connection failed", "details": error.to_string() })),
-                ))?;
-                sqlx::query(
-                    "UPDATE knowledge_research_requests
-                     SET status = 'completed', error = NULL, updated_at_unix = ?
-                     WHERE id = ?",
-                )
-                .bind(unix_timestamp()?)
-                .bind(id.clone())
-                .execute(&mut *connection)
-                .await
-                .map_err(|error| (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": "Research request status could not be saved", "details": error.to_string() })),
+                    Json(json!({"error":"Research request status could not be saved","details":error})),
                 ))?;
             }
-            Ok(Json(json!({
-                "query": query,
-                "provider": knowledge_search::KnowledgeSearchProvider::provider_name(&provider),
-                "candidates": candidates
-            })))
+            Ok(Json(json!({"query":query,"provider":knowledge_search::KnowledgeSearchProvider::provider_name(&provider),"candidates":persisted_candidates})))
         }
         Err(error) => {
-            if let Some(id) = request_id.clone() {
-                if let Ok(mut connection) = agent_db.acquire().await {
-                    let _ = sqlx::query(
-                        "UPDATE knowledge_research_requests
-                         SET status = 'failed', error = ?, updated_at_unix = ?
-                         WHERE id = ?",
-                    )
-                    .bind(error.clone())
-                    .bind(unix_timestamp()?)
-                    .bind(id.clone())
-                    .execute(&mut *connection)
-                    .await;
-                }
+            if let Some(id) = request_id.as_deref() {
+                let _ = state.agent_writer.execute("knowledge.mark_research_failed", vec![
+                    sqlite_writer::WriteStatement::new(
+                        "UPDATE knowledge_research_requests SET status='failed',error=?,updated_at_unix=? WHERE id=?",
+                        vec![sqlite_writer::SqliteValue::Text(error.clone()),sqlite_writer::SqliteValue::Integer(unix_timestamp()?),sqlite_writer::SqliteValue::Text(id.to_owned())],
+                    ).expect_rows_affected(1),
+                ]).await;
             }
-            Err((
-                StatusCode::BAD_GATEWAY,
-                Json(json!({
-                    "error": "Knowledge source search failed",
-                    "details": error
-                })),
-            ))
+            Err((StatusCode::BAD_GATEWAY,Json(json!({"error":"Knowledge source search failed","details":error}))))
         }
     }
 }
