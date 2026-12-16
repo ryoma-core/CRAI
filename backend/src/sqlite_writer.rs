@@ -1698,6 +1698,123 @@ mod tests {
         pool.close().await;
     }
 
+    /// Manually run the long-duration SQLite load/recovery harness on Windows with:
+    /// CRAI_RUN_LONG_SQLITE_SOAK=1 and optional CRAI_SQLITE_SOAK_DURATION_SECS.
+    #[tokio::test]
+    #[ignore = "long-running Windows soak harness; run after implementation is complete"]
+    async fn long_duration_bounded_writer_soak_survives_restart_and_injected_failures() {
+        let duration_secs = std::env::var("CRAI_SQLITE_SOAK_DURATION_SECS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .unwrap_or(600)
+            .clamp(60, 86_400);
+        let path = std::env::temp_dir().join(format!(
+            "crai-writer-soak-{}.db",
+            Uuid::new_v4()
+        ));
+        let phase_duration = std::time::Duration::from_secs((duration_secs + 1) / 2);
+        let mut expected_rows = 0i64;
+        let mut total_failures = 0usize;
+
+        for phase in 0..2 {
+            let options = sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&path)
+                .create_if_missing(true)
+                .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal)
+                .busy_timeout(std::time::Duration::from_secs(5));
+            let pool = SqlitePoolOptions::new()
+                .max_connections(8)
+                .acquire_timeout(std::time::Duration::from_secs(10))
+                .connect_with(options)
+                .await
+                .unwrap();
+            if phase == 0 {
+                sqlx::query("CREATE TABLE soak_rows(id INTEGER PRIMARY KEY, value TEXT NOT NULL)")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+            let writer = SqliteWriteQueue::start_with_capacity(
+                pool.clone(),
+                format!("long-soak-{phase}"),
+                8,
+            )
+            .await
+            .unwrap();
+            let deadline = tokio::time::Instant::now() + phase_duration;
+            let mut producers = Vec::new();
+            for producer in 0..16usize {
+                let writer = writer.clone();
+                producers.push(tokio::spawn(async move {
+                    let mut sequence = 0usize;
+                    let mut inserted = 0usize;
+                    let mut failures = 0usize;
+                    while tokio::time::Instant::now() < deadline {
+                        let inject_failure = sequence % 31 == 0;
+                        let (sql, value) = if inject_failure {
+                            (
+                                "INSERT INTO missing_soak_table(value) VALUES(?)",
+                                format!("{phase}:{producer}:{sequence}"),
+                            )
+                        } else {
+                            (
+                                "INSERT INTO soak_rows(value) VALUES(?)",
+                                format!("{phase}:{producer}:{sequence}"),
+                            )
+                        };
+                        let result = writer
+                            .execute(
+                                format!("long-soak-{phase}-{producer}"),
+                                vec![WriteStatement::new(
+                                    sql,
+                                    vec![SqliteValue::Text(value)],
+                                )],
+                            )
+                            .await;
+                        match (inject_failure, result) {
+                            (false, Ok(_)) => inserted += 1,
+                            (true, Err(_)) => failures += 1,
+                            (_, Err(error)) => panic!("unexpected long-soak failure: {error}"),
+                            (true, Ok(_)) => panic!("injected invalid SQL unexpectedly succeeded"),
+                        }
+                        sequence += 1;
+                    }
+                    (inserted, failures)
+                }));
+            }
+
+            let mut phase_inserted = 0usize;
+            let mut phase_failures = 0usize;
+            for producer in producers {
+                let (inserted, failures) = producer.await.unwrap();
+                phase_inserted += inserted;
+                phase_failures += failures;
+            }
+            expected_rows += phase_inserted as i64;
+            total_failures += phase_failures;
+
+            let actual_rows: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM soak_rows")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(actual_rows, expected_rows);
+            let metrics = writer.metrics().await.unwrap();
+            assert_eq!(metrics.queue_capacity, 8);
+            assert!(metrics.queue_available_slots <= metrics.queue_capacity);
+            assert!(metrics.completed_requests >= phase_inserted as u64);
+
+            writer.shutdown().await.unwrap();
+            pool.close().await;
+        }
+
+        assert!(total_failures > 0, "the soak must exercise injected write failures");
+        for suffix in ["", "-wal", "-shm"] {
+            let file = std::path::PathBuf::from(format!("{}{suffix}", path.display()));
+            let _ = std::fs::remove_file(file);
+        }
+    }
+
     #[tokio::test]
     async fn bounded_queue_applies_backpressure_without_dropping_requests() {
         let pool = SqlitePoolOptions::new()
