@@ -11495,6 +11495,126 @@ impl Drop for AgentOrchestrationSpanGuard {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct AgentRunDispatchBinding {
+    pub dispatch_id: String,
+    pub task_id: String,
+    pub lease_owner: String,
+    pub lease_epoch: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct CreateAgentRunCommand {
+    pub run_id: String,
+    pub project_id: String,
+    pub parent_execution_id: Option<String>,
+    pub conversation_id: Option<String>,
+    pub request_text: String,
+    pub request_payload_json: String,
+    pub initial_answer: String,
+    pub initial_actions_json: String,
+    pub initial_stage: String,
+    pub initial_budget_seconds: i64,
+    pub now_unix: i64,
+    pub resume_available: bool,
+    pub planned_action_count: usize,
+    pub dispatch: Option<AgentRunDispatchBinding>,
+}
+
+pub(crate) async fn create_agent_run_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: CreateAgentRunCommand,
+) -> Result<Value, String> {
+    sqlx::query(
+        "INSERT INTO agent_runs(
+            id,parent_execution_id,project_id,conversation_id,status,request_text,request_payload_json,initial_answer,
+            tool_feedback_text,actions_json,result_json,error_text,started_at_unix,updated_at_unix,finished_at_unix
+         ) VALUES(?,?,?,?,'running',?,?,?,'',?,'[]',NULL,?,?,NULL)",
+    )
+    .bind(command.run_id.clone())
+    .bind(command.parent_execution_id.clone())
+    .bind(command.project_id.clone())
+    .bind(command.conversation_id.clone())
+    .bind(command.request_text)
+    .bind(command.request_payload_json)
+    .bind(command.initial_answer)
+    .bind(command.initial_actions_json)
+    .bind(command.now_unix)
+    .bind(command.now_unix)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| format!("Could not persist Agent Run: {error}"))?;
+    sqlx::query(
+        "INSERT INTO agent_run_execution_state
+         (run_id,project_id,plan_json,current_stage,current_round,current_action_index,
+          stage_budget_seconds,stage_started_at_unix,deadline_at_unix,updated_at_unix,revision)
+         VALUES(?,?,?,?,0,0,?,?,?,?,1)",
+    )
+    .bind(command.run_id.clone())
+    .bind(command.project_id.clone())
+    .bind(execution_plan_document().to_string())
+    .bind(command.initial_stage)
+    .bind(command.initial_budget_seconds)
+    .bind(command.now_unix)
+    .bind(command.now_unix.saturating_add(command.initial_budget_seconds.min(MAX_AGENT_RUN_DURATION_SECONDS)))
+    .bind(command.now_unix)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| format!("Could not persist Agent execution plan: {error}"))?;
+    if let Some(dispatch) = command.dispatch.as_ref() {
+        let linked = sqlx::query(
+            "UPDATE agent_task_dispatches
+             SET status='running',agent_run_id=?,lease_expires_at_unix=?,updated_at_unix=?
+             WHERE id=? AND project_id=? AND task_id=? AND status='claimed'
+               AND COALESCE(parent_execution_id,'')=COALESCE(?,'')
+               AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>?",
+        )
+        .bind(command.run_id.clone())
+        .bind(command.now_unix.saturating_add(MAX_AGENT_RUN_DURATION_SECONDS + 300))
+        .bind(command.now_unix)
+        .bind(dispatch.dispatch_id.clone())
+        .bind(command.project_id.clone())
+        .bind(dispatch.task_id.clone())
+        .bind(command.parent_execution_id.clone())
+        .bind(dispatch.lease_owner.clone())
+        .bind(dispatch.lease_epoch)
+        .bind(command.now_unix)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| format!("Could not bind task dispatch to Agent Run: {error}"))?;
+        if linked.rows_affected() != 1 {
+            return Err("CONFLICT: Task dispatch lease was consumed, expired, or belongs to another task".into());
+        }
+    }
+    agent_control::record_event_in_transaction_owned(
+        &mut *connection,
+        command.project_id.clone(),
+        "agent_run.started".to_owned(),
+        Some(command.run_id.clone()),
+        json!({
+            "run_id":command.run_id,
+            "parent_execution_id":command.parent_execution_id,
+            "conversation_id":command.conversation_id,
+            "request_bytes":command.request_text.len(),
+            "resume_available":command.resume_available,
+            "planned_action_count":command.planned_action_count
+        }),
+    )
+    .await
+    .map_err(|error| format!("Could not audit Agent Run start: {error}"))?;
+    Ok(json!({"created":true,"run_id":command.run_id}))
+}
+
+async fn create_agent_run_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    command: CreateAgentRunCommand,
+) -> Result<(), String> {
+    let task = crate::workspace::workspace_writer_task("agent.run.create");
+    let ticket = writer.submit_create_agent_run_task(&task, command).await?;
+    ticket.wait().await.map_err(|error| format!("Create Agent Run: {error}"))?;
+    Ok(())
+}
+
 pub async fn process_chat_response(
     state: Arc<AppState>,
     project_id: String,
@@ -11617,54 +11737,9 @@ pub async fn process_chat_response(
     let resume_available = resumable_payload.is_some();
     let request_payload_json = resumable_payload.unwrap_or_else(|| "{}".into());
     let initial_actions_json = serde_json::to_string(&actions).unwrap_or_else(|_| "[]".into());
-    let mut run_connection = state
-        .agent_db
-        .acquire()
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let mut run_tx = (&mut *run_connection)
-        .begin()
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    sqlx::query(
-        "INSERT INTO agent_runs(
-            id,parent_execution_id,project_id,conversation_id,status,request_text,request_payload_json,initial_answer,
-            tool_feedback_text,actions_json,result_json,error_text,started_at_unix,updated_at_unix,finished_at_unix
-         ) VALUES(?,?,?,?,'running',?,?,?,'',?,'[]',NULL,?,?,NULL)"
-    )
-        .bind(run_id.clone()).bind(parent_execution_id.clone()).bind(project_id.clone()).bind(conversation_id.clone()).bind(truncate_text(&user_request,8192))
-        .bind(request_payload_json.clone()).bind(clean_content.clone()).bind(initial_actions_json.clone())
-        .bind(now).bind(now).execute(&mut *run_tx).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, format!("Could not persist Agent Run: {error}")))?;
-    let initial_stage = if actions.is_empty() {
-        "final_synthesis"
-    } else {
-        "action_round_1"
-    };
+    let initial_stage = if actions.is_empty() { "final_synthesis" } else { "action_round_1" };
     let initial_budget = execution_stage_budget_seconds(initial_stage);
-    sqlx::query(
-        "INSERT INTO agent_run_execution_state
-         (run_id,project_id,plan_json,current_stage,current_round,current_action_index,
-          stage_budget_seconds,stage_started_at_unix,deadline_at_unix,updated_at_unix,revision)
-         VALUES(?,?,?,?,0,0,?,?,?,?,1)",
-    )
-    .bind(run_id.clone())
-    .bind(project_id.clone())
-    .bind(execution_plan_document().to_string())
-    .bind(initial_stage)
-    .bind(initial_budget)
-    .bind(now)
-    .bind(now.saturating_add(initial_budget.min(MAX_AGENT_RUN_DURATION_SECONDS)))
-    .bind(now)
-    .execute(&mut *run_tx)
-    .await
-    .map_err(|error| {
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Could not persist Agent execution plan: {error}"),
-        )
-    })?;
-    if let Some(dispatch_id) = request_payload
+    let dispatch = if let Some(dispatch_id) = request_payload
         .get("crai_task_dispatch_id")
         .and_then(Value::as_str)
         .map(str::to_owned)
@@ -11672,97 +11747,45 @@ pub async fn process_chat_response(
         let task_id = request_payload
             .get("crai_task_id")
             .and_then(Value::as_str)
-            .or_else(|| {
-                request_payload
-                    .get("crai_active_task_id")
-                    .and_then(Value::as_str)
-            })
-            .map(str::to_owned);
-        let Some(task_id) = task_id else {
-            let _ = run_tx.rollback().await;
-            return Err(api_error(
-                StatusCode::BAD_REQUEST,
-                "Task dispatch requires a task id",
-            ));
-        };
-        let lease_owner = request_payload
-            .get("crai_task_lease_owner")
-            .and_then(Value::as_str)
+            .or_else(|| request_payload.get("crai_active_task_id").and_then(Value::as_str))
             .map(str::to_owned)
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                api_error(
-                    StatusCode::BAD_REQUEST,
-                    "Task dispatch requires its lease fencing token",
-                )
-            })?;
-        let lease_epoch = request_payload
-            .get("crai_task_lease_epoch")
-            .and_then(Value::as_i64)
-            .filter(|epoch| *epoch >= 1)
-            .ok_or_else(|| {
-                api_error(
-                    StatusCode::BAD_REQUEST,
-                    "Task dispatch requires a positive lease epoch",
-                )
-            })?;
-        let linked = sqlx::query(
-            "UPDATE agent_task_dispatches
-             SET status='running',agent_run_id=?,lease_expires_at_unix=?,updated_at_unix=?
-             WHERE id=? AND project_id=? AND task_id=? AND status='claimed'
-               AND COALESCE(parent_execution_id,'')=COALESCE(?,'')
-               AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix>?",
-        )
-        .bind(run_id.clone())
-        .bind(now.saturating_add(MAX_AGENT_RUN_DURATION_SECONDS + 300))
-        .bind(now)
-        .bind(dispatch_id.to_owned())
-        .bind(project_id.clone())
-        .bind(task_id.to_owned())
-        .bind(parent_execution_id.clone())
-        .bind(lease_owner.to_owned())
-        .bind(lease_epoch)
-        .bind(now)
-        .execute(&mut *run_tx)
-        .await
-        .map_err(|error| {
-            api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Could not bind task dispatch to Agent Run: {error}"),
-            )
-        })?;
-        if linked.rows_affected() != 1 {
-            let _ = run_tx.rollback().await;
-            return Err(api_error(
-                StatusCode::CONFLICT,
-                "Task dispatch lease was consumed, expired, or belongs to another task",
-            ));
-        }
-    }
-    if let Err(error) = agent_control::record_event_in_transaction_owned(
-        &mut *run_tx,
-        project_id.clone(),
-        "agent_run.started".to_owned(),
-        Some(run_id.clone()),
-        json!({
-            "run_id":run_id,"parent_execution_id":parent_execution_id.clone(),
-            "conversation_id":conversation_id.clone(),
-            "request_bytes":user_request.len(),"resume_available":resume_available,
-            "planned_action_count":actions.len()
-        }),
-    )
-    .await
-    {
-        let _ = run_tx.rollback().await;
-        return Err(api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Could not audit Agent Run start: {error}"),
-        ));
-    }
-    run_tx
-        .commit()
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+            .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "Task dispatch requires a task id"))?;
+        let lease_owner = request_payload.get("crai_task_lease_owner")
+            .and_then(Value::as_str).filter(|value| !value.is_empty()).map(str::to_owned)
+            .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "Task dispatch requires its lease fencing token"))?;
+        let lease_epoch = request_payload.get("crai_task_lease_epoch")
+            .and_then(Value::as_i64).filter(|epoch| *epoch >= 1)
+            .ok_or_else(|| api_error(StatusCode::BAD_REQUEST, "Task dispatch requires a positive lease epoch"))?;
+        Some(AgentRunDispatchBinding { dispatch_id, task_id, lease_owner, lease_epoch })
+    } else {
+        None
+    };
+    create_agent_run_queued(
+        &state.agent_writer,
+        CreateAgentRunCommand {
+            run_id: run_id.clone(),
+            project_id: project_id.clone(),
+            parent_execution_id: parent_execution_id.clone(),
+            conversation_id: conversation_id.clone(),
+            request_text: truncate_text(&user_request, 8192),
+            request_payload_json,
+            initial_answer: clean_content.clone(),
+            initial_actions_json,
+            initial_stage: initial_stage.to_owned(),
+            initial_budget_seconds: initial_budget,
+            now_unix: now,
+            resume_available,
+            planned_action_count: actions.len(),
+            dispatch,
+        },
+    ).await.map_err(|error| {
+        let (status, message) = if let Some(message) = error.strip_prefix("CONFLICT: ") {
+            (StatusCode::CONFLICT, message.to_owned())
+        } else {
+            (StatusCode::INTERNAL_SERVER_ERROR, error)
+        };
+        api_error(status, message)
+    })?;
     if let (Some(dispatch_id), Some(owner), Some(epoch)) = (
         request_payload
             .get("crai_task_dispatch_id")
