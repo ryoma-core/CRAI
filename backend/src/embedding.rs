@@ -626,19 +626,29 @@ impl EmbeddingStore {
     }
 
     pub fn len(&self) -> usize {
-        self.records.len()
+        self.records.len().saturating_add(
+            self.lazy_source.as_ref().map_or(0, |source| source.offsets.len()),
+        )
     }
 
     /// Returns whether the store currently contains no embedding records.
     pub fn is_empty(&self) -> bool {
         self.records.is_empty()
+            && self.lazy_source.as_ref().is_none_or(|source| source.offsets.is_empty())
     }
 
+    /// Returns a loaded vector record. On-demand records are checked with contains()
+    /// and read from JSONL only when needed by an embedding consumer.
     pub fn get(&self, chunk_id: &str) -> Option<&EmbeddingRecord> {
         self.records.get(chunk_id)
     }
 
-    /// Consumes the store and transfers ownership of its records to the caller.
+    pub fn contains(&self, chunk_id: &str) -> bool {
+        self.records.contains_key(chunk_id)
+            || self.lazy_source.as_ref().is_some_and(|source| source.offsets.contains_key(chunk_id))
+    }
+
+    /// Consumes the store and transfers its currently resident records.
     pub fn into_records(self) -> impl Iterator<Item = EmbeddingRecord> {
         self.records.into_values()
     }
@@ -646,7 +656,7 @@ impl EmbeddingStore {
     pub fn missing_ids<'a>(&self, chunk_ids: impl IntoIterator<Item = &'a str>) -> Vec<String> {
         chunk_ids
             .into_iter()
-            .filter(|chunk_id| !self.records.contains_key(*chunk_id))
+            .filter(|chunk_id| !self.contains(chunk_id))
             .map(str::to_string)
             .collect()
     }
@@ -654,9 +664,15 @@ impl EmbeddingStore {
     /// Removes cached vectors that are not part of the current generation.
     pub fn retain_chunk_ids<'a>(&mut self, chunk_ids: impl IntoIterator<Item = &'a str>) {
         let retained: HashSet<&str> = chunk_ids.into_iter().collect();
-        self.records
-            .retain(|chunk_id, _| retained.contains(chunk_id.as_str()));
-        self.dimensions = self.records.values().next().map(|record| record.dimensions);
+        self.records.retain(|chunk_id, _| retained.contains(chunk_id.as_str()));
+        if let Some(source) = self.lazy_source.as_mut() {
+            source.offsets.retain(|chunk_id, _| retained.contains(chunk_id.as_str()));
+        }
+        if self.records.is_empty()
+            && self.lazy_source.as_ref().is_none_or(|source| source.offsets.is_empty())
+        {
+            self.dimensions = None;
+        }
     }
 
     /// Moves compatible cached vectors into this store without cloning vector buffers.
@@ -706,6 +722,9 @@ impl EmbeddingStore {
         }
 
         for record in batch {
+            if let Some(source) = self.lazy_source.as_mut() {
+                source.offsets.remove(&record.chunk_id);
+            }
             self.records.insert(record.chunk_id.clone(), record);
         }
         self.dimensions = expected_dimensions;
