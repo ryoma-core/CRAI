@@ -8692,6 +8692,7 @@ async fn append_round_two_actions_queued(
 }
 
 #[cfg(test)]
+#[cfg(test)]
 async fn persist_round_plan(
     state: Arc<AppState>,
     project_id: String,
@@ -8749,6 +8750,7 @@ async fn persist_round_plan(
     tx.commit().await.map_err(|error| error.to_string())
 }
 
+#[cfg(test)]
 #[cfg(test)]
 async fn append_round_two_actions(
     pool: sqlx::SqlitePool,
@@ -11590,8 +11592,8 @@ pub async fn process_chat_response(
                     let mut round_two_actions = next_actions.clone();
                     let mut combined_actions = actions.clone();
                     combined_actions.extend(next_actions.iter().cloned());
-                    match persist_round_plan(
-                        state.clone(),
+                    match persist_round_plan_queued(
+                        &state.agent_writer,
                         project_id.clone(),
                         run_id.clone(),
                         2,
@@ -13475,8 +13477,8 @@ pub(crate) async fn resume_run_impl(
                     let offset = all_actions.len();
                     let mut combined_actions = all_actions.clone();
                     combined_actions.extend(next_actions.iter().cloned());
-                    match persist_round_plan(
-                        state.clone(),
+                    match persist_round_plan_queued(
+                        &state.agent_writer,
                         project_id.clone(),
                         run_id.clone(),
                         2,
@@ -13659,8 +13661,8 @@ pub(crate) async fn resume_run_impl(
                         } else if action_budget_allows(all_actions.len(), next_actions.len()) {
                             let offset = round1.as_ref().map(Vec::len).unwrap_or(0);
                             if round2.is_some() {
-                                match append_round_two_actions(
-                                    state.agent_db.clone(),
+                                match append_round_two_actions_queued(
+                                    &state.agent_writer,
                                     project_id.clone(),
                                     run_id.clone(),
                                     next_actions.clone(),
