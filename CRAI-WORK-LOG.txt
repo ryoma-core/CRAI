@@ -363,3 +363,49 @@ Known incomplete/unverified areas:
 - Next implementation action: audit Task Protocol, IPC, Workspace and all
   production SQLite write callsites; then implement in dependency order.
 - Tests run for this documentation-only change: none.
+
+
+2026-12-16 — P0-6/P0-8 IPC contract foundation (partial)
+--------------------------------------------------------
+Implemented on master:
+- Extended IpcResponse with optional task_id and responder_id correlation
+  metadata, compact status_byte (0x01 success / 0x00 failure), and result_ref
+  for Elasticsearch-backed large results.
+- Added response validation for exactly one of inline result, result_ref or
+  structured error, including status/result consistency and bounded IDs.
+- Updated the production task dispatcher to echo task_id and target responder
+  identity in every IPC response.
+- Added stable per-Agent Named Pipe addressing derived from a bounded logical
+  actor ID. The actor ID itself is not exposed in the pipe name.
+- Added serve_for_actor() and request_to_actor() APIs so independently hosted
+  Agent peers can listen and call one another directly without routing every
+  application message through the LLM or a central relay.
+- Added unit coverage for response status, metadata, result references and
+  deterministic actor pipe naming.
+
+Commits:
+- 18de45a0f227ea75af43e6ab0031dc23e34cb69f
+- e988c22c2368894ce59d3cfd8f0d07e3cccf7067
+- d3f74fbfe8bb6690a7242ddd67495c331cb3068f
+- 5bca3559b00aa1bbf57ddea33ab63b5b99ced91a
+- 15f82ffa3800c446221d800268626a38438754e2
+- facaf6c45ab083626617c39c86974eb7d49c658f
+
+Verification:
+- Source was re-fetched after edits to inspect the resulting IPC signatures and
+  dispatcher response path.
+- Unit tests/build were NOT run. No GitHub Actions push workflow run was
+  returned for the latest code commit. The only reported external status was
+  a Vercel build-rate-limit failure, which is not evidence about Rust tests.
+- These changes are an IPC foundation only. They do not yet prove that all
+  production Agent processes start their own actor pipe, register/discover
+  peers, or execute real Agent-to-Agent delegation end-to-end.
+
+Next:
+- Audit the Agent execution/runtime lifecycle and add actor registration,
+  endpoint discovery and real peer-to-peer invocation wiring.
+- Continue P0-1 by enumerating every production SQLite write path and removing
+  optional direct-Pool write fallbacks from production callsites.
+- Do not mark P0-6/P0-8 complete until Windows integration tests exercise
+  multiple independently hosted peers, disconnect/reconnect, cancellation,
+  correlated results and graceful shutdown.
