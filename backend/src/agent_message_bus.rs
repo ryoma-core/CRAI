@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use sqlx::Row;
 use std::{
+    collections::HashSet,
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -216,6 +217,52 @@ async fn attest_producer_evidence_refs(
         }
     }
     references
+}
+
+fn normalize_evidence_refs(mut value: Value) -> Result<Value, &'static str> {
+    let references = value
+        .as_array_mut()
+        .ok_or("evidence_refs must be an array")?;
+    for reference in references {
+        let object = reference
+            .as_object_mut()
+            .ok_or("Each evidence reference must be an object")?;
+        let kind = object
+            .get("kind")
+            .and_then(Value::as_str)
+            .ok_or("Evidence reference kind is required")?
+            .trim()
+            .to_ascii_lowercase();
+        let locator = object
+            .get("locator")
+            .and_then(Value::as_str)
+            .ok_or("Evidence reference locator is required")?
+            .trim()
+            .to_owned();
+        object.insert("kind".into(), json!(kind));
+        object.insert("locator".into(), json!(locator));
+        if let Some(label) = object.get("label").and_then(Value::as_str) {
+            object.insert("label".into(), json!(label.trim()));
+        }
+        if let Some(digest) = object.get("sha256").and_then(Value::as_str) {
+            object.insert("sha256".into(), json!(digest.to_ascii_lowercase()));
+        }
+    }
+    validate_evidence_refs(&value)?;
+    Ok(value)
+}
+
+fn deduplicate_evidence_refs(value: &mut Value) -> Result<(), &'static str> {
+    let references = value
+        .as_array_mut()
+        .ok_or("evidence_refs must be an array")?;
+    let mut seen = HashSet::with_capacity(references.len());
+    references.retain(|reference| {
+        let kind = reference.get("kind").and_then(Value::as_str).unwrap_or("");
+        let locator = reference.get("locator").and_then(Value::as_str).unwrap_or("");
+        seen.insert((kind.to_owned(), locator.to_owned()))
+    });
+    Ok(())
 }
 
 pub(crate) fn validate_evidence_refs(value: &Value) -> Result<(), &'static str> {
