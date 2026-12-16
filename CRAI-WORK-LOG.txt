@@ -2312,3 +2312,58 @@ Commits:
 
 Remaining Asset runtime operations:
 - report_job_result (completion state, QA rework, conversation, audit/ledger).
+
+2026-12-16 — Asset Job result reporting Writer migration
+-------------------------------------------------------
+- Re-read this work log and the current Asset, SQLite Writer and Task
+  Dispatcher sources before continuing the P0-1 migration.
+- Added serializable ReportAssetJobResultCommand carrying the bounded worker
+  result, Vision QA outcome and the QA/rework decision inputs. JobResult is now
+  serializable so the durable typed task journal can persist the complete
+  command.
+- Extracted report_asset_job_result_in_transaction. The complete state
+  transition and its side effects now execute in the SQLite Writer-owned
+  transaction:
+  - validates the running/cancelled Job and Agent ownership;
+  - applies the backend QA acceptance decision and conditionally finalizes
+    the source Job;
+  - writes the Conversation completion/failure message;
+  - evaluates the global admission policy and creates an approval-required
+    QA rework Job when eligible;
+  - appends trusted Cross-System Ledger events and Agent Control lifecycle /
+    rework events for every linked Game Project.
+- Kept Vision QA inference and vision-report persistence in their existing
+  pre-transaction position. The Vision QA mutex remains held while the typed
+  Writer task is submitted and awaited, preserving duplicate-completion
+  serialization.
+- Replaced the HTTP handler's direct transaction acquisition with the typed
+  operation asset.job.result.report. Added the Writer operation, submit API,
+  transaction dispatch and Task IPC route.
+- Preserved NOT_FOUND and CONFLICT HTTP semantics for missing/already-finalized
+  jobs. Other persistence failures remain server errors; queue admission errors
+  are reported as service unavailable.
+- Re-fetched all four changed/current files from master. Source checks confirm
+  the handler has no .begin(), BEGIN IMMEDIATE or lock_transaction call, and
+  the typed command, helper, Writer variant/API/dispatch and IPC route are
+  present. The transaction helper contains no tx.commit(); the Writer owns
+  commit/rollback.
+- No Rust fmt/check/clippy/tests, Windows concurrency test, duplicate callback
+  test, queue saturation/recovery test or shutdown/handle validation has been
+  run. This is source-level verification only, not a test pass. P0-1 remains
+  OPEN pending the remaining production-path audit and runtime validation.
+
+Commits:
+- 20732627efc5a3ba5cbe9351a160c183e52adfc9 — initial report-result helper and
+  handler extraction.
+- 22c268536bd62c7fa12a50655af56bbe978f4434 — serialize and carry validated
+  result JSON in the typed command.
+- fb3fe3a6180f109424c70df125410bbbd8de73d5 — Writer operation, submit API and
+  transaction dispatch.
+- 382d32df9c56f011dd08f96919b9c05212d9a88e — Task IPC route.
+- 05d29a36ff4a953a4e3c590b155e125874e21fc8 — response completion and HTTP
+  error semantics.
+
+Remaining Asset runtime transaction migrations:
+- None identified in the current report-result/promotion/revision/job/agent
+  lifecycle paths after this migration. Re-audit Asset for newly introduced
+  or overlooked direct operational writes before declaring its area complete.
