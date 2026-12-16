@@ -2214,6 +2214,52 @@ pub fn create_query_execution(
     }
 }
 
+/// Create a QueryExecution through the User DB single-writer. The
+/// fencing token is returned by SQLite inside the same writer transaction.
+pub async fn create_query_execution_queued(
+    writer: crate::sqlite_writer::SqliteWriteQueue,
+    id: String,
+    parent_execution_id: String,
+    query_text: String,
+    planner_version: String,
+    decomposed: bool,
+    planned_queries: Vec<String>,
+    project_id: Option<String>,
+    backend_instance_id: String,
+    owner_instance_id: String,
+) -> Result<i64, String> {
+    use crate::sqlite_writer::{SqliteValue as V, WriteStatement as S};
+    let normalized_query = query_text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let statement = S::new(
+        r#"INSERT INTO query_executions
+           (id, parent_execution_id, schema_version, query_text, normalized_query, planner_version, normalizer_version,
+            decomposed, planned_queries_json, project_id, status, backend_instance_id,
+            owner_instance_id, owner_fencing_token, lease_expires_at, retrieval_started_at)
+           VALUES (?, ?, 'cr-query-execution/1.0.0', ?, ?, ?, 'whitespace-v1', ?, ?, ?, 'planned', ?, ?,
+             (SELECT COALESCE(MAX(owner_fencing_token), 0) + 1 FROM query_executions),
+             datetime('now', '+60 seconds'), CURRENT_TIMESTAMP)
+           RETURNING owner_fencing_token"#,
+        vec![
+            V::Text(id),
+            V::Text(parent_execution_id),
+            V::Text(query_text),
+            V::Text(normalized_query),
+            V::Text(planner_version),
+            V::Integer(decomposed as i64),
+            V::Text(serde_json::to_string(&planned_queries).unwrap_or_else(|_| "[]".to_string())),
+            project_id.map(V::Text).unwrap_or(V::Null),
+            V::Text(backend_instance_id),
+            V::Text(owner_instance_id),
+        ],
+    )
+    .returning_integer()
+    .expect_rows_affected(1);
+    let result = writer.execute("query-execution-create", vec![statement]).await?;
+    result
+        .returned_integer
+        .ok_or_else(|| "QueryExecution writer did not return its fencing token".to_string())
+}
+
 pub fn persist_retrieval_run(
     pool: SqlitePool,
     id: String,
@@ -2301,6 +2347,84 @@ pub fn persist_retrieval_run(
         tx.commit().await?;
         Ok(())
     }
+}
+
+/// Persist a retrieval run, its channel/fallback diagnostics, and the
+/// QueryExecution state transition as one bounded User DB writer request.
+pub async fn persist_retrieval_run_queued(
+    writer: crate::sqlite_writer::SqliteWriteQueue,
+    id: String,
+    parent_execution_id: String,
+    query_execution_id: String,
+    generation_id: Option<String>,
+    strategy: String,
+    top_k: usize,
+    metadata: Value,
+    backend_instance_id: String,
+    owner_instance_id: String,
+    fencing_token: i64,
+) -> Result<(), String> {
+    use crate::sqlite_writer::{SqliteValue as V, WriteStatement as S};
+    let channel_hits = metadata
+        .get("channel_hits")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let fallback_reasons = metadata
+        .get("fallback_reasons")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let statements = vec![
+        S::new(
+            r#"INSERT INTO retrieval_runs
+               (id, parent_execution_id, query_execution_id, schema_version, generation_id, strategy, top_k, status, metadata_json)
+               VALUES (?, ?, ?, 'cr-retrieval-run/1.0.0', ?, ?, ?, 'completed', ?)"#,
+            vec![
+                V::Text(id.clone()),
+                V::Text(parent_execution_id.clone()),
+                V::Text(query_execution_id.clone()),
+                generation_id.map(V::Text).unwrap_or(V::Null),
+                V::Text(strategy),
+                V::Integer(top_k as i64),
+                V::Text(metadata.to_string()),
+            ],
+        ),
+        S::new(
+            r#"INSERT OR IGNORE INTO retrieval_channel_hits
+               (retrieval_run_id, query_index, channel, chunk_id, rank, score, distance)
+               SELECT ?, CAST(json_extract(value,'$.query_index') AS INTEGER),
+                      COALESCE(json_extract(value,'$.channel'),'unknown'),
+                      COALESCE(json_extract(value,'$.chunk_id'),''),
+                      CAST(json_extract(value,'$.rank') AS INTEGER),
+                      json_extract(value,'$.score'), json_extract(value,'$.distance')
+               FROM json_each(?)"#,
+            vec![
+                V::Text(id.clone()),
+                V::Text(Value::Array(channel_hits).to_string()),
+            ],
+        ),
+        S::new(
+            "INSERT INTO retrieval_fallbacks (retrieval_run_id, reason) SELECT ?, value FROM json_each(?)",
+            vec![
+                V::Text(id),
+                V::Text(Value::Array(fallback_reasons).to_string()),
+            ],
+        ),
+        S::new(
+            "UPDATE query_executions SET status='retrieved', retrieval_completed_at=CURRENT_TIMESTAMP, generation_started_at=CURRENT_TIMESTAMP, lease_expires_at=datetime('now', '+60 seconds') WHERE id=? AND parent_execution_id=? AND status='planned' AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND lease_expires_at > CURRENT_TIMESTAMP",
+            vec![
+                V::Text(query_execution_id),
+                V::Text(parent_execution_id),
+                V::Text(backend_instance_id),
+                V::Text(owner_instance_id),
+                V::Integer(fencing_token),
+            ],
+        )
+        .expect_rows_affected(1),
+    ];
+    writer.execute("retrieval-run-persist", statements).await?;
+    Ok(())
 }
 
 pub async fn link_execution_records_to_message(
