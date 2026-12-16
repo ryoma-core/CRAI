@@ -394,7 +394,7 @@ pub async fn build_generation_embeddings(
         }
 
         total_chunks += 1;
-        if store.get(&chunk.chunk_id).is_some() {
+        if store.contains(&chunk.chunk_id) {
             reused_embeddings += 1;
             continue;
         }
@@ -628,7 +628,7 @@ pub async fn build_generation_secondary_embeddings(
             ));
         }
         total += 1;
-        if store.get(&chunk.chunk_id).is_some() {
+        if store.contains(&chunk.chunk_id) {
             reused += 1;
             continue;
         }
@@ -842,7 +842,7 @@ fn load_previous_store(knowledge_root: &Path, model_id: &str) -> Result<Embeddin
         return EmbeddingStore::new(model_id);
     }
 
-    match EmbeddingStore::load(&previous_store, model_id) {
+    match EmbeddingStore::load_on_demand(&previous_store, model_id) {
         Ok(store) => Ok(store),
         Err(error) if error.contains("Embedding model mismatch") => {
             eprintln!("Embedding cache model changed; rebuilding embeddings: {error}");
@@ -859,7 +859,7 @@ fn load_generation_or_previous_store(
 ) -> Result<(EmbeddingStore, &'static str), String> {
     let generation_embeddings = generation_dir.join("embeddings.jsonl");
     if generation_embeddings.is_file() {
-        match EmbeddingStore::load(&generation_embeddings, model_id) {
+        match EmbeddingStore::load_on_demand(&generation_embeddings, model_id) {
             Ok(store) => return Ok((store, "generation")),
             Err(error) => eprintln!(
                 "Generation-local embedding artifact is not reusable; falling back to active Generation: {error}"
@@ -881,7 +881,7 @@ fn load_secondary_store(path: &Path, model_id: &str) -> Result<EmbeddingStore, S
     if !path.is_file() {
         return EmbeddingStore::new(model_id.to_string());
     }
-    match EmbeddingStore::load(path, model_id.to_string()) {
+    match EmbeddingStore::load_on_demand(path, model_id.to_string()) {
         Ok(store) => Ok(store),
         Err(error)
             if error.contains("Embedding model mismatch")
