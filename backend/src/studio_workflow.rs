@@ -1371,6 +1371,322 @@ async fn mark_project_task_failed_in_transaction(
     Ok(result.rows_affected() == 1)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DagClaimCommand {
+    pub project_id: String,
+    pub project_name: String,
+    pub worker_id: String,
+    pub requested: usize,
+    pub resource_parallelism: usize,
+    pub resource_decision: String,
+    pub now: i64,
+    pub expires: i64,
+    pub enforce_user_permission: bool,
+}
+
+pub async fn claim_ready_tasks_in_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &DagClaimCommand,
+) -> Result<Value, String> {
+    let project_id = &command.project_id;
+    let project_name = &command.project_name;
+    let worker_id = &command.worker_id;
+    let requested = command.requested;
+    let resource_parallelism = command.resource_parallelism;
+    let resource_decision = &command.resource_decision;
+    let now = command.now;
+    let expires = command.expires;
+    let enforce_user_permission = command.enforce_user_permission;
+    if !enforce_user_permission {
+        let enabled: Option<i64> = sqlx::query_scalar(
+            "SELECT enabled FROM agent_project_dag_schedulers WHERE project_id=?",
+        )
+        .bind(project_id.clone())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(|error| format!("DAG claim transaction failed: {error}"))?;
+        if enabled != Some(1) {
+            tx.rollback()
+                .await
+                .map_err(|error| format!("DAG claim transaction failed: {error}"))?;
+            return Ok(json!({
+                "project_id":project_id,
+                "scheduler":"durable_dag_sequential_agent_v1",
+                "scheduler_enabled":false,
+                "claimed_count":0,
+                "launched_count":0,
+                "claims":[],
+                "message":"Project DAG scheduler was stopped before this dispatch cycle."
+            }));
+        }
+    }
+    if enforce_user_permission {
+        sqlx::query(
+            "INSERT INTO agent_project_dag_schedulers
+             (project_id,enabled,max_parallelism,worker_id,created_at_unix,updated_at_unix)
+             VALUES(?,1,?,?,?,?)
+             ON CONFLICT(project_id) DO UPDATE SET
+                enabled=1,max_parallelism=excluded.max_parallelism,
+                worker_id=excluded.worker_id,updated_at_unix=excluded.updated_at_unix",
+        )
+        .bind(project_id.clone())
+        .bind(GLOBAL_MAX_PARALLEL_AGENT_TASKS as i64)
+        .bind(worker_id.clone())
+        .bind(now)
+        .bind(now)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| format!("DAG claim transaction failed: {error}"))?;
+    }
+
+    // Expired leases are not silently replayed. Their task is returned to planned
+    // only when it is still in_progress and the lease is the sole active owner.
+    let expired_dispatches = sqlx::query(
+        "SELECT id,attempt,lease_owner,lease_epoch,agent_run_id FROM agent_task_dispatches
+         WHERE project_id=? AND status IN ('claimed','running') AND lease_expires_at_unix < ?
+         ORDER BY created_at_unix,id",
+    )
+    .bind(project_id.clone())
+    .bind(now)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| format!("DAG claim transaction failed: {error}"))?;
+    for dispatch in &expired_dispatches {
+        let dispatch_id: String = dispatch.get("id");
+        let attempt: i64 = dispatch.get("attempt");
+        let lease_owner: String = dispatch.get("lease_owner");
+        let lease_epoch: i64 = dispatch.get("lease_epoch");
+        let agent_run_id: Option<String> = dispatch.get("agent_run_id");
+        let next_status = if agent_run_id.is_some() {
+            "failed"
+        } else {
+            "expired"
+        };
+        let retry_after = now.saturating_add(scheduler_retry_backoff_seconds(attempt));
+        sqlx::query(
+            "UPDATE agent_task_dispatches SET status=?,
+             retry_after_unix=?,updated_at_unix=?
+             WHERE id=? AND project_id=? AND status IN ('claimed','running')
+               AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix < ?",
+        )
+        .bind(next_status.to_owned())
+        .bind(retry_after)
+        .bind(now)
+        .bind(dispatch_id.clone())
+        .bind(project_id.clone())
+        .bind(lease_owner.clone())
+        .bind(lease_epoch)
+        .bind(now)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| format!("DAG claim transaction failed: {error}"))?;
+    }
+    if !expired_dispatches.is_empty() {
+        // A claim that never reached Agent Run creation has no external side
+        // effects and can be safely returned to planned, with a bounded attempt
+        // count. Once an Agent Run exists, recovery must use its persisted
+        // checkpointed resume path instead of replaying the task from scratch.
+        sqlx::query(
+            "UPDATE project_tasks SET status='planned',updated_at=CURRENT_TIMESTAMP
+             WHERE project_id=? AND status='in_progress'
+               AND id IN (
+                 SELECT task_id FROM agent_task_dispatches
+                 WHERE project_id=? AND status='expired'
+                   AND agent_run_id IS NULL AND attempt<3 AND updated_at_unix=?
+               )",
+        )
+        .bind(project_id.clone())
+        .bind(project_id.clone())
+        .bind(now)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| format!("DAG claim transaction failed: {error}"))?;
+        sqlx::query(
+            "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
+             WHERE project_id=? AND status='in_progress'
+               AND id IN (
+                 SELECT task_id FROM agent_task_dispatches
+                 WHERE project_id=? AND updated_at_unix=?
+                   AND (status='failed' OR (status='expired' AND attempt>=3))
+               )",
+        )
+        .bind(project_id.clone())
+        .bind(project_id.clone())
+        .bind(now)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| format!("DAG claim transaction failed: {error}"))?;
+    }
+
+    // This is a global admission gate, not a per-project cap. BEGIN IMMEDIATE
+    // makes the count-and-claim sequence linearizable across project schedulers.
+    // Only live leases occupy the single slot; retry backoff and approval waits
+    // are not active Agent executions.
+    let active_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent_task_dispatches
+         WHERE status IN ('claimed','running')
+           AND lease_expires_at_unix>=?
+           AND lease_expires_at_unix<9223372036854775807",
+    )
+    .bind(now)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| format!("DAG claim transaction failed: {error}"))?;
+    let available_capacity =
+        scheduler_available_capacity(GLOBAL_MAX_PARALLEL_AGENT_TASKS, active_count);
+    let effective_parallelism =
+        scheduler_available_capacity(requested.min(resource_parallelism), active_count);
+    let rows = sqlx::query(
+        "SELECT id,title,status,details_json FROM project_tasks
+         WHERE project_id=?
+           AND NOT EXISTS (
+               SELECT 1 FROM agent_task_dispatches d
+               WHERE d.project_id=project_tasks.project_id
+                 AND d.task_id=project_tasks.id
+                 AND d.status IN ('expired','failed')
+                 AND d.retry_after_unix>?
+           )
+         ORDER BY updated_at,id",
+    )
+    .bind(project_id.clone())
+    .bind(now)
+    .fetch_all(&mut *connection)
+    .await
+    .map_err(|error| format!("DAG claim transaction failed: {error}"))?;
+    let tasks: Vec<TaskRecord> = rows
+        .into_iter()
+        .map(|row| {
+            let raw: Option<String> = row.get("details_json");
+            let (details, details_parse_error) = match raw {
+                Some(value) => match serde_json::from_str::<Value>(&value) {
+                    Ok(value) => (value, false),
+                    Err(_) => (json!({}), true),
+                },
+                None => (json!({}), false),
+            };
+            TaskRecord {
+                id: row.get("id"),
+                title: row.get("title"),
+                status: row.get("status"),
+                details,
+                details_parse_error,
+            }
+        })
+        .collect();
+    // Resolve ready-task identities in O(1) average time rather than rescanning
+    // the complete project task list for every runnable DAG node.
+    let tasks_by_id: std::collections::HashMap<String, usize> = tasks
+        .iter()
+        .enumerate()
+        .map(|(index, task)| (task.id.clone(), index))
+        .collect();
+    let dag = build_agent_task_dag(&tasks);
+    let ready = dag["immediately_runnable_parallel_group"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let mut claimed = Vec::new();
+    for candidate in ready {
+        if claimed.len() >= effective_parallelism {
+            break;
+        }
+        let task_id = candidate["task_id"].as_str().unwrap_or_default().to_owned();
+        let Some(task_index) = tasks_by_id.get(&task_id).copied() else {
+            continue;
+        };
+        let Some(task) = tasks.get(task_index) else {
+            continue;
+        };
+        // Copy task-owned values before any SQLx await. No reference into the
+        // task snapshot is retained by the spawned scheduler future.
+        let role = crate::agent_execution::AgentRole::scheduler_role(&task.details)
+            .unwrap_or("Developer")
+            .to_owned();
+        let task_title = task.title.clone();
+        let task_details = task.details.clone();
+        let task_priority_value = task_priority(&task.details);
+        let task_dependencies_value = task_dependencies(&task.details);
+        // Unique per dispatch, even when a worker reuses its stable worker_id.
+        let lease_owner = format!("{}:{}", worker_id, Uuid::new_v4());
+        let updated = sqlx::query(
+            "UPDATE project_tasks SET status='in_progress',updated_at=CURRENT_TIMESTAMP
+             WHERE id=? AND project_id=? AND status='planned'",
+        )
+        .bind(task_id.to_owned())
+        .bind(project_id.clone())
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| format!("DAG claim transaction failed: {error}"))?;
+        if updated.rows_affected() != 1 {
+            continue;
+        }
+        let prior_attempt: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(attempt),0) FROM agent_task_dispatches WHERE project_id=? AND task_id=?"
+        ).bind(project_id.clone()).bind(task_id.to_owned()).fetch_one(&mut *connection).await
+            .map_err(|error| format!("DAG claim transaction failed: {error}"))?;
+        let next_attempt = prior_attempt.checked_add(1).ok_or_else(|| {
+            api_error(
+                StatusCode::CONFLICT,
+                format!("Task {task_id} exhausted its dispatch attempt counter"),
+            )
+        })?;
+        let dispatch_id = Uuid::new_v4().to_string();
+        let parent_execution_id = Uuid::new_v4().to_string();
+        sqlx::query(
+            "INSERT INTO agent_task_dispatches(
+                id,parent_execution_id,project_id,task_id,agent_role,status,attempt,lease_epoch,lease_owner,
+                lease_expires_at_unix,agent_run_id,created_at_unix,updated_at_unix
+             ) VALUES(?,?,?,?,?,'claimed',?,1,?,?,NULL,?,?)",
+        )
+        .bind(dispatch_id.clone())
+        .bind(parent_execution_id.clone())
+        .bind(project_id.clone())
+        .bind(task_id.to_owned())
+        .bind(role.to_owned())
+        .bind(next_attempt)
+        .bind(lease_owner.clone())
+        .bind(expires)
+        .bind(now)
+        .bind(now)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| format!("DAG claim transaction failed: {error}"))?;
+        agent_control::record_event_in_transaction_owned(
+            &mut *connection,
+            project_id.clone(),
+            "agent_task.dispatched".to_owned(),
+            Some(task_id.clone()),
+            json!({"dispatch_id":dispatch_id,"parent_execution_id":parent_execution_id,"agent_role":role,"attempt":next_attempt,"lease_expires_at_unix":expires})
+        ).await.map_err(|error| format!("DAG claim transaction failed: {error}"))?;
+        let task_value = json!({
+            "id":task_id.clone(),"title":task_title,"status":"in_progress",
+            "priority":task_priority_value,
+            "depends_on":task_dependencies_value,
+            "details":task_details
+        });
+        claimed.push(json!({
+            "dispatch_id":dispatch_id,
+            "parent_execution_id":parent_execution_id,
+            "task_id":task_id,
+            "agent_role":role,
+            "attempt":next_attempt,
+            "lease_epoch":1,
+            "lease_owner":lease_owner,
+            "lease_expires_at_unix":expires,
+            "work_package":build_work_package(&project_id,&project_name,Some(&task_value))
+        }));
+    }
+
+    Ok(json!({
+        "scheduler_enabled":true,
+        "active_count":active_count,
+        "available_capacity":available_capacity,
+        "effective_parallelism":effective_parallelism,
+        "claimed":claimed,
+        "dag":dag
+    }))
+}
+
 pub async fn claim_ready_tasks(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
@@ -1435,293 +1751,38 @@ async fn claim_ready_tasks_impl(
     // Claim cycles read the current lease set before inserting new dispatches.
     // Reserve SQLite's writer slot up front so concurrent workers cannot both
     // build decisions from the same deferred read snapshot and fail on upgrade.
-    let _writer_guard = state.agent_writer.lock_transaction().await;
-    let mut tx = agent_db
-        .begin_with("BEGIN IMMEDIATE")
+    let command = DagClaimCommand {
+        project_id: project_id.clone(),
+        project_name: project_name.clone(),
+        worker_id: worker_id.clone(),
+        requested,
+        resource_parallelism,
+        resource_decision: resource_decision.to_owned(),
+        now,
+        expires,
+        enforce_user_permission,
+    };
+    let task = dag_writer_task("studio_workflow.claim_ready_tasks", 60_000);
+    let ticket = state.agent_writer
+        .submit_studio_dag_claim_task(&task, command)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if !enforce_user_permission {
-        let enabled: Option<i64> = sqlx::query_scalar(
-            "SELECT enabled FROM agent_project_dag_schedulers WHERE project_id=?",
-        )
-        .bind(project_id.clone())
-        .fetch_optional(&mut *tx)
-        .await
+    let result = ticket.wait().await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        if enabled != Some(1) {
-            tx.rollback()
-                .await
-                .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-            return Ok(Json(json!({
-                "project_id":project_id,
-                "scheduler":"durable_dag_sequential_agent_v1",
-                "scheduler_enabled":false,
-                "claimed_count":0,
-                "launched_count":0,
-                "claims":[],
-                "message":"Project DAG scheduler was stopped before this dispatch cycle."
-            })));
-        }
+    let payload = result.returned_text.as_deref()
+        .ok_or_else(|| api_error(StatusCode::INTERNAL_SERVER_ERROR, "DAG claim Writer result is missing"))?;
+    let claim_result = serde_json::from_str::<Value>(payload)
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if claim_result.get("scheduler_enabled").and_then(Value::as_bool) == Some(false) {
+        return Ok(Json(claim_result));
     }
-    if enforce_user_permission {
-        sqlx::query(
-            "INSERT INTO agent_project_dag_schedulers
-             (project_id,enabled,max_parallelism,worker_id,created_at_unix,updated_at_unix)
-             VALUES(?,1,?,?,?,?)
-             ON CONFLICT(project_id) DO UPDATE SET
-                enabled=1,max_parallelism=excluded.max_parallelism,
-                worker_id=excluded.worker_id,updated_at_unix=excluded.updated_at_unix",
-        )
-        .bind(project_id.clone())
-        .bind(GLOBAL_MAX_PARALLEL_AGENT_TASKS as i64)
-        .bind(worker_id.clone())
-        .bind(now)
-        .bind(now)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    }
-
-    // Expired leases are not silently replayed. Their task is returned to planned
-    // only when it is still in_progress and the lease is the sole active owner.
-    let expired_dispatches = sqlx::query(
-        "SELECT id,attempt,lease_owner,lease_epoch,agent_run_id FROM agent_task_dispatches
-         WHERE project_id=? AND status IN ('claimed','running') AND lease_expires_at_unix < ?
-         ORDER BY created_at_unix,id",
-    )
-    .bind(project_id.clone())
-    .bind(now)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    for dispatch in &expired_dispatches {
-        let dispatch_id: String = dispatch.get("id");
-        let attempt: i64 = dispatch.get("attempt");
-        let lease_owner: String = dispatch.get("lease_owner");
-        let lease_epoch: i64 = dispatch.get("lease_epoch");
-        let agent_run_id: Option<String> = dispatch.get("agent_run_id");
-        let next_status = if agent_run_id.is_some() {
-            "failed"
-        } else {
-            "expired"
-        };
-        let retry_after = now.saturating_add(scheduler_retry_backoff_seconds(attempt));
-        sqlx::query(
-            "UPDATE agent_task_dispatches SET status=?,
-             retry_after_unix=?,updated_at_unix=?
-             WHERE id=? AND project_id=? AND status IN ('claimed','running')
-               AND lease_owner=? AND lease_epoch=? AND lease_expires_at_unix < ?",
-        )
-        .bind(next_status.to_owned())
-        .bind(retry_after)
-        .bind(now)
-        .bind(dispatch_id.clone())
-        .bind(project_id.clone())
-        .bind(lease_owner.clone())
-        .bind(lease_epoch)
-        .bind(now)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    }
-    if !expired_dispatches.is_empty() {
-        // A claim that never reached Agent Run creation has no external side
-        // effects and can be safely returned to planned, with a bounded attempt
-        // count. Once an Agent Run exists, recovery must use its persisted
-        // checkpointed resume path instead of replaying the task from scratch.
-        sqlx::query(
-            "UPDATE project_tasks SET status='planned',updated_at=CURRENT_TIMESTAMP
-             WHERE project_id=? AND status='in_progress'
-               AND id IN (
-                 SELECT task_id FROM agent_task_dispatches
-                 WHERE project_id=? AND status='expired'
-                   AND agent_run_id IS NULL AND attempt<3 AND updated_at_unix=?
-               )",
-        )
-        .bind(project_id.clone())
-        .bind(project_id.clone())
-        .bind(now)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        sqlx::query(
-            "UPDATE project_tasks SET status='failed',updated_at=CURRENT_TIMESTAMP
-             WHERE project_id=? AND status='in_progress'
-               AND id IN (
-                 SELECT task_id FROM agent_task_dispatches
-                 WHERE project_id=? AND updated_at_unix=?
-                   AND (status='failed' OR (status='expired' AND attempt>=3))
-               )",
-        )
-        .bind(project_id.clone())
-        .bind(project_id.clone())
-        .bind(now)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    }
-
-    // This is a global admission gate, not a per-project cap. BEGIN IMMEDIATE
-    // makes the count-and-claim sequence linearizable across project schedulers.
-    // Only live leases occupy the single slot; retry backoff and approval waits
-    // are not active Agent executions.
-    let active_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM agent_task_dispatches
-         WHERE status IN ('claimed','running')
-           AND lease_expires_at_unix>=?
-           AND lease_expires_at_unix<9223372036854775807",
-    )
-    .bind(now)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let available_capacity =
-        scheduler_available_capacity(GLOBAL_MAX_PARALLEL_AGENT_TASKS, active_count);
-    let effective_parallelism =
-        scheduler_available_capacity(requested.min(resource_parallelism), active_count);
-    let rows = sqlx::query(
-        "SELECT id,title,status,details_json FROM project_tasks
-         WHERE project_id=?
-           AND NOT EXISTS (
-               SELECT 1 FROM agent_task_dispatches d
-               WHERE d.project_id=project_tasks.project_id
-                 AND d.task_id=project_tasks.id
-                 AND d.status IN ('expired','failed')
-                 AND d.retry_after_unix>?
-           )
-         ORDER BY updated_at,id",
-    )
-    .bind(project_id.clone())
-    .bind(now)
-    .fetch_all(&mut *tx)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let tasks: Vec<TaskRecord> = rows
-        .into_iter()
-        .map(|row| {
-            let raw: Option<String> = row.get("details_json");
-            let (details, details_parse_error) = match raw {
-                Some(value) => match serde_json::from_str::<Value>(&value) {
-                    Ok(value) => (value, false),
-                    Err(_) => (json!({}), true),
-                },
-                None => (json!({}), false),
-            };
-            TaskRecord {
-                id: row.get("id"),
-                title: row.get("title"),
-                status: row.get("status"),
-                details,
-                details_parse_error,
-            }
-        })
-        .collect();
-    // Resolve ready-task identities in O(1) average time rather than rescanning
-    // the complete project task list for every runnable DAG node.
-    let tasks_by_id: std::collections::HashMap<String, usize> = tasks
-        .iter()
-        .enumerate()
-        .map(|(index, task)| (task.id.clone(), index))
-        .collect();
-    let dag = build_agent_task_dag(&tasks);
-    let ready = dag["immediately_runnable_parallel_group"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    let mut claimed = Vec::new();
-    for candidate in ready {
-        if claimed.len() >= effective_parallelism {
-            break;
-        }
-        let task_id = candidate["task_id"].as_str().unwrap_or_default().to_owned();
-        let Some(task_index) = tasks_by_id.get(&task_id).copied() else {
-            continue;
-        };
-        let Some(task) = tasks.get(task_index) else {
-            continue;
-        };
-        // Copy task-owned values before any SQLx await. No reference into the
-        // task snapshot is retained by the spawned scheduler future.
-        let role = crate::agent_execution::AgentRole::scheduler_role(&task.details)
-            .unwrap_or("Developer")
-            .to_owned();
-        let task_title = task.title.clone();
-        let task_details = task.details.clone();
-        let task_priority_value = task_priority(&task.details);
-        let task_dependencies_value = task_dependencies(&task.details);
-        // Unique per dispatch, even when a worker reuses its stable worker_id.
-        let lease_owner = format!("{}:{}", worker_id, Uuid::new_v4());
-        let updated = sqlx::query(
-            "UPDATE project_tasks SET status='in_progress',updated_at=CURRENT_TIMESTAMP
-             WHERE id=? AND project_id=? AND status='planned'",
-        )
-        .bind(task_id.to_owned())
-        .bind(project_id.clone())
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        if updated.rows_affected() != 1 {
-            continue;
-        }
-        let prior_attempt: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(MAX(attempt),0) FROM agent_task_dispatches WHERE project_id=? AND task_id=?"
-        ).bind(project_id.clone()).bind(task_id.to_owned()).fetch_one(&mut *tx).await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        let next_attempt = prior_attempt.checked_add(1).ok_or_else(|| {
-            api_error(
-                StatusCode::CONFLICT,
-                format!("Task {task_id} exhausted its dispatch attempt counter"),
-            )
-        })?;
-        let dispatch_id = Uuid::new_v4().to_string();
-        let parent_execution_id = Uuid::new_v4().to_string();
-        sqlx::query(
-            "INSERT INTO agent_task_dispatches(
-                id,parent_execution_id,project_id,task_id,agent_role,status,attempt,lease_epoch,lease_owner,
-                lease_expires_at_unix,agent_run_id,created_at_unix,updated_at_unix
-             ) VALUES(?,?,?,?,?,'claimed',?,1,?,?,NULL,?,?)",
-        )
-        .bind(dispatch_id.clone())
-        .bind(parent_execution_id.clone())
-        .bind(project_id.clone())
-        .bind(task_id.to_owned())
-        .bind(role.to_owned())
-        .bind(next_attempt)
-        .bind(lease_owner.clone())
-        .bind(expires)
-        .bind(now)
-        .bind(now)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        agent_control::record_event_in_transaction_owned(
-            &mut *tx,
-            project_id.clone(),
-            "agent_task.dispatched".to_owned(),
-            Some(task_id.clone()),
-            json!({"dispatch_id":dispatch_id,"parent_execution_id":parent_execution_id,"agent_role":role,"attempt":next_attempt,"lease_expires_at_unix":expires})
-        ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        let task_value = json!({
-            "id":task_id.clone(),"title":task_title,"status":"in_progress",
-            "priority":task_priority_value,
-            "depends_on":task_dependencies_value,
-            "details":task_details
-        });
-        claimed.push(json!({
-            "dispatch_id":dispatch_id,
-            "parent_execution_id":parent_execution_id,
-            "task_id":task_id,
-            "agent_role":role,
-            "attempt":next_attempt,
-            "lease_epoch":1,
-            "lease_owner":lease_owner,
-            "lease_expires_at_unix":expires,
-            "work_package":build_work_package(&project_id,&project_name,Some(&task_value))
-        }));
-    }
-    tx.commit()
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let active_count = claim_result.get("active_count").and_then(Value::as_i64).unwrap_or(0);
+    let available_capacity = claim_result.get("available_capacity").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let effective_parallelism = claim_result.get("effective_parallelism").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let claimed: Vec<Value> = serde_json::from_value(
+        claim_result.get("claimed").cloned().unwrap_or_else(|| json!([]))
+    ).map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let dag = claim_result.get("dag").cloned().unwrap_or(Value::Null);
 
     // Each ready task gets an independent /api/chat invocation and therefore its
     // own Agent Run, role-state history, action checkpoints and approval gates.
