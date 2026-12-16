@@ -467,7 +467,7 @@ pub async fn consolidate_memories_in_transaction(
                 id,node_kind,parent_id,source_experience_id,tier,category,confidence,outcome_class,content_json,created_at_unix,updated_at_unix
              ) VALUES(?,'tier_root',NULL,NULL,?,'',0.5,'unknown','{}',?,?)",
         ).bind(&root_id).bind(tier).bind(now).bind(now)
-         .execute(&mut *connection).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+         .execute(&mut *connection).await.map_err(|error| format!("Cognitive memory tier consolidation write failed: {error}"))?;
         let category_key = memory_category_key(&category);
         let category_node_id = format!("category:{tier}:{category_key}");
         let category_content = json!({
@@ -486,7 +486,7 @@ pub async fn consolidate_memories_in_transaction(
                 content_json=excluded.content_json,updated_at_unix=excluded.updated_at_unix",
         ).bind(&category_node_id).bind(&root_id).bind(tier).bind(&category)
          .bind(category_content).bind(now).bind(now)
-         .execute(&mut *connection).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+         .execute(&mut *connection).await.map_err(|error| format!("Cognitive memory tier consolidation write failed: {error}"))?;
         let tags_value = serde_json::from_str::<Value>(&tags).unwrap_or(json!([]));
         let representation = match tier {
             "procedural" => json!({
