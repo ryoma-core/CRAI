@@ -2745,91 +2745,60 @@ pub async fn record_completion_judgement_in_transaction(
     )
 }
 
-pub async fn run_completion_judge(
-    State(state): State<Arc<AppState>>,
-    Path((project_id, run_id)): Path<(String, String)>,
-) -> ApiResult {
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let _writer_guard = state.agent_writer.lock_transaction().await;
-    let mut tx = state
-        .agent_db
-        .begin()
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompletionJudgeCommand {
+    pub project_id: String,
+    pub run_id: String,
+}
+
+pub async fn run_completion_judge_in_transaction(
+    connection: &mut SqliteConnection,
+    command: &CompletionJudgeCommand,
+) -> Result<Value, String> {
     let run = sqlx::query("SELECT status,result_json FROM agent_runs WHERE id=? AND project_id=?")
-        .bind(&run_id)
-        .bind(&project_id)
-        .fetch_optional(&mut *tx)
+        .bind(&command.run_id)
+        .bind(&command.project_id)
+        .fetch_optional(&mut *connection)
         .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
-        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Agent Run not found"))?;
+        .map_err(|error| format!("Completion judgement run lookup failed: {error}"))?
+        .ok_or_else(|| "RUN_NOT_FOUND: Agent Run not found".to_owned())?;
     let run_status: String = run.get("status");
     if run_status == "running" {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "Independent completion judgement requires a stopped Agent Run",
-        ));
+        return Err("RUN_STATE_CONFLICT: Independent completion judgement requires a stopped Agent Run".into());
     }
-    let results: Value =
-        serde_json::from_str(&run.get::<String, _>("result_json")).unwrap_or(json!([]));
+    let results: Value = serde_json::from_str(&run.get::<String, _>("result_json")).unwrap_or(json!([]));
     let mut judgement = record_completion_judgement_in_transaction(
-        &mut *tx,
-        project_id.clone(),
-        run_id.clone(),
+        connection,
+        command.project_id.clone(),
+        command.run_id.clone(),
         run_status.clone(),
-        results.clone(),
+        results,
     )
     .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let verdict = judgement
-        .get("verdict")
-        .and_then(Value::as_str)
-        .unwrap_or("defer");
-    let transition =
-        if run_status == "awaiting_user_verification" && matches!(verdict, "approve" | "reject") {
-            let next_status = if verdict == "approve" {
-                "completed"
-            } else {
-                "failed"
-            };
-            let rationale = judgement
-                .get("rationale")
-                .and_then(Value::as_str)
-                .unwrap_or("Independent completion evidence rejected the run.");
-            let now = now_unix();
-            let updated = sqlx::query(
-                "UPDATE agent_runs SET status=?,error_text=?,updated_at_unix=?,finished_at_unix=?
+    .map_err(|error| format!("Completion judgement evaluation failed: {error}"))?;
+    let verdict = judgement.get("verdict").and_then(Value::as_str).unwrap_or("defer");
+    let transition = if run_status == "awaiting_user_verification"
+        && matches!(verdict, "approve" | "reject")
+    {
+        let next_status = if verdict == "approve" { "completed" } else { "failed" };
+        let rationale = judgement.get("rationale").and_then(Value::as_str)
+            .unwrap_or("Independent completion evidence rejected the run.");
+        let now = now_unix();
+        let updated = sqlx::query(
+            "UPDATE agent_runs SET status=?,error_text=?,updated_at_unix=?,finished_at_unix=?
              WHERE id=? AND project_id=? AND status='awaiting_user_verification'",
-            )
-            .bind(next_status)
-            .bind(if verdict == "approve" {
-                None
-            } else {
-                Some(rationale)
-            })
-            .bind(now)
-            .bind(now)
-            .bind(&run_id)
-            .bind(&project_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            if updated.rows_affected() != 1 {
-                tx.rollback()
-                    .await
-                    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-                return Err(err(
-                    StatusCode::CONFLICT,
-                    "Agent Run status changed during completion judgement",
-                ));
-            }
-            let task_status = if verdict == "approve" {
-                "completed"
-            } else {
-                "failed"
-            };
-            sqlx::query(
-                "UPDATE project_tasks SET status=?,updated_at=CURRENT_TIMESTAMP
+        )
+        .bind(next_status)
+        .bind(if verdict == "approve" { None } else { Some(rationale) })
+        .bind(now).bind(now).bind(&command.run_id).bind(&command.project_id)
+        .execute(&mut *connection).await
+        .map_err(|error| format!("Completion judgement run transition failed: {error}"))?;
+        if updated.rows_affected() != 1 {
+            return Err("RUN_STATE_CONFLICT: Agent Run status changed during completion judgement".into());
+        }
+        let task_status = if verdict == "approve" { "completed" } else { "failed" };
+        sqlx::query(
+            "UPDATE project_tasks SET status=?,updated_at=CURRENT_TIMESTAMP
              WHERE project_id=? AND status='implemented'
                AND id IN (
                    SELECT DISTINCT task_id FROM agent_task_dispatches
@@ -2840,52 +2809,64 @@ pub async fn run_completion_judge(
                    WHERE active.project_id=project_tasks.project_id
                      AND active.task_id=project_tasks.id AND active.status IN ('claimed','running')
                )",
-            )
-            .bind(task_status)
-            .bind(&project_id)
-            .bind(&project_id)
-            .bind(&run_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            sqlx::query(
-                "UPDATE agent_run_execution_state SET current_stage=?,stage_budget_seconds=0,
+        )
+        .bind(task_status).bind(&command.project_id).bind(&command.project_id).bind(&command.run_id)
+        .execute(&mut *connection).await
+        .map_err(|error| format!("Completion judgement task transition failed: {error}"))?;
+        sqlx::query(
+            "UPDATE agent_run_execution_state SET current_stage=?,stage_budget_seconds=0,
              stage_started_at_unix=?,deadline_at_unix=?,updated_at_unix=?,revision=revision+1
              WHERE project_id=? AND run_id=?",
-            )
-            .bind(next_status)
-            .bind(now)
-            .bind(now)
-            .bind(now)
-            .bind(&project_id)
-            .bind(&run_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            agent_control::record_event_in_transaction(
-                &mut *tx,
-                &project_id,
-                "agent_run.completion_judge_transition",
-                Some(&run_id),
-                json!({"from":"awaiting_user_verification","to":next_status,"verdict":verdict}),
-            )
-            .await
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            Some(next_status)
-        } else {
-            None
-        };
-    tx.commit()
+        )
+        .bind(next_status).bind(now).bind(now).bind(now)
+        .bind(&command.project_id).bind(&command.run_id)
+        .execute(&mut *connection).await
+        .map_err(|error| format!("Completion judgement execution-state update failed: {error}"))?;
+        agent_control::record_event_in_transaction(
+            connection,
+            &command.project_id,
+            "agent_run.completion_judge_transition",
+            Some(&command.run_id),
+            json!({
+                "from":"awaiting_user_verification",
+                "to":next_status,
+                "verdict":verdict
+            }),
+        )
         .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        .map_err(|error| format!("Completion judgement audit append failed: {error}"))?;
+        Some(next_status)
+    } else {
+        None
+    };
     if let Some(object) = judgement.as_object_mut() {
         object.insert(
             "run_status_transition".into(),
             transition.map(|value| json!(value)).unwrap_or(Value::Null),
         );
     }
-    Ok(Json(judgement))
+    Ok(judgement)
 }
+
+pub async fn run_completion_judge(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, run_id)): Path<(String, String)>,
+) -> ApiResult {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    let command = CompletionJudgeCommand { project_id, run_id };
+    let task = engineering_writer_task("engineering.completion_judge", 60_000);
+    let ticket = state.agent_writer
+        .submit_completion_judge_task(&task, command)
+        .await
+        .map_err(engineering_writer_error)?;
+    let result = ticket.wait().await.map_err(engineering_writer_error)?;
+    let payload = result.returned_text.as_deref()
+        .ok_or_else(|| err(StatusCode::INTERNAL_SERVER_ERROR, "Completion judgement Writer result is missing"))?;
+    let value = serde_json::from_str::<Value>(payload)
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(value))
+}
+
 
 #[derive(Deserialize)]
 pub struct MemoryLifecycleInput {
