@@ -230,6 +230,9 @@ enum WriterOperation {
     CognitiveMemoryEvaluateOne {
         experience_id: String,
     },
+    EngineeringResourceSampleRecord {
+        command: crate::engineering_intelligence::ResourceSampleRecordCommand,
+    },
 }
 
 #[derive(Default)]
@@ -1166,6 +1169,21 @@ impl SqliteWriteQueue {
         self.enqueue_persisted_request(persisted, Some(deadline)).await
     }
 
+    pub async fn submit_resource_sample_record_task(
+        &self,
+        task: &crate::task_protocol::TaskEnvelope,
+        command: crate::engineering_intelligence::ResourceSampleRecordCommand,
+    ) -> Result<WriteTicket, String> {
+        let deadline = validate_typed_writer_task(task, "engineering.resource_sample.record")?;
+        let persisted = PersistedRequest {
+            request_id: task.task_id.clone(),
+            requester: task.requester_id.clone(),
+            statements: Vec::new(),
+            operation: Some(WriterOperation::EngineeringResourceSampleRecord { command }),
+        };
+        self.enqueue_persisted_request(persisted, Some(deadline)).await
+    }
+
     pub async fn execute(
         &self,
         requester: impl Into<String>,
@@ -1384,6 +1402,10 @@ async fn process_request_once(
             WriterOperation::CognitiveMemoryEvaluateOne { experience_id } =>
                 crate::engineering_intelligence::evaluate_memory_lifecycle_in_transaction(
                     &mut *transaction, experience_id
+                ).await,
+            WriterOperation::EngineeringResourceSampleRecord { command } =>
+                crate::engineering_intelligence::record_resource_sample_in_transaction(
+                    &mut *transaction, command
                 ).await,
         };
         let event_result = match operation_result {
