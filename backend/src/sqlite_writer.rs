@@ -2908,87 +2908,87 @@ async fn process_request_once(
                 ).await,
             WriterOperation::AgentRunFinalize { command } =>
                 crate::agent_execution::finalize_agent_run_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut *transaction, command.clone()
                 ).await,
             WriterOperation::AgentRunVerificationAttach { command } =>
                 crate::agent_execution::attach_agent_run_verification_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut *transaction, command.clone()
                 ).await,
             WriterOperation::AgentRoundProgressPersist { command } =>
                 crate::agent_execution::update_agent_round_progress_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut *transaction, command.clone()
                 ).await,
             WriterOperation::AgentDispatchResumeReacquire { command } =>
                 crate::agent_execution::reacquire_agent_dispatch_for_resume_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut *transaction, command.clone()
                 ).await,
             WriterOperation::AgentStaleRunsRecover { command } =>
                 crate::agent_execution::recover_stale_agent_runs_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut *transaction, command.clone()
                 ).await,
             WriterOperation::AgentRunAssetJobCreate { command } =>
                 crate::agent_execution::create_agent_run_asset_job_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut *transaction, command.clone()
                 ).await,
             WriterOperation::AgentRunCreate { command } =>
                 crate::agent_execution::create_agent_run_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut *transaction, command.clone()
                 ).await,
             WriterOperation::AgentRunSpanLink { command } =>
                 crate::agent_execution::link_agent_run_span_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut *transaction, command.clone()
                 ).await,
             WriterOperation::RuntimeProbeHealthPersist { command } =>
                 crate::agent_execution::record_runtime_probe_health_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut *transaction, command.clone()
                 ).await,
             WriterOperation::RuntimeRecoveryProbeClaim { command } =>
                 crate::agent_execution::claim_runtime_recovery_probe_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut *transaction, command.clone()
                 ).await,
             WriterOperation::AgentExperienceConsolidationRefresh { command } =>
                 crate::agent_execution::refresh_project_experience_consolidation_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut *transaction, command.clone()
                 ).await,
             WriterOperation::AgentExperienceEmbeddingCachePersist { command } =>
                 crate::agent_execution::persist_experience_embedding_consolidation_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut *transaction, command.clone()
                 ).await,
             WriterOperation::AgentArbitrationLabelSubmit { command } =>
                 crate::agent_execution::submit_agent_arbitration_label_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut *transaction, command.clone()
                 ).await,
             WriterOperation::AgentActionExperiencesPersist { command } =>
                 crate::agent_execution::persist_agent_action_experiences_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut *transaction, command.clone()
                 ).await,
             WriterOperation::NavigationCatalogSync { command } =>
                 crate::navigation::synchronize_navigation_catalog_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut *transaction, command.clone()
                 ).await,
             WriterOperation::WorkspaceProjectDelete { command } =>
                 crate::workspace::delete_project_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut *transaction, command.clone()
                 ).await,
             WriterOperation::CompilerCheckResultPersist { command } =>
                 crate::compiler_check::persist_compiler_check_result_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut *transaction, command.clone()
                 ).await,
             WriterOperation::CompilerCheckAuditAppend { command } =>
                 crate::compiler_check::append_compiler_check_audit_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut *transaction, command.clone()
                 ).await,
             WriterOperation::CompilerCheckAuthorizeStart { command } =>
                 crate::compiler_check::authorize_compiler_check_start_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut *transaction, command.clone()
                 ).await,
             WriterOperation::KnowledgeGraphIngest { command } =>
                 crate::knowledge_graph::ingest_knowledge_graph_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut *transaction, command.clone()
                 ).await,
             WriterOperation::ProjectPlanReplan { command } =>
                 crate::adaptive_replanning::replan_project_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut *transaction, command.clone()
                 ).await,
             WriterOperation::AssetAgentEnroll { command } =>
                 crate::asset::enroll_asset_agent_in_transaction(
