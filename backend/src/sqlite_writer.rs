@@ -373,6 +373,20 @@ impl SqliteWriteQueue {
                 .execute(&pool)
                 .await?;
         }
+        // Preserve retry identity for requests admitted by older builds before
+        // their queued payloads are replayed by the recovery worker.
+        let pending_rows = sqlx::query(
+            "SELECT request_id,statements_json FROM crai_write_requests
+             WHERE status='queued' AND intent_sha256 IS NULL"
+        ).fetch_all(&pool).await?;
+        for row in pending_rows {
+            let request_id: String = row.try_get("request_id")?;
+            let encoded: String = row.try_get("statements_json")?;
+            let fingerprint = hex::encode(Sha256::digest(encoded.as_bytes()));
+            sqlx::query(
+                "UPDATE crai_write_requests SET intent_sha256=? WHERE request_id=? AND intent_sha256 IS NULL"
+            ).bind(fingerprint).bind(request_id).execute(&pool).await?;
+        }
 
         let (sender, mut receiver) = mpsc::channel::<Enqueue>(capacity);
         let (shutdown_signal, mut shutdown_receiver) = watch::channel(false);
