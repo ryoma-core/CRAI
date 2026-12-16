@@ -167,7 +167,7 @@ pub async fn approve_patch_proposal_in_transaction(
     }))
 }
 
-fn workspace_writer_task(operation: &str) -> crate::task_protocol::TaskEnvelope {
+pub(crate) fn workspace_writer_task(operation: &str) -> crate::task_protocol::TaskEnvelope {
     let task_id = Uuid::new_v4().to_string();
     let created_at_unix_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
