@@ -2181,21 +2181,25 @@ async fn delete_knowledge_refresh_schedule(
     axum::extract::Path(source_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    let result = state.agent_writer.execute(
-        "knowledge.delete_refresh_schedule",
-        vec![sqlite_writer::WriteStatement::new(
-            "DELETE FROM knowledge_refresh_schedules WHERE source_id = ?",
-            vec![sqlite_writer::SqliteValue::Text(source_id.clone())],
-        )],
-    ).await.map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "error": "Refresh schedule could not be deleted",
-                "details": error
-            })),
+    let result = state
+        .agent_writer
+        .execute(
+            "knowledge.delete_refresh_schedule",
+            vec![sqlite_writer::WriteStatement::new(
+                "DELETE FROM knowledge_refresh_schedules WHERE source_id = ?",
+                vec![sqlite_writer::SqliteValue::Text(source_id.clone())],
+            )],
         )
-    })?;
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({
+                    "error": "Refresh schedule could not be deleted",
+                    "details": error
+                })),
+            )
+        })?;
 
     Ok(Json(json!({
         "source_id": source_id,
