@@ -537,7 +537,7 @@ pub async fn consolidate_memories_in_transaction(
         ).bind(Uuid::new_v4().to_string()).bind(&category_node_id).bind(&id).bind(tier)
          .bind(&category).bind(confidence.clamp(0.0,1.0)).bind(outcome_class)
          .bind(content.clone()).bind(now).bind(now)
-         .fetch_one(&mut *connection).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+         .fetch_one(&mut *connection).await.map_err(|error| format!("Cognitive memory node upsert failed: {error}"))?;
         sqlx::query(
             "DELETE FROM cognitive_memory_relations WHERE source_node_id=? OR target_node_id=?",
         )
