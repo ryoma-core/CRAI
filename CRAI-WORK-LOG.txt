@@ -1916,7 +1916,8 @@ Source verification:
 - All commits use [skip ci]; no Actions pass is claimed.
 
 Remaining Workspace operational write paths:
-- Patch batch creation, batch apply and batch rollback still contain
+- Patch batch creation already uses PatchBatchCreateCommand and the typed
+  Writer submission path. Patch batch apply and batch rollback still contain
   handler-owned multi-statement transactions.
 - Project deletion still coordinates User DB and Agent DB transactions and
   requires an explicit cross-database saga/compensation contract.
