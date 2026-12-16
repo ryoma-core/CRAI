@@ -6759,7 +6759,7 @@ async fn renew_agent_runtime_pool_lease(
             ],
         ).returning_text()],
     ).await?;
-    Ok(result.returned_text.is_some())
+    Ok(result.returned_text.as_deref() == Some("1"))
 }
 
 async fn release_agent_runtime_pool_lease(
