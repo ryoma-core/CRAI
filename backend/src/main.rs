@@ -132,9 +132,7 @@ async fn shutdown_signal() {
         fn SetConsoleCtrlHandler(handler: HandlerRoutine, add: i32) -> i32;
     }
 
-    let registered = unsafe {
-        SetConsoleCtrlHandler(Some(windows_console_control_handler), 1)
-    };
+    let registered = unsafe { SetConsoleCtrlHandler(Some(windows_console_control_handler), 1) };
     if registered == 0 {
         eprintln!(
             "Windows console shutdown handler registration failed: {}",
