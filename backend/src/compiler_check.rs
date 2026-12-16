@@ -1327,6 +1327,133 @@ async fn auto_attach_acceptance_evidence(
     Ok(attached)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PersistCompilerCheckResultCommand {
+    pub project_id: String,
+    pub check_id: String,
+    pub command_display: String,
+    pub is_test: bool,
+    pub status: String,
+    pub exit_code: Option<i32>,
+    pub timed_out: bool,
+    pub output_limited: bool,
+    pub stdout: String,
+    pub stderr: String,
+    pub diagnostics_json: String,
+    pub malformed_json_lines: i64,
+    pub error_code: Option<String>,
+    pub started_at_unix: i64,
+    pub finished_at_unix: i64,
+    pub duration_ms: i64,
+}
+
+pub(crate) async fn persist_compiler_check_result_in_writer_transaction(
+    connection: &mut SqliteConnection,
+    command: PersistCompilerCheckResultCommand,
+) -> Result<Value, String> {
+    sqlx::query(
+        "INSERT INTO compiler_checks
+         (id, project_id, command, status, exit_code, timed_out, output_limited,
+          stdout, stderr, diagnostics_json, malformed_json_lines, error_code,
+          started_at_unix, finished_at_unix, duration_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(command.check_id.clone())
+    .bind(command.project_id.clone())
+    .bind(command.command_display.clone())
+    .bind(&command.status)
+    .bind(command.exit_code)
+    .bind(if command.timed_out { 1_i64 } else { 0_i64 })
+    .bind(if command.output_limited { 1_i64 } else { 0_i64 })
+    .bind(&command.stdout)
+    .bind(&command.stderr)
+    .bind(&command.diagnostics_json)
+    .bind(command.malformed_json_lines)
+    .bind(&command.error_code)
+    .bind(command.started_at_unix)
+    .bind(command.finished_at_unix)
+    .bind(command.duration_ms)
+    .execute(&mut *connection)
+    .await
+    .map_err(|error| error.to_string())?;
+
+    let output = ExecutionOutput {
+        status: command.status.clone(),
+        exit_code: command.exit_code,
+        timed_out: command.timed_out,
+        output_limited: command.output_limited,
+        stdout: command.stdout.clone(),
+        stderr: command.stderr.clone(),
+        error_code: command.error_code.clone(),
+    };
+    let auto_attached_count = auto_attach_acceptance_evidence(
+        connection,
+        command.project_id.clone(),
+        command.check_id.clone(),
+        command.command_display.clone(),
+        command.is_test,
+        &output,
+        command.started_at_unix,
+        command.finished_at_unix,
+    ).await.map_err(|error| error.to_string())?;
+    append_audit_in_transaction(
+        connection,
+        command.project_id.clone(),
+        if command.command_display.contains(" --test ") {
+            "integration_test.completed".to_owned()
+        } else if command.is_test {
+            "cargo_test.completed".to_owned()
+        } else {
+            "compiler_check.completed".to_owned()
+        },
+        Some(command.check_id.clone()),
+        json!({
+            "command":command.command_display,
+            "status":command.status,
+            "exit_code":command.exit_code,
+            "timed_out":command.timed_out,
+            "output_limited":command.output_limited,
+            "malformed_json_lines":command.malformed_json_lines,
+            "duration_ms":command.duration_ms,
+            "error_code":command.error_code,
+            "acceptance_evidence_auto_attached":auto_attached_count
+        }),
+    ).await.map_err(|error| error.to_string())?;
+    Ok(json!({"persisted":true,"auto_attached_count":auto_attached_count}))
+}
+
+async fn persist_check_result_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    project_id: String,
+    check_id: String,
+    command_display: String,
+    is_test: bool,
+    output: &ExecutionOutput,
+    parsed: &ParsedDiagnostics,
+    started_at_unix: i64,
+    finished_at_unix: i64,
+    duration_ms: i64,
+) -> Result<(), String> {
+    let command = PersistCompilerCheckResultCommand {
+        project_id, check_id, command_display, is_test,
+        status: output.status.clone(),
+        exit_code: output.exit_code,
+        timed_out: output.timed_out,
+        output_limited: output.output_limited,
+        stdout: output.stdout.clone(),
+        stderr: output.stderr.clone(),
+        diagnostics_json: serde_json::to_string(&parsed.diagnostics).unwrap_or_else(|_| "[]".to_owned()),
+        malformed_json_lines: parsed.malformed_json_lines as i64,
+        error_code: output.error_code.clone(),
+        started_at_unix, finished_at_unix, duration_ms,
+    };
+    let task = crate::workspace::workspace_writer_task("compiler.check.result.persist");
+    let ticket = writer.submit_persist_compiler_check_result_task(&task, command).await?;
+    ticket.wait().await.map_err(|error| format!("Persist Compiler Check result: {error}"))?;
+    Ok(())
+}
+
+#[cfg(test)]
 async fn persist_check_result(
     pool: SqlitePool,
     project_id: String,
@@ -1570,8 +1697,8 @@ async fn create_check_inner(
     let duration_ms = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
     let finished_at_unix = now_unix();
 
-    if let Err(_) = persist_check_result(
-        state.agent_db.clone(),
+    if let Err(_) = persist_check_result_queued(
+        &state.agent_writer,
         project_id.clone(),
         check_id.clone(),
         command_display.clone(),
