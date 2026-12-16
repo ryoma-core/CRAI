@@ -1792,6 +1792,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn completed_request_idempotency_survives_payload_discard() {
+        let (pool, writer) = queue().await;
+        let request_id = "stable-intent-retry";
+        let statements = vec![WriteStatement::new(
+            "INSERT INTO queue_test(value) VALUES(?)",
+            vec![SqliteValue::Text("exactly-once".into())],
+        )];
+        let first = writer.submit_with_request_id(
+            request_id, "idempotency-test", statements.clone()
+        ).await.unwrap().wait().await.unwrap();
+        let replay = writer.submit_with_request_id(
+            request_id, "idempotency-test", statements
+        ).await.unwrap().wait().await.unwrap();
+
+        assert_eq!(first.request_id, replay.request_id);
+        assert_eq!(first.rows_affected, replay.rows_affected);
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM queue_test")
+            .fetch_one(&pool).await.unwrap();
+        assert_eq!(count, 1, "a replayed durable request must not execute twice");
+        let stored_payload: String = sqlx::query_scalar(
+            "SELECT statements_json FROM crai_write_requests WHERE request_id=?"
+        ).bind(request_id).fetch_one(&pool).await.unwrap();
+        assert_eq!(stored_payload, "[]", "executed SQL body remains discarded");
+        let fingerprint: Option<String> = sqlx::query_scalar(
+            "SELECT intent_sha256 FROM crai_write_requests WHERE request_id=?"
+        ).bind(request_id).fetch_one(&pool).await.unwrap();
+        assert!(fingerprint.is_some_and(|value| value.len() == 64));
+        pool.close().await;
+    }
+
+    #[tokio::test]
     async fn completed_request_status_survives_ticket_consumption() {
         let (pool, writer) = queue().await;
         let ticket = writer
