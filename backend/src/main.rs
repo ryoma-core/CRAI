@@ -631,21 +631,45 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     studio_workflow::spawn_persistent_dag_worker(state.clone());
 
     #[cfg(windows)]
-    let (ipc_shutdown, ipc_listener) = {
-        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let (ipc_shutdown, ipc_listeners) = {
         let handler = task_dispatcher::ipc_handler(state.clone());
-        let listener = tokio::spawn(async move {
+        let (legacy_shutdown_tx, legacy_shutdown_rx) = tokio::sync::watch::channel(false);
+        let legacy_handler = handler.clone();
+        let legacy_listener = tokio::spawn(async move {
             if let Err(error) = agent_ipc::windows::serve_with_shutdown(
                 agent_ipc::DEFAULT_PIPE_NAME,
-                handler,
-                shutdown_rx,
+                legacy_handler,
+                legacy_shutdown_rx,
             )
             .await
             {
-                eprintln!("CRAI Named Pipe listener stopped: {error}");
+                eprintln!("CRAI legacy Named Pipe listener stopped: {error}");
             }
         });
-        (shutdown_tx, listener)
+
+        // Expose the backend as a stable Task Protocol peer. Other Agents can
+        // address it directly with request_to_actor("crai.backend", ...), while
+        // the legacy pipe remains available for existing local integrations.
+        let backend_actor_id = std::env::var("CRAI_BACKEND_ACTOR_ID")
+            .unwrap_or_else(|_| "crai.backend".to_string());
+        let (peer_shutdown_tx, peer_shutdown_rx) = tokio::sync::watch::channel(false);
+        let peer_listener = tokio::spawn(async move {
+            if let Err(error) = agent_ipc::windows::serve_for_actor(
+                &backend_actor_id,
+                handler,
+                peer_shutdown_rx,
+            )
+            .await
+            {
+                eprintln!("CRAI backend peer listener stopped: {error}");
+            }
+        });
+        println!("CRAI backend Task Protocol peer: {backend_actor_id}");
+
+        (
+            vec![legacy_shutdown_tx, peer_shutdown_tx],
+            vec![legacy_listener, peer_listener],
+        )
     };
 
     // CORS
@@ -1490,10 +1514,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     #[cfg(windows)]
     {
-        ipc_shutdown.send_replace(true);
-        ipc_listener
-            .await
-            .map_err(|error| std::io::Error::other(format!("Named Pipe listener task failed: {error}")))?;
+        for shutdown in &ipc_shutdown {
+            shutdown.send_replace(true);
+        }
+        for listener in ipc_listeners {
+            listener
+                .await
+                .map_err(|error| std::io::Error::other(format!("Named Pipe listener task failed: {error}")))?;
+        }
     }
 
     // Stop new HTTP work first, then drain both durable write queues and
