@@ -2150,6 +2150,80 @@ pub struct CreateAssetRevision {
     brief: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateAssetRevisionCommand {
+    pub id: String,
+    pub asset_project_id: String,
+    pub parent_job_id: String,
+    pub job_type: String,
+    pub parent_title: String,
+    pub brief: String,
+    pub parameters_json: String,
+    pub target_project_id: Option<String>,
+    pub source_glb_sha256: String,
+    pub timestamp_unix: i64,
+}
+
+pub async fn create_asset_revision_in_transaction(
+    connection: &mut SqliteConnection,
+    command: &CreateAssetRevisionCommand,
+) -> Result<Value, String> {
+    sqlx::query("UPDATE asset_projects SET updated_at=updated_at WHERE id=?")
+        .bind(&command.asset_project_id).execute(&mut *connection).await
+        .map_err(|error| format!("ASSET_REVISION_PROJECT_LOCK_FAILED: {error}"))?;
+    let next_revision: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(revision_number),0)+1 FROM asset_jobs
+         WHERE asset_project_id=? AND parent_job_id=?",
+    ).bind(&command.asset_project_id).bind(&command.parent_job_id)
+     .fetch_one(&mut *connection).await
+     .map_err(|error| format!("ASSET_REVISION_NUMBER_ALLOCATION_FAILED: {error}"))?;
+    let title = format!("{} · Revision {}", command.parent_title, next_revision)
+        .chars().take(120).collect::<String>();
+    sqlx::query(
+        "INSERT INTO asset_jobs
+         (id,asset_project_id,job_type,title,brief,parameters_json,status,priority,parent_job_id,revision_number,created_at_unix,updated_at_unix)
+         VALUES(?,?,?,?,?,?,'awaiting_approval',50,?,?,?,?)"
+    ).bind(&command.id).bind(&command.asset_project_id).bind(&command.job_type)
+     .bind(&title).bind(&command.brief).bind(&command.parameters_json)
+     .bind(&command.parent_job_id).bind(next_revision)
+     .bind(command.timestamp_unix).bind(command.timestamp_unix)
+     .execute(&mut *connection).await
+     .map_err(|error| format!("ASSET_REVISION_JOB_INSERT_FAILED: {error}"))?;
+    sqlx::query(
+        "INSERT INTO asset_conversation_messages(id,asset_project_id,job_id,role,content,created_at_unix)
+         VALUES(?,?,?,'user',?,?)"
+    ).bind(Uuid::new_v4().to_string()).bind(&command.asset_project_id)
+     .bind(&command.id).bind(&command.brief).bind(command.timestamp_unix)
+     .execute(&mut *connection).await
+     .map_err(|error| format!("ASSET_REVISION_MESSAGE_INSERT_FAILED: {error}"))?;
+    if let Some(target_id) = command.target_project_id.as_deref() {
+        crate::agent_control::record_event_in_transaction(
+            connection, target_id, "asset.job.revision_created", Some(&command.id),
+            json!({"asset_project_id":command.asset_project_id,"source_job_id":command.parent_job_id,
+                "revision_number":next_revision,"sha256":command.source_glb_sha256}),
+        ).await.map_err(|error| format!("ASSET_REVISION_AUDIT_FAILED: {error}"))?;
+        crate::cross_system_ledger::append_trusted_event_in_transaction(
+            connection, target_id,
+            crate::cross_system_ledger::EventIngestRequest {
+                source:"asset".into(), event_type:"asset.job.revision_created".into(),
+                external_event_id:format!("{}:revision_created",command.id),
+                correlation_id:Some(command.parent_job_id.clone()),
+                actor:Some("asset-workspace".into()),
+                occurred_at_unix:Some(command.timestamp_unix),
+                payload:json!({"asset_project_id":command.asset_project_id,"job_id":command.id,
+                    "source_job_id":command.parent_job_id,"revision_number":next_revision,
+                    "source_glb_sha256":command.source_glb_sha256}),
+                evidence_refs:vec![format!("asset-job:{}",command.parent_job_id),format!("asset-job:{}",command.id)],
+            }, command.timestamp_unix,
+        ).await.map_err(|error| format!("ASSET_REVISION_LEDGER_FAILED: {error}"))?;
+    }
+    Ok(json!({
+        "id":command.id,"source_job_id":command.parent_job_id,"parent_job_id":command.parent_job_id,
+        "revision_number":next_revision,"job_type":command.job_type,
+        "status":"awaiting_approval","requires_explicit_approval":true
+    }))
+}
+
 pub async fn create_asset_revision(
     State(state): State<Arc<AppState>>,
     Path((project_id, parent_job_id)): Path<(String, String)>,
@@ -2298,77 +2372,25 @@ pub async fn create_asset_revision(
 
     let id = Uuid::new_v4().to_string();
     let timestamp = now();
-    let _writer_guard = state.agent_writer.lock_transaction().await;
-    let mut tx = state
-        .agent_db
-        .begin()
-        .await
+    let command = CreateAssetRevisionCommand {
+        id: id.clone(),
+        asset_project_id: project_id.clone(),
+        parent_job_id: parent_job_id.clone(),
+        job_type: parent_type.clone(),
+        parent_title: parent_title.clone(),
+        brief: brief.to_owned(),
+        parameters_json: parameters.to_string(),
+        target_project_id,
+        source_glb_sha256: source_digest.clone(),
+        timestamp_unix: timestamp,
+    };
+    let task = crate::workspace::workspace_writer_task("asset.revision.create");
+    let ticket = state.agent_writer.submit_create_asset_revision_task(&task, command)
+        .await.map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
+    let result = ticket.wait().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    // Serialize sibling revision allocation across concurrent requests on SQLite.
-    sqlx::query("UPDATE asset_projects SET updated_at=updated_at WHERE id=?")
-        .bind(&project_id)
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let next_revision: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(revision_number),0)+1 FROM asset_jobs
-         WHERE asset_project_id=? AND parent_job_id=?",
-    )
-    .bind(&project_id)
-    .bind(&parent_job_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let title = format!("{} · Revision {}", parent_title, next_revision)
-        .chars()
-        .take(120)
-        .collect::<String>();
-    sqlx::query(
-        "INSERT INTO asset_jobs
-         (id,asset_project_id,job_type,title,brief,parameters_json,status,priority,parent_job_id,revision_number,created_at_unix,updated_at_unix)
-         VALUES(?,?,?,?,?,?,'awaiting_approval',50,?,?,?,?)"
-    ).bind(&id).bind(&project_id).bind(&parent_type).bind(&title).bind(brief)
-     .bind(parameters.to_string()).bind(&parent_job_id).bind(next_revision).bind(timestamp).bind(timestamp)
-     .execute(&mut *tx).await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    sqlx::query(
-        "INSERT INTO asset_conversation_messages(id,asset_project_id,job_id,role,content,created_at_unix)
-         VALUES(?,?,?,'user',?,?)"
-    ).bind(Uuid::new_v4().to_string()).bind(&project_id).bind(&id).bind(brief).bind(timestamp)
-     .execute(&mut *tx).await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    if let Some(target_id) = target_project_id.as_deref() {
-        crate::agent_control::record_event_in_transaction(
-            &mut *tx,
-            target_id,
-            "asset.job.revision_created",
-            Some(&id),
-            json!({"asset_project_id":project_id,"source_job_id":parent_job_id,"revision_number":next_revision,"sha256":source_digest}),
-        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        crate::cross_system_ledger::append_trusted_event_in_transaction(
-            &mut *tx,
-            target_id,
-            crate::cross_system_ledger::EventIngestRequest {
-                source:"asset".into(),
-                event_type:"asset.job.revision_created".into(),
-                external_event_id:format!("{id}:revision_created"),
-                correlation_id:Some(parent_job_id.clone()),
-                actor:Some("asset-workspace".into()),
-                occurred_at_unix:Some(timestamp),
-                payload:json!({"asset_project_id":project_id,"job_id":id,"source_job_id":parent_job_id,"revision_number":next_revision,"source_glb_sha256":source_digest}),
-                evidence_refs:vec![format!("asset-job:{parent_job_id}"),format!("asset-job:{id}")],
-            },
-            timestamp,
-        ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    }
-    tx.commit()
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(json!({
-        "id":id,"source_job_id":parent_job_id,"parent_job_id":parent_job_id,
-        "revision_number":next_revision,"job_type":parent_type,
-        "source_glb":expected_glb,"source_glb_sha256":source_digest,
-        "source_blend_available":has_blend,"status":"awaiting_approval",
-        "requires_explicit_approval":true
-    })))
+    Ok(Json(response))
 }
 
 pub async fn list_jobs(
