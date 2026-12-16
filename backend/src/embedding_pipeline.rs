@@ -1031,7 +1031,7 @@ fn load_checkpoint_store(
                 )
             })?;
             let batch_vectors = batch.len();
-            store.upsert(batch.into_records())?;
+            store.upsert(batch.into_records()?)?;
             processed_files += 1;
             loaded_vectors += batch_vectors;
 
