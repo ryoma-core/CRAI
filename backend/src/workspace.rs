@@ -1408,26 +1408,32 @@ pub async fn create_project(
 
     // Every project owns one persistent archive conversation from creation.
     let conversation_id = Uuid::new_v4().to_string();
-    let archive_result = sqlx::query(
-        "INSERT INTO conversations (id, project_id, title, is_archived)
-         VALUES (?, ?, ?, 1)",
-    )
-    .bind(&conversation_id)
-    .bind(&id)
-    .bind(format!("{} 프로젝트", name))
-    .execute(&state.user_db)
-    .await;
+    let archive_result = state.user_writer.execute(
+        "workspace.create_project_archive_conversation",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "INSERT INTO conversations (id, project_id, title, is_archived) VALUES (?, ?, ?, 1)",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(format!("{} 프로젝트", name)),
+            ],
+        )],
+    ).await;
 
     if let Err(archive_error) = archive_result {
         // The archive INSERT outcome may be ambiguous. Reconcile the User DB
         // first and do not remove the Agent DB project while an owned archive
         // row may still exist. This preserves referential ownership on failure.
-        let cleanup_result =
-            sqlx::query("DELETE FROM conversations WHERE id = ? AND project_id = ?")
-                .bind(&conversation_id)
-                .bind(&id)
-                .execute(&state.user_db)
-                .await;
+        let cleanup_result = state.user_writer.execute(
+            "workspace.compensate_project_archive_conversation",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "DELETE FROM conversations WHERE id = ? AND project_id = ?",
+                vec![
+                    crate::sqlite_writer::SqliteValue::Text(conversation_id.clone()),
+                    crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                ],
+            )],
+        ).await;
 
         let remaining = sqlx::query_scalar::<_, i64>(
             "SELECT COUNT(*) FROM conversations WHERE id = ? AND project_id = ?",
@@ -1461,18 +1467,16 @@ pub async fn create_project(
             }
         }
 
-        return match sqlx::query("DELETE FROM projects WHERE id = ?")
-            .bind(&id)
-            .execute(&state.agent_db)
-            .await
-        {
-            Ok(result) if result.rows_affected() == 1 => Err(api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Project archive initialization failed; project creation was compensated: {archive_error}"),
-            )),
+        return match state.agent_writer.execute(
+            "workspace.compensate_project_creation",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "DELETE FROM projects WHERE id = ?",
+                vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
+            ).expect_rows_affected(1)],
+        ).await {
             Ok(_) => Err(api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Project archive initialization failed and project rollback found no row: {archive_error}"),
+                format!("Project archive initialization failed; project creation was compensated: {archive_error}"),
             )),
             Err(rollback_error) => Err(api_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
