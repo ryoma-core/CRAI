@@ -3494,3 +3494,24 @@ Next:
 - Also normalized the newly added Cognitive Workspace E2E assertions to
   rustfmt layout before the next Windows validation attempt.
 - Cargo format/check/tests have not yet run successfully on this revision.
+
+
+2026-12-17 — CI follow-up: Adaptive Replanning delimiter and Pool-write audit
+----------------------------------------------------------------------------
+- GitHub Actions run 787 found a second unmatched closing brace in
+  backend/src/adaptive_replanning.rs after the replan HTTP handler. Removed the
+  extra delimiter; the earlier Writer transaction JSON envelope correction
+  remains intact.
+- Continued cross-module production SQLite write audit across Cognitive
+  Memory, Working Memory, Navigation, Knowledge Graph, Agent Message Bus,
+  Engineering Intelligence, Runtime Telemetry, Asset Research, Workspace,
+  Studio Workflow, Agent Control, Compiler Check, Asset, Runtime Manager and
+  database initialization.
+- Production mutations reviewed in these modules use typed Writer operations
+  or execute inside a Writer-owned transaction. Remaining direct-pool writes
+  identified in Workspace patch-lock and Asset Agent lease-renewal helpers
+  are test-only call paths; marked those helpers cfg(test) to prevent accidental
+  production use. Schema DDL/migrations and read-only queries remain explicit
+  exceptions.
+- Windows CI has not yet passed formatting or advanced to compilation/tests
+  on this revision; continue from the next triggered run.

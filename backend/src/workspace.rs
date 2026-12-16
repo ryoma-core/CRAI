@@ -1289,6 +1289,7 @@ fn batch_rollback_preflight_state(
     }
 }
 
+#[cfg(test)]
 async fn insert_patch_lock(
     agent_db: &sqlx::SqlitePool,
     project_id: &str,

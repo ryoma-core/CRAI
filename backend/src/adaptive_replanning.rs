@@ -431,7 +431,6 @@ pub async fn replan(
         })?;
     Ok(Json(result))
 }
-}
 
 pub async fn list_revisions(
     State(state): State<Arc<AppState>>,

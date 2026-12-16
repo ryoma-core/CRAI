@@ -800,6 +800,7 @@ async fn renew_agent_job_lease_queued(
     Ok(renewed.rows_affected == 1)
 }
 
+#[cfg(test)]
 async fn renew_agent_job_lease(
     pool: &SqlitePool,
     device_id: &str,
