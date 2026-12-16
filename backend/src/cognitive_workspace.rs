@@ -725,6 +725,67 @@ impl WorkspaceManager {
         Ok(response.get("updated").and_then(Value::as_u64).unwrap_or(0))
     }
 
+    /// Read current task state so a leased worker can observe cancellation requests.
+    pub async fn task_status(
+        &self,
+        execution_id: &str,
+        task_id: &str,
+    ) -> Result<Option<Value>, String> {
+        let Some(workspace_id) = self.find_workspace_id(execution_id).await? else {
+            return Ok(None);
+        };
+        let id = workspace_record_id(&workspace_id, &json!({
+            "record_kind": "agent_task", "source_id": task_id
+        }));
+        let url = self.url(&format!(
+            "{}/_doc/{id}",
+            self.index_name(WorkspaceIndex::Metadata)
+        ))?;
+        let response = self.authenticated(self.client.get(&url)).send().await
+            .map_err(|error| format!("Task Workspace status lookup failed: {error}"))?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        let response: Value = response.error_for_status()
+            .map_err(|error| format!("Task Workspace status lookup failed: {error}"))?
+            .json().await
+            .map_err(|error| format!("Task Workspace status response was invalid: {error}"))?;
+        Ok(response.get("_source").cloned())
+    }
+
+    /// Cancel pending tasks immediately and signal active lease owners without
+    /// racing their claim. A worker observes the signal through task_status.
+    pub async fn request_task_cancellation(
+        &self,
+        execution_id: &str,
+        task_id: &str,
+    ) -> Result<bool, String> {
+        let Some(workspace_id) = self.find_workspace_id(execution_id).await? else {
+            return Ok(false);
+        };
+        let id = workspace_record_id(&workspace_id, &json!({
+            "record_kind": "agent_task", "source_id": task_id
+        }));
+        let index = self.index_name(WorkspaceIndex::Metadata);
+        let url = self.url(&format!("{index}/_update/{id}?refresh=false"))?;
+        let now_ms = unix_time_ms();
+        let response: Value = self.authenticated(self.client.post(&url))
+            .json(&json!({
+                "script": {
+                    "lang": "painless",
+                    "source": "if (ctx._source.status == 'pending') { Map error = ['code': 'cancelled', 'message': 'task was cancelled before claim', 'retryable': false]; ctx._source.status = 'cancelled'; ctx._source.error = error; ctx._source.finished_at_unix_ms = params.now; ctx._source.task.status = 'cancelled'; ctx._source.task.error = error; ctx._source.task.cancel_requested_at_unix_ms = params.now; ctx._source.task.lease_owner = null; ctx._source.task.lease_expires_at_unix_ms = null; } else if (ctx._source.status == 'claimed' || ctx._source.status == 'processing') { ctx._source.task.cancel_requested_at_unix_ms = ctx._source.task.cancel_requested_at_unix_ms ?: params.now; ctx._source.cancel_requested_at_unix_ms = ctx._source.task.cancel_requested_at_unix_ms; } else { ctx.op = 'noop'; }",
+                    "params": { "now": now_ms }
+                }
+            }))
+            .send().await
+            .map_err(|error| format!("Task Workspace cancellation failed: {error}"))?
+            .error_for_status()
+            .map_err(|error| format!("Task Workspace cancellation failed: {error}"))?
+            .json().await
+            .map_err(|error| format!("Task Workspace cancellation response was invalid: {error}"))?;
+        Ok(response.get("result").and_then(Value::as_str) == Some("updated"))
+    }
+
     /// Store a result only while the caller still owns its unexpired lease.
     pub async fn finish_task(
         &self,
@@ -749,7 +810,7 @@ impl WorkspaceManager {
             .json(&json!({
                 "script": {
                     "lang": "painless",
-                    "source": "if ((ctx._source.status == 'claimed' || ctx._source.status == 'processing') && ctx._source.lease_owner == params.owner && ctx._source.lease_expires_at_unix_ms > params.now) { ctx._source.status = params.status; ctx._source.result = params.result; ctx._source.error = params.error; ctx._source.finished_at_unix_ms = params.now; ctx._source.task.status = params.status; ctx._source.task.lease_owner = null; ctx._source.task.lease_expires_at_unix_ms = null; } else { ctx.op = 'noop'; }",
+                    "source": "if ((ctx._source.status == 'claimed' || ctx._source.status == 'processing') && ctx._source.lease_owner == params.owner && ctx._source.lease_expires_at_unix_ms > params.now) { if (ctx._source.task.cancel_requested_at_unix_ms != null) { Map cancelled = ['code': 'cancelled', 'message': 'task cancellation was requested by its requester', 'retryable': false]; ctx._source.status = 'cancelled'; ctx._source.result = null; ctx._source.error = cancelled; ctx._source.task.status = 'cancelled'; ctx._source.task.error = cancelled; } else { ctx._source.status = params.status; ctx._source.result = params.result; ctx._source.error = params.error; ctx._source.task.status = params.status; ctx._source.task.error = params.error; } ctx._source.finished_at_unix_ms = params.now; ctx._source.lease_owner = null; ctx._source.lease_expires_at_unix_ms = null; ctx._source.task.lease_owner = null; ctx._source.task.lease_expires_at_unix_ms = null; } else { ctx.op = 'noop'; }",
                     "params": {
                         "owner": worker_id, "now": unix_time_ms(), "status": status,
                         "result": value, "error": error
