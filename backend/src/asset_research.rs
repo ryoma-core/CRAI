@@ -685,73 +685,55 @@ pub async fn retry_job(
 ) -> ApiResult {
     authorize_project(&state, &headers, &asset_project_id, true).await?;
 
-    let mut tx = state
-        .agent_db
-        .begin_with("BEGIN IMMEDIATE")
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
     let original = sqlx::query(
-        "SELECT query,status FROM asset_research_jobs
-         WHERE id=? AND asset_project_id=?",
+        "SELECT query,status FROM asset_research_jobs WHERE id=? AND asset_project_id=?",
     )
     .bind(&research_job_id)
     .bind(&asset_project_id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&state.agent_db)
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
     .ok_or_else(|| err(StatusCode::NOT_FOUND, "Research Job was not found"))?;
 
     let original_status: String = original.get("status");
-    if !matches!(
-        original_status.as_str(),
-        "failed" | "interrupted" | "cancelled"
-    ) {
-        return Err(err(
-            StatusCode::CONFLICT,
-            "Only failed, interrupted, or cancelled Research Jobs can be retried",
-        ));
-    }
-
-    let active_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM asset_research_jobs
-         WHERE asset_project_id=? AND status IN ('queued','running','cancel_requested')",
-    )
-    .bind(&asset_project_id)
-    .fetch_one(&mut *tx)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    if active_count >= 2 {
-        return Err(err(
-            StatusCode::TOO_MANY_REQUESTS,
-            "At most two active Asset Research Jobs are allowed per Asset Project",
-        ));
+    if !matches!(original_status.as_str(), "failed" | "interrupted" | "cancelled") {
+        return Err(err(StatusCode::CONFLICT,
+            "Only failed, interrupted, or cancelled Research Jobs can be retried"));
     }
 
     let query: String = original.get("query");
     let id = Uuid::new_v4().to_string();
     let timestamp = now();
-    sqlx::query(
-        "INSERT INTO asset_research_jobs(
-            id,asset_project_id,query,parent_job_id,status,created_at_unix,updated_at_unix
-         ) VALUES(?,?,?,?,'queued',?,?)",
-    )
-    .bind(&id)
-    .bind(&asset_project_id)
-    .bind(&query)
-    .bind(&research_job_id)
-    .bind(timestamp)
-    .bind(timestamp)
-    .execute(&mut *tx)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    tx.commit()
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let admitted = state.agent_writer.execute(
+        "asset_research.retry_job",
+        vec![crate::sqlite_writer::WriteStatement::new(
+            "INSERT INTO asset_research_jobs(id,asset_project_id,query,parent_job_id,status,created_at_unix,updated_at_unix) SELECT ?,asset_project_id,query,?,'queued',?,? FROM asset_research_jobs WHERE id=? AND asset_project_id=? AND status IN ('failed','interrupted','cancelled') AND (SELECT COUNT(*) FROM asset_research_jobs WHERE asset_project_id=? AND status IN ('queued','running','cancel_requested')) < 2 RETURNING id",
+            vec![
+                crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(research_job_id.clone()),
+                crate::sqlite_writer::SqliteValue::Integer(timestamp),
+                crate::sqlite_writer::SqliteValue::Integer(timestamp),
+                crate::sqlite_writer::SqliteValue::Text(research_job_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(asset_project_id.clone()),
+                crate::sqlite_writer::SqliteValue::Text(asset_project_id.clone()),
+            ],
+        ).returning_text()],
+    ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if admitted.rows_affected == 0 {
+        let active_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM asset_research_jobs WHERE asset_project_id=? AND status IN ('queued','running','cancel_requested')",
+        ).bind(&asset_project_id).fetch_one(&state.agent_db).await
+          .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        return if active_count >= 2 {
+            Err(err(StatusCode::TOO_MANY_REQUESTS,
+                "At most two active Asset Research Jobs are allowed per Asset Project"))
+        } else {
+            Err(err(StatusCode::CONFLICT, "Research Job changed before retry could be admitted"))
+        };
+    }
 
     let pool = state.agent_db.clone();
+    let writer = state.agent_writer.clone();
     let client = state.client.clone();
     let runtime_url = state.runtime_url.clone();
     let job_id = id.clone();
@@ -761,18 +743,20 @@ pub async fn retry_job(
             run_research_job(&pool, &job_id, &query_for_worker, &client, &runtime_url).await
         {
             let timestamp = now();
-            let _ = sqlx::query(
-                "UPDATE asset_research_jobs
-                 SET status=CASE WHEN status='cancel_requested' THEN 'cancelled' ELSE 'failed' END,
-                     error=?,completed_at_unix=?,updated_at_unix=?
-                 WHERE id=? AND status IN ('queued','running','cancel_requested')",
-            )
-            .bind(error.chars().take(1200).collect::<String>())
-            .bind(timestamp)
-            .bind(timestamp)
-            .bind(&job_id)
-            .execute(&pool)
-            .await;
+            if let Err(write_error) = writer.execute(
+                "asset_research.fail_retried_job",
+                vec![crate::sqlite_writer::WriteStatement::new(
+                    "UPDATE asset_research_jobs SET status=CASE WHEN status='cancel_requested' THEN 'cancelled' ELSE 'failed' END,error=?,completed_at_unix=?,updated_at_unix=? WHERE id=? AND status IN ('queued','running','cancel_requested')",
+                    vec![
+                        crate::sqlite_writer::SqliteValue::Text(error.chars().take(1200).collect()),
+                        crate::sqlite_writer::SqliteValue::Integer(timestamp),
+                        crate::sqlite_writer::SqliteValue::Integer(timestamp),
+                        crate::sqlite_writer::SqliteValue::Text(job_id.clone()),
+                    ],
+                )],
+            ).await {
+                eprintln!("Retried Research Job failure state could not be persisted for {job_id}: {write_error}");
+            }
         }
     });
 
