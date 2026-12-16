@@ -684,8 +684,12 @@ impl WorkspaceManager {
             .map_err(|error| format!("Workspace state lookup failed: {error}"))?
             .json().await
             .map_err(|error| format!("Workspace state response was invalid: {error}"))?;
-        Ok(response.pointer("/_source/workspace_expired")
-            .and_then(Value::as_bool).unwrap_or(false))
+        let source = response.get("_source").unwrap_or(&response);
+        let expired_flag = source.get("workspace_expired")
+            .and_then(Value::as_bool).unwrap_or(false);
+        let lease_expired = source.get("lease_expires_at_unix")
+            .and_then(Value::as_i64).is_some_and(|expires_at| expires_at <= unix_time());
+        Ok(expired_flag || lease_expired)
     }
 
     async fn reserve_task_admission(&self, metadata_id: &str, admission_id: &str) -> Result<(), String> {
