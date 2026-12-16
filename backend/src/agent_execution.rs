@@ -1162,8 +1162,61 @@ async fn persist_agent_role_state(
     .await
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PersistAgentRoleStateCommand {
+    pub project_id: String,
+    pub run_id: String,
+    pub role: String,
+    pub stage: String,
+    pub cycle: usize,
+    pub status: String,
+    pub output: Value,
+}
+
+pub(crate) async fn persist_agent_role_state_in_writer_transaction(
+    connection: &mut sqlx::SqliteConnection,
+    command: &PersistAgentRoleStateCommand,
+) -> Result<Value, String> {
+    let role = match command.role.as_str() {
+        "Architect" => AgentRole::Architect,
+        "Developer" => AgentRole::Developer,
+        "Reviewer" => AgentRole::Reviewer,
+        "Tester" => AgentRole::Tester,
+        _ => return Err(format!("Unsupported persistent Agent role: {}", command.role)),
+    };
+    if !matches!(command.status.as_str(), "running" | "completed" | "warning" | "failed") {
+        return Err(format!("Unsupported persistent Agent state: {}", command.status));
+    }
+    let task_id = command.output.get("task_id")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned);
+    let persisted_stage = task_id.as_deref()
+        .map(|id| format!("task:{id}:{}", command.stage))
+        .unwrap_or_else(|| command.stage.clone());
+    let encoded = serde_json::to_string(&command.output).map_err(|error| error.to_string())?;
+    if encoded.len() > 64 * 1024 {
+        return Err("Agent role state output exceeds the 64 KiB persistence limit".into());
+    }
+    persist_agent_role_state_in_transaction(
+        connection,
+        command.project_id.clone(),
+        command.run_id.clone(),
+        role,
+        command.stage.clone(),
+        persisted_stage,
+        command.cycle,
+        command.status.clone(),
+        encoded,
+        now_unix(),
+        task_id,
+        command.output.clone(),
+    ).await?;
+    Ok(json!({"persisted":true,"role":command.role,"run_id":command.run_id}))
+}
+
 async fn persist_agent_role_state_owned(
-    pool: sqlx::SqlitePool,
+    writer: crate::sqlite_writer::SqliteWriteQueue,
     project_id: String,
     run_id: String,
     role: AgentRole,
@@ -1172,62 +1225,38 @@ async fn persist_agent_role_state_owned(
     status: String,
     output: Value,
 ) -> Result<(), String> {
-    let role_name = role.as_str();
-    let task_id = output
-        .get("task_id")
-        .and_then(Value::as_str)
-        .filter(|value| !value.trim().is_empty())
-        .map(str::to_owned);
-    let persisted_stage = task_id
-        .as_deref()
-        .map(|id| format!("task:{id}:{stage}"))
-        .unwrap_or_else(|| stage.clone());
-    if !matches!(role_name, "Architect" | "Developer" | "Reviewer" | "Tester") {
-        return Err(format!("Unsupported persistent Agent role: {role_name}"));
-    }
-    if !matches!(
-        status.as_str(),
-        "running" | "completed" | "warning" | "failed"
-    ) {
-        return Err(format!("Unsupported persistent Agent state: {status}"));
-    }
-    let encoded = serde_json::to_string(&output).map_err(|error| error.to_string())?;
-    if encoded.len() > 64 * 1024 {
-        return Err("Agent role state output exceeds the 64 KiB persistence limit".into());
-    }
-    let now = now_unix();
-    let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let mut tx = (&mut *tx_connection)
-        .begin()
-        .await
-        .map_err(|error| error.to_string())?;
+    let command = PersistAgentRoleStateCommand {
+        project_id, run_id, role: role.as_str().to_owned(), stage, cycle, status, output,
+    };
+    let task = crate::workspace::workspace_writer_task("agent.role_state.persist");
+    let ticket = writer.submit_persist_agent_role_state_task(&task, command).await?;
+    ticket.wait().await.map_err(|error| format!("Persist Agent role state: {error}"))?;
+    Ok(())
+}
 
-    let result = persist_agent_role_state_in_transaction(
-        &mut *tx,
-        project_id,
-        run_id,
-        role,
-        stage,
-        persisted_stage,
+async fn persist_agent_role_state_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    project_id: &str,
+    run_id: &str,
+    role: AgentRole,
+    stage: &str,
+    cycle: usize,
+    status: &str,
+    output: &Value,
+) -> Result<(), String> {
+    let command = PersistAgentRoleStateCommand {
+        project_id: project_id.to_owned(),
+        run_id: run_id.to_owned(),
+        role: role.as_str().to_owned(),
+        stage: stage.to_owned(),
         cycle,
-        status,
-        encoded,
-        now,
-        task_id,
-        output,
-    )
-    .await;
-
-    match result {
-        Ok(()) => tx
-            .commit()
-            .await
-            .map_err(|error| format!("Commit {role_name} state: {error}")),
-        Err(error) => {
-            let _ = tx.rollback().await;
-            Err(error)
-        }
-    }
+        status: status.to_owned(),
+        output: output.clone(),
+    };
+    let task = crate::workspace::workspace_writer_task("agent.role_state.persist");
+    let ticket = writer.submit_persist_agent_role_state_task(&task, command).await?;
+    ticket.wait().await.map_err(|error| format!("Persist Agent role state: {error}"))?;
+    Ok(())
 }
 
 async fn persist_agent_role_state_in_transaction(
@@ -8829,7 +8858,7 @@ async fn run_additional_action_cycles(
             }
             Err(error) => {
                 persist_agent_role_state_owned(
-                    state.agent_db.clone(),
+                    state.agent_writer.clone(),
                     project_id.clone(),
                     run_id.clone(),
                     AgentRole::Reviewer,
@@ -8858,7 +8887,7 @@ async fn run_additional_action_cycles(
             }
             Err(error) => {
                 persist_agent_role_state_owned(
-                    state.agent_db.clone(),
+                    state.agent_writer.clone(),
                     project_id.clone(),
                     run_id.clone(),
                     AgentRole::Tester,
@@ -11019,8 +11048,8 @@ pub async fn process_chat_response(
         runtime_identity["identity_verified"] =
             json!(requested_matches != Some(false) && !actual_model.trim().is_empty());
     }
-    persist_agent_role_state(
-        &state.agent_db,
+    persist_agent_role_state_queued(
+        &state.agent_writer,
         &project_id,
         &run_id,
         AgentRole::Architect,
