@@ -107,6 +107,12 @@ pub struct TaskEnvelope {
     pub lease_expires_at_unix_ms: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<TaskError>,
+    /// Set by a requester without racing the worker that currently owns the lease.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cancel_requested_at_unix_ms: Option<i64>,
+    /// Set only after the requester has consumed a terminal result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acknowledged_at_unix_ms: Option<i64>,
 }
 
 fn default_protocol_version() -> String { TASK_PROTOCOL_VERSION.to_owned() }
@@ -150,6 +156,18 @@ impl TaskEnvelope {
                 return Err("claimed or processing tasks require a lease owner and expiry".into());
             }
         }
+        if self.cancel_requested_at_unix_ms.is_some_and(|value| value < self.created_at_unix_ms) {
+            return Err("cancellation timestamp cannot precede task creation".into());
+        }
+        if self.acknowledged_at_unix_ms.is_some_and(|value| value < self.created_at_unix_ms) {
+            return Err("acknowledgement timestamp cannot precede task creation".into());
+        }
+        if self.status == TaskStatus::Acknowledged && self.acknowledged_at_unix_ms.is_none() {
+            return Err("acknowledged tasks require an acknowledgement timestamp".into());
+        }
+        if self.status != TaskStatus::Acknowledged && self.acknowledged_at_unix_ms.is_some() {
+            return Err("only acknowledged tasks may carry an acknowledgement timestamp".into());
+        }
         if let Some(error) = &self.error {
             if error.message.len() > MAX_ERROR_MESSAGE_BYTES {
                 return Err("task error message exceeds 2048 bytes".into());
@@ -168,6 +186,46 @@ impl TaskEnvelope {
             self.lease_expires_at_unix_ms = None;
         }
         Ok(())
+    }
+
+    pub fn request_cancellation(&mut self, now_unix_ms: i64) -> Result<(), String> {
+        if now_unix_ms < self.created_at_unix_ms { return Err("cancellation timestamp cannot precede task creation".into()); }
+        if self.status.is_terminal() { return Err("terminal tasks cannot be cancelled".into()); }
+        self.cancel_requested_at_unix_ms.get_or_insert(now_unix_ms);
+        Ok(())
+    }
+
+    pub fn is_cancellation_requested(&self) -> bool { self.cancel_requested_at_unix_ms.is_some() }
+
+    pub fn acknowledge(&mut self, now_unix_ms: i64) -> Result<(), String> {
+        if now_unix_ms < self.created_at_unix_ms { return Err("acknowledgement timestamp cannot precede task creation".into()); }
+        if !matches!(self.status, TaskStatus::Succeeded | TaskStatus::Failed | TaskStatus::Cancelled | TaskStatus::Acknowledged) {
+            return Err("only terminal tasks can be acknowledged".into());
+        }
+        if self.status != TaskStatus::Acknowledged { self.transition(TaskStatus::Acknowledged)?; }
+        self.acknowledged_at_unix_ms.get_or_insert(now_unix_ms);
+        Ok(())
+    }
+
+    pub fn reclaim_expired_lease(&mut self, now_unix_ms: i64) -> Result<bool, String> {
+        if !matches!(self.status, TaskStatus::Claimed | TaskStatus::Processing) || !self.is_lease_expired(now_unix_ms) {
+            return Ok(false);
+        }
+        self.lease_owner = None;
+        self.lease_expires_at_unix_ms = None;
+        let deadline_expired = self.is_deadline_expired(now_unix_ms);
+        if deadline_expired || self.attempt >= self.max_attempts {
+            self.status = TaskStatus::Failed;
+            self.error = Some(TaskError::new(
+                if deadline_expired { TaskErrorCode::DeadlineExceeded } else { TaskErrorCode::LeaseExpired },
+                if deadline_expired { "task deadline expired while leased" } else { "task lease expired and retry budget is exhausted" },
+                false,
+            ));
+        } else {
+            self.status = TaskStatus::Pending;
+            self.attempt += 1;
+        }
+        Ok(true)
     }
 
     pub fn is_deadline_expired(&self, now_unix_ms: i64) -> bool {
@@ -202,6 +260,8 @@ mod tests {
             lease_owner: None,
             lease_expires_at_unix_ms: None,
             error: None,
+            cancel_requested_at_unix_ms: None,
+            acknowledged_at_unix_ms: None,
         }
     }
 
@@ -251,7 +311,51 @@ mod tests {
         assert!(task.status.is_terminal());
         assert!(task.lease_owner.is_none());
         assert!(task.transition(TaskStatus::Processing).is_err());
-        task.transition(TaskStatus::Acknowledged).unwrap();
+        task.acknowledge(6_000).unwrap();
+        assert_eq!(task.acknowledged_at_unix_ms, Some(6_000));
+        task.acknowledge(7_000).unwrap();
+        assert_eq!(task.acknowledged_at_unix_ms, Some(6_000));
+    }
+
+    #[test]
+    fn cancellation_is_cooperative_and_terminal_ack_is_idempotent() {
+        let mut task = envelope();
+        task.request_cancellation(2_000).unwrap();
+        assert!(task.is_cancellation_requested());
+        assert_eq!(task.cancel_requested_at_unix_ms, Some(2_000));
+        task.transition(TaskStatus::Cancelled).unwrap();
+        task.acknowledge(3_000).unwrap();
+        assert_eq!(task.status, TaskStatus::Acknowledged);
+        assert_eq!(task.acknowledged_at_unix_ms, Some(3_000));
+        assert!(task.validate().is_ok());
+    }
+
+    #[test]
+    fn expired_lease_requeues_or_fails_at_retry_and_deadline_bounds() {
+        let mut retry = envelope();
+        retry.status = TaskStatus::Processing;
+        retry.lease_owner = Some("worker-1".into());
+        retry.lease_expires_at_unix_ms = Some(2_000);
+        assert!(retry.reclaim_expired_lease(2_000).unwrap());
+        assert_eq!(retry.status, TaskStatus::Pending);
+        assert_eq!(retry.attempt, 2);
+        assert!(retry.lease_owner.is_none());
+
+        let mut exhausted = envelope();
+        exhausted.attempt = exhausted.max_attempts;
+        exhausted.status = TaskStatus::Claimed;
+        exhausted.lease_owner = Some("worker-1".into());
+        exhausted.lease_expires_at_unix_ms = Some(2_000);
+        assert!(exhausted.reclaim_expired_lease(2_000).unwrap());
+        assert_eq!(exhausted.status, TaskStatus::Failed);
+        assert_eq!(exhausted.error.as_ref().unwrap().code, TaskErrorCode::LeaseExpired);
+    }
+
+    #[test]
+    fn rejects_acknowledged_envelopes_without_ack_timestamp() {
+        let mut task = envelope();
+        task.status = TaskStatus::Acknowledged;
+        assert!(task.validate().unwrap_err().contains("acknowledgement timestamp"));
     }
 
     #[test]
