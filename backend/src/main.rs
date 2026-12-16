@@ -8988,11 +8988,19 @@ async fn chat(
             let request_id = Uuid::new_v4().to_string();
             match unix_timestamp() {
                 Ok(now) => {
-                    let save_query = sqlx::query(
-                        "INSERT INTO knowledge_research_requests (id, query, scope_json, status, created_at_unix, updated_at_unix) VALUES (?, ?, ?, 'pending', ?, ?)"
-                    ).bind(request_id.clone()).bind(query.to_owned()).bind("{\"trigger\":\"chat_knowledge_gap\"}")
-                     .bind(now).bind(now);
-                    let saved = save_query.execute(&agent_db).await;
+                    let saved = state.agent_writer.execute(
+                        "knowledge.queue_chat_research",
+                        vec![sqlite_writer::WriteStatement::new(
+                            "INSERT INTO knowledge_research_requests (id, query, scope_json, status, created_at_unix, updated_at_unix) VALUES (?, ?, ?, 'pending', ?, ?)",
+                            vec![
+                                sqlite_writer::SqliteValue::Text(request_id.clone()),
+                                sqlite_writer::SqliteValue::Text(query.to_owned()),
+                                sqlite_writer::SqliteValue::Text("{\"trigger\":\"chat_knowledge_gap\"}".to_owned()),
+                                sqlite_writer::SqliteValue::Integer(now),
+                                sqlite_writer::SqliteValue::Integer(now),
+                            ],
+                        )],
+                    ).await;
                     if saved.is_ok() {
                         let request = KnowledgeWebSearchRequest {
                             request_id: Some(request_id.clone()),
