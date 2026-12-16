@@ -7,7 +7,13 @@
 
 use serde::{Deserialize, Serialize};
 use sqlx::{sqlite::SqliteRow, Connection, Row, SqlitePool};
-use std::{sync::{atomic::{AtomicU64, Ordering}, Arc}, time::Instant};
+use std::{
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+    time::Instant,
+};
 use tokio::sync::{mpsc, oneshot, Mutex, OwnedMutexGuard};
 use uuid::Uuid;
 
@@ -130,15 +136,30 @@ impl WriterTiming {
     }
 
     fn record_acquire(&self, elapsed: std::time::Duration) {
-        Self::record(&self.acquire_count, &self.acquire_total_micros, &self.acquire_max_micros, elapsed);
+        Self::record(
+            &self.acquire_count,
+            &self.acquire_total_micros,
+            &self.acquire_max_micros,
+            elapsed,
+        );
     }
 
     fn record_query(&self, elapsed: std::time::Duration) {
-        Self::record(&self.query_count, &self.query_total_micros, &self.query_max_micros, elapsed);
+        Self::record(
+            &self.query_count,
+            &self.query_total_micros,
+            &self.query_max_micros,
+            elapsed,
+        );
     }
 
     fn record_transaction(&self, elapsed: std::time::Duration) {
-        Self::record(&self.transaction_count, &self.transaction_total_micros, &self.transaction_max_micros, elapsed);
+        Self::record(
+            &self.transaction_count,
+            &self.transaction_total_micros,
+            &self.transaction_max_micros,
+            elapsed,
+        );
     }
 }
 
@@ -220,7 +241,9 @@ impl SqliteWriteQueue {
                 Ok(requests) => {
                     for request in requests {
                         let _write_guard = worker_write_lock.clone().lock_owned().await;
-                        if let Err(error) = process_request(&worker_pool, &request, &worker_timing).await {
+                        if let Err(error) =
+                            process_request(&worker_pool, &request, &worker_timing).await
+                        {
                             eprintln!(
                                 "SQLite writer recovery failed for {}: {error}",
                                 request.request_id
@@ -635,7 +658,8 @@ mod tests {
         // journal table's UNIQUE request_id constraint. That is expected and
         // is not an application-owned schema object.
         assert!(!objects.iter().any(|(kind, name)| {
-            !name.starts_with("sqlite_autoindex_") && name.starts_with("sqlite_")
+            !name.starts_with("sqlite_autoindex_")
+                && name.starts_with("sqlite_")
                 && (kind == "table" || kind == "index")
         }));
         pool.close().await;
@@ -701,9 +725,16 @@ mod tests {
                 if status.status == "completed" {
                     break;
                 }
-                assert_ne!(status.status, "failed", "recovered request failed: {:?}", status.error);
+                assert_ne!(
+                    status.status, "failed",
+                    "recovered request failed: {:?}",
+                    status.error
+                );
             }
-            assert!(tokio::time::Instant::now() < deadline, "queued request was not recovered");
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "queued request was not recovered"
+            );
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
 
