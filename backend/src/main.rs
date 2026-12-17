@@ -8319,6 +8319,17 @@ async fn chat(
         )
     })?;
 
+    if let Some(query) = user_query.as_deref() {
+        if query.chars().any(|character| matches!(character as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF)) {
+            if let Some(messages) = payload.get_mut("messages").and_then(Value::as_array_mut) {
+                messages.push(json!({
+                    "role": "system",
+                    "content": "The user's original question is in Korean. Always write the final user-facing answer in natural Korean. English retrieval queries and English source evidence do not change the response language."
+                }));
+            }
+        }
+    }
+
     if user_query.is_some() {
         let cognitive_context = cognitive_memory::build_context(
             agent_db.clone(),
@@ -8617,7 +8628,7 @@ async fn chat(
                     "llm_subquestion_count": llm_intent_analysis.subquestions.len(),
                     "original_query": query,
                     "retrieval_query": retrieval_query,
-                    "source_language": if retrieval_query == query { "en_or_non_korean" } else { "ko" },
+                    "source_language": if query.chars().any(|character| matches!(character as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF)) { "ko" } else { "en" },
                     "response_language": if query.chars().any(|character| matches!(character as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF)) { "ko" } else { "en" },
                     "decomposed": query_decomposed,
                     "truncated": query_plan.truncated,
@@ -9166,6 +9177,10 @@ async fn chat(
             "schema": "cr-retrieval-run/1.0.0",
             "parent_execution_id": parent_execution_id,
             "strategy": adaptive_retrieval.strategy,
+            "original_query": query,
+            "retrieval_query": retrieval_query,
+            "source_language": if query.chars().any(|character| matches!(character as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF)) { "ko" } else { "en" },
+            "response_language": if query.chars().any(|character| matches!(character as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF)) { "ko" } else { "en" },
             "adaptive_retrieval": adaptive_retrieval.as_json(),
             "retrieval_route_plan": retrieval_route_plan.as_json(),
             "symbol_search": symbol_search_context,
