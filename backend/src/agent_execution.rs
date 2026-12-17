@@ -12316,7 +12316,10 @@ async fn recover_stale_agent_runs(
     let result = recover_stale_agent_runs_queued(&writer, project_id)
         .await
         .map_err(|error| sqlx::Error::Protocol(std::io::Error::other(error).into()));
-    let shutdown = writer.shutdown().await.map_err(|error| sqlx::Error::Protocol(std::io::Error::other(error).into()));
+    let shutdown = writer
+        .shutdown()
+        .await
+        .map_err(|error| sqlx::Error::Protocol(std::io::Error::other(error).into()));
     match (result, shutdown) {
         (Ok(count), Ok(_)) => Ok(count),
         (Err(error), _) => Err(error),
