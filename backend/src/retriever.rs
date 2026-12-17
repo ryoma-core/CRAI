@@ -1605,7 +1605,7 @@ mod tests {
             .collect::<std::collections::HashSet<_>>();
         assert_eq!(
             provider.calls.lock().unwrap().as_slice(),
-            &[queries.clone()]
+            &[queries.clone(), queries.clone()]
         );
         assert!(
             ids.contains("lex-alpha"),
