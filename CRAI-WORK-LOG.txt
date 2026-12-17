@@ -3874,3 +3874,6 @@ Next:
 - 근본 원인 판단: GitHub Actions step 경계에서 이전 step이 생성한 백그라운드 프로세스가 정리될 수 있는데 Elasticsearch를 시작 step과 테스트 step으로 분리해 수명이 보장되지 않는 구조였음. 로그는 프로세스 종료와 연결 단절을 확인하지만 JVM 자체 종료 원인 메시지는 없으므로, step 경계 프로세스 수명 문제를 가장 유력한 원인으로 보고 구조적으로 제거.
 - 수정: Elasticsearch 시작, health check, Backend cargo test, 종료 시 진단 출력을 하나의 PowerShell step 안에서 실행하도록 통합. 테스트 exit code는 진단 출력 이후에도 그대로 반환. 이 변경은 CI orchestration에만 적용하며 CRAI 런타임/데이터/인덱스 설계는 변경하지 않음.
 - 검증: 새 CI 실행 대기. 성공 여부는 다음 run의 Backend tests 및 release build 결과로 판단.
+
+- Workflow 후속 점검: Backend tests를 같은 step으로 이동하면 GITHUB_ENV 값은 다음 step부터 적용되므로 현재 step의 cargo test에는 전달되지 않는다는 점을 추가로 발견. 현재 PowerShell 프로세스의 CRAI_ELASTICSEARCH_* 변수를 직접 설정하고, 후속 step용 GITHUB_ENV에도 동일 값을 기록하도록 보완.
+- 최종 CI 변경 커밋: 3f5d8e818b076f500b042ed2067e2dd99d7bf643. Run #819는 이전 Workflow 구성에서 발생한 실패이며 새 구성은 다음 Actions run에서 검증.
