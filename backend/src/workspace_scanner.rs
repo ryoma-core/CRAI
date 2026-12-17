@@ -843,7 +843,9 @@ async fn latest_scan_id(
     project_id: &str,
 ) -> Result<Option<String>, sqlx::Error> {
     sqlx::query_scalar::<_, String>(
-        "SELECT id FROM workspace_scan_runs WHERE project_id = ? ORDER BY scanned_at_unix DESC, rowid DESC LIMIT 1",
+        "SELECT id FROM workspace_scan_runs
+         WHERE project_id = ? AND persistence_status = 'complete'
+         ORDER BY scanned_at_unix DESC, rowid DESC LIMIT 1",
     )
     .bind(project_id)
     .fetch_optional(pool)
