@@ -3846,3 +3846,13 @@ Next:
   committed. A new Windows run must verify all four repaired tests, determine
   the Elasticsearch disconnect from captured process logs, execute the full
   Backend suite and reach the Release Build.
+
+
+2026-12-17 — Post-811 validation run trigger
+-------------------------------------------
+- Triggered a fresh master-push CI after all four Backend test corrections and
+  the Elasticsearch post-test diagnostics step were committed. Earlier runs
+  for intermediate per-file commits were cancelled by the workflow's
+  cancel-in-progress concurrency policy and are not validation results.
+- The authoritative validation is the run attached to the final log commit;
+  all prior intermediate runs are treated as superseded.
