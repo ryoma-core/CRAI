@@ -74,18 +74,30 @@ function Get-ElasticsearchSnapshot {
         $indices = $node.indices
         $writePool = $node.thread_pool.write
         if (-not $writePool) { $writePool = $node.thread_pool.write_coordination }
+        $searchPool = $node.thread_pool.search
+        $gc = $node.jvm.gc.collectors
         $nodes += [pscustomobject]@{
             node_id = $entry.Name
             node_name = $node.name
             heap_used_mb = [Math]::Round(([double]$node.jvm.mem.heap_used_in_bytes / 1MB), 1)
             heap_max_mb = [Math]::Round(([double]$node.jvm.mem.heap_max_in_bytes / 1MB), 1)
             heap_used_percent = $node.jvm.mem.heap_used_percent
+            young_gc_count = $gc.young.collection_count
+            young_gc_time_ms = $gc.young.collection_time_in_millis
+            old_gc_count = $gc.old.collection_count
+            old_gc_time_ms = $gc.old.collection_time_in_millis
             process_rss_mb = [Math]::Round(([double]$node.process.mem.resident_set_size_in_bytes / 1MB), 1)
             process_cpu_percent = $node.process.cpu.percent
             indexing_total = $indices.indexing.index_total
             indexing_time_ms = $indices.indexing.index_time_in_millis
             search_query_total = $indices.search.query_total
             search_query_time_ms = $indices.search.query_time_in_millis
+            search_fetch_total = $indices.search.fetch_total
+            search_fetch_time_ms = $indices.search.fetch_time_in_millis
+            refresh_total = $indices.refresh.total
+            refresh_time_ms = $indices.refresh.total_time_in_millis
+            flush_total = $indices.flush.total
+            flush_time_ms = $indices.flush.total_time_in_millis
             merge_current = $indices.merges.current
             merge_current_bytes = $indices.merges.current_size_in_bytes
             merge_total_time_ms = $indices.merges.total_time_in_millis
@@ -93,6 +105,8 @@ function Get-ElasticsearchSnapshot {
             fs_write_bytes = $node.fs.io_stats.total.write_kilobytes * 1KB
             write_queue = if ($writePool) { $writePool.queue } else { $null }
             write_rejected = if ($writePool) { $writePool.rejected } else { $null }
+            search_queue = if ($searchPool) { $searchPool.queue } else { $null }
+            search_rejected = if ($searchPool) { $searchPool.rejected } else { $null }
         }
     }
 
