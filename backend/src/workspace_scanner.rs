@@ -405,7 +405,7 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
 }
 
 const MAX_SCAN_WRITER_BATCH_STATEMENTS: usize = 256;
-const MAX_SCAN_WRITER_BATCH_BYTES: usize = 512 * 1024;
+const MAX_SCAN_WRITER_BATCH_BYTES: usize = 900 * 1024;
 
 async fn submit_scan_writer_batch(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
