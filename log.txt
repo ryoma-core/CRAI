@@ -752,3 +752,22 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - A partial ES Evidence result no longer silently produces a partial answer in required mode.
 - Optional mode clears the partial ES result and falls back to the bounded local candidate set as a whole, avoiding mixed evidence from two different retrieval views.
 - Commit: `72106b0bdc963b27cc71eec9b309111837f1d24c`.
+
+
+### Bounded iterative Evidence-selection contract (2026-12-17)
+
+- Extended `EvidenceSelection` with an explicit `needs_more_evidence` decision and `follow_up_queries` proposal.
+- The LLM selector prompt now distinguishes a completed evidence set from a specific missing-information request. Follow-up proposals are treated as untrusted hints, not retrieval instructions with authority.
+- Added deterministic validation:
+  - At most 2 follow-up queries.
+  - At most 240 Unicode characters per query.
+  - Reject empty/very short queries and exact case-insensitive repetitions of the original question.
+  - Deduplicate follow-up queries case-insensitively.
+  - Enable `needs_more_evidence` only when the model explicitly requests it, at least one valid follow-up query survives validation, and fewer than 6 evidence IDs were selected.
+- Runtime-admission and direct-retrieval fallback constructors explicitly disable follow-up retrieval.
+- Added unit tests for query deduplication, count limits, and original-question rejection.
+- Commits:
+  - `e8f65b2f39449c9e15910fe9b38b506b2b93aef9` selector contract and validation.
+  - `fd1da02038acab110fa51b1458642e47d447ae21` main-path fallback initializer compatibility.
+  - `083ad5681ac3be885a2340d1d2b5a0d653420821` follow-up validation tests.
+- Important status: this commit establishes the bounded decision contract only. The main query handler does not yet execute the second SQLite/Chunk/Elasticsearch retrieval pass. That wiring, final Evidence re-selection, Windows compilation/tests, and ES E2E remain outstanding. No runtime was started, no durable Knowledge data was modified, and CI remains manually dispatchable only.
