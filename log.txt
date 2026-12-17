@@ -672,3 +672,10 @@ Inspected both Backend and Frontend source rather than assuming the ACK route wa
 - Cross-index retrieval also moves the source object first, then attaches only the small `_workspace_index` and `_relevance_score` metadata fields.
 - This reduces duplicate retention of up to eight bounded search documents while preserving the returned `Vec<Value>` API and deduplication semantics.
 - Commit: `f2da02f95bfa04d765cb09fcf8bc6531d7567a67`.
+
+
+### Bulk error-response memory cap (2026-12-17)
+
+- Bulk HTTP error diagnostics now read only a 64 KiB response prefix rather than calling `Response::text()` and retaining an unbounded error body.
+- Retry classification still uses HTTP status; the bounded prefix is only diagnostic context.
+- Commit: `9ff017a6339b3e09b4cc8e4d957fe72f56cd1b0c`.
