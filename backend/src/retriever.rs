@@ -3,13 +3,14 @@ use crate::{
     vector_search::reciprocal_rank_fusion,
 };
 use serde::Serialize;
-pub const MAX_WORKSPACE_CHUNK_SOURCE_BYTES: usize = 224 * 1024;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
+
+pub const MAX_WORKSPACE_CHUNK_SOURCE_BYTES: usize = 224 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct RetrievedChunk {
