@@ -8974,16 +8974,25 @@ async fn chat(
                     .cloned()
             })
             .collect::<Vec<_>>();
-        let mut chunks = retriever.load_ranked_chunk_batch_bounded(
-            &selected_ranked_refs,
-            retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
-        );
-        for candidate_id in &candidate_ids {
-            if let Some(archive) = archive_chunks
-                .iter()
-                .find(|chunk| &chunk.chunk_id == candidate_id)
-            {
-                chunks.push(archive.clone());
+        // When the Workspace is ready, do not re-read source Chunk bodies
+        // from SQLite for selection. Evidence is materialized from Elasticsearch
+        // below; local bounded loading remains the optional-mode fallback.
+        let mut chunks = if workspace_evidence_ready {
+            Vec::<retriever::RetrievedChunk>::new()
+        } else {
+            retriever.load_ranked_chunk_batch_bounded(
+                &selected_ranked_refs,
+                retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
+            )
+        };
+        if !workspace_evidence_ready {
+            for candidate_id in &candidate_ids {
+                if let Some(archive) = archive_chunks
+                    .iter()
+                    .find(|chunk| &chunk.chunk_id == candidate_id)
+                {
+                    chunks.push(archive.clone());
+                }
             }
         }
         let mut returned_candidate_metadata = ranked_chunk_refs
@@ -9254,6 +9263,65 @@ async fn chat(
         // The model can select only chunk IDs already returned by authoritative retrieval.
         // `chunks` already contains only the bounded Workspace candidate IDs
         // (or the top-eight local fallback set), so selection can borrow it.
+        // Evidence selection must inspect the shared Elasticsearch view,
+        // not a second local copy of the source Chunk bodies.
+        if workspace_evidence_ready {
+            if let Some(workspace) = cognitive_workspace_lease.as_ref() {
+                match workspace
+                    .search(
+                        cognitive_workspace::WorkspaceIndex::Evidence,
+                        &query,
+                        retrieval_top_k.min(8),
+                    )
+                    .await
+                {
+                    Ok(records) => {
+                        let allowed_candidate_ids = candidate_ids
+                            .iter()
+                            .map(String::as_str)
+                            .collect::<std::collections::HashSet<_>>();
+                        let mut seen_ids = std::collections::HashSet::new();
+                        for record in records {
+                            if let Some(chunk) = workspace_evidence_record_to_chunk(record) {
+                                if allowed_candidate_ids.contains(chunk.chunk_id.as_str())
+                                    && seen_ids.insert(chunk.chunk_id.clone())
+                                {
+                                    chunks.push(chunk);
+                                }
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("Cognitive Workspace initial Evidence read failed: {error}");
+                    }
+                }
+            }
+            if chunks.is_empty() {
+                if state.workspace_manager.is_required() && retrieval_candidate_count > 0 {
+                    return Err((
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Json(json!({
+                            "error": "Required Cognitive Workspace Evidence could not be read for selection"
+                        })),
+                    ));
+                }
+                // Optional Workspace mode may use the bounded compatibility
+                // path, but never mixes it with a partial Elasticsearch result.
+                chunks = retriever.load_ranked_chunk_batch_bounded(
+                    &selected_ranked_refs,
+                    retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
+                );
+                for candidate_id in &candidate_ids {
+                    if let Some(archive) = archive_chunks
+                        .iter()
+                        .find(|chunk| &chunk.chunk_id == candidate_id)
+                    {
+                        chunks.push(archive.clone());
+                    }
+                }
+            }
+        }
+
         let should_select_evidence = cognitive_plan
             .as_ref()
             .is_some_and(|plan| plan.reasoning.complexity >= 2)
