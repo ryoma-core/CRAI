@@ -364,12 +364,7 @@ impl WorkspaceManager {
 
                 let source = serde_json::to_vec(&record)
                     .map_err(|error| format!("Workspace record serialization failed: {error}"))?;
-                if source.len() > MAX_RECORD_BYTES {
-                    return Err(format!(
-                        "Workspace record is {} bytes; maximum is {MAX_RECORD_BYTES}",
-                        source.len()
-                    ));
-                }
+                validate_workspace_record_size(source.len())?;
                 let action = serde_json::to_vec(&json!({
                     "index": { "_index": index, "_id": id }
                 }))
@@ -1971,9 +1966,15 @@ fn validate_workspace_records(records: &[Value]) -> Result<(), String> {
             records.len()
         ));
     }
-    // Byte limits are enforced on the serialized, metadata-enriched records
-    // while constructing each bounded Bulk batch. Do not serialize the entire
-    // input once for validation and then serialize it again for transmission.
+    Ok(())
+}
+
+fn validate_workspace_record_size(encoded_bytes: usize) -> Result<(), String> {
+    if encoded_bytes > MAX_RECORD_BYTES {
+        return Err(format!(
+            "Workspace record is {encoded_bytes} bytes; maximum is {MAX_RECORD_BYTES}"
+        ));
+    }
     Ok(())
 }
 
@@ -2067,9 +2068,8 @@ mod tests {
             MAX_RECORDS_PER_WRITE + 1
         ])
         .is_err());
-        assert!(
-            validate_workspace_records(&[json!({"content":"x".repeat(MAX_RECORD_BYTES)})]).is_err()
-        );
+        assert!(validate_workspace_record_size(MAX_RECORD_BYTES).is_ok());
+        assert!(validate_workspace_record_size(MAX_RECORD_BYTES + 1).is_err());
     }
 
     #[test]
