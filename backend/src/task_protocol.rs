@@ -409,8 +409,9 @@ mod tests {
     #[test]
     fn validates_lifecycle_and_clears_lease_on_terminal_transition() {
         let mut task = envelope();
-        task.transition(TaskStatus::Claimed).unwrap_err();
-        task.status = TaskStatus::Claimed;
+        // Pending may be claimed, but it cannot skip directly to processing.
+        task.transition(TaskStatus::Processing).unwrap_err();
+        task.transition(TaskStatus::Claimed).unwrap();
         task.lease_owner = Some("worker-1".into());
         task.lease_expires_at_unix_ms = Some(5_000);
         task.transition(TaskStatus::Processing).unwrap();
