@@ -117,18 +117,18 @@ while ($watch.Elapsed.TotalSeconds -lt $DurationSeconds) {
     $sampledAt = (Get-Date).ToUniversalTime().ToString('o')
     try {
         $es = Get-ElasticsearchSnapshot
-        $host = Get-HostSnapshot
+        $hostSnapshot = Get-HostSnapshot
         $script:Samples.Add([pscustomobject]@{
             sampled_at_utc = $sampledAt
             status = 'OK'
             cluster = $es
-            host = $host
+            host = $hostSnapshot
         })
         $node = $es.nodes | Select-Object -First 1
         Write-Host ('[{0}] ES Heap={1}/{2}MB ({3}%) RSS={4}MB HostFree={5}MB DiskQ={6} Read={7}MB/s Write={8}MB/s Merge={9}' -f
             $sampledAt, $node.heap_used_mb, $node.heap_max_mb, $node.heap_used_percent,
-            $node.process_rss_mb, $host.available_memory_mb, $host.disk_queue_length,
-            $host.disk_read_mb_s, $host.disk_write_mb_s, $node.merge_current)
+            $node.process_rss_mb, $hostSnapshot.available_memory_mb, $hostSnapshot.disk_queue_length,
+            $hostSnapshot.disk_read_mb_s, $hostSnapshot.disk_write_mb_s, $node.merge_current)
     } catch {
         $script:Samples.Add([pscustomobject]@{
             sampled_at_utc = $sampledAt
