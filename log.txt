@@ -535,3 +535,15 @@ Validation:
 - Need benchmark the Bulk changes and full query path with identical workloads. No measured RAM/throughput improvement is claimed.
 - Need run the read-only Elasticsearch telemetry collector against an already-running local node and capture baseline before changing heap/index/refresh settings.
 - The overall two acceptance goals are not yet complete: the shared Evidence-first Cognitive Workspace still needs final E2E/ACK proof, and Elasticsearch/JVM tuning still needs measured before/after evidence.
+
+
+### Final delivery ACK path verification (2026-12-17)
+
+Inspected both Backend and Frontend source rather than assuming the ACK route was wired:
+
+- Backend registers `POST /api/cognitive/workspaces/{execution_id}/acknowledge` to `acknowledge_cognitive_workspace_delivery`.
+- Backend adds `crai_query_execution_id` to the final chat response body before returning the HTTP response.
+- Frontend `App.tsx` waits until the response is parsed, the assistant message is appended to visible chat state, and conversation persistence has been attempted; it then POSTs `/api/cognitive/workspaces/{crai_query_execution_id}/acknowledge`.
+- If the ACK request fails, the Frontend logs cleanup as deferred and the Backend TTL reclaimer remains the fallback. This is preferable to deleting the Workspace when the server merely finishes constructing a response.
+- Backend `cleanup_execution_after_delivery` fences the Workspace into closing and defers deletion while active Agent task/admission state remains. Agent task APIs resolve the same Workspace ID from the execution ID.
+- This confirms the intended ACK handoff is implemented in source. It is not yet an end-to-end delivery/disconnect/active-Agent test; that remains a final CI/E2E acceptance gate.
