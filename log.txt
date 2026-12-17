@@ -581,7 +581,7 @@ Inspected both Backend and Frontend source rather than assuming the ACK route wa
 
 - Added a 224 KiB source-line ceiling to `DiskBm25Index::load_chunks`. The byte-range length is known from SQLite before reading, so oversized Chunk records are skipped before allocating their content.
 - The ceiling leaves room for Workspace metadata/JSON serialization beneath the existing 256 KiB Elasticsearch record limit.
-- The live ingestion path now verifies that every requested reference in a batch was resolved. An incomplete batch is rejected before any partial batch is staged; required Elasticsearch mode then fails closed through the existing ingestion error path.
+- The live ingestion path records and skips unresolved/oversized Chunk bodies without aborting valid records in the same batch; original RRF rank is preserved. Required mode fails closed only if the resulting Workspace cannot provide usable Evidence.
 - Added a disk-reader test fixture with an oversized source record and asserts it is skipped while valid records retain requested order.
 - Commits:
   - `459e3a70cef35e07a7e372d931d2e0a7cba631f6` pre-allocation source-line cap.
@@ -652,3 +652,7 @@ Inspected both Backend and Frontend source rather than assuming the ACK route wa
 - This prevents an Archive-only fallback result from bypassing the required Elasticsearch Evidence re-read and reaching the LLM through the local compatibility path.
 - Empty retrieval with zero Knowledge/Archive candidates remains a valid no-results outcome.
 - Commit: `474559afb4889a437f913282d9122a822b3a0ddd`.
+
+
+- Follow-up correction: batch handling now skips only the unavailable/oversized Chunk record and continues staging valid records in the same batch. The original RRF rank is preserved. This supersedes the earlier all-or-nothing batch note.
+- Commits: `91373c2091d1ffc00232c499e80e7978f9ba4322`, `fc52420e0bcf3f4a94bbf6c03e23079760c22937`.
