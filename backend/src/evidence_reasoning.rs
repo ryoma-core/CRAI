@@ -237,7 +237,7 @@ fn protect_query_identifiers(query: &str) -> (String, Vec<(String, String)>) {
                 || !output[..start]
                     .chars()
                     .next_back()
-                    .is_some_and(char::is_alphanumeric);
+                    .is_some_and(|character| character.is_ascii_alphanumeric() || character == '_');
             let after_ok = end == output.len()
                 || !output[end..]
                     .chars()
