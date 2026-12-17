@@ -9433,8 +9433,10 @@ async fn chat(
             })?;
         let selected_chunk_count = chunks.len();
         // The bounded prompt and citation envelope now own only the evidence
-        // needed by inference. Release full retrieval payloads before the LLM call.
+        // needed by inference. Release both the local compatibility candidates
+        // and the Elasticsearch re-read bodies before the LLM call.
         drop(chunks);
+        drop(workspace_evidence_chunks);
 
         println!(
             "Query Planner: {} search queries, decomposed={}",
