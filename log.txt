@@ -1157,3 +1157,25 @@ All ceilings above are implementation bounds, not measured performance claims. F
 3. Keep the independent-reviewer requirement fail-closed; do not weaken it to make a mock test green.
 4. Continue the remaining live-path audit for bounded Chunk streaming, evidence byte/token budgets, iterative retrieval, and final ACK cleanup.
 5. Keep existing Item, Chunk, Generation, Embeddings, BM25, and HNSW durable data unchanged.
+
+
+## CI Run 908 successful: Full Chat HTTP E2E verified (2026-12-17)
+
+- GitHub Actions CRAI CI Run 908 (`50013233284`) completed successfully across all four jobs:
+  - Backend Windows format, check, tests, and release build: PASS.
+  - Frontend install, lint, button contracts, production build, Vercel root-path build, and asset-path contract: PASS.
+  - Asset Agent Windows format, check, tests, and release build: PASS.
+  - Game E2E SDK format, check, tests, and release build: PASS.
+- Backend test suite: **1,151 passed, 0 failed, 4 ignored**. Additional child-process tests: 2 passed.
+- Crucially, the actual `chat_http_e2e::full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_workspace` test passed against the CI Elasticsearch service. The existing Elasticsearch Cognitive Workspace E2E also passed.
+- This verifies the CI mock path end-to-end: Korean input -> English retrieval translation -> Chunk retrieval/staging -> Elasticsearch evidence retrieval -> answer/answer-gate language contract -> frontend delivery ACK -> execution workspace cleanup. It does not prove real Qwen4 model quality or the user's real local Knowledge dataset.
+- Run 908 therefore closes the previously outstanding Full Chat HTTP E2E acceptance item. The response-language assertion correction did not weaken the production Answer Gate.
+- The separate GitHub Pages workflow permission issue is unrelated to the Vercel visual-only frontend and does not invalidate the successful Vercel build contracts.
+
+### Remaining local / external acceptance (do not mark complete from CI)
+
+1. **Real Qwen4-35B-A3B runtime:** execute the Korean-to-English retrieval translation and full chat against the user's actual local runtime. Measure latency/queue wait/RSS and validate a versioned 100+ query golden set. CI mocks cannot establish model quality or real GPU/VRAM behavior.
+2. **Real local Knowledge Sync + SQLite Navigation:** run the existing local Windows Knowledge source/database workflow, verify SQLite metadata -> Chunk lookup -> bounded read/staging -> Elasticsearch indexing/retrieval and navigation against actual user data. Do not run FullRebuild, reset databases, or mutate existing Item/Chunk/Generation/Embedding/BM25/HNSW data without explicit approval.
+3. **Live Vercel deployment/browser smoke check:** CI verifies the Vercel-mode production bundle and root-relative asset contract, but the actual `crai-six.vercel.app` deployment must be checked in Vercel and opened in a browser. Keep it visual-only; no Backend/API/Elasticsearch/Qwen4 connection is intended. Earlier Vercel deployment was rate-limited, so do not infer live deployment success from CI.
+
+- Scope note: these are the remaining acceptance checks for the current Full Chat / Knowledge integration milestone. They do not imply that every long-term CRAI roadmap item (multi-agent collaboration, self-repair, Blender/Game E2E expansion, project engineering, persistent experience memory) is complete.
