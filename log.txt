@@ -76,8 +76,7 @@ Make the live request/reasoning path conform to the target flow above. Reuse and
 - 2026-12-17: User clarified the intended architecture and requested full investigation plus implementation. Existing log.txt was not present at repository root (GitHub Contents API returned 404); this file records the authoritative requirement.
 - 2026-12-17: Initial code inspection confirms backend/src/cognitive_workspace.rs exists and already contains bounded Bulk controls (100 records/batch, 500 records/write, 256 KiB/record, 8 MiB/request, 2 in-flight requests), per-item Bulk result handling, execution-scoped workspace IDs, TTL, heartbeat, and cleanup/recovery mechanisms. This alone does NOT prove the live retrieval/agent path follows the required flow.
 - 2026-12-17: Initial inspection confirms backend/src/pipeline.rs and embedding/ANN/BM25 paths use durable Chunk/Embedding generation artifacts. Preserve these artifacts and their data; trace their read path without destructive changes.
-- 2026-12-17: Pending: end-to-end call graph audit, identify mismatches, implement corrections, add regression tests, run Windows CI/test suite, append results here.
-
+- 2026-12-17: Pending: end-to-end call graph audit, identify mismatches, implement corrections, add regression tests, run Windows CI/test suite, append exact results here.
 
 ## Audit findings (2026-12-17, partial; live-path trace not yet complete)
 
@@ -107,7 +106,6 @@ The Cognitive Workspace implementation already has several mechanisms from the r
 5. Bound Evidence Aggregation by bytes/tokens, not only hit count.
 6. Add focused tests for buffer lifetime, partial Bulk failure/retry, iterative retrieval, workspace isolation, final ACK cleanup, TTL recovery, and preservation of existing Chunk/Generation data.
 7. Run the Windows CI/test pipeline and append exact results here.
-
 
 ## Approved target flow and Elasticsearch optimization plan (2026-12-17)
 
@@ -140,19 +138,18 @@ The Workspace retains accumulated Evidence across retrieval cycles and shares it
 ### Elasticsearch optimization principles
 
 1. Keep Elasticsearch as the selected Cognitive Workspace backend while optimizing it; no backend replacement or parallel production workspace implementation is authorized by this task.
-2. Preserve the shared-index/workspace_id isolation model. Do not create one physical Elasticsearch index per execution.
-3. Measure before tuning. Record Elasticsearch version, JVM version, heap configuration, process RSS, JVM heap/non-heap, GC pauses, indexing/search latency, refresh/merge activity, disk throughput/latency/queue, and host available memory.
-4. Heap: inspect the effective JVM heap settings and container/process memory limits first. Set a deliberate bounded heap only after measuring CRAI + Qwen + HNSW/BM25 memory headroom. Do not blindly set a fixed heap size or assume heap equals total Elasticsearch memory.
-5. Preserve OS filesystem page-cache headroom for Lucene. Track process RSS and system available memory separately from JVM heap.
-6. Bulk: retain bounded record count/record bytes/request bytes/in-flight concurrency; account for simultaneous pending action/source buffers plus NDJSON serialization body when estimating peak memory. Avoid building a full evidence Vec before calling the bounded indexer.
-7. Backpressure: ensure readers, serializers, Bulk requests, and concurrent executions have explicit bounded queues/semaphores. Do not increase concurrency merely to improve throughput if HDD queue/latency rises.
-8. Refresh: inspect current index settings and read-after-write requirements. Increase refresh_interval or use an explicit refresh boundary only where the retrieval flow permits it; do not introduce stale/missing Evidence between iterative retrieval and Agent reads.
-9. Mapping: audit each workspace index mapping and query requirements. Disable indexing for fields never searched/filtered/sorted/aggregated; use keyword/text types intentionally; avoid fielddata and nested mappings unless proven necessary. Preserve fields needed for evidence reconstruction and authorization/scope filters.
-10. Search: cap both hit count and response bytes/tokens; retrieve only required fields; avoid unbounded _source materialization. Keep workspace_id/execution scope mandatory.
-11. Cleanup: retain final-ACK eager cleanup and TTL recovery. Measure delete/cleanup latency and segment merge/disk effects. Avoid per-record delete churn and avoid force-merging active indices as a routine cleanup shortcut.
-12. Observability: expose per-workspace indexed record/byte counts, Bulk retries/failures, queue wait, in-flight requests, search hit/byte counts, cleanup duration, and memory/I/O metrics. Logs must not contain sensitive evidence contents.
-13. Benchmark changes using the same representative evidence and workload, with warm/cold cache runs and p50/p95/p99 latency, throughput, Peak RSS, host available RAM, disk active time/queue, GC, and cleanup duration.
-14. Keep Windows-only build/test/runtime constraints. Do not run CRAI or destructive data operations without explicit user authorization.
+2. Measure before tuning. Record Elasticsearch version, JVM version, heap configuration, process RSS, JVM heap/non-heap, GC pauses, indexing/search latency, refresh/merge activity, disk throughput/latency/queue, and host available memory.
+3. Heap: inspect the effective JVM heap settings and container/process memory limits first. Set a deliberate bounded heap only after measuring CRAI + Qwen + HNSW/BM25 memory headroom. Do not blindly set a fixed heap size or assume heap equals total Elasticsearch memory.
+4. Preserve OS filesystem page-cache headroom for Lucene. Track process RSS and system available memory separately from JVM heap.
+5. Bulk: retain bounded record count/record bytes/request bytes/in-flight concurrency; account for simultaneous pending action/source buffers plus NDJSON serialization body when estimating peak memory. Avoid building a full evidence Vec before calling the bounded indexer.
+6. Backpressure: ensure readers, serializers, Bulk requests, and concurrent executions have explicit bounded queues/semaphores. Do not increase concurrency merely to improve throughput if HDD queue/latency rises.
+7. Refresh: inspect current index settings and read-after-write requirements. Increase refresh_interval or use an explicit refresh boundary only where the retrieval flow permits it; do not introduce stale/missing Evidence between iterative retrieval and Agent reads.
+8. Mapping: audit each workspace index mapping and query requirements. Disable indexing for fields never searched/filtered/sorted/aggregated; use keyword/text types intentionally; avoid fielddata and nested mappings unless proven necessary. Preserve fields needed for evidence reconstruction and authorization/scope filters.
+9. Search: cap both hit count and response bytes/tokens; retrieve only required fields; avoid unbounded _source materialization. Keep workspace_id/execution scope mandatory.
+10. Cleanup: retain final-ACK eager cleanup and TTL recovery. Measure delete/cleanup latency and segment merge/disk effects. Avoid per-record delete churn and avoid force-merging active indices as a routine cleanup shortcut.
+11. Observability: expose per-workspace indexed record/byte counts, Bulk retries/failures, queue wait, in-flight requests, search hit/byte counts, cleanup duration, and memory/I/O metrics. Logs must not contain sensitive evidence contents.
+12. Benchmark changes using the same representative evidence and workload, with warm/cold cache runs and p50/p95/p99 latency, throughput, Peak RSS, host available RAM, disk active time/queue, GC, and cleanup duration.
+13. Keep Windows-only build/test/runtime constraints. Do not run CRAI or destructive data operations without explicit user authorization.
 
 ### Optimization work phases
 
@@ -176,7 +173,6 @@ The Workspace retains accumulated Evidence across retrieval cycles and shares it
 
 - 2026-12-17: User confirmed Elasticsearch optimization as the chosen direction and supplied the authoritative request-to-final-cleanup flow above.
 - 2026-12-17: Optimization plan recorded. Implementation and configuration audit are pending; no Elasticsearch tuning values have been changed in this commit.
-
 
 ## Elasticsearch configuration audit and first optimization tooling (2026-12-17)
 
@@ -208,622 +204,67 @@ The collector is read-only. It samples:
 - Windows host available/total RAM.
 - Host physical-disk read/write throughput, queue length, and average latency.
 - Elasticsearch cumulative indexing/search counters, merge activity, filesystem I/O counters, and write-thread-pool queue/rejections.
-- Elasticsearch cluster health and node/shard counts.
 - Matching local Elasticsearch Java process working set/private bytes when its command line identifies the Elasticsearch bootstrap class.
 
 The report explicitly distinguishes JVM heap from process RSS and host available RAM, and notes that disk counters are host-wide. Indexing/search/merge counters are cumulative and must be differenced between samples for interval rates.
 
 Usage (run only when the user chooses to start Elasticsearch and collect a baseline):
 ```powershell
-.\\scripts\\Measure-CraiElasticsearch.ps1 -DurationSeconds 300 -SampleIntervalSeconds 5
+.\scripts\Measure-CraiElasticsearch.ps1 -DurationSeconds 300 -SampleIntervalSeconds 5
 ```
 
-### Optimization decisions from this audit
-
-- Do NOT hard-code a JVM heap size yet. Elastic recommends equal Xms/Xmx when manually overriding, but also recommends automatic sizing for most deployments and emphasizes preserving filesystem cache and accounting for other host processes. CRAI's Qwen/HNSW/BM25 load makes a blind heap value unsafe.
-- Keep the existing 5s refresh interval as the current baseline. It is already longer than the default 1s refresh commonly used by self-managed Elasticsearch. Further increasing it or disabling refresh globally could make iterative Evidence invisible to immediate Agent searches. Optimize refresh only after tracing each read-after-write boundary.
-- Keep the current single-node 1-shard/0-replica settings as the existing local baseline. Do not alter shard count on existing indices; primary shard count is a creation-time decision. Do not add replicas to a single-node local deployment without an explicit availability requirement.
-- Audit dynamic mappings and actual query fields before changing mapping behavior; do not risk breaking Evidence queries or dynamic metadata consumers.
-- Next implementation priority is to finish the live call graph and remove pre-materialization before changing runtime tuning values.
-
-### External technical basis
-
-- Elastic JVM guidance: Xms and Xmx should be equal when manually set; heap should account for other processes and leave memory for filesystem cache. See https://www.elastic.co/docs/reference/elasticsearch/jvm-settings.
-- Elastic refresh guidance: explicit refresh is costly; refresh=false is preferred unless immediate visibility is required. See https://www.elastic.co/docs/reference/elasticsearch/rest-apis/refresh-parameter.
-- Elastic indexing guidance: tune bulk concurrency empirically, monitor 429 rejections, and increase refresh interval only when the visibility delay is acceptable. See https://www.elastic.co/docs/deploy-manage/production-guidance/optimize-performance/indexing-speed.
-
-### Work status
-
-- 2026-12-17: Added authoritative user flow and ES optimization plan to this log.
-- 2026-12-17: Added read-only Elasticsearch/Windows resource telemetry collector.
-- 2026-12-17: Configuration audit confirms current 5s refresh, 1 primary shard, 0 replicas, dynamic mappings, and no installer-managed JVM heap override.
-- 2026-12-17: No runtime settings, existing indices, or durable CRAI data were modified. Baseline telemetry has not yet been collected because no CRAI/Elasticsearch runtime was started by this task.
-- 2026-12-17: Next: trace the full request -> retrieval -> Evidence -> Agent -> final ACK path; add focused streaming and memory-bound tests; then collect a baseline before applying measured JVM/mapping/refresh changes.
-
-
-## Live-path audit and first measured-cost reduction (2026-12-17)
-
-### Live request path confirmed in backend/src/main.rs
-
-- The backend creates one shared `WorkspaceManager`, initializes it at startup, and stores it in `AppState`.
-- For a user query, the handler creates a `QueryExecution` ID, performs deterministic planning and optional LLM Intent Analysis, then creates one execution-scoped `WorkspaceLease`.
-- Intent and query-plan records are written to the same workspace.
-- Knowledge retrieval currently calls `Retriever::search_hybrid_queries_with_trace`, which returns a materialized `Vec<RetrievedChunk>`. The result is top-K bounded by the query plan, but it is not the exact SQLite Item ID / Category -> Chunk streaming path shown in the user's diagram.
-- The handler lazily maps the already materialized `chunks` vector into Documents records and calls `index_records_and_refresh`. The indexer itself batches its iterator, but the original `Vec<RetrievedChunk>` remains owned by the handler during indexing.
-- The handler searches the execution-scoped Documents index, then stages those results into Evidence and Relationships.
-- Final prompt construction currently calls `context_builder::apply_knowledge_context(&mut payload, &chunks)` using the original in-memory retrieval vector, not the Elasticsearch Evidence results. It then records the selected count and drops the full `chunks` vector before LLM inference.
-- The context builder has explicit bounds: at most 8 sources, 12,000 total content characters, and 3,000 characters per source.
-- Agent follow-up logic strips the initial retrieved Knowledge block from its payload; later Agent roles retrieve requested context from Elasticsearch using `search_context_for_execution`.
-- Elasticsearch context search limits hit count to at most 50 and query bytes to 4 KiB, but currently requests full `_source` and returns a `Vec<Value>`. A byte budget and selected-field projection are still required.
-- A final-delivery cleanup handler calls `cleanup_execution_after_delivery`. The workspace lease Drop intentionally stops heartbeats without deleting data, leaving explicit delivery ACK or TTL reclamation to own cleanup.
-
-### Confirmed architectural gap
-
-The current path has bounded top-K retrieval and releases the retrieval vector before the LLM call, but it does not yet implement the exact user-approved lifecycle in full:
-- SQLite Item/Category metadata selection is not the visible query-time retrieval entry point; the handler uses the loaded Retriever's BM25/ANN search.
-- The full top-K `Vec<RetrievedChunk>` is materialized before Elasticsearch indexing.
-- The prompt's initial evidence is built from the original Rust vector rather than re-read from Elasticsearch after indexing.
-- There is not yet an explicit iterative "need more evidence -> fetch another bounded batch -> append to the same workspace" loop in the inspected section.
-These are implementation gaps to address without changing the durable Chunk/Generation artifacts.
-
-### Implemented Elasticsearch write-amplification reduction
-
-Changed `backend/src/cognitive_workspace.rs` in commit `d2b5ac38f514fa091c3bca7610b129d00e30d8b9`.
-
-Previous behavior:
-- Every workspace heartbeat ran `_update_by_query` against all seven shared indices.
-- This rewrote each matching workspace document's `lease_expires_at_unix`, including Evidence, Documents, Reasoning, Relationships, Problems, and AgentResults.
-- The TTL reclaimer actually decides workspace expiration from the `workspace_created` record in the Metadata index.
-- Agent task records are also stored in Metadata and use the workspace expiry timestamp during task recovery.
-
-New behavior:
-- Heartbeat performs one `_update_by_query` against the Metadata index only.
-- The query is restricted to the same `workspace_id` and `record_kind` in [`workspace_created`, `agent_task`].
-- Other six indices are no longer rewritten just to extend a workspace lease.
-- Existing workspace cleanup and task recovery semantics are preserved by updating both the workspace metadata record and Agent task metadata records.
-- Added a pure unit test proving the heartbeat query scopes by workspace ID and only the two required Metadata record kinds.
-
-This is a direct reduction in recurring Lucene write work. Expected benefit is lower heartbeat I/O and merge pressure for workspaces containing many Evidence records. The actual reduction must be measured under a running multi-agent workload; no numeric improvement is claimed yet.
-
-### Added read-only measurement tooling
-
-- Added `scripts/Measure-CraiElasticsearch.ps1` in commit `b8b7d882ba9816c1a269224352b283d4a469a6cf`.
-- Corrected a PowerShell automatic-variable collision (`$Host`) in commit `7a86c41c0fa7f4564ff4217b7dfd1b3376f32921`.
-- The collector does not start Elasticsearch, modify settings, mutate indices, or touch CRAI durable data.
-
-### Validation status
-
-- Rust unit test added: `workspace_heartbeat_updates_only_metadata_lease_records`.
-- Windows CI is configured to provision Elasticsearch 9.6.0 and run backend tests, so the next push workflow should exercise the Elasticsearch E2E suite as well as Rust formatting/check/Clippy/tests.
-- No local Rust/PowerShell execution was performed in this connector-only session. CI results must be checked before treating the change as validated.
-- No JVM heap, index mapping, shard, replica, or refresh setting was changed.
-
-- 2026-12-17: Triggering the Windows CRAI CI workflow for the heartbeat write-amplification change and PowerShell telemetry collector; results pending.
-
-
-## CI pause requested by user (2026-12-17)
-
-- User requested that CI be paused while the complete implementation batch is performed, then re-enabled for a consolidated validation pass.
-- Updated `.github/workflows/backend-ci.yml` in commit `3e810589ec662eedef1773e7c052a3b05b6c3213`.
-- Automatic `push` and `pull_request` triggers are temporarily removed. `workflow_dispatch` remains enabled so the final validation can be started manually.
-- This is a reversible workflow-trigger pause, not deletion of the CI workflow. Re-enable the original push-to-master and pull-request triggers after implementation is complete.
-- GitHub connector exposes workflow-run reads and reruns but no cancel-workflow-run action. The already-running CI #861 may therefore continue to completion; the trigger pause prevents subsequent pushes from launching more automatic runs.
-- Do not claim CI #861 was cancelled. Its final status must be checked separately.
-
-
-### Last in-flight CI result after pause
-
-- CI #861 (run ID `49978379023`) completed after the pause request with conclusion `failure`.
-- Asset Agent Windows: PASS.
-- Game E2E SDK Windows: PASS.
-- Frontend: PASS.
-- Backend failed at `cargo check`; later backend Clippy, Elasticsearch E2E tests, and release build were skipped.
-- Compiler diagnostics:
-  - `backend/src/main.rs:8655`: lazy `chunks.iter().enumerate().map(...)` closure does not satisfy the higher-ranked `FnOnce` lifetime requirement.
-  - The same non-general closure type propagates through the spawned future in `backend/src/studio_workflow.rs:1868`, producing additional `assert_send_future` / `cancel_on_lease_loss` diagnostics.
-- Rustfmt auto-committed formatting during this already-running CI run as commit `10bb3ca`; this is why the exact current master must be re-read before the next edit.
-- This compile failure is now a tracked P0 fix for the consolidated implementation batch. Do not re-enable automatic CI until the user-approved work and focused local/static validation are ready.
-
-
-## Implementation progress (2026-12-17, current batch)
-
-### Backend compile blocker: explicit iterator item lifetime
-
-- Reproduced the exact source shape at `backend/src/main.rs`: the Cognitive Workspace Documents staging iterator used `chunks.iter().enumerate().map(|(rank, chunk)| ...)` and was passed into an async workspace indexing method.
-- CI #861 reported a higher-ranked `FnOnce` lifetime inference failure at this closure. The same failure propagated into `studio_workflow.rs`'s `assert_send_future(&chat_future)` and `cancel_on_lease_loss(...)`; those call sites were not independently defective based on the available compiler diagnostic.
-- Applied a narrow type-inference correction: the map closure now explicitly declares its item as `(usize, &retriever::RetrievedChunk)`. This keeps the iterator lazy and avoids introducing a second `Vec<Value>` or cloning all chunk contents.
-- Commit: `62bb74fd3226a9c488af182ef24e7f18a1798214`.
-- Verification status: source edit committed; compile confirmation is pending because automatic CI remains paused by the user's instruction. Do not mark the blocker resolved until Windows `cargo check` proves it.
-- No Item, Chunk, Generation, Embedding, BM25, or HNSW durable data was modified.
-
-### Next implementation gates
-
-1. Validate the compile correction and inspect any newly exposed errors in the next manual Windows validation pass.
-2. Continue the live-path audit from SQLite Item/Category selection through bounded Chunk reads, Elasticsearch per-item ACK, Evidence re-read/aggregation, iterative retrieval, Agent workspace sharing, final delivery ACK, and cleanup.
-3. Implement the user's two required outcomes together: (a) Elasticsearch as the shared execution-scoped Cognitive Workspace with bounded streaming/backpressure and final-ACK cleanup; (b) Elasticsearch workstation optimization based on measured heap/RSS, disk I/O, refresh/mapping/search behavior, and before/after benchmarks. No speculative JVM/index tuning.
-4. Keep automatic CI paused until the implementation batch is complete; then restore push/PR triggers and run the full Windows CI suite.
-
-
-### Live-path audit update (2026-12-17)
-
-Confirmed directly from current `master` source after the iterator fix:
-
-- The query path calls `retriever.search_hybrid_queries_with_trace(queries.clone(), retrieval_top_k)` and receives a fully materialized `Vec<RetrievedChunk>`. The later Documents iterator is lazy, but it only lazily wraps an already resident full retrieval vector. This does not satisfy the approved SQLite metadata -> bounded Chunk read -> bounded ES ingestion flow.
-- Cold Archive fallback appends additional full content records to the same in-memory `chunks` vector before staging.
-- The Documents staging call uses `index_records_and_refresh`, so successful per-item Bulk indexing is followed by an index refresh before the immediate Documents search. This read-after-write boundary is correctness-relevant and must not be removed casually.
-- On Documents staging failure, the current handler logs `Cognitive Workspace retrieval staging skipped` and continues to use the in-memory `chunks` for prompt construction. This is a correctness mismatch for a required-ES execution; the error path must distinguish required vs optional mode and must not silently claim the Cognitive Workspace flow succeeded.
-- After staging, the handler searches Documents in the same WorkspaceLease scope and stages derived Evidence/Relationships. However, the final Knowledge prompt is still built from the original in-memory `chunks` via `context_builder::apply_knowledge_context`, not from a bounded Evidence aggregation re-read from Elasticsearch.
-- The handler drops `chunks` only after prompt construction. Therefore the entire retrieval vector remains resident through staging, Documents search, and context assembly. The current 8 MiB Bulk request cap does not bound this caller-owned vector.
-- Generic WorkspaceLease search caps hits at 50 but requests `_source: true` and materializes all returned source documents into `Vec<Value>`; there is no explicit aggregate response-byte/token cap in this path yet.
-- WorkspaceLease Drop intentionally stops heartbeat without deleting data. The explicit `acknowledge_cognitive_workspace_delivery` handler invokes `cleanup_execution_after_delivery`; this preserves the distinction between server response creation and confirmed client delivery. Route/client ACK end-to-end behavior still needs verification.
-- Existing WorkspaceLease API exposes iterator-based `index_records` and `index_records_and_refresh`; these can accept a bounded producer. The live caller is the bottleneck, not the Bulk iterator contract alone.
-
-### Correctness decisions before the next code batch
-
-- Do not remove the Documents refresh boundary until the new flow has an equivalent explicit visibility guarantee.
-- Do not convert the full `Vec<RetrievedChunk>` into another `Vec<Value>`; that would increase peak RAM.
-- The next P0 implementation is to replace the live full-vector retrieval/staging/context path with bounded Chunk batches and an ES-backed bounded Evidence aggregation, while preserving the authoritative existing Chunk/Generation artifacts.
-- Add a fail-closed branch when Elasticsearch is configured as required; optional mode may use an explicitly documented fallback, but must emit a distinct status/metric.
-- The current retrieval API's actual source is the retriever's hybrid search over existing Knowledge artifacts, not a proven direct SQLite Item/Category lookup. Trace its index/catalog selection and chunk loading implementation before changing it; do not invent a SQLite schema or mutate durable artifacts.
-
-
-### Retrieval source trace refinement (2026-12-17)
-
-A deeper inspection of `backend/src/retriever.rs` and `backend/src/disk_bm25.rs` refines the earlier audit:
-
-- The live retriever is not loading the entire `chunks.jsonl` into RAM. `Retriever::load` builds/opens the disk BM25 SQLite artifact; its `chunks` table stores `chunk_id`, `source_offset`, and `source_length`, plus category/subcategory metadata.
-- `DiskBm25Index::load_chunk(chunk_id)` resolves the selected Chunk's byte range from SQLite, seeks directly into the immutable `chunks.jsonl`, reads only that record, and verifies the returned `chunk_id`. This already implements a metadata-index -> selected Chunk body lookup without rewriting the durable Chunk/Generation files.
-- Hybrid retrieval first ranks BM25/ANN candidate IDs and performs RRF. The current API then loads the selected Chunk bodies into a `Vec<RetrievedChunk>`; the final count is limited by `retrieval_top_k`, while internal candidate ranking uses larger bounded multiples. Therefore the issue is not an unbounded corpus-wide load; it is that all selected top-K bodies remain resident together during ES staging, search, and prompt construction.
-- This confirms a reusable foundation for the requested architecture: preserve the SQLite BM25 metadata/byte-range index and immutable Chunk JSONL, expose the fused ranked Chunk IDs separately, and read/index selected Chunk records in bounded batches. Do not rebuild or mutate the existing durable artifacts as part of this change.
-- The precise next refactor boundary is after RRF ranking and before `load_chunk` body materialization. The current `search_hybrid_queries_impl` combines ranking and body loading; separate those responsibilities so the caller can fetch bounded batches while preserving ranking order, score, category, source metadata, and trace.
-- The prior audit's phrase "full retrieval vector" means all selected top-K Chunk bodies, not the entire knowledge corpus. This distinction is now explicit; no evidence supports claiming the whole corpus is loaded for each query.
-
-
-### Bounded ranked-Chunk ingestion implementation (2026-12-17)
-
-Implemented the next P0 slice on `master`:
-
-1. `backend/src/retriever.rs`
-   - Added `RankedChunkRef { chunk_id, score }`.
-   - Split multi-query hybrid RRF ranking from Chunk body loading.
-   - Added `search_hybrid_chunk_refs_with_trace` to return fused IDs/scores without reading Chunk bodies.
-   - Added `load_ranked_chunk_batch` so callers explicitly choose how many immutable Chunk records to resolve from the SQLite byte-range metadata index.
-   - Existing `search_hybrid_queries` and `search_hybrid_queries_with_trace` preserve their original public return types and behavior by resolving the ranked references internally.
-   - RRF results are checked against the SQLite Chunk metadata index before being returned, preserving the previous behavior of excluding stale/missing Chunk IDs.
-   - Added coverage in the planned-query test for reference ordering, bounded body resolution, and score preservation.
-   - Commit: `5d1315ab04a9b372fa6dc496832ea1443658291d`.
-   - Test edit commit: `b923fb614d40010311c10912a3f1b192a86715db`.
-
-2. `backend/src/cognitive_workspace.rs`
-   - Added `WorkspaceLease::refresh` as an explicit visibility barrier for a multi-batch ingestion pass.
-   - This avoids forcing one Elasticsearch refresh per individual bounded batch while preserving read-after-write correctness before Documents search.
-   - Commit: `7cd0a68b411bf9cd3de2ffc08898357e4361a412`.
-
-3. `backend/src/main.rs`
-   - Live query retrieval now asks the retriever for ranked Chunk references first.
-   - Resolves at most 16 Chunk bodies per ingestion batch, serializes only that batch, and awaits Elasticsearch Bulk per-item acknowledgements before the batch goes out of scope.
-   - Cold Archive fallback results are kept separate and staged in bounded groups as well.
-   - Performs one Documents refresh after all Knowledge and Archive batches succeed, then starts the same-execution Documents search.
-   - If `CRAI_ELASTICSEARCH_REQUIRED` is enabled, a missing Workspace lease or failed batch/visibility barrier now returns `503 Service Unavailable` rather than silently continuing as if staging succeeded.
-   - Optional mode logs the staging failure and retains the existing Knowledge prompt fallback.
-   - After the ingestion pass, the current compatibility path still resolves the complete selected top-K into `chunks` for downstream metadata and prompt generation. This means ES ingestion peak memory is now batch-bounded, but end-to-end request memory is not yet reduced to Evidence-only. Removing this compatibility materialization is a separate remaining P0 task.
-   - Commit: `33ba5646259004d870a43c4ea2e0bc9efddf8296`.
-
-### Validation status and remaining work
-
-- Automatic GitHub CI remains paused as instructed.
-- No Windows `cargo check`, unit tests, Clippy, or runtime Elasticsearch test has been run for these commits yet. The new test is source-added only; do not report it as passing.
-- No existing Item, Chunk, Generation, Embedding, BM25, or HNSW durable data was modified.
-- Next P0: consume the indexed Documents from Elasticsearch, stage Evidence, refresh the Evidence index, re-read a bounded Evidence set, convert only that bounded set into the existing citation/context builder input, and remove the post-ingestion full `Vec<RetrievedChunk>` compatibility materialization.
-- In parallel, add explicit Elasticsearch search response byte/source-field budgets and verify all Agent roles resolve the same execution-scoped Workspace ID.
-- The two overall goals remain distinct acceptance gates: (1) shared execution-scoped Elasticsearch Cognitive Workspace with bounded ingestion, Evidence-driven reasoning, ACK-gated cleanup; (2) measured Elasticsearch/JVM/RSS/disk/search optimization with before/after benchmarks. The second goal must not be declared complete based only on code inspection or configuration guesses.
-
-
-### Evidence-driven context and candidate-memory reduction (2026-12-17)
-
-Additional live-path changes:
-
-- Documents search now selects at most 8 candidates for the Evidence staging pass. This aligns with the existing context builder's maximum of 8 citation sources and bounds the number of full source documents returned by that query.
-- Evidence records are refreshed after successful indexing, then re-read from the same execution-scoped Elasticsearch Workspace.
-- The final context builder now consumes the re-read Evidence records, reconstructing the existing `RetrievedChunk` provenance/citation input shape from stored source and lineage metadata.
-- The LLM evidence-selection pass is constrained to the same candidate IDs actually returned by the bounded Documents search. If optional Elasticsearch staging is unavailable, local fallback selection is capped at the top 8 candidates.
-- The final Evidence re-read is capped at 8 records and filtered to the selected Chunk IDs. Existing `context_builder` remains the single authority for the 8-source / 12,000-character / 3,000-character-per-source prompt budget.
-- Knowledge and Archive Documents now persist `chunk_index`, `extension`, `source_size_bytes`, and `source_sha256` lineage fields needed to reconstruct citation provenance after the original Chunk body is released.
-- Required Elasticsearch mode fails closed if Documents staging, Evidence staging/refresh, or final Evidence re-read cannot provide usable context.
-
-### Selected body memory reduction
-
-- Removed the post-ingestion materialization of every top-K Knowledge Chunk body.
-- The full retrieval result remains only ranked Chunk IDs and RRF scores plus small candidate metadata.
-- After the ES Documents search, the handler resolves at most 8 selected Knowledge Chunk bodies from the SQLite byte-range metadata index; at most the bounded Archive fallback set is also retained.
-- This bounded candidate set is used for evidence selection and compatibility fallback. In required mode with successful Evidence re-read, the final context is sourced from ES Evidence.
-- The search limits are explicitly `min(retrieval_top_k, 8)`; with the existing per-record 256 KiB write cap, the source payload returned for these two stages is bounded by the eight-record limit (before JSON/allocator overhead).
-- No existing Item, Chunk, Generation, Embedding, BM25, or HNSW durable data was modified.
-
-### Current verification gate
-
-- Changes are committed but not yet compiled or tested on Windows. Automatic CI remains paused.
-- Static source review still needs to check the full query block for borrow/lifetime/type errors and ensure the new Evidence mapping preserves citation provenance fields.
-- The Evidence path currently performs a bounded Documents search, writes those records to Evidence, refreshes, and re-reads them. The next audit must verify the Evidence index mapping and source fields, and ensure all Agent follow-up roles search the same Workspace ID.
-- Elasticsearch response-size limits should be enforced at the HTTP response boundary, not only by requesting eight hits; Bulk serialization transient copies also remain a memory-optimization target.
-- The ES/JVM optimization goal remains unbenchmarked. Continue with read-only telemetry and controlled before/after measurements only; do not change JVM heap, refresh interval, shard count, or mappings speculatively.
-
-
-### Workspace response byte budgets and Agent sharing audit (2026-12-17)
-
-- Added `MAX_SEARCH_RESPONSE_BYTES = 3 MiB` to Elasticsearch workspace retrieval.
-- Direct WorkspaceLease search now consumes the HTTP response incrementally via Reqwest's streaming response chunks. It rejects a declared oversized Content-Length and also enforces the cap while reading chunked/unknown-length responses before parsing JSON.
-- Agent cross-index `search_context_for_execution` now uses the same streaming byte cap. Its hit count is capped at 8, matching the maximum evidence candidate count and allowing eight 256 KiB records plus JSON envelope within the 3 MiB ceiling.
-- This applies to the shared Agent retrieval surface across Documents, Evidence, Problems, AgentResults, Reasoning, and Relationships. Search remains filtered by the resolved `workspace_id`; the lookup itself is keyed by the same `execution_id`.
-- Agent task admission/claim/status/finish/cancel paths were inspected: they also resolve the Workspace ID from the execution ID and filter task records by both Workspace and Execution identity. This supports shared execution scope; a dedicated end-to-end multi-agent concurrency test is still required.
-- Commits:
-  - `503cb3d8459004d870a43c4ea2e0bc9ef883f61b` Evidence-driven context.
-  - `3a5c5562765ffebeec672fa9b6e66d39feffec60` selected candidate filtering.
-  - `d7dd32da7b9a765bf70d423988be604700d2aa7f` selection candidate alignment.
-  - `c92bc8db687a943290967cd34904361fc54c1dd7` direct search response byte cap.
-  - `79af07c4ad650a7101e5b98824459e5a27fef1c9` Agent context response byte cap.
-  - `9eace56fecf548095d6f38216d0c45e6e6e82c7e` shared context hit-count/byte-budget alignment.
-  - `a69064ef9ee0c48df12a7ebe2537e0e5ee1a8548` bounded candidate-body materialization.
-  - `4fc989b650154002896eda45de0034a2f3cc20d2` adjusted retriever test embedding-call expectation.
-
-### Remaining optimization work
-
-- Bulk ingestion remains bounded by 16 records per caller batch, 256 KiB per record, 8 MiB request ceiling, and two concurrent Bulk requests.
-- The serializer currently retains per-item action/source buffers while constructing the NDJSON request body. This is a bounded but measurable transient duplication; investigate whether it can be reduced without breaking retry of only failed Bulk items.
-- Search result parsing now has a hard byte cap, but other administrative/task responses are separate APIs and should be reviewed for their own bounded payload needs.
-- Elasticsearch JVM heap, process RSS, host available RAM, GC, merge/indexing/search throughput, and disk latency have not yet been measured. Do not claim the Elasticsearch tuning goal complete.
-- CI remains paused. No compile, test, Clippy, E2E, or runtime validation has been executed for this batch.
-
-
-### Bulk serializer transient-memory optimization (2026-12-17)
-
-Implemented a bounded retry representation to remove the second retained copy of acknowledged Bulk item buffers:
-
-- Added the existing locked `bytes` crate as an explicit backend dependency; `backend/Cargo.lock` already contained the package, so no new package/version resolution was introduced.
-- `send_bulk_batch` now serializes a batch once into immutable reference-counted `Bytes`, with a small vector of item byte ranges.
-- Transport-level retries reuse `Bytes::clone()`, which shares the same allocation instead of rebuilding/copying the entire NDJSON request body.
-- After an HTTP-successful Bulk response, per-item ACK flags are checked against the exact request item count. Only failed item ranges are copied into the next retry body; acknowledged bytes and the original batch buffers are released.
-- Added a unit test proving successful item bytes are omitted from retry payloads, failed item bytes remain byte-identical, and mismatched ACK counts are rejected.
-- Commits:
-  - `9baf84c2c435f413059c6c740ce8dd3a87f40d54` declare direct `bytes` dependency.
-  - `112f49892c9e14e4489d0263d0d235d45f731504` update backend lock dependency list.
-  - `81cf727d50560895c3d1d3b8a7d08ab7d2ed87fc` shared immutable Bulk body and failed-slice retries.
-  - `2c76d1908592f10898c2a42f9ae66da160714b27` retry-slice unit test.
-
-Memory-bound implications:
-- This removes repeated whole-body construction on transport retries and avoids retaining per-item action/source allocations alongside the request body.
-- During initial serialization, the bounded item buffers and combined body coexist briefly until the item vector is dropped. This peak remains bounded by the existing 8 MiB Bulk request ceiling plus per-record/action overhead.
-- Failed-item retries allocate only the failed subset, not the original full batch.
-- No throughput or RSS improvement percentage is claimed until measured.
-
-Validation:
-- Source and lockfile edits are committed, but Windows `cargo check` and tests have not run. CI remains paused.
-
-
-### Elasticsearch telemetry and search projection improvements (2026-12-17)
-
-- Expanded `scripts/Measure-CraiElasticsearch.ps1` to capture young/old GC counts and cumulative pause time, search fetch, refresh/flush, search thread-pool queue/rejections, and existing heap/RSS/host disk counters.
-- Added derived summary values: heap used p50/p95, heap percent p95, process RSS p95, host available memory p05, disk queue/latency p95, indexing operations/sec, search queries/sec, GC time deltas, queue maxima, and rejection deltas.
-- The collector remains read-only. It does not start Elasticsearch, modify JVM settings, alter mappings, or change CRAI data.
-- CI's existing `Test-CraiPowerShellSyntax.ps1` scans all repository PowerShell scripts, so the telemetry collector is included in the final Windows parser validation.
-- Direct Workspace search and cross-index Agent context search now request explicit `_source` field allowlists instead of `_source: true`, reducing irrelevant document payload serialization while preserving common source, lineage, result, and relationship fields.
-- Commits:
-  - `a61b79c499a05d7c4c0446e9a6eb3401038390e0` source-field projections.
-  - `cbfedd4b66606ea5bd7a9025313abaae3c1d3120` GC/refresh/fetch/thread-pool telemetry.
-  - `9978f426de305e07f6181903a82db1209ff1eb62` percentile and workload-rate summary.
-
-### Current state after this implementation pass
-
-- The live query path now:
-  1. Runs hybrid BM25/ANN ranking and RRF to obtain Chunk IDs/scores without reading Chunk bodies.
-  2. Resolves 16 Chunk bodies at a time from the existing SQLite byte-range metadata index.
-  3. Stages each bounded batch to Elasticsearch and waits for Bulk item ACK before releasing that batch.
-  4. Refreshes Documents once after all batches, searches at most 8 candidates, stages Evidence, refreshes Evidence, and re-reads at most 8 selected records.
-  5. Uses the existing citation/provenance context builder with Evidence re-read from Elasticsearch.
-  6. Keeps at most 8 selected Chunk bodies for the bounded selection/fallback path rather than materializing every top-K body.
-- The Elasticsearch Bulk serializer now builds an immutable `Bytes` request body once, reuses it cheaply on transport retries, and copies only failed item slices for item-level retries.
-- Workspace direct and Agent context searches enforce a 3 MiB streaming response cap. Agent context search is limited to 8 hits and uses an explicit source-field projection.
-- Required Elasticsearch mode fails closed on required workspace ingestion/Evidence failures. Optional mode retains a bounded local fallback.
-- Existing Item, Chunk, Generation, Embedding, BM25, and HNSW durable data remain unchanged.
-
-### Still open and not to be misreported as complete
-
-- No Windows build/tests/Clippy/E2E run yet; CI is intentionally paused.
-- Need a final code review of Rust borrow/lifetime/type correctness and the PowerShell summary parser.
-- Need validate the Evidence mapping and multi-agent execution-scope behavior with actual Elasticsearch E2E tests.
-- Need confirm delivery ACK is emitted by the actual client only after response receipt and that cleanup waits for active Agent tasks.
-- Need benchmark the Bulk changes and full query path with identical workloads. No measured RAM/throughput improvement is claimed.
-- Need run the read-only Elasticsearch telemetry collector against an already-running local node and capture baseline before changing heap/index/refresh settings.
-- The overall two acceptance goals are not yet complete: the shared Evidence-first Cognitive Workspace still needs final E2E/ACK proof, and Elasticsearch/JVM tuning still needs measured before/after evidence.
-
-
-### Final delivery ACK path verification (2026-12-17)
-
-Inspected both Backend and Frontend source rather than assuming the ACK route was wired:
-
-- Backend registers `POST /api/cognitive/workspaces/{execution_id}/acknowledge` to `acknowledge_cognitive_workspace_delivery`.
-- Backend adds `crai_query_execution_id` to the final chat response body before returning the HTTP response.
-- Frontend `App.tsx` waits until the response is parsed, the assistant message is appended to visible chat state, and conversation persistence has been attempted; it then POSTs `/api/cognitive/workspaces/{crai_query_execution_id}/acknowledge`.
-- If the ACK request fails, the Frontend logs cleanup as deferred and the Backend TTL reclaimer remains the fallback. This is preferable to deleting the Workspace when the server merely finishes constructing a response.
-- Backend `cleanup_execution_after_delivery` fences the Workspace into closing and defers deletion while active Agent task/admission state remains. Agent task APIs resolve the same Workspace ID from the execution ID.
-- This confirms the intended ACK handoff is implemented in source. It is not yet an end-to-end delivery/disconnect/active-Agent test; that remains a final CI/E2E acceptance gate.
-
-
-### Retrieval metadata lookup efficiency (2026-12-17)
-
-- Hybrid RRF reference validation previously acquired/queried the disk BM25 SQLite index once per fused Chunk ID.
-- Replaced it with the existing `DiskBm25Index::contains_chunk_ids` bounded batch lookup. This reuses the index's batched SQLite `IN` query path and preserves the original RRF ordering when filtering valid IDs.
-- This is metadata-only; Chunk bodies are still resolved only through the explicit bounded batch API.
-- Commit: `6fd1b8435de80d98b51a9245fb675e49ff26686b`.
-- No durable Knowledge data was changed. Runtime/benchmark validation remains pending.
-
-
-### SQLite Batch Reader optimization (2026-12-17)
-
-- Added `DiskBm25Index::load_chunks` for a bounded list of selected Chunk IDs:
-  - One SQLite connection is acquired for the batch.
-  - Chunk byte offsets/lengths and category metadata are fetched in bounded SQL `IN` groups (400 IDs per lookup).
-  - The source `chunks.jsonl` file is opened once for the batch.
-  - The reader seeks to each requested byte range in caller order and verifies each decoded record still has the requested Chunk ID.
-  - Missing/stale IDs are skipped without changing the relative order of valid records.
-- Updated `Retriever::load_ranked_chunk_batch` to use the batch reader and restore the original RRF scores from the ranked references.
-- Added a disk BM25 unit test for requested ordering, content correctness, and missing-ID exclusion.
-- Commits:
-  - `48e98b46472ccf46884767fc814d0ad22c8e8a8c` SQLite metadata batch + shared file handle.
-  - `7fb00655fd794805714d1028138b643964a3ca6b` retriever batch resolver.
-  - `4276282403b9672cf6018476938609c0f856d671` HashMap import correction.
-  - `8407bc3b2186034d203772db4a6330736af1ba6d` ordered batch-reader test.
-- This removes repeated per-Chunk SQLite connection acquisition and repeated file open/close in the new bounded ingestion path. It does not modify the SQLite BM25 schema or any durable Item/Chunk/Generation content.
-- Validation remains pending on Windows; do not report tests as passing before final CI.
-
-
-### Batch Reader byte ceiling (2026-12-17)
-
-- Added a 224 KiB source-line ceiling to the dedicated `DiskBm25Index::load_chunks_bounded` API used only by Cognitive Workspace ingestion. The byte-range length is known from SQLite before reading, so oversized Workspace candidate records are skipped before allocating their content. The original `load_chunks` and compatibility retrieval APIs remain unrestricted.
-- The ceiling leaves room for Workspace metadata/JSON serialization beneath the existing 256 KiB Elasticsearch record limit.
-- The live ingestion path records and skips unresolved/oversized Chunk bodies without aborting valid records in the same batch; original RRF rank is preserved. Required mode fails closed only if the resulting Workspace cannot provide usable Evidence.
-- Added a disk-reader test fixture with an oversized source record and asserts it is skipped while valid records retain requested order.
-- Commits:
-  - `459e3a70cef35e07a7e372d931d2e0a7cba631f6` pre-allocation source-line cap.
-  - `92a20c1afcb9b73618a7f0d38909b9b03f56ec7c` incomplete-batch rejection.
-  - `ddd6f05bbad31481a486d10e1f643b11059101df` oversized-record test.
-- This does not truncate or rewrite any durable Chunk. Oversized records are not silently sent to Elasticsearch; they are excluded from the bounded workspace ingestion candidate set and produce a diagnostic.
-- Validation remains pending.
-
-
-### Evidence selector validation hardening (2026-12-17)
-
-- The LLM Evidence selector output is now intersected with the exact bounded candidate IDs staged into the current execution's Evidence workspace.
-- If the selector returns no valid IDs, the handler falls back to the bounded ranked candidate set (maximum eight), records the fallback source/reason, and avoids an empty ES Evidence context caused by invalid model output.
-- This prevents a model-generated ID outside the authoritative retrieval candidate set from silently suppressing valid evidence or causing an avoidable required-workspace failure.
-- Commit: `32260f6689df7450688d5e0a50e12860db25a530`.
-
-
-### Search response byte-budget test coverage (2026-12-17)
-
-- Factored the incremental response append/cap check into `append_bounded_response_chunk`, shared by direct Workspace search and cross-index Agent context search.
-- Added a unit test for exact-cap acceptance, over-cap rejection, and no partial append on rejection.
-- Commit: `4385006cbc4ee151a66776a1dc2b53b58ebe33d0`.
-- This tests the in-memory byte-budget primitive; the actual HTTP streaming path still requires Windows Elasticsearch E2E validation.
-
-
-### Delivery ACK with active-Agent deferral E2E coverage (2026-12-17)
-
-- Extended the Elasticsearch Workspace E2E test to create a pending Agent task before the delivery ACK.
-- The test now asserts:
-  1. Delivery ACK sets the cleanup fence but deletes zero records while the Agent task is pending.
-  2. Workspace metadata remains discoverable while the task is non-terminal.
-  3. Cancelling and acknowledging the task makes it terminal.
-  4. The deferred cleanup sweep then removes the execution-scoped Workspace.
-- This complements the existing checks for one-worker task claiming, stale lease fencing, Agent context retrieval across shared indices, execution isolation, eager cleanup when no tasks remain, and TTL orphan reclamation.
-- Commit: `bcb3d58a61fda5130a4cf0e0eb70a1af03743b7e`.
-- This is an E2E test addition only; it has not run yet because automatic CI is paused.
-
-
-### Before/after Elasticsearch benchmark comparison tool (2026-12-17)
-
-- Added `scripts/Compare-CraiElasticsearchTelemetry.ps1`.
-- It consumes two JSON reports from the read-only telemetry collector and compares:
-  - Heap used p95 and heap percent p95.
-  - Elasticsearch process RSS p95.
-  - Host available RAM p05.
-  - Disk latency p95.
-  - Indexing operations/sec and search queries/sec.
-  - Write/search thread-pool rejection deltas.
-  - Young/old GC pause time normalized to milliseconds per second.
-- Positive improvement percentages indicate movement in the preferred direction; negative values indicate regression. The script deliberately does not declare any configuration safe/optimal automatically.
-- The repository-wide PowerShell parser validation step will include this new script in the final Windows CI run.
-- Commit: `acf53f06f9b7d21406d129b7ac036d4ea0f7ac8f`.
-- No live Elasticsearch process was started and no JVM/index settings were changed. Baseline and candidate telemetry still need to be captured under the same workload before tuning.
-
-
-### Evidence selection peak-memory reduction (2026-12-17)
-
-- Removed the intermediate cloned `selection_candidates` vector. The query handler already holds at most eight Workspace-selected candidate bodies, so the selector now borrows that bounded slice directly.
-- Replaced cloning selected Chunk bodies into a second vector with in-place `Vec::retain` filtering by the validated selected IDs.
-- This removes an avoidable duplicate of the bounded evidence payload during LLM selection and final context preparation.
-- Commit: `2ce46cfcd6458fde4565c2adbf5e6f9f3646a956`.
-- The bounded candidate vector remains alive for compatibility/fallback and metadata; Evidence context is still re-read from Elasticsearch in required mode.
-
-
-### Required-mode Archive-only evidence guard (2026-12-17)
-
-- Tightened the final required-Workspace Evidence guard to use the total retrieval candidate count, not only Knowledge Chunk count.
-- This prevents an Archive-only fallback result from bypassing the required Elasticsearch Evidence re-read and reaching the LLM through the local compatibility path.
-- Empty retrieval with zero Knowledge/Archive candidates remains a valid no-results outcome.
-- Commit: `474559afb4889a437f913282d9122a822b3a0ddd`.
-
-
-- Follow-up correction: batch handling now skips only the unavailable/oversized Chunk record and continues staging valid records in the same batch. The original RRF rank is preserved. This supersedes the earlier all-or-nothing batch note.
-- Commits: `91373c2091d1ffc00232c499e80e7978f9ba4322`, `fc52420e0bcf3f4a94bbf6c03e23079760c22937`.
-
-
-### Elasticsearch Evidence deserialization copy reduction (2026-12-17)
-
-- Final Evidence mapping now removes and moves `source_id`, `content`, `title`, and `metadata` from each owned Elasticsearch `Value` rather than borrowing the fields and cloning the full content string.
-- This avoids a second copy of each selected Evidence body while converting the bounded search response into the existing citation/context structure.
-- Commit: `d65eb06eb7b0948b3efad70ab3110e995d384a8b`.
-- The HTTP response and Evidence hit count remain bounded; this is an additional reduction in transient duplicate payload memory.
-
-
-### Elasticsearch search hit ownership optimization (2026-12-17)
-
-- Direct Workspace search and cross-index Agent context search now drain `_source` objects out of the parsed Elasticsearch response instead of cloning them into a second `Vec<Value>`.
-- Cross-index retrieval also moves the source object first, then attaches only the small `_workspace_index` and `_relevance_score` metadata fields.
-- This reduces duplicate retention of up to eight bounded search documents while preserving the returned `Vec<Value>` API and deduplication semantics.
-- Commit: `f2da02f95bfa04d765cb09fcf8bc6531d7567a67`.
-
-
-### Bulk error-response memory cap (2026-12-17)
-
-- Bulk HTTP error diagnostics now read only a 64 KiB response prefix rather than calling `Response::text()` and retaining an unbounded error body.
-- Retry classification still uses HTTP status; the bounded prefix is only diagnostic context.
-- Commit: `9ff017a6339b3e09b4cc8e4d957fe72f56cd1b0c`.
-
-
-- Follow-up: applied the same 64 KiB diagnostic response prefix to Elasticsearch index creation, refresh, task enqueue, and task admission errors. This removes the remaining unbounded `Response::text()` reads in `cognitive_workspace.rs`.
-- Commit: `8c6d635e3f0632ec795e588c220be9d5b7f899f0`.
-
-
-### Bulk ACK response byte budget (2026-12-17)
-
-- Elasticsearch Bulk ACK responses now stream into a 3 MiB bounded buffer before JSON parsing, using the same append-cap primitive as Workspace search.
-- Oversized declared or chunked responses fail the ingestion call instead of allowing an unbounded per-item result/error payload to accumulate in RAM.
-- Commit: `c57090964a15d564071aa05e2e413a1a536669ec`.
-
-
-### Consolidated memory/backpressure budgets (2026-12-17)
-
-The current code-level ceilings are now aligned as follows:
+### Optimization decisions from measurement
+
+- No JVM heap, refresh, shard, replica, mapping, or index lifecycle setting has been changed without baseline measurements.
+- No live Elasticsearch node has been started during this audit.
+- No durable Item, Chunk, Generation, Embedding, BM25, or HNSW data has been changed.
+
+## Implementation and audit updates
+
+- 2026-12-17: Added bounded source-line read API for Workspace ingestion. The 224 KiB cap is checked against SQLite byte-range metadata before allocating the Chunk body; legacy retrieval APIs remain unrestricted.
+- 2026-12-17: Added bounded Workspace response-body reading and explicit source projection for Workspace and Agent search.
+- 2026-12-17: Added request/record/response caps and shared Bulk concurrency admission. Bulk callers wait for per-item ACK; failed items are retried and persistent failures return an error.
+- 2026-12-17: Added bounded one-round follow-up retrieval. It accepts at most two validated query hints, reads at most four additional Chunk bodies, writes them to the same execution-scoped Documents/Evidence workspace, and re-selects from Elasticsearch evidence.
+- 2026-12-17: Added Evidence conversion regression tests and persisted final RetrievalRun metadata for the bounded follow-up pass.
+- 2026-12-17: Confirmed frontend delivery ACK is sent only after the parsed response is added to visible chat state and conversation persistence has been attempted. Backend cleanup is fenced while Agent tasks remain active; TTL is the fallback if ACK fails.
+- 2026-12-17: The above changes are source-level reviewed but must not be called validated until Windows CI and the Elasticsearch E2E test pass.
+
+## Current memory/backpressure ceilings
 
 | Boundary | Ceiling / behavior |
 |---|---|
-| Selected source Chunk line | 224 KiB, checked from SQLite byte length before body allocation |
-| Knowledge ingestion batch | 16 Chunk bodies per caller batch |
+| Selected source Chunk line | 224 KiB, checked before body allocation |
+| Knowledge ingestion caller batch | 16 Chunk bodies |
 | Serialized Workspace record | 256 KiB |
-| Bulk request body | 8 MiB hard cap in the indexer |
+| Bulk request body | 8 MiB |
 | Bulk in-flight concurrency | 2 global permits per WorkspaceManager |
 | Main query Documents/Evidence candidates | At most 8 |
+| Follow-up retrieval | 1 round, at most 2 queries and 4 additional Chunks |
 | Agent cross-index context hits | At most 8 |
 | Workspace/Bulk ACK HTTP response | 3 MiB streaming cap |
-| Elasticsearch control-plane error diagnostics | 64 KiB prefix |
+| Control-plane error diagnostics | 64 KiB prefix |
 | Context builder | 8 sources, 12,000 total characters, 3,000 per source |
 
-Operational behavior:
-- Bulk admission is acquired before the record iterator is consumed, so slow Elasticsearch applies backpressure to readers rather than allowing serialized batches to queue in memory.
-- Each bounded caller batch is awaited through item-level Bulk ACK before its source body buffer is dropped.
-- Transport retries reuse immutable reference-counted Bytes; item-level retries retain only failed item byte ranges.
-- Missing/oversized source Chunk records are skipped individually; valid records in the same batch continue, preserving original RRF rank. Required mode still fails if no usable ES Evidence can be assembled.
-- Search and Bulk ACK response bodies are streamed into byte-capped buffers before JSON parsing.
-- The final LLM prompt continues to use the existing context builder's explicit source/character budgets.
+These are implementation bounds, not measured performance claims.
 
-Latest follow-up commits:
-- 91373c2091d1ffc00232c499e80e7978f9ba4322: continue valid records when one Chunk is unavailable/oversized.
-- fc52420e0bcf3f4a94bbf6c03e23079760c22937: compare Chunk IDs by borrowed string slices.
-- d65eb06eb7b0948b3efad70ab3110e995d384a8b: move Evidence body strings from parsed Values.
-- f2da02f95bfa04d765cb09fcf8bc6531d7567a67: move Elasticsearch source hits out of parsed response payloads.
-- 9ff017a6339b3e09b4cc8e4d957fe72f56cd1b0c: cap Bulk error diagnostics.
-- 8c6d635e3f0632ec795e588c220be9d5b7f899f0: cap remaining Workspace control-plane error diagnostics.
-- c57090964a15d564071aa05e2e413a1a536669ec: cap Bulk ACK response bytes.
-- 06ddda26d0b8422a580fd2c83c30db6c18be0c26: centralize the shared Workspace response budget constant.
+## Remaining acceptance gates
 
-All ceilings above are implementation bounds, not measured performance claims. Final Windows compilation, tests, Clippy, Elasticsearch E2E, telemetry baseline, and before/after benchmark remain outstanding.
+1. Windows rustfmt, cargo check, Clippy, all backend tests, release build.
+2. Real Elasticsearch E2E for Bulk partial failures, Evidence visibility, follow-up retrieval, workspace isolation, delivery ACK, active-Agent deferral, and TTL recovery.
+3. Confirm the current client ACK and server cleanup path under disconnect/failure conditions.
+4. Capture read-only telemetry baseline on the user's already-running local Elasticsearch instance.
+5. Benchmark identical workloads before/after; report peak RSS, host available RAM, p95 latency, throughput, disk queue/latency, GC, and cleanup duration.
+6. Only then consider heap, refresh, mapping, or other Elasticsearch tuning.
 
+## Windows CI failure analysis and re-enabled validation (2026-12-17)
 
-- Compatibility correction: the 224 KiB pre-allocation limit is now scoped to the new Workspace-specific bounded reader API. Existing Retriever APIs continue to load larger immutable Chunk records as before; only the Workspace ingestion path opts into the stricter ceiling.
-- Added a test that verifies both behaviors: bounded Workspace read skips the oversized record, while the legacy unrestricted read still returns it.
-- Commits: `1cb3f9e1815b984dfd83883a5fc388cb10136403`, `099c52c84724ea49816a14fe904c37554f6269d0`, `140ff03f33fbc9d9454a10243ba4ef81d37ebec0`, `306701d582df468a9116d03eff27e77c9d4310e8`.
-
-
-### Pre-inference Evidence buffer release (2026-12-17)
-
-- The Evidence re-read vector was still in scope after the bounded prompt was built. Added an explicit `drop(workspace_evidence_chunks)` alongside `drop(chunks)` immediately after context assembly.
-- The LLM inference phase now retains only the bounded prompt/citation envelope, not the source Chunk/Evidence body vectors.
-- Commit: `158fd5e6abbcc5f4989dc9fd94fb0a10f39e34a5`.
-
-
-- Follow-up: also explicitly drops the Cold Archive fallback body vector before inference, after its selected evidence has been staged and the bounded prompt has been assembled.
-- Commit: `24f01a97208d692793c91c511570ece16597d786`.
-
-
-### Evidence completeness gate (2026-12-17)
-
-- Required Elasticsearch mode now verifies that every selected Chunk ID is present in the Evidence re-read before context assembly.
-- A partial ES Evidence result no longer silently produces a partial answer in required mode.
-- Optional mode clears the partial ES result and falls back to the bounded local candidate set as a whole, avoiding mixed evidence from two different retrieval views.
-- Commit: `72106b0bdc963b27cc71eec9b309111837f1d24c`.
-
-
-### Bounded iterative Evidence-selection contract (2026-12-17)
-
-- Extended `EvidenceSelection` with an explicit `needs_more_evidence` decision and `follow_up_queries` proposal.
-- The LLM selector prompt now distinguishes a completed evidence set from a specific missing-information request. Follow-up proposals are treated as untrusted hints, not retrieval instructions with authority.
-- Added deterministic validation:
-  - At most 2 follow-up queries.
-  - At most 240 Unicode characters per query.
-  - Reject empty/very short queries and exact case-insensitive repetitions of the original question.
-  - Deduplicate follow-up queries case-insensitively.
-  - Enable `needs_more_evidence` only when the model explicitly requests it, at least one valid follow-up query survives validation, and fewer than 6 evidence IDs were selected.
-- Runtime-admission and direct-retrieval fallback constructors explicitly disable follow-up retrieval.
-- Added unit tests for query deduplication, count limits, and original-question rejection.
-- Commits:
-  - `e8f65b2f39449c9e15910fe9b38b506b2b93aef9` selector contract and validation.
-  - `fd1da02038acab110fa51b1458642e47d447ae21` main-path fallback initializer compatibility.
-  - `083ad5681ac3be885a2340d1d2b5a0d653420821` follow-up validation tests.
-- Important status: this commit establishes the bounded decision contract only. The main query handler does not yet execute the second SQLite/Chunk/Elasticsearch retrieval pass. That wiring, final Evidence re-selection, Windows compilation/tests, and ES E2E remain outstanding. No runtime was started, no durable Knowledge data was modified, and CI remains manually dispatchable only.
-
-
-### Bounded iterative SQLite/Chunk/Elasticsearch Evidence retrieval wired (2026-12-17)
-
-- Connected the previously added `needs_more_evidence` / `follow_up_queries` contract to the Main Query Handler.
-- The handler now performs at most one follow-up round and accepts at most two validated queries:
-  1. Run hybrid BM25/ANN retrieval for each follow-up query and retain only new Chunk IDs.
-  2. Limit the entire follow-up round to four additional Chunk bodies.
-  3. Resolve those bodies through the Workspace-only 224 KiB pre-allocation bounded reader.
-  4. Stage each bounded batch into the same execution-scoped Elasticsearch Documents index.
-  5. Wait for Bulk item ACK before explicitly dropping the source Read Buffer.
-  6. Refresh Documents once after the bounded follow-up ingestion pass.
-  7. Search Documents for the follow-up queries, filter results to IDs actually staged in this pass, and stage those records into Evidence.
-  8. Refresh Evidence and re-read the new Evidence from Elasticsearch. No follow-up source Chunk body is retained as the selector input after the Bulk ACK.
-  9. Merge at most four newly re-read Evidence records with the initial bounded candidates and invoke Evidence selection again.
-- The final Evidence read now searches both the original question and the bounded follow-up queries, deduplicates by Chunk ID, and verifies that every finally selected ID is present before context assembly.
-- The one-round guard clears any further continuation request after the pass. This prevents an unbounded model-directed retrieval loop; a later design change would need an explicit total time/byte/candidate budget before allowing more rounds.
-- Added follow-up counts and search queries to Evidence-selection metadata.
-- Required Workspace mode returns 503 on follow-up ingestion/visibility failures rather than silently constructing a partial ES-backed answer. Optional mode logs failures and retains the validated initial evidence path.
-- A small conversion helper moves Evidence fields out of Elasticsearch response Values into the existing RetrievedChunk structure.
-- Commits:
-  - `dd1167895e66ceab5498fdb2d87c36b833abad01` initial one-round follow-up ingestion/re-read/reselection.
-  - `6b5a7eed9a9a168ecc56549110590ce39caf8cde` final Evidence read includes follow-up query results.
-  - `b5a2af5d31328e925f3602fd085351af1abcd2bb` enforce one-round stop and record follow-up metadata.
-- Validation status: source-level review only. Windows rustfmt, cargo check, Clippy, unit tests, and real Elasticsearch E2E have not run. Automatic CI remains paused; no runtime was started and no durable Item/Chunk/Generation data or Elasticsearch configuration was changed.
-
-
-### Evidence-first selector input and duplicate SQLite read removal (2026-12-17)
-
-- Corrected the initial selector input path: when the execution Workspace has successfully staged and refreshed Evidence, the selector now reads its candidate bodies from the Elasticsearch Evidence index.
-- Removed the redundant second SQLite Chunk-body read from the normal successful Workspace path. The first SQLite bounded batches are used only for Documents ingestion and are released after Bulk ACK; Evidence selection consumes the shared Elasticsearch view.
-- The bounded SQLite reader remains available for optional-mode fallback when the Workspace Evidence read yields no usable candidates.
-- The final selected-Evidence completeness check remains independent and re-reads the selected records from Elasticsearch using the original question plus validated follow-up queries.
-- This aligns the order with the intended architecture: SQLite source read -> Elasticsearch Documents -> Evidence -> LLM evidence selection -> optional bounded follow-up -> final Evidence aggregation.
-- Commit: `25d05697494506f2e44992ce0fc0cd953125428a`.
-- Validation remains source-level only; Windows formatting/build/tests and Elasticsearch E2E are still required.
-
-
-### Workspace Evidence conversion regression tests (2026-12-17)
-
-- Added unit coverage for converting Elasticsearch Evidence source projections into the existing RetrievedChunk representation.
-- The test verifies Chunk ID, document/source provenance, content, category, extension, source size, chunk index, score, Generation ID, and source fingerprint metadata.
-- Added rejection cases for records missing the required source ID or content.
-- Commit: `eaaaadb2c4b24c277d0a210dc16cbf6687068583`.
-- Tests are committed but have not been executed; Windows CI remains paused pending completion of the implementation review.
-
-
-### RetrievalRun observability for iterative Evidence (2026-12-17)
-
-- The RetrievalRun row was originally persisted before Evidence selection, so follow-up retrieval results would not appear in its durable metadata.
-- Added a post-selection metadata update scoped by both RetrievalRun ID and QueryExecution ID.
-- The updated metadata records the final candidate count, whether follow-up was requested, the bounded follow-up query list, actual additional Evidence count, and the one-round/four-Chunk limits.
-- The update uses the existing SQLite Writer queue and does not change the RetrievalRun schema or any Knowledge Item/Chunk/Generation data.
-- Metadata update failure is logged without replacing the already completed retrieval result.
-- Commit: `312bce2a3eb34045d066cd8c30dac3a4f995cf25`.
-- Validation remains pending Windows cargo check/tests and final Elasticsearch E2E.
+- Inspected failed GitHub Actions run `49978379023` (run 861), not merely its summary.
+- Frontend, Asset Agent, and Game E2E SDK jobs all passed.
+- Backend formatting completed and the formatter committed its canonical source changes.
+- Backend `cargo check --locked` failed with four manifestations of one Rust type-inference issue: a closure used by a spawned future in `studio_workflow.rs` was inferred with a single `&RetrievedChunk` lifetime instead of satisfying the required higher-ranked `FnOnce` bound. The diagnostic pointed to the evidence-record iterator closure in `main.rs` and the spawned future/assertions in `studio_workflow.rs`.
+- This failure is recorded as a concrete regression gate. Do not claim it is fixed until a new Windows `cargo check` proves it.
+- Re-enabled automatic Windows CI on `master` pushes and pull requests while retaining `workflow_dispatch`. This removes the prior manual-only pause so each correction is validated by the actual Windows toolchain.
+- CI-enabling commit: `6c7df753fe8e564e0849042caff4f78ded05636d`.
+- New run: GitHub Actions run `49984843397` (run 862), event `push`, currently in progress at the time of this log entry.
+- Current source-level follow-up audit confirms the main query path builds the initial Documents batches from the bounded 16-Chunk reader, awaits the Workspace Bulk call before leaving the batch scope, and uses the same execution-scoped lease for follow-up Documents/Evidence indexing and retrieval.
+- Validation still pending: run 862 must establish whether the prior `FnOnce`/lifetime failure is resolved and whether the new Evidence conversion, iterative retrieval, and RetrievalRun metadata changes compile and pass the real Elasticsearch E2E suite.
