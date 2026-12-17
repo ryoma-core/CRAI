@@ -860,7 +860,7 @@ impl WorkspaceManager {
             claim_query["query"]["bool"]["filter"]
                 .as_array_mut()
                 .ok_or_else(|| "Task Workspace claim filter is invalid".to_string())?
-                .push(json!({"term":{"task.target_id":target_id}}));
+                .push(json!({"term":{"task.target_id.keyword":target_id}}));
         }
         let candidates: Value = self
             .authenticated(self.client.post(&search_url))
