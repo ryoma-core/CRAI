@@ -8657,6 +8657,7 @@ async fn chat(
         // Keep the source Chunk bodies bounded while Elasticsearch acknowledges
         // each batch. The ranked ID/score list is small metadata; body reads are
         // deferred until each batch is ready to be indexed.
+        let mut workspace_evidence_ready = false;
         let mut workspace_staging_succeeded = true;
         if let Some(workspace) = cognitive_workspace_lease.as_ref() {
             const WORKSPACE_CHUNK_BATCH_SIZE: usize = 16;
@@ -8681,6 +8682,10 @@ async fn chat(
                                 "subcategory": chunk.subcategory,
                                 "generation_id": chunk.generation_id,
                                 "rank": first_rank + offset + 1,
+                                "chunk_index": chunk.chunk_index,
+                                "extension": chunk.extension,
+                                "source_size_bytes": chunk.source_size_bytes,
+                                "source_sha256": chunk.source_sha256,
                                 "score": chunk.score
                             }
                         })
@@ -8722,6 +8727,10 @@ async fn chat(
                                     "subcategory": chunk.subcategory,
                                     "generation_id": Value::Null,
                                     "rank": knowledge_candidate_count + offset + 1,
+                                    "chunk_index": chunk.chunk_index,
+                                    "extension": chunk.extension,
+                                    "source_size_bytes": chunk.source_size_bytes,
+                                    "source_sha256": Value::Null,
                                     "score": chunk.score,
                                     "source_kind": "cold_archive"
                                 }
@@ -8791,11 +8800,33 @@ async fn chat(
                                 }))
                             })
                             .collect::<Vec<_>>();
-                        if let Err(error) = workspace
+                        match workspace
                             .index_records(cognitive_workspace::WorkspaceIndex::Evidence, evidence)
                             .await
                         {
-                            eprintln!("Cognitive Workspace evidence staging skipped: {error}");
+                            Ok(indexed) if indexed > 0 => {
+                                match workspace
+                                    .refresh(cognitive_workspace::WorkspaceIndex::Evidence)
+                                    .await
+                                {
+                                    Ok(()) => workspace_evidence_ready = true,
+                                    Err(error) => {
+                                        eprintln!("Cognitive Workspace Evidence visibility barrier failed: {error}");
+                                    }
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(error) => {
+                                eprintln!("Cognitive Workspace evidence staging skipped: {error}");
+                            }
+                        }
+                        if !workspace_evidence_ready && state.workspace_manager.is_required() {
+                            return Err((
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                Json(json!({
+                                    "error": "Required Cognitive Workspace Evidence staging failed"
+                                })),
+                            ));
                         }
                         if let Err(error) = workspace
                             .index_records(
@@ -9186,7 +9217,103 @@ async fn chat(
             }
         }
 
-        citation_sources = context_builder::apply_knowledge_context(&mut payload, &chunks)
+        // Build the final Knowledge prompt from Evidence re-read from the
+        // execution-scoped Elasticsearch workspace. Keep the existing bounded
+        // context builder as the single citation/provenance policy owner.
+        let mut workspace_evidence_chunks = Vec::<retriever::RetrievedChunk>::new();
+        if workspace_evidence_ready {
+            if let Some(workspace) = cognitive_workspace_lease.as_ref() {
+                match workspace
+                    .search(
+                        cognitive_workspace::WorkspaceIndex::Evidence,
+                        &query,
+                        retrieval_top_k,
+                    )
+                    .await
+                {
+                    Ok(records) => {
+                        for record in records {
+                            let Some(chunk_id) = record.get("source_id").and_then(Value::as_str) else {
+                                continue;
+                            };
+                            let Some(content) = record.get("content").and_then(Value::as_str) else {
+                                continue;
+                            };
+                            let metadata = record.get("metadata").unwrap_or(&Value::Null);
+                            workspace_evidence_chunks.push(retriever::RetrievedChunk {
+                                chunk_id: chunk_id.to_owned(),
+                                document_id: metadata
+                                    .get("document_id")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("unknown")
+                                    .to_owned(),
+                                source_path: record
+                                    .get("title")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("workspace://evidence")
+                                    .to_owned(),
+                                extension: metadata
+                                    .get("extension")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("unknown")
+                                    .to_owned(),
+                                category: metadata
+                                    .get("category")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("General")
+                                    .to_owned(),
+                                subcategory: metadata
+                                    .get("subcategory")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("Unclassified")
+                                    .to_owned(),
+                                source_size_bytes: metadata
+                                    .get("source_size_bytes")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(content.len() as u64),
+                                chunk_index: metadata
+                                    .get("chunk_index")
+                                    .and_then(Value::as_u64)
+                                    .unwrap_or(0) as usize,
+                                content: content.to_owned(),
+                                score: metadata
+                                    .get("score")
+                                    .and_then(Value::as_f64)
+                                    .unwrap_or(0.0),
+                                generation_id: metadata
+                                    .get("generation_id")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned),
+                                source_sha256: metadata
+                                    .get("source_sha256")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned),
+                            });
+                        }
+                    }
+                    Err(error) => {
+                        eprintln!("Cognitive Workspace Evidence re-read failed: {error}");
+                    }
+                }
+            }
+        }
+        if workspace_evidence_chunks.is_empty()
+            && state.workspace_manager.is_required()
+            && knowledge_candidate_count > 0
+        {
+            return Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "error": "Required Cognitive Workspace Evidence is unavailable for context assembly"
+                })),
+            ));
+        }
+        let context_chunks = if workspace_evidence_chunks.is_empty() {
+            chunks.as_slice()
+        } else {
+            workspace_evidence_chunks.as_slice()
+        };
+        citation_sources = context_builder::apply_knowledge_context(&mut payload, context_chunks)
             .map_err(|error| {
                 (
                     StatusCode::BAD_REQUEST,
