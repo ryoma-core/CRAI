@@ -483,10 +483,43 @@ impl WorkspaceManager {
                 continue;
             }
 
-            let payload: Value = response
-                .json()
+            let status = response.status();
+            if response
+                .content_length()
+                .is_some_and(|length| length > MAX_SEARCH_RESPONSE_BYTES as u64)
+            {
+                return Err(format!(
+                    "Elasticsearch Bulk response exceeds {MAX_SEARCH_RESPONSE_BYTES} bytes"
+                ));
+            }
+            let mut response = response;
+            let mut response_bytes = Vec::with_capacity(
+                response
+                    .content_length()
+                    .unwrap_or(0)
+                    .min(MAX_SEARCH_RESPONSE_BYTES as u64) as usize,
+            );
+            while let Some(chunk) = response
+                .chunk()
                 .await
+                .map_err(|error| format!("Elasticsearch Bulk response read failed: {error}"))?
+            {
+                if !append_bounded_response_chunk(
+                    &mut response_bytes,
+                    &chunk,
+                    MAX_SEARCH_RESPONSE_BYTES,
+                ) {
+                    return Err(format!(
+                        "Elasticsearch Bulk response exceeds {MAX_SEARCH_RESPONSE_BYTES} bytes"
+                    ));
+                }
+            }
+            let payload: Value = serde_json::from_slice(&response_bytes)
                 .map_err(|error| format!("Elasticsearch bulk response was invalid: {error}"))?;
+            drop(response_bytes);
+            if !status.is_success() {
+                return Err(format!("Elasticsearch Bulk request failed: HTTP {status}"));
+            }
             let success_flags = bulk_item_success_flags(&payload, pending_count)?;
             let (failed_body, failed_ranges, succeeded) =
                 retain_failed_bulk_items(&body, &item_ranges, &success_flags)?;
