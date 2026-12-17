@@ -684,6 +684,132 @@ impl DiskBm25Index {
         })
     }
 
+    /// Resolves a caller-bounded set of Chunk bodies using one SQLite
+    /// metadata lookup and one open source-file handle, preserving caller order.
+    pub fn load_chunks(&self, chunk_ids: &[&str]) -> Vec<DiskChunkRecord> {
+        const LOOKUP_BATCH_SIZE: usize = 400;
+
+        if chunk_ids.is_empty() {
+            return Vec::new();
+        }
+        let Ok(connection) = self.acquire_connection() else {
+            return Vec::new();
+        };
+        let mut locations = HashMap::<String, (i64, i64, String, String)>::with_capacity(
+            chunk_ids.len(),
+        );
+        for batch in chunk_ids.chunks(LOOKUP_BATCH_SIZE) {
+            let placeholders = (1..=batch.len())
+                .map(|index| format!("?{index}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let query = format!(
+                "SELECT chunk_id,source_offset,source_length,category,subcategory FROM chunks WHERE chunk_id IN ({placeholders})"
+            );
+            let mut statement = match connection.prepare(&query) {
+                Ok(statement) => statement,
+                Err(error) => {
+                    eprintln!("BM25 Chunk batch lookup prepare failed: {error}");
+                    continue;
+                }
+            };
+            let rows = match statement.query_map(
+                rusqlite::params_from_iter(batch.iter().copied()),
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, i64>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, String>(4)?,
+                    ))
+                },
+            ) {
+                Ok(rows) => rows,
+                Err(error) => {
+                    eprintln!("BM25 Chunk batch lookup failed: {error}");
+                    continue;
+                }
+            };
+            for row in rows {
+                match row {
+                    Ok((chunk_id, offset, length, category, subcategory)) => {
+                        locations.insert(chunk_id, (offset, length, category, subcategory));
+                    }
+                    Err(error) => {
+                        eprintln!("BM25 Chunk batch lookup row failed: {error}");
+                        break;
+                    }
+                }
+            }
+        }
+        drop(connection);
+
+        let mut file = match File::open(&self.source_path) {
+            Ok(file) => file,
+            Err(error) => {
+                eprintln!("BM25 Chunk source open failed: {error}");
+                return Vec::new();
+            }
+        };
+        let mut records = Vec::with_capacity(chunk_ids.len());
+        for chunk_id in chunk_ids {
+            let Some((offset, length, stored_category, stored_subcategory)) =
+                locations.get(*chunk_id)
+            else {
+                continue;
+            };
+            if *offset < 0 || *length <= 0 {
+                continue;
+            }
+            if file.seek(std::io::SeekFrom::Start(*offset as u64)).is_err() {
+                continue;
+            }
+            let mut line = String::with_capacity((*length as usize).min(1024 * 1024));
+            if (&mut file).take(*length as u64).read_to_string(&mut line).is_err() {
+                continue;
+            }
+            let Ok(record) = serde_json::from_str::<ChunkSourceRecord>(&line) else {
+                continue;
+            };
+            if record.chunk_id.trim() != *chunk_id {
+                continue;
+            }
+            let (derived_category, derived_subcategory) =
+                classify_chunk_metadata(&record.source_path, &record.extension);
+            let category = if stored_category.trim().is_empty() {
+                if record.category.trim().is_empty() {
+                    derived_category
+                } else {
+                    record.category.trim().to_string()
+                }
+            } else {
+                stored_category.clone()
+            };
+            let subcategory = if stored_subcategory.trim().is_empty() {
+                if record.subcategory.trim().is_empty() {
+                    derived_subcategory
+                } else {
+                    record.subcategory.trim().to_string()
+                }
+            } else {
+                stored_subcategory.clone()
+            };
+            records.push(DiskChunkRecord {
+                chunk_id: record.chunk_id.trim().to_string(),
+                document_id: record.document_id,
+                source_path: record.source_path,
+                extension: record.extension,
+                source_size_bytes: record.source_size_bytes,
+                chunk_index: record.chunk_index,
+                category,
+                subcategory,
+                content: record.content,
+            });
+        }
+        records
+    }
+
     pub fn search(&self, query: &str, top_k: usize) -> Vec<SearchResult> {
         self.search_filtered(query, top_k, None, None)
     }
