@@ -1101,3 +1101,14 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Extended Windows GitHub Actions frontend job to run both the existing default production build and a Vercel-mode production build plus asset-path contract check.
 - This intentionally keeps the frontend static and visual-only. Backend-dependent controls remain offline on Vercel; no Backend API, CORS, runtime, or data service was exposed.
 - Validation is pending the CI run triggered by these commits. Vercel's automatic deployment is also pending its deployment status; source changes alone do not prove the live domain updated.
+
+
+## Full Chat HTTP E2E harness added (2026-12-17)
+
+- Added `backend/src/chat_http_e2e.rs` and registered it as a test-only module in `backend/src/main.rs`.
+- New test `full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_workspace` mounts the actual `chat` and delivery-ACK handlers on the production API paths using an isolated test Router.
+- The test uses temporary split SQLite databases, an immutable temporary Chunk JSONL fixture loaded through the real Retriever/Disk BM25 path, a deterministic loopback OpenAI-compatible mock runtime (`/props`, `/tokenize`, `/v1/chat/completions`), and the CI Elasticsearch endpoint.
+- Assertions cover: Korean final answer; exactly one translator request; original Korean query retained in the Elasticsearch Query Plan; English retrieval query with no Hangul; Chunk staged into the execution-scoped Documents index; selected evidence persisted/read from Elasticsearch; response citation envelope; frontend delivery ACK; and workspace cleanup.
+- The test deliberately skips only when Elasticsearch is not configured; the CI job sets `CRAI_ELASTICSEARCH_REQUIRED=true`, so a missing CI service fails rather than silently skipping.
+- The test does not download or launch Qwen4, does not use user-local SQLite/Knowledge data, and only creates a unique temporary Chunk fixture and isolated SQLite files.
+- This is a newly added test harness, **not yet a verified PASS**. A fresh Windows Actions run must compile and execute it; any compile/runtime failures must be fixed before calling Full Chat HTTP E2E complete.
