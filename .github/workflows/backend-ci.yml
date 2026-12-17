@@ -120,6 +120,7 @@ jobs:
             'CRAI_ELASTICSEARCH_REQUIRED=true'
             'CRAI_ELASTICSEARCH_INDEX_PREFIX=crai-workspace-ci-v1'
             'CRAI_COGNITIVE_WORKSPACE_TTL_SECS=21600'
+            "CRAI_ES_PROCESS_ID=$($process.Id)"
           ) | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
 
           $ready = $false
@@ -152,6 +153,28 @@ jobs:
 
       - name: Backend tests
         run: cargo test --manifest-path backend/Cargo.toml --all-targets --locked
+
+      - name: Elasticsearch diagnostics
+        if: always()
+        shell: pwsh
+        run: |
+          if ($env:CRAI_ES_PROCESS_ID) {
+            $esProcess = Get-Process -Id ([int]$env:CRAI_ES_PROCESS_ID) -ErrorAction SilentlyContinue
+            if ($esProcess) {
+              Write-Host "Elasticsearch launcher process is still running (PID=$($esProcess.Id))."
+            } else {
+              Write-Host "Elasticsearch launcher process has exited (PID=$env:CRAI_ES_PROCESS_ID)."
+            }
+          }
+          foreach ($path in @(
+            (Join-Path $env:RUNNER_TEMP 'crai-elasticsearch.stdout.log'),
+            (Join-Path $env:RUNNER_TEMP 'crai-elasticsearch.stderr.log')
+          )) {
+            if (Test-Path -LiteralPath $path) {
+              Write-Host "===== $path (last 200 lines) ====="
+              Get-Content -LiteralPath $path -Tail 200
+            }
+          }
 
       - name: Backend release build
         run: cargo build --manifest-path backend/Cargo.toml --release --locked
