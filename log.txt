@@ -1195,3 +1195,38 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Do not change test assertions, disable Elasticsearch-required behavior, or convert these integration tests into silent skips to make the local run green.
 - Next local acceptance step: inspect the effective `CRAI_ELASTICSEARCH_URL`, verify whether an Elasticsearch Windows service/process exists, and probe the endpoint. Start the existing local Elasticsearch installation only after confirming its configured data path and service state. Do not reinstall, reset, delete indices, or touch existing Knowledge/SQLite/Chunk/Generation/Embedding/BM25/HNSW data.
 - Release build and frontend local checks remain pending. Run them after the Elasticsearch-backed tests are rerun with a reachable local endpoint.
+
+## Local Elasticsearch endpoint restored and CRAI launcher source audit (2026-12-17)
+
+### Elasticsearch local endpoint recovery
+
+- User confirmed the installed Elasticsearch 9.6.0 instance at `%LOCALAPPDATA%\\CRAI\\Elasticsearch\\elasticsearch-9.6.0` is reachable through the CRAI-configured HTTP endpoint after adjusting only the existing `config\\elasticsearch.yml` transport/security listener settings.
+- Verified locally by the user:
+  - `GET http://127.0.0.1:9200/` returned HTTP 200 and Elasticsearch 9.6.0 product/version metadata.
+  - `GET http://127.0.0.1:9200/_cluster/health` returned `green`, one node, three active primary shards, three active shards, and zero unassigned shards.
+- The active configuration binds HTTP to loopback and disables the security auto-configuration that had previously forced HTTPS. Existing data paths and indices were not reset or deleted.
+- This resolves the previously documented local transport-level endpoint-unavailable condition. The Elasticsearch-backed local tests have not yet been rerun, so test acceptance remains pending.
+
+### Actual Windows CRAI launcher identified
+
+- User's PowerShell `crai` function resolves the actual launcher to `$env:CRAI_HOME\\bin\\crai.ps1`; the user's current `CRAI_HOME` is `D:\\RYOMA-AI`.
+- The complete installed launcher was inspected from the user's supplied PowerShell output (1,031 lines).
+- Current launcher behavior:
+  - `crai start` delegates to Windows Services `CRAI-Runtime`, `CRAI-Embedding`, `CRAI-Backend`, and `CRAI-Web`, checking each HTTP endpoint and rolling back services started by the invocation if startup fails.
+  - `crai stop` stops those four Windows Services in reverse dependency order.
+  - `crai status` reports the four services and Knowledge pipeline state.
+  - `crai sync` is handled directly by the PowerShell profile function and POSTs `/api/knowledge/sync` after a Backend health check; it does not invoke the installed launcher's main switch.
+  - The launcher has additional process-management functions for llama-server and direct PID handling, but the active `Start-Crai`/ `Stop-Crai` path uses Windows Services.
+- The installed launcher is not currently tracked in the GitHub master repository. The recursive repository tree contains `CRAI.ps1` and various `scripts/*.ps1` files but no `bin/crai.ps1` or equivalent launcher source. Root `CRAI.ps1` currently supports only `sync` and `help`; changing it would not modify the user's actual `crai start` command.
+- Therefore no launcher source file has been modified yet. Do not patch root `CRAI.ps1` as a proxy and do not overwrite `D:\\RYOMA-AI\\bin\\crai.ps1` until a canonical tracked source and safe deployment path are established.
+
+### Next implementation steps
+
+1. Establish a canonical tracked source for the actual installed launcher, preserving its current Windows Service lifecycle and rollback behavior.
+2. Add Elasticsearch startup/readiness to `crai start` using the existing installation and configuration without reinstalling, resetting data, or changing data paths. If Elasticsearch is already healthy, adopt it without launching a duplicate process.
+3. Add Elasticsearch status reporting. Add stop behavior only after confirming the process/service ownership and graceful shutdown mechanism; never terminate an unmanaged listener.
+4. Make `crai sync` verify both Backend readiness and Elasticsearch readiness before submitting the incremental sync request. Preserve the existing API contract and avoid starting a duplicate sync.
+5. Add PowerShell syntax/contract tests for start/status/stop/sync orchestration, then rerun the Elasticsearch-backed local Rust tests with the now-reachable endpoint.
+6. Deploy the verified tracked launcher to `D:\\RYOMA-AI\\bin\\crai.ps1` only after the source and tests are established. Record exact commit, deployment hash, and test results here.
+
+- Safety invariants: preserve SQLite and all existing Item, Chunk, Generation, Embedding, BM25, and HNSW data; no FullRebuild/reset/index deletion; no blind process termination; do not claim local E2E success until the tests are actually rerun.
