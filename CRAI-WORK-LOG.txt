@@ -3722,3 +3722,29 @@ Next:
 - Commit: 25d644b211223b747d96d6d365f999ecc8f70ef8.
 - Validation status: source correction committed; Windows CI rerun is required.
   Elasticsearch E2E, Backend tests and Release Build are not yet verified.
+
+
+2026-12-17 — Windows CI run 803: Elasticsearch health probe security mismatch
+----------------------------------------------------------------------------
+- Run 803 passed Backend rustfmt, Cargo Check and Clippy. Frontend, Asset
+  Agent and Game E2E SDK jobs also passed. Backend tests and Release Build
+  were skipped because the Elasticsearch prerequisite timed out.
+- Retrieved the complete Backend job log. Elasticsearch did start and its
+  logs show the node reaching GREEN health. The workflow's unauthenticated
+  HTTP health probe nevertheless never accepted it and timed out after 240s.
+- Root cause: the official Windows ZIP already contains config/elasticsearch.yml.
+  Install-CraiElasticsearch.ps1 intentionally preserves an existing config,
+  so its local-development xpack.security.enabled=false configuration was
+  never created on the CI runner. Elasticsearch therefore bootstrapped its
+  default security configuration while the workflow expected unauthenticated
+  HTTP on 127.0.0.1:9200. The observed .security index, security migration and
+  auto-configured key in the job log corroborate this mismatch.
+- Fixed the CI job to explicitly replace only the ephemeral runner's
+  elasticsearch.yml after installation, setting single-node discovery,
+  loopback-only HTTP/transport, dedicated runner-temp data/log paths and
+  xpack.security.enabled=false. The reusable installer continues preserving
+  existing user configurations; no developer data is touched.
+- Workflow fix commit: 2283a27d8aef6eafaec40b49e7c5fd41945cf618.
+- Validation: source/workflow change committed. The next Windows CI run must
+  prove the health probe succeeds, then execute Elasticsearch-backed Backend
+  tests and Release Build. These remain unverified.
