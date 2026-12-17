@@ -12956,3 +12956,56 @@ mod execution_trace_http_contract_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 }
+
+
+#[cfg(test)]
+mod workspace_evidence_conversion_tests {
+    use super::*;
+
+    #[test]
+    fn converts_workspace_evidence_without_losing_provenance() {
+        let record = json!({
+            "source_id": "chunk-evidence-1",
+            "title": "docs/windows-internals.md",
+            "content": "Evidence body",
+            "metadata": {
+                "document_id": "document-1",
+                "extension": "md",
+                "category": "Windows",
+                "subcategory": "Windows Internals",
+                "source_size_bytes": 2048,
+                "chunk_index": 3,
+                "score": 0.75,
+                "generation_id": "generation-1",
+                "source_sha256": "abc123"
+            }
+        });
+
+        let chunk = workspace_evidence_record_to_chunk(record)
+            .expect("valid Evidence record should convert");
+
+        assert_eq!(chunk.chunk_id, "chunk-evidence-1");
+        assert_eq!(chunk.document_id, "document-1");
+        assert_eq!(chunk.source_path, "docs/windows-internals.md");
+        assert_eq!(chunk.content, "Evidence body");
+        assert_eq!(chunk.category, "Windows");
+        assert_eq!(chunk.subcategory, "Windows Internals");
+        assert_eq!(chunk.source_size_bytes, 2048);
+        assert_eq!(chunk.chunk_index, 3);
+        assert_eq!(chunk.score, 0.75);
+        assert_eq!(chunk.generation_id.as_deref(), Some("generation-1"));
+        assert_eq!(chunk.source_sha256.as_deref(), Some("abc123"));
+    }
+
+    #[test]
+    fn rejects_workspace_evidence_without_source_id_or_content() {
+        assert!(workspace_evidence_record_to_chunk(json!({
+            "content": "missing source id"
+        }))
+        .is_none());
+        assert!(workspace_evidence_record_to_chunk(json!({
+            "source_id": "chunk-1"
+        }))
+        .is_none());
+    }
+}
