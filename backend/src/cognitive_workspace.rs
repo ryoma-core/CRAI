@@ -721,7 +721,7 @@ impl WorkspaceManager {
             .json(&json!({
                 "script": {
                     "lang": "painless",
-                    "source": "if ((ctx._source.workspace_state ?: 'active') == 'active' && !(ctx._source.cleanup_requested ?: false)) { List admissions = ctx._source.active_task_admissions; if (admissions == null) { admissions = new ArrayList(); ctx._source.active_task_admissions = admissions; } if (!admissions.contains(params.admission_id)) { admissions.add(params.admission_id); } } else { ctx.op = 'noop'; }",
+                    "source": "if ((ctx._source.workspace_state ?: 'active') == 'active' && ctx._source.cleanup_requested != true) { List admissions = ctx._source.active_task_admissions; if (admissions == null) { admissions = new ArrayList(); ctx._source.active_task_admissions = admissions; } if (!admissions.contains(params.admission_id)) { admissions.add(params.admission_id); } } else { ctx.op = 'noop'; }",
                     "params": { "admission_id": admission_id }
                 }
             }))
@@ -758,7 +758,7 @@ impl WorkspaceManager {
             .json(&json!({
                 "script": {
                     "lang": "painless",
-                    "source": "List admissions = ctx._source.active_task_admissions; if (admissions != null) { int index = admissions.indexOf(params.admission_id); if (index >= 0) { admissions.remove(index); } } if ((ctx._source.cleanup_requested ?: false) && (ctx._source.active_task_admissions == null || ctx._source.active_task_admissions.isEmpty())) { ctx._source.workspace_state = (ctx._source.workspace_expired ?: false) ? 'expired' : 'closing'; }",
+                    "source": "List admissions = ctx._source.active_task_admissions; if (admissions != null) { int index = admissions.indexOf(params.admission_id); if (index >= 0) { admissions.remove(index); } } if ((ctx._source.cleanup_requested == true) && (ctx._source.active_task_admissions == null || ctx._source.active_task_admissions.isEmpty())) { ctx._source.workspace_state = (ctx._source.workspace_expired == true) ? 'expired' : 'closing'; }",
                     "params": { "admission_id": admission_id }
                 }
             }))
