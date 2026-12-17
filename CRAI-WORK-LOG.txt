@@ -3963,3 +3963,33 @@ Next:
 - 기존 User/Agent DB와 Knowledge Item/Chunk/Generation 데이터는 보존한다.
 - SQLite pool 크기만 늘리는 식의 우회, DB 초기화/삭제, Knowledge 전체 재생성은 하지 않는다.
 - 이 로그는 착수/설계 기록이며, 구현 및 테스트가 통과하기 전에는 완료로 표시하지 않는다.
+
+
+### 2026-12-17 초기 코드 감사 결과 (구현 전 조사)
+
+#### SQLite Single Writer
+- `backend/src/main.rs`에서 User/Agent `SqliteWriteQueue`를 각각 시작하고 여러 typed Writer operation 및 일반 Writer statement가 이미 연결되어 있다. 따라서 Writer 자체를 새로 만드는 작업이 아니라 우회 경로를 찾아 기존 Writer API/typed operation으로 이전하는 작업이다.
+- `backend/src/runtime_manager.rs`의 lease release/renew/schema setup에는 Pool 직접 write fallback이 남아 있으나, 확인된 fallback은 `#[cfg(test)]` 경로이고 운영 빌드에서는 Writer 부재 시 오류를 반환한다. 이 부분은 테스트 편의 경로와 운영 경로를 구분해 감사한다.
+- `backend/src/database.rs`의 `initialize_split()`에는 Writer 생성 전 bootstrap schema/migration, legacy import, startup recovery write, project-to-conversation backfill이 Pool을 직접 사용한다. 이 중 schema/migration 및 legacy import는 Writer 생성 전 bootstrap 단계의 의도된 예외로 분리하고, Writer 시작 이후 실행되는 recovery/backfill은 운영 우회 write 후보로 이전해야 한다.
+- `backend/src/database.rs`에는 기존 `create_query_execution_queued()` 및 `persist_retrieval_run_queued()`가 존재하지만, 구형 Pool 기반 `create_query_execution()` / `persist_retrieval_run()`도 남아 있다. 호출부 전체를 확인해 운영 호출이 queued 경로만 사용하는지 검증해야 한다.
+- `backend/src/navigation.rs`에는 catalog sync/upsert/cleanup 및 trace persistence에서 `SqliteConnection`/`SqlitePool`을 직접 사용하는 write transaction이 확인되었다. 이 경로는 Writer typed operation 또는 Writer transaction command로 옮겨야 하는 유력한 P0 대상이다.
+- `backend/src/memory_lifecycle.rs`에는 Working Memory insert/release/cleanup transaction이 직접 Connection/Pool에 쓰는 함수가 확인되었다. 이미 queued lifecycle API와 중복인지 호출부를 확인한 후 운영 direct path를 제거해야 한다.
+- `backend/src/cognitive_memory.rs`는 schema bootstrap/migration direct write와 consolidation transaction write가 혼재한다. Writer가 호출하는 transaction handler인지 일반 운영 함수인지 call graph로 구분한 뒤 이동한다.
+- `backend/src/agent_message_bus.rs`의 Connection 기반 insert 경로는 Writer transaction handler인지 확인이 필요하다. 함수 시그니처만으로 direct bypass로 단정하지 않는다.
+- 이 감사 단계에서 전체 저장소의 모든 write callsite가 분류/이전된 것은 아니다. `agent_execution.rs`, `workspace.rs`, `studio_workflow.rs`, `knowledge_graph.rs`, `asset_research.rs` 등도 계속 추적한다.
+
+#### Elasticsearch Ingestion
+- `backend/src/cognitive_workspace.rs::WorkspaceManager::index_records()`는 현재 `Vec<Value>` 전체를 인자로 받으므로, 내부 Bulk 요청은 100개 단위로 전송하더라도 요청 전까지 원본 전체 Vec가 RAM에 남는다.
+- 현재 구현은 record당 256 KiB, Bulk request 8 MiB, 한 번의 write 최대 500 records 검증을 제공한다. 그러나 `validate_workspace_records()`가 요청 전체를 `serde_json::to_vec()`로 사전 직렬화해 모든 record의 크기를 확인하므로, 불필요한 전체 추가 할당/직렬화 비용이 발생한다.
+- `index_records()`는 각 record를 `clone()`한 뒤 다시 JSON 직렬화하고, Batch 단위 body String을 만든다. 따라서 원본 Vec + clone + serialized body가 동시에 살아 있는 순간 메모리 피크가 커질 수 있다.
+- 현재 실패 응답은 Bulk response의 `errors=true`일 때 전체 요청을 오류 처리한다. item별 실패 식별 후 실패 item만 재시도하는 로직은 아직 확인되지 않았다.
+- 중요한 수정 방향: Vec 전체의 사전 직렬화 validation을 없애고 record를 소유권 이동으로 소비하면서 item/byte 기준으로 Batch를 구성한다. Bulk payload는 중간 복사 없이 bounded buffer로 직렬화하고 ACK 후 즉시 해제한다. HTTP/ES 오류는 retryable 여부를 구분하고 실패 item만 제한 횟수/지수 backoff로 재시도한다.
+- 다만 `Vec<Value>`를 호출자가 이미 전체 생성한 상태라면 이를 소비해도 최초 Retrieval의 메모리 피크는 완전히 해결되지 않는다. 다음 단계에서 Retrieval 결과 생성부까지 bounded producer/consumer 또는 page/iterator 형태로 연결해야 한다. 단순히 index_records 내부만 고쳐 전체 RAM 상한을 보장했다고 주장하지 않는다.
+- 기존 deterministic `workspace_record_id()`는 `record_kind + source_id`를 기반으로 하므로 재전송 idempotency에 활용 가능하다. 다만 같은 source의 서로 다른 index/provenance가 합쳐지지 않도록 dedup key 범위를 명시적으로 유지한다.
+
+#### 검증 기준 보완
+- CI: 단일 record oversize 거부, item/byte batch cap, bounded in-flight concurrency, response ACK 이후 buffer drop, item-level partial failure에서 실패 항목만 재시도, 재시도 idempotency, duplicate key 처리, source provenance 보존, 원본 DB/Knowledge 불변성.
+- Windows 실환경: full Retrieval → Workspace ingestion 구간 peak RSS/Working Set, 최대 동시 in-flight bytes, ES Bulk 처리량, 검색/답변 p50/p95를 함께 기록한다.
+- 일반 Interactive query 2–3분은 튜닝 목표로 사용하되, 메모리 상한을 지나치게 낮춰 처리량과 응답 시간을 희생하지 않는다.
+
+상태: 초기 코드 감사 완료. 구현/테스트 미완료. 이슈 #12 및 #13은 계속 Open 상태로 유지한다.
