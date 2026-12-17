@@ -1008,13 +1008,19 @@ impl Retriever {
             ranked_lists.push(fused_ids);
         }
 
-        let results = reciprocal_rank_fusion(&ranked_lists, top_k, 60)
+        let fused_results = reciprocal_rank_fusion(&ranked_lists, top_k, 60);
+        let fused_ids = fused_results
+            .iter()
+            .map(|result| result.document_id.as_str())
+            .collect::<Vec<_>>();
+        let valid_ids = self
+            .index
+            .as_ref()
+            .map(|index| index.contains_chunk_ids(&fused_ids))
+            .unwrap_or_default();
+        let results = fused_results
             .into_iter()
-            .filter(|result| {
-                self.index
-                    .as_ref()
-                    .is_some_and(|index| index.contains_chunk_id(&result.document_id))
-            })
+            .filter(|result| valid_ids.contains(&result.document_id))
             .map(|result| RankedChunkRef {
                 chunk_id: result.document_id,
                 score: result.score as f64,
