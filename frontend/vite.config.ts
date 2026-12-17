@@ -2,8 +2,8 @@
 import { defineConfig } from 'vite'
 
 export default defineConfig({
-  // GitHub Pages project site: https://<owner>.github.io/CRAI/
-  base: '/CRAI/',
+  // Vercel serves the frontend at the domain root; GitHub Pages uses its project path.
+  base: process.env.VERCEL === '1' ? '/' : '/CRAI/',
   plugins: [react()],
   server: {
     host: '127.0.0.1',
