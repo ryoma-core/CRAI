@@ -26,6 +26,14 @@ pub struct RetrievedChunk {
     pub source_sha256: Option<String>,
 }
 
+/// Ranked Chunk identity without loading its body from the immutable JSONL source.
+/// Callers can resolve these references in bounded batches after ranking.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct RankedChunkRef {
+    pub chunk_id: String,
+    pub score: f64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct RetrievalChannelHit {
     pub query_index: usize,
@@ -642,9 +650,8 @@ impl Retriever {
         queries: Vec<String>,
         top_k: usize,
     ) -> Vec<RetrievedChunk> {
-        self.search_hybrid_queries_impl(queries, top_k, false)
-            .await
-            .0
+        let (ranked, _) = self.search_hybrid_chunk_refs_impl(queries, top_k, false).await;
+        self.load_ranked_chunk_batch(&ranked)
     }
 
     /// Executes the same multi-query hybrid RRF path while retaining the
@@ -654,15 +661,39 @@ impl Retriever {
         queries: Vec<String>,
         top_k: usize,
     ) -> (Vec<RetrievedChunk>, RetrievalRunTrace) {
-        self.search_hybrid_queries_impl(queries, top_k, true).await
+        let (ranked, trace) = self.search_hybrid_chunk_refs_impl(queries, top_k, true).await;
+        (self.load_ranked_chunk_batch(&ranked), trace)
     }
 
-    async fn search_hybrid_queries_impl(
+    /// Returns fused identities and scores only. Chunk bodies remain on disk
+    /// until the caller explicitly resolves a bounded slice.
+    pub async fn search_hybrid_chunk_refs_with_trace(
+        &self,
+        queries: Vec<String>,
+        top_k: usize,
+    ) -> (Vec<RankedChunkRef>, RetrievalRunTrace) {
+        self.search_hybrid_chunk_refs_impl(queries, top_k, true).await
+    }
+
+    /// Resolves ranked Chunk references without changing their RRF order.
+    /// The caller controls peak body memory by limiting the input slice.
+    pub fn load_ranked_chunk_batch(&self, ranked: &[RankedChunkRef]) -> Vec<RetrievedChunk> {
+        ranked
+            .iter()
+            .filter_map(|reference| {
+                let mut chunk = self.load_chunk(&reference.chunk_id)?;
+                chunk.score = reference.score;
+                Some(chunk)
+            })
+            .collect()
+    }
+
+    async fn search_hybrid_chunk_refs_impl(
         &self,
         queries: Vec<String>,
         top_k: usize,
         capture_trace: bool,
-    ) -> (Vec<RetrievedChunk>, RetrievalRunTrace) {
+    ) -> (Vec<RankedChunkRef>, RetrievalRunTrace) {
         let mut trace = RetrievalRunTrace {
             channel_hits: Vec::new(),
             channel_metrics: Vec::new(),
@@ -979,10 +1010,14 @@ impl Retriever {
 
         let results = reciprocal_rank_fusion(&ranked_lists, top_k, 60)
             .into_iter()
-            .filter_map(|result| {
-                let mut chunk = self.load_chunk(&result.document_id)?;
-                chunk.score = result.score as f64;
-                Some(chunk)
+            .filter(|result| {
+                self.index
+                    .as_ref()
+                    .is_some_and(|index| index.contains_chunk_id(&result.document_id))
+            })
+            .map(|result| RankedChunkRef {
+                chunk_id: result.document_id,
+                score: result.score as f64,
             })
             .collect();
         trace.channel_metrics = summarize_channel_hits(&trace.channel_hits, queries.len());
