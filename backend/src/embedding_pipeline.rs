@@ -1270,8 +1270,10 @@ mod tests {
                 .unwrap();
         assert_eq!(source, "generation");
         assert_eq!(reused.len(), 1);
-        assert!(reused.get("new-chunk").is_some());
-        assert!(reused.get("old-chunk").is_none());
+        // Generation stores are loaded on demand; membership checks must not
+        // materialize vectors into the in-memory record map.
+        assert!(reused.contains("new-chunk"));
+        assert!(!reused.contains("old-chunk"));
 
         fs::remove_dir_all(root).unwrap();
     }
