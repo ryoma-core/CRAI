@@ -656,3 +656,11 @@ Inspected both Backend and Frontend source rather than assuming the ACK route wa
 
 - Follow-up correction: batch handling now skips only the unavailable/oversized Chunk record and continues staging valid records in the same batch. The original RRF rank is preserved. This supersedes the earlier all-or-nothing batch note.
 - Commits: `91373c2091d1ffc00232c499e80e7978f9ba4322`, `fc52420e0bcf3f4a94bbf6c03e23079760c22937`.
+
+
+### Elasticsearch Evidence deserialization copy reduction (2026-12-17)
+
+- Final Evidence mapping now removes and moves `source_id`, `content`, `title`, and `metadata` from each owned Elasticsearch `Value` rather than borrowing the fields and cloning the full content string.
+- This avoids a second copy of each selected Evidence body while converting the bounded search response into the existing citation/context structure.
+- Commit: `d65eb06eb7b0948b3efad70ab3110e995d384a8b`.
+- The HTTP response and Evidence hit count remain bounded; this is an additional reduction in transient duplicate payload memory.
