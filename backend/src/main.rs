@@ -9405,16 +9405,26 @@ async fn chat(
                 }
             }
         }
-        if workspace_evidence_chunks.is_empty()
-            && state.workspace_manager.is_required()
-            && retrieval_candidate_count > 0
-        {
-            return Err((
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({
-                    "error": "Required Cognitive Workspace Evidence is unavailable for context assembly"
-                })),
-            ));
+        let workspace_evidence_complete = !evidence_selection.selected_chunk_ids.is_empty()
+            && evidence_selection.selected_chunk_ids.iter().all(|selected_id| {
+                workspace_evidence_chunks
+                    .iter()
+                    .any(|chunk| &chunk.chunk_id == selected_id)
+            });
+        if !workspace_evidence_complete {
+            if state.workspace_manager.is_required() && retrieval_candidate_count > 0 {
+                return Err((
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({
+                        "error": "Required Cognitive Workspace Evidence is incomplete for context assembly",
+                        "expected_selected_count": evidence_selection.selected_chunk_ids.len(),
+                        "loaded_evidence_count": workspace_evidence_chunks.len()
+                    })),
+                ));
+            }
+            // Optional mode falls back as a whole rather than mixing partial ES
+            // Evidence with local candidates from a different retrieval view.
+            workspace_evidence_chunks.clear();
         }
         let context_chunks = if workspace_evidence_chunks.is_empty() {
             chunks.as_slice()
