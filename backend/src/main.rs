@@ -9321,33 +9321,39 @@ async fn chat(
                     .await
                 {
                     Ok(records) => {
-                        for record in records {
-                            let Some(chunk_id) = record.get("source_id").and_then(Value::as_str) else {
-                                continue;
+                        for mut record in records {
+                            let (chunk_id, content, source_path, metadata) = {
+                                let Some(object) = record.as_object_mut() else {
+                                    continue;
+                                };
+                                let Some(Value::String(chunk_id)) = object.remove("source_id") else {
+                                    continue;
+                                };
+                                if !evidence_selection
+                                    .selected_chunk_ids
+                                    .iter()
+                                    .any(|selected_id| selected_id == &chunk_id)
+                                {
+                                    continue;
+                                }
+                                let Some(Value::String(content)) = object.remove("content") else {
+                                    continue;
+                                };
+                                let source_path = match object.remove("title") {
+                                    Some(Value::String(title)) => title,
+                                    _ => "workspace://evidence".to_owned(),
+                                };
+                                let metadata = object.remove("metadata").unwrap_or(Value::Null);
+                                (chunk_id, content, source_path, metadata)
                             };
-                            if !evidence_selection
-                                .selected_chunk_ids
-                                .iter()
-                                .any(|selected_id| selected_id == chunk_id)
-                            {
-                                continue;
-                            }
-                            let Some(content) = record.get("content").and_then(Value::as_str) else {
-                                continue;
-                            };
-                            let metadata = record.get("metadata").unwrap_or(&Value::Null);
                             workspace_evidence_chunks.push(retriever::RetrievedChunk {
-                                chunk_id: chunk_id.to_owned(),
+                                chunk_id,
                                 document_id: metadata
                                     .get("document_id")
                                     .and_then(Value::as_str)
                                     .unwrap_or("unknown")
                                     .to_owned(),
-                                source_path: record
-                                    .get("title")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("workspace://evidence")
-                                    .to_owned(),
+                                source_path,
                                 extension: metadata
                                     .get("extension")
                                     .and_then(Value::as_str)
@@ -9371,7 +9377,7 @@ async fn chat(
                                     .get("chunk_index")
                                     .and_then(Value::as_u64)
                                     .unwrap_or(0) as usize,
-                                content: content.to_owned(),
+                                content,
                                 score: metadata
                                     .get("score")
                                     .and_then(Value::as_f64)
