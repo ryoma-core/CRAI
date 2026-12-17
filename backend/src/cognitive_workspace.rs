@@ -466,7 +466,7 @@ impl WorkspaceManager {
 
             let status = response.status();
             if !status.is_success() {
-                let payload = response.text().await.unwrap_or_default();
+                let payload = read_response_prefix_limited(response, 64 * 1024).await;
                 if attempt == MAX_BULK_RETRIES {
                     return Err(format!(
                         "Elasticsearch bulk indexing failed after {} attempts: HTTP {status}: {payload}",
@@ -2023,6 +2023,30 @@ impl Drop for WorkspaceLease {
             task.abort();
         }
     }
+}
+
+async fn read_response_prefix_limited(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> String {
+    let mut body = Vec::with_capacity(
+        response
+            .content_length()
+            .unwrap_or(0)
+            .min(max_bytes as u64) as usize,
+    );
+    while let Ok(Some(chunk)) = response.chunk().await {
+        let remaining = max_bytes.saturating_sub(body.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = remaining.min(chunk.len());
+        body.extend_from_slice(&chunk[..take]);
+        if take < chunk.len() {
+            break;
+        }
+    }
+    String::from_utf8_lossy(&body).into_owned()
 }
 
 fn append_bounded_response_chunk(
