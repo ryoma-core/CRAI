@@ -332,6 +332,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bounds_and_deduplicates_follow_up_queries() {
+        let value = json!([
+            "Find the exact configuration default",
+            "Find the exact configuration default",
+            "Explain the retry behavior",
+            "A"
+        ]);
+        let queries = validated_follow_up_queries(Some(&value), "original question");
+        assert_eq!(queries.len(), 2);
+        assert_eq!(queries[0], "Find the exact configuration default");
+        assert_eq!(queries[1], "Explain the retry behavior");
+    }
+
+    #[test]
+    fn rejects_follow_up_query_that_repeats_original_question() {
+        let value = json!(["Original question", "A distinct missing detail"]);
+        let queries = validated_follow_up_queries(Some(&value), "Original question");
+        assert_eq!(queries, vec!["A distinct missing detail"]);
+    }
+
+    #[test]
     fn parses_json_inside_markdown_fence() {
         let value = parse_model_json("```json\n{\"intent\":\"knowledge_lookup\"}\n```").unwrap();
         assert_eq!(value["intent"], "knowledge_lookup");
