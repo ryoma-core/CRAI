@@ -1179,3 +1179,19 @@ All ceilings above are implementation bounds, not measured performance claims. F
 3. **Live Vercel deployment/browser smoke check:** CI verifies the Vercel-mode production bundle and root-relative asset contract, but the actual `crai-six.vercel.app` deployment must be checked in Vercel and opened in a browser. Keep it visual-only; no Backend/API/Elasticsearch/Qwen4 connection is intended. Earlier Vercel deployment was rate-limited, so do not infer live deployment success from CI.
 
 - Scope note: these are the remaining acceptance checks for the current Full Chat / Knowledge integration milestone. They do not imply that every long-term CRAI roadmap item (multi-agent collaboration, self-repair, Blender/Game E2E expansion, project engineering, persistent experience memory) is complete.
+
+
+## Local Windows test result: Elasticsearch endpoint unavailable (2026-12-17)
+
+- User ran the current master checkout locally at `D:\\SaveProject\\AI\\CRAI`.
+- `cargo fmt --manifest-path backend\\Cargo.toml --all -- --check`: PASS (no output).
+- `cargo check --manifest-path backend\\Cargo.toml --locked`: PASS. It emitted 47 existing compiler warnings (unused/dead code, visibility mismatch, redundant clone); no compile errors.
+- `cargo test --manifest-path backend\\Cargo.toml --all-targets --locked`: 1,149 passed, 2 failed, 4 ignored.
+- Both failures are Elasticsearch-backed integration tests:
+  1. `cognitive_workspace::elasticsearch_workspace_e2e_tests::elasticsearch_workspace_isolates_retrieves_and_cleans_execution_context`: connection/send failure probing `http://127.0.0.1:9200/crai-workspace-v1-documents`.
+  2. `chat_http_e2e::full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_workspace`: connection/send failure requesting `http://127.0.0.1:9200/_cluster/health`.
+- The tests were not skipped because the local environment has `CRAI_ELASTICSEARCH_URL` configured. The configured endpoint was unreachable during this test run. The failure output does not show an Elasticsearch HTTP status or an application-level assertion failure; it shows transport-level request failure.
+- Classification: local test-environment dependency unavailable, not evidence of a Rust logic regression. This is consistent with CI Run 908, where the same Elasticsearch workspace and Full Chat E2E tests passed against the CI Elasticsearch service.
+- Do not change test assertions, disable Elasticsearch-required behavior, or convert these integration tests into silent skips to make the local run green.
+- Next local acceptance step: inspect the effective `CRAI_ELASTICSEARCH_URL`, verify whether an Elasticsearch Windows service/process exists, and probe the endpoint. Start the existing local Elasticsearch installation only after confirming its configured data path and service state. Do not reinstall, reset, delete indices, or touch existing Knowledge/SQLite/Chunk/Generation/Embedding/BM25/HNSW data.
+- Release build and frontend local checks remain pending. Run them after the Elasticsearch-backed tests are rerun with a reachable local endpoint.
