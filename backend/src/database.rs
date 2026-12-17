@@ -2223,6 +2223,7 @@ pub async fn initialize_split(
     Ok(DatabasePools { user, agent })
 }
 
+#[cfg(test)]
 pub fn create_query_execution(
     pool: SqlitePool,
     id: String,
@@ -2317,6 +2318,7 @@ pub async fn create_query_execution_queued(
         .ok_or_else(|| "QueryExecution writer did not return its fencing token".to_string())
 }
 
+#[cfg(test)]
 pub fn persist_retrieval_run(
     pool: SqlitePool,
     id: String,
