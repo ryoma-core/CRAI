@@ -77,3 +77,33 @@ Make the live request/reasoning path conform to the target flow above. Reuse and
 - 2026-12-17: Initial code inspection confirms backend/src/cognitive_workspace.rs exists and already contains bounded Bulk controls (100 records/batch, 500 records/write, 256 KiB/record, 8 MiB/request, 2 in-flight requests), per-item Bulk result handling, execution-scoped workspace IDs, TTL, heartbeat, and cleanup/recovery mechanisms. This alone does NOT prove the live retrieval/agent path follows the required flow.
 - 2026-12-17: Initial inspection confirms backend/src/pipeline.rs and embedding/ANN/BM25 paths use durable Chunk/Embedding generation artifacts. Preserve these artifacts and their data; trace their read path without destructive changes.
 - 2026-12-17: Pending: end-to-end call graph audit, identify mismatches, implement corrections, add regression tests, run Windows CI/test suite, append results here.
+
+
+## Audit findings (2026-12-17, partial; live-path trace not yet complete)
+
+### Confirmed in backend/src/cognitive_workspace.rs
+- Elasticsearch workspace infrastructure is real: shared indices exist for Documents, Evidence, Problems, AgentResults, Reasoning, Relationships, Metadata.
+- Workspace IDs are execution-scoped; workspace metadata records are created and heartbeat tasks renew the lease.
+- Bulk ingestion has bounded limits: 100 records per batch, 500 records per write, 256 KiB per record, 8 MiB per request, and 2 concurrent Bulk requests per WorkspaceManager.
+- Bulk response parsing checks individual item success flags. Failed items are retried; the method returns an error if item failures remain after retries. Callers can therefore retain their input until the write call succeeds.
+- Search is scoped by workspace_id and caps results at 50. It returns Vec<Value>, so result count is bounded, but maximum response bytes and per-record response size still need audit.
+- Workspace cleanup/TTL/recovery and Task Workspace lifecycle logic exist in this module.
+
+### Confirmed mismatch/risk requiring call-site audit
+- The index_records interface accepts an iterator of Value and serializes bounded Bulk batches internally, but this does not guarantee streaming from SQLite/Chunk storage. A caller can still build a large Vec<Value> before calling it.
+- The input iterator's backing allocation remains owned by the caller until the call completes. The live retrieval caller must feed a bounded iterator/producer rather than a fully materialized collection.
+- send_bulk_batch constructs an additional NDJSON Vec<u8> up to the 8 MiB request budget while retaining pending serialized action/source buffers. Peak transient memory can exceed the request body cap; account for this in the global memory budget.
+- Generic workspace search materializes up to 50 _source documents into Vec<Value>. This is count-bounded, but aggregation and LLM context construction still need explicit byte/token budgets.
+- agent_execution.rs contains in-memory state/context assembly paths and direct SQLite queries for agent role-state data. These may be durable control state, not KB evidence; do not move them wholesale without tracing semantics.
+
+### Important correction
+The Cognitive Workspace implementation already has several mechanisms from the requested design. Current evidence does NOT justify saying the entire architecture is absent. The unresolved question is whether the actual request -> Intent/Planner -> SQLite Item/Category -> Chunk retrieval -> bounded buffer -> ES Evidence -> iterative retrieval -> aggregation -> LLM -> final ACK -> cleanup path is wired end-to-end, and whether callers materialize large evidence collections before indexing.
+
+### Next required actions
+1. Trace actual references/call sites for WorkspaceManager creation, Evidence indexing/search, and WorkspaceLease cleanup through AppState, query planner, chat handlers, agent orchestration, and response ACK.
+2. Trace SQLite Item/Category -> Chunk retrieval API and determine whether selected chunks are returned as a full Vec or streamed.
+3. Implement the smallest safe changes at live call sites to stream bounded chunks into ES and release each batch only after successful per-item Bulk acknowledgement.
+4. Ensure all agents share the same workspace ID and iterative retrieval appends to it.
+5. Bound Evidence Aggregation by bytes/tokens, not only hit count.
+6. Add focused tests for buffer lifetime, partial Bulk failure/retry, iterative retrieval, workspace isolation, final ACK cleanup, TTL recovery, and preservation of existing Chunk/Generation data.
+7. Run the Windows CI/test pipeline and append exact results here.
