@@ -498,3 +498,40 @@ Memory-bound implications:
 
 Validation:
 - Source and lockfile edits are committed, but Windows `cargo check` and tests have not run. CI remains paused.
+
+
+### Elasticsearch telemetry and search projection improvements (2026-12-17)
+
+- Expanded `scripts/Measure-CraiElasticsearch.ps1` to capture young/old GC counts and cumulative pause time, search fetch, refresh/flush, search thread-pool queue/rejections, and existing heap/RSS/host disk counters.
+- Added derived summary values: heap used p50/p95, heap percent p95, process RSS p95, host available memory p05, disk queue/latency p95, indexing operations/sec, search queries/sec, GC time deltas, queue maxima, and rejection deltas.
+- The collector remains read-only. It does not start Elasticsearch, modify JVM settings, alter mappings, or change CRAI data.
+- CI's existing `Test-CraiPowerShellSyntax.ps1` scans all repository PowerShell scripts, so the telemetry collector is included in the final Windows parser validation.
+- Direct Workspace search and cross-index Agent context search now request explicit `_source` field allowlists instead of `_source: true`, reducing irrelevant document payload serialization while preserving common source, lineage, result, and relationship fields.
+- Commits:
+  - `a61b79c499a05d7c4c0446e9a6eb3401038390e0` source-field projections.
+  - `cbfedd4b66606ea5bd7a9025313abaae3c1d3120` GC/refresh/fetch/thread-pool telemetry.
+  - `9978f426de305e07f6181903a82db1209ff1eb62` percentile and workload-rate summary.
+
+### Current state after this implementation pass
+
+- The live query path now:
+  1. Runs hybrid BM25/ANN ranking and RRF to obtain Chunk IDs/scores without reading Chunk bodies.
+  2. Resolves 16 Chunk bodies at a time from the existing SQLite byte-range metadata index.
+  3. Stages each bounded batch to Elasticsearch and waits for Bulk item ACK before releasing that batch.
+  4. Refreshes Documents once after all batches, searches at most 8 candidates, stages Evidence, refreshes Evidence, and re-reads at most 8 selected records.
+  5. Uses the existing citation/provenance context builder with Evidence re-read from Elasticsearch.
+  6. Keeps at most 8 selected Chunk bodies for the bounded selection/fallback path rather than materializing every top-K body.
+- The Elasticsearch Bulk serializer now builds an immutable `Bytes` request body once, reuses it cheaply on transport retries, and copies only failed item slices for item-level retries.
+- Workspace direct and Agent context searches enforce a 3 MiB streaming response cap. Agent context search is limited to 8 hits and uses an explicit source-field projection.
+- Required Elasticsearch mode fails closed on required workspace ingestion/Evidence failures. Optional mode retains a bounded local fallback.
+- Existing Item, Chunk, Generation, Embedding, BM25, and HNSW durable data remain unchanged.
+
+### Still open and not to be misreported as complete
+
+- No Windows build/tests/Clippy/E2E run yet; CI is intentionally paused.
+- Need a final code review of Rust borrow/lifetime/type correctness and the PowerShell summary parser.
+- Need validate the Evidence mapping and multi-agent execution-scope behavior with actual Elasticsearch E2E tests.
+- Need confirm delivery ACK is emitted by the actual client only after response receipt and that cleanup waits for active Agent tasks.
+- Need benchmark the Bulk changes and full query path with identical workloads. No measured RAM/throughput improvement is claimed.
+- Need run the read-only Elasticsearch telemetry collector against an already-running local node and capture baseline before changing heap/index/refresh settings.
+- The overall two acceptance goals are not yet complete: the shared Evidence-first Cognitive Workspace still needs final E2E/ACK proof, and Elasticsearch/JVM tuning still needs measured before/after evidence.
