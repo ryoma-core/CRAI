@@ -323,3 +323,22 @@ This is a direct reduction in recurring Lucene write work. Expected benefit is l
   - The same non-general closure type propagates through the spawned future in `backend/src/studio_workflow.rs:1868`, producing additional `assert_send_future` / `cancel_on_lease_loss` diagnostics.
 - Rustfmt auto-committed formatting during this already-running CI run as commit `10bb3ca`; this is why the exact current master must be re-read before the next edit.
 - This compile failure is now a tracked P0 fix for the consolidated implementation batch. Do not re-enable automatic CI until the user-approved work and focused local/static validation are ready.
+
+
+## Implementation progress (2026-12-17, current batch)
+
+### Backend compile blocker: explicit iterator item lifetime
+
+- Reproduced the exact source shape at `backend/src/main.rs`: the Cognitive Workspace Documents staging iterator used `chunks.iter().enumerate().map(|(rank, chunk)| ...)` and was passed into an async workspace indexing method.
+- CI #861 reported a higher-ranked `FnOnce` lifetime inference failure at this closure. The same failure propagated into `studio_workflow.rs`'s `assert_send_future(&chat_future)` and `cancel_on_lease_loss(...)`; those call sites were not independently defective based on the available compiler diagnostic.
+- Applied a narrow type-inference correction: the map closure now explicitly declares its item as `(usize, &retriever::RetrievedChunk)`. This keeps the iterator lazy and avoids introducing a second `Vec<Value>` or cloning all chunk contents.
+- Commit: `62bb74fd3226a9c488af182ef24e7f18a1798214`.
+- Verification status: source edit committed; compile confirmation is pending because automatic CI remains paused by the user's instruction. Do not mark the blocker resolved until Windows `cargo check` proves it.
+- No Item, Chunk, Generation, Embedding, BM25, or HNSW durable data was modified.
+
+### Next implementation gates
+
+1. Validate the compile correction and inspect any newly exposed errors in the next manual Windows validation pass.
+2. Continue the live-path audit from SQLite Item/Category selection through bounded Chunk reads, Elasticsearch per-item ACK, Evidence re-read/aggregation, iterative retrieval, Agent workspace sharing, final delivery ACK, and cleanup.
+3. Implement the user's two required outcomes together: (a) Elasticsearch as the shared execution-scoped Cognitive Workspace with bounded streaming/backpressure and final-ACK cleanup; (b) Elasticsearch workstation optimization based on measured heap/RSS, disk I/O, refresh/mapping/search behavior, and before/after benchmarks. No speculative JVM/index tuning.
+4. Keep automatic CI paused until the implementation batch is complete; then restore push/PR triggers and run the full Windows CI suite.
