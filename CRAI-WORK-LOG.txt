@@ -3705,3 +3705,20 @@ Next:
   verify PID publication and that the child exits after the Job Object closes.
 - Backend Clippy, Elasticsearch startup, Backend tests, Game E2E SDK tests,
   and both release builds remain unverified after these changes.
+
+
+2026-12-17 — Windows CI run 801: Elasticsearch installer parameter validation
+-----------------------------------------------------------------------------
+- Run 801 passed Backend rustfmt, Cargo Check and Clippy. Frontend, Asset Agent
+  and Game E2E SDK jobs also passed. Backend tests and Release Build were
+  skipped because the Elasticsearch startup prerequisite failed.
+- The failure is in scripts/Install-CraiElasticsearch.ps1 parameter metadata:
+  ValidatePattern used doubled backslashes (\\d and \\.), which makes the
+  PowerShell regex look for literal backslash sequences rather than matching
+  numeric version components. The CI invocation with -Version 9.6.0 therefore
+  cannot satisfy the declared version pattern.
+- Corrected the pattern to ^\d+\.\d+\.\d+$, preserving the intended
+  semantic-version validation without changing installer behavior.
+- Commit: 25d644b211223b747d96d6d365f999ecc8f70ef8.
+- Validation status: source correction committed; Windows CI rerun is required.
+  Elasticsearch E2E, Backend tests and Release Build are not yet verified.
