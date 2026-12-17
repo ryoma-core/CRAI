@@ -8387,14 +8387,61 @@ async fn chat(
         query_execution_id = Some(Uuid::new_v4().to_string());
         retrieval_run_id = Some(Uuid::new_v4().to_string());
         let retriever = state.retriever.read().await.clone();
+        // Translate Korean once with the already-loaded General model before
+        // planning/retrieval. Keep the original query untouched for conversation
+        // history and final response language.
+        let retrieval_query = if query.chars().any(|character| {
+            matches!(character as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF)
+        }) {
+            let translation_lease = state.runtime_manager
+                .lease_for_request(
+                    runtime_manager::RuntimeProfile::General,
+                    runtime_manager::RuntimeRequestClass::KnowledgeProcessing,
+                )
+                .await
+                .map_err(|error| (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({
+                        "error": "Korean query translation could not acquire the primary runtime",
+                        "details": error
+                    })),
+                ))?;
+            translation_lease.ensure_admission_valid().map_err(|error| (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "error": "Korean query translation runtime admission was lost",
+                    "details": error
+                })),
+            ))?;
+            let translation_runtime_url = translation_lease.base_url().to_string();
+            let translation_model = translation_lease.model_id()
+                .unwrap_or("default")
+                .to_string();
+            let translated = evidence_reasoning::translate_korean_retrieval_query(
+                &state.client,
+                &translation_runtime_url,
+                &translation_model,
+                &query,
+            ).await;
+            drop(translation_lease);
+            translated.map_err(|error| (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "error": "Korean query translation failed; English Knowledge retrieval was not attempted with the untranslated query",
+                    "details": error
+                })),
+            ))?
+        } else {
+            query.clone()
+        };
         let base_retrieval_top_k = cognitive_plan
             .as_ref()
             .map(|plan| plan.retrieval_top_k)
             .unwrap_or(20);
         let adaptive_retrieval =
-            query_planner::AdaptiveRetrievalProfile::for_question(&query, base_retrieval_top_k);
+            query_planner::AdaptiveRetrievalProfile::for_question(&retrieval_query, base_retrieval_top_k);
         let retrieval_top_k = adaptive_retrieval.recommended_top_k;
-        let query_plan = query_planner::QueryPlan::from_question(&query);
+        let query_plan = query_planner::QueryPlan::from_question(&retrieval_query);
         let deterministic_intent = cognitive_plan
             .as_ref()
             .map(|plan| plan.intent.as_str())
@@ -8429,7 +8476,7 @@ async fn chat(
                         &state.client,
                         &reasoning_runtime_url,
                         &reasoning_model,
-                        &query,
+                        &retrieval_query,
                         deterministic_intent,
                     )
                     .await;
@@ -8568,6 +8615,10 @@ async fn chat(
                     "queries": queries,
                     "deterministic_queries": query_plan.queries,
                     "llm_subquestion_count": llm_intent_analysis.subquestions.len(),
+                    "original_query": query,
+                    "retrieval_query": retrieval_query,
+                    "source_language": if retrieval_query == query { "en_or_non_korean" } else { "ko" },
+                    "response_language": if query.chars().any(|character| matches!(character as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF)) { "ko" } else { "en" },
                     "decomposed": query_decomposed,
                     "truncated": query_plan.truncated,
                     "retrieval_top_k": retrieval_top_k
@@ -8859,7 +8910,7 @@ async fn chat(
                 match workspace
                     .search(
                         cognitive_workspace::WorkspaceIndex::Documents,
-                        &query,
+                        &retrieval_query,
                         retrieval_top_k.min(8),
                     )
                     .await
@@ -9034,7 +9085,7 @@ async fn chat(
         let secondary_vector_usable = retriever.secondary_vector_index_usable();
         let vector_usable = primary_vector_usable || secondary_vector_usable;
         let retrieval_route_plan = query_planner::RetrievalRoutePlan::for_question(
-            &query,
+            &retrieval_query,
             payload.get("project_id").and_then(Value::as_str).is_some(),
             primary_vector_usable,
             secondary_vector_usable,
@@ -9055,7 +9106,7 @@ async fn chat(
                 symbol_search_context = program_analysis::search_project_symbols(
                     agent_db.clone(),
                     project_id.to_owned(),
-                    query.clone(),
+                    retrieval_query.clone(),
                     12,
                 )
                 .await
@@ -9279,7 +9330,7 @@ async fn chat(
                 match workspace
                     .search(
                         cognitive_workspace::WorkspaceIndex::Evidence,
-                        &query,
+                        &retrieval_query,
                         retrieval_top_k.min(8),
                     )
                     .await
@@ -9357,7 +9408,7 @@ async fn chat(
                         &state.client,
                         &reasoning_runtime_url,
                         &reasoning_model,
-                        &query,
+                        &retrieval_query,
                         &chunks,
                     )
                     .await;
@@ -9397,7 +9448,7 @@ async fn chat(
         // satisfied or a hard round/chunk/query budget is exhausted. Model
         // proposals remain untrusted hints; retrieval and ES evidence remain
         // authoritative, and each source batch is dropped only after Bulk ACK.
-        let mut workspace_evidence_search_queries = vec![query.clone()];
+        let mut workspace_evidence_search_queries = vec![retrieval_query.clone()];
         let mut follow_up_evidence_added = 0usize;
         let mut follow_up_rounds_executed = 0usize;
         let mut seen_follow_up_queries = std::collections::HashSet::new();
@@ -9660,7 +9711,7 @@ async fn chat(
                                                         &state.client,
                                                         &reasoning_runtime_url,
                                                         &reasoning_model,
-                                                        &query,
+                                                        &retrieval_query,
                                                         &chunks,
                                                     )
                                                     .await;
