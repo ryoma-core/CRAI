@@ -816,3 +816,14 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Added rejection cases for records missing the required source ID or content.
 - Commit: `eaaaadb2c4b24c277d0a210dc16cbf6687068583`.
 - Tests are committed but have not been executed; Windows CI remains paused pending completion of the implementation review.
+
+
+### RetrievalRun observability for iterative Evidence (2026-12-17)
+
+- The RetrievalRun row was originally persisted before Evidence selection, so follow-up retrieval results would not appear in its durable metadata.
+- Added a post-selection metadata update scoped by both RetrievalRun ID and QueryExecution ID.
+- The updated metadata records the final candidate count, whether follow-up was requested, the bounded follow-up query list, actual additional Evidence count, and the one-round/four-Chunk limits.
+- The update uses the existing SQLite Writer queue and does not change the RetrievalRun schema or any Knowledge Item/Chunk/Generation data.
+- Metadata update failure is logged without replacing the already completed retrieval result.
+- Commit: `312bce2a3eb34045d066cd8c30dac3a4f995cf25`.
+- Validation remains pending Windows cargo check/tests and final Elasticsearch E2E.
