@@ -8652,7 +8652,10 @@ async fn chat(
         if let Some(workspace) = cognitive_workspace_lease.as_ref() {
             // Build workspace records lazily from the existing retrieval result.
             // Avoid allocating a second Vec<Value> containing copies of every chunk.
-            let document_records = chunks.iter().enumerate().map(|(rank, chunk)| {
+            let document_records = chunks
+                .iter()
+                .enumerate()
+                .map(|(rank, chunk): (usize, &retriever::RetrievedChunk)| {
                 json!({
                     "record_kind": "retrieved_chunk",
                     "title": chunk.source_path,
