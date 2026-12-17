@@ -1995,7 +1995,6 @@ fn workspace_record_dedup_key(record_id: &str, record: &Value) -> Option<String>
         })
 }
 
-#[cfg(test)]
 fn validate_workspace_record_count(record_count: usize) -> Result<(), String> {
     if record_count > MAX_RECORDS_PER_WRITE {
         return Err(format!(
