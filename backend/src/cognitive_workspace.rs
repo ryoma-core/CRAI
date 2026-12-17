@@ -428,11 +428,7 @@ impl WorkspaceManager {
         Ok(indexed)
     }
 
-    async fn send_bulk_batch(
-        &self,
-        url: &str,
-        batch: &mut Vec<BulkItem>,
-    ) -> Result<usize, String> {
+    async fn send_bulk_batch(&self, url: &str, batch: &mut Vec<BulkItem>) -> Result<usize, String> {
         let mut pending = std::mem::take(batch);
         let mut indexed = 0usize;
 
@@ -441,13 +437,12 @@ impl WorkspaceManager {
                 break;
             }
 
-            let mut body = Vec::with_capacity(
-                pending.iter().fold(0usize, |total, item| {
-                    total.saturating_add(item.action.len())
-                        .saturating_add(item.source.len())
-                        .saturating_add(2)
-                }),
-            );
+            let mut body = Vec::with_capacity(pending.iter().fold(0usize, |total, item| {
+                total
+                    .saturating_add(item.action.len())
+                    .saturating_add(item.source.len())
+                    .saturating_add(2)
+            }));
             for item in &pending {
                 body.extend_from_slice(&item.action);
                 body.push(b'\n');
@@ -2096,9 +2091,7 @@ mod tests {
 
     #[test]
     fn workspace_write_budget_rejects_oversized_batches_and_records() {
-        assert!(
-            validate_workspace_record_count(MAX_RECORDS_PER_WRITE).is_ok()
-        );
+        assert!(validate_workspace_record_count(MAX_RECORDS_PER_WRITE).is_ok());
         assert!(validate_workspace_record_count(MAX_RECORDS_PER_WRITE + 1).is_err());
         assert!(validate_workspace_record_size(MAX_RECORD_BYTES).is_ok());
         assert!(validate_workspace_record_size(MAX_RECORD_BYTES + 1).is_err());

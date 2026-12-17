@@ -6,8 +6,8 @@ use axum::{
 use ignore::{DirEntry, WalkBuilder};
 use serde::Serialize;
 use serde_json::Value;
-use sqlx::Row;
 use sha2::{Digest, Sha256};
+use sqlx::Row;
 use std::{fs, path::PathBuf, sync::Arc, time::UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -323,9 +323,11 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
                                             semantic_analyzed_files += 1;
                                             semantic_records.push(SemanticFileRecord {
                                                 path: relative_path.clone(),
-                                                language: detect_source_language(extension.as_deref())
-                                                    .unwrap_or("unknown")
-                                                    .to_string(),
+                                                language: detect_source_language(
+                                                    extension.as_deref(),
+                                                )
+                                                .unwrap_or("unknown")
+                                                .to_string(),
                                                 analysis_json: Some(analysis_json),
                                                 analysis_error: None,
                                             });
@@ -428,8 +430,7 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
 
 fn semantic_analysis_fits_budget(encoded_bytes: usize, accumulated_bytes: usize) -> bool {
     encoded_bytes <= MAX_SEMANTIC_ANALYSIS_BYTES
-        && accumulated_bytes.saturating_add(encoded_bytes)
-            <= MAX_TOTAL_SEMANTIC_ANALYSIS_BYTES
+        && accumulated_bytes.saturating_add(encoded_bytes) <= MAX_TOTAL_SEMANTIC_ANALYSIS_BYTES
 }
 
 const MAX_SCAN_WRITER_BATCH_STATEMENTS: usize = 256;
@@ -770,7 +771,10 @@ pub async fn persist_scan_report_queued(
                     S::new(
                         "DELETE FROM workspace_scan_runs
                          WHERE id=? AND project_id=? AND persistence_status='staging'",
-                        vec![V::Text(report.scan_id.clone()), V::Text(project_id.to_owned())],
+                        vec![
+                            V::Text(report.scan_id.clone()),
+                            V::Text(project_id.to_owned()),
+                        ],
                     ),
                 ],
             )
@@ -1520,8 +1524,14 @@ mod tests {
 
     #[test]
     fn semantic_analysis_payloads_respect_per_record_and_total_budgets() {
-        assert!(semantic_analysis_fits_budget(MAX_SEMANTIC_ANALYSIS_BYTES, 0));
-        assert!(!semantic_analysis_fits_budget(MAX_SEMANTIC_ANALYSIS_BYTES + 1, 0));
+        assert!(semantic_analysis_fits_budget(
+            MAX_SEMANTIC_ANALYSIS_BYTES,
+            0
+        ));
+        assert!(!semantic_analysis_fits_budget(
+            MAX_SEMANTIC_ANALYSIS_BYTES + 1,
+            0
+        ));
         assert!(semantic_analysis_fits_budget(
             MAX_SEMANTIC_ANALYSIS_BYTES,
             MAX_TOTAL_SEMANTIC_ANALYSIS_BYTES - MAX_SEMANTIC_ANALYSIS_BYTES
