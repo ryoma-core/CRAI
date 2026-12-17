@@ -1,11 +1,11 @@
 use serde_json::Value;
 use sha2::Digest;
+#[cfg(test)]
+use sqlx::Connection;
 use sqlx::{
     sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
     Row, SqlitePool,
 };
-#[cfg(test)]
-use sqlx::Connection;
 use std::{
     path::{Path, PathBuf},
     time::Duration,

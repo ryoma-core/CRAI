@@ -9122,7 +9122,10 @@ async fn chat(
                 )
             })
             .unwrap_or(true);
-        if selected_chunk_count < 2 && auto_search_enabled && env::var("CRAI_SEARCH_ENDPOINT").is_ok() {
+        if selected_chunk_count < 2
+            && auto_search_enabled
+            && env::var("CRAI_SEARCH_ENDPOINT").is_ok()
+        {
             let request_id = Uuid::new_v4().to_string();
             match unix_timestamp() {
                 Ok(now) => {
