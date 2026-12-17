@@ -9122,7 +9122,7 @@ async fn chat(
                 )
             })
             .unwrap_or(true);
-        if chunks.len() < 2 && auto_search_enabled && env::var("CRAI_SEARCH_ENDPOINT").is_ok() {
+        if selected_chunk_count < 2 && auto_search_enabled && env::var("CRAI_SEARCH_ENDPOINT").is_ok() {
             let request_id = Uuid::new_v4().to_string();
             match unix_timestamp() {
                 Ok(now) => {
@@ -9152,7 +9152,7 @@ async fn chat(
                                     .cloned()
                                     .unwrap_or_else(|| json!([]));
                                 knowledge_gap_report = Some(json!({
-                                    "detected": true, "local_retrieval_count": chunks.len(),
+                                    "detected": true, "local_retrieval_count": selected_chunk_count,
                                     "search_status": "candidates_found", "request_id": request_id,
                                     "candidates": candidates,
                                     "next_step": "User selection is required before source acquisition."
@@ -9160,7 +9160,7 @@ async fn chat(
                             }
                             Err((status, error)) => {
                                 knowledge_gap_report = Some(json!({
-                                    "detected": true, "local_retrieval_count": chunks.len(),
+                                    "detected": true, "local_retrieval_count": selected_chunk_count,
                                     "search_status": "failed", "request_id": request_id,
                                     "http_status": status.as_u16(),
                                     "error": error.0.get("error").cloned().unwrap_or(Value::Null),
@@ -9172,14 +9172,14 @@ async fn chat(
                 }
                 Err(error) => {
                     knowledge_gap_report = Some(json!({
-                        "detected": true, "local_retrieval_count": chunks.len(),
+                        "detected": true, "local_retrieval_count": selected_chunk_count,
                         "search_status": "failed", "error": error.1 .0.get("error").cloned().unwrap_or(Value::Null)
                     }));
                 }
             }
-        } else if chunks.len() < 2 {
+        } else if selected_chunk_count < 2 {
             knowledge_gap_report = Some(json!({
-                "detected": true, "local_retrieval_count": chunks.len(),
+                "detected": true, "local_retrieval_count": selected_chunk_count,
                 "search_status": if auto_search_enabled { "provider_not_configured" } else { "disabled" }
             }));
         }
