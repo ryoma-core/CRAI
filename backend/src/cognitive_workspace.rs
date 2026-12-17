@@ -33,7 +33,7 @@ const MAX_BULK_REQUEST_BYTES: usize = 8 * 1024 * 1024;
 const MAX_IN_FLIGHT_BULK_REQUESTS: usize = 2;
 const MAX_BULK_RETRIES: usize = 3;
 const MAX_SEARCH_SIZE: usize = 50;
-const MAX_SEARCH_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_SEARCH_RESPONSE_BYTES: usize = 3 * 1024 * 1024;
 
 struct BulkItem {
     action: Vec<u8>,
@@ -1671,7 +1671,7 @@ impl WorkspaceManager {
         let response = self
             .authenticated(self.client.post(&url))
             .json(&json!({
-                "size": limit.clamp(1, MAX_SEARCH_SIZE),
+                "size": limit.clamp(1, 8),
                 "track_total_hits": false,
                 "sort": [{ "_score": { "order": "desc" } }],
                 "query": {
