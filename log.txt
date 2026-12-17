@@ -1036,3 +1036,20 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Added an asynchronous regression test proving an English query returns unchanged without contacting the configured runtime endpoint (`9e7dcabccd69fb5c81c7987d95351c0668b0ade1`).
 - The earlier push-triggered CI Run 880 (`49999640575`) was cancelled when the subsequent log-preservation commit updated master. The GitHub connector currently returns no push workflow run for the latest source-test commit, so Windows compile/test validation is not available yet.
 - Source changes remain unverified by CI. Do not treat the helper/unit tests as executed merely because they were added to the repository.
+
+
+### CI Run 883 failure analysis and corrections (2026-12-17)
+- GitHub Actions Run 883 (`49999869600`) failed in the Backend Windows job. Frontend, Game E2E SDK, and Asset Agent jobs passed. Backend rustfmt, `cargo check`, and Clippy passed; failure occurred in backend tests.
+- Exact test summary: 1,146 passed, 2 failed, 4 ignored.
+- Translation regression failure:
+  - `evidence_reasoning::tests::protects_technical_identifiers_and_inline_code`
+  - Assertion: `!protected.contains("Active Directory")`.
+  - Root cause: glossary token boundary used Unicode `char::is_alphanumeric`; a Korean suffix immediately after an English product name (for example `Active Directory에서`) was treated as part of the same identifier, so the glossary term was not protected.
+  - Fix committed as `b27cad0a846b8ab21387f9565124ed1ed4246933`: boundary checks now treat only ASCII alphanumeric characters and underscore as identifier continuations, allowing Korean particles/suffixes while still avoiding partial matches inside ASCII identifiers.
+- Independent Windows test cleanup failure:
+  - `agent_execution::tests::toolchain_job_results_hydrate_and_action_mapping_is_idempotent`
+  - Panic at the final `remove_dir_all`, OS error 32 (sharing violation), after both SQLx pools were closed.
+  - This is a Windows transient file-handle cleanup race, not an assertion or data-integrity failure. A nearby test already uses bounded retries for this exact Windows cleanup condition.
+  - Fix committed as `696e077dc3167683d88e5d88e558a8f4d4fb2d33`: explicitly drop the database container after closing both pools and retry directory removal up to 10 times with 50ms backoff only for Windows sharing violations 32/33; all other errors fail immediately.
+- Run 883 stopped before the backend release build because the backend test command failed. The Elasticsearch process was still running when the workflow's failure diagnostics ran; Elasticsearch itself had initialized and the Cognitive Workspace E2E test passed. The run log's terminal failure was the two backend tests above.
+- The latest changes require a fresh Windows CI run. Do not mark the fixes verified until the new run completes.
