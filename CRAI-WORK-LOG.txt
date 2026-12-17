@@ -3887,3 +3887,14 @@ Next:
 - 수정: reserve_task_admission()에서 non-2xx 응답의 HTTP status와 response body를 오류 문자열에 포함하도록 변경. 이로써 다음 CI에서 Elasticsearch가 반환한 정확한 이유를 수집할 수 있음. Admission script 동작이나 데이터 모델은 아직 변경하지 않음.
 - 변경 커밋: 3c1e7bf1a01fbd08bdcaee770f04b4a1c69beee8.
 - 검증 상태: 상세 400 응답을 확보하는 진단 수정이며, 다음 CI에서 구체적인 Elasticsearch 오류 본문과 Backend Release Build 결과를 확인해야 함.
+
+
+## 2026-12-17 Run #822 실패 원인 확정 및 Painless 수정
+- Run #822 (ID 49953900481, SHA 3c1e7bf1a01fbd08bdcaee770f04b4a1c69beee8) 결과: Frontend, Game E2E SDK, Asset Agent 통과. Backend 테스트는 1133 passed, 1 failed, 4 ignored. Backend Release Build는 테스트 실패로 실행되지 않음.
+- Elasticsearch 프로세스는 Backend 테스트 종료 후에도 살아 있었고 workspace 7개 index가 정상 생성됨. 따라서 Elasticsearch 프로세스 수명/연결 문제는 재발하지 않음.
+- 실패 위치: cognitive_workspace::elasticsearch_workspace_e2e_tests::elasticsearch_workspace_isolates_retrieves_and_cleans_execution_context, backend/src/cognitive_workspace.rs의 task admission reservation.
+- 이번에는 이전 진단 변경으로 HTTP 400 응답 본문을 확보함. Elasticsearch Painless compile error: "Elvis operator cannot return primitives". 문제 표현식은 `!(ctx._source.cleanup_requested ?: false)`이며, Painless에서 boolean primitive에 Elvis 기본값 연산자를 적용해 컴파일이 거부됨.
+- 같은 모듈 내 admission release 스크립트에도 `cleanup_requested ?: false`, `workspace_expired ?: false`가 있어 동일한 primitive Elvis 문제를 일으킬 수 있는 표현식임을 확인.
+- 수정: boolean 필드 기본값 판정을 명시적 비교로 변경. Admission reservation은 `ctx._source.cleanup_requested != true`, release는 `ctx._source.cleanup_requested == true` 및 `ctx._source.workspace_expired == true`를 사용. nullable/missing 값은 false로 취급하면서 Painless primitive Elvis 사용을 제거함. Workspace 상태 전이와 admission 데이터 구조는 변경하지 않음.
+- 코드 수정 커밋: 8ebea07bd90438b4a91534a4374da8bfc0ac2d6e.
+- 검증 상태: 코드 수정 반영 완료. 새 Windows CI에서 Elasticsearch E2E, 전체 Backend 테스트 및 Backend Release Build 통과 여부 확인 필요. 아직 해결 완료로 판정하지 않음.
