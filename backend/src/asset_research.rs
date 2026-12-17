@@ -2347,15 +2347,16 @@ mod tests {
                 .await
                 .unwrap();
         initialize(&pool).await.unwrap();
+        let license: String =
+            sqlx::query_scalar("SELECT license FROM asset_research_sources WHERE id='source-1'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+
         recover_interrupted_jobs(&writer).await.unwrap();
 
         let status: String =
             sqlx::query_scalar("SELECT status FROM asset_research_jobs WHERE id='job-1'")
-                .fetch_one(&pool)
-                .await
-                .unwrap();
-        let license: String =
-            sqlx::query_scalar("SELECT license FROM asset_research_sources WHERE id='source-1'")
                 .fetch_one(&pool)
                 .await
                 .unwrap();
