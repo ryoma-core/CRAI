@@ -417,3 +417,33 @@ Implemented the next P0 slice on `master`:
 - Next P0: consume the indexed Documents from Elasticsearch, stage Evidence, refresh the Evidence index, re-read a bounded Evidence set, convert only that bounded set into the existing citation/context builder input, and remove the post-ingestion full `Vec<RetrievedChunk>` compatibility materialization.
 - In parallel, add explicit Elasticsearch search response byte/source-field budgets and verify all Agent roles resolve the same execution-scoped Workspace ID.
 - The two overall goals remain distinct acceptance gates: (1) shared execution-scoped Elasticsearch Cognitive Workspace with bounded ingestion, Evidence-driven reasoning, ACK-gated cleanup; (2) measured Elasticsearch/JVM/RSS/disk/search optimization with before/after benchmarks. The second goal must not be declared complete based only on code inspection or configuration guesses.
+
+
+### Evidence-driven context and candidate-memory reduction (2026-12-17)
+
+Additional live-path changes:
+
+- Documents search now selects at most 8 candidates for the Evidence staging pass. This aligns with the existing context builder's maximum of 8 citation sources and bounds the number of full source documents returned by that query.
+- Evidence records are refreshed after successful indexing, then re-read from the same execution-scoped Elasticsearch Workspace.
+- The final context builder now consumes the re-read Evidence records, reconstructing the existing `RetrievedChunk` provenance/citation input shape from stored source and lineage metadata.
+- The LLM evidence-selection pass is constrained to the same candidate IDs actually returned by the bounded Documents search. If optional Elasticsearch staging is unavailable, local fallback selection is capped at the top 8 candidates.
+- The final Evidence re-read is capped at 8 records and filtered to the selected Chunk IDs. Existing `context_builder` remains the single authority for the 8-source / 12,000-character / 3,000-character-per-source prompt budget.
+- Knowledge and Archive Documents now persist `chunk_index`, `extension`, `source_size_bytes`, and `source_sha256` lineage fields needed to reconstruct citation provenance after the original Chunk body is released.
+- Required Elasticsearch mode fails closed if Documents staging, Evidence staging/refresh, or final Evidence re-read cannot provide usable context.
+
+### Selected body memory reduction
+
+- Removed the post-ingestion materialization of every top-K Knowledge Chunk body.
+- The full retrieval result remains only ranked Chunk IDs and RRF scores plus small candidate metadata.
+- After the ES Documents search, the handler resolves at most 8 selected Knowledge Chunk bodies from the SQLite byte-range metadata index; at most the bounded Archive fallback set is also retained.
+- This bounded candidate set is used for evidence selection and compatibility fallback. In required mode with successful Evidence re-read, the final context is sourced from ES Evidence.
+- The search limits are explicitly `min(retrieval_top_k, 8)`; with the existing per-record 256 KiB write cap, the source payload returned for these two stages is bounded by the eight-record limit (before JSON/allocator overhead).
+- No existing Item, Chunk, Generation, Embedding, BM25, or HNSW durable data was modified.
+
+### Current verification gate
+
+- Changes are committed but not yet compiled or tested on Windows. Automatic CI remains paused.
+- Static source review still needs to check the full query block for borrow/lifetime/type errors and ensure the new Evidence mapping preserves citation provenance fields.
+- The Evidence path currently performs a bounded Documents search, writes those records to Evidence, refreshes, and re-reads them. The next audit must verify the Evidence index mapping and source fields, and ensure all Agent follow-up roles search the same Workspace ID.
+- Elasticsearch response-size limits should be enforced at the HTTP response boundary, not only by requesting eight hits; Bulk serialization transient copies also remain a memory-optimization target.
+- The ES/JVM optimization goal remains unbenchmarked. Continue with read-only telemetry and controlled before/after measurements only; do not change JVM heap, refresh interval, shard count, or mappings speculatively.
