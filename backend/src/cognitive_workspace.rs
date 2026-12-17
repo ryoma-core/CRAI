@@ -33,6 +33,7 @@ const MAX_BULK_REQUEST_BYTES: usize = 8 * 1024 * 1024;
 const MAX_IN_FLIGHT_BULK_REQUESTS: usize = 2;
 const MAX_BULK_RETRIES: usize = 3;
 const MAX_SEARCH_SIZE: usize = 50;
+const MAX_SEARCH_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
 struct BulkItem {
     action: Vec<u8>,
@@ -575,10 +576,36 @@ impl WorkspaceManager {
             .await
             .map_err(|error| format!("Elasticsearch workspace search failed: {error}"))?;
         let status = response.status();
-        let payload: Value = response
-            .json()
+        if response
+            .content_length()
+            .is_some_and(|length| length > MAX_SEARCH_RESPONSE_BYTES as u64)
+        {
+            return Err(format!(
+                "Elasticsearch workspace search response exceeds {MAX_SEARCH_RESPONSE_BYTES} bytes"
+            ));
+        }
+        let mut response = response;
+        let mut response_bytes = Vec::with_capacity(
+            response
+                .content_length()
+                .unwrap_or(0)
+                .min(MAX_SEARCH_RESPONSE_BYTES as u64) as usize,
+        );
+        while let Some(chunk) = response
+            .chunk()
             .await
+            .map_err(|error| format!("Elasticsearch search response read failed: {error}"))?
+        {
+            if response_bytes.len().saturating_add(chunk.len()) > MAX_SEARCH_RESPONSE_BYTES {
+                return Err(format!(
+                    "Elasticsearch workspace search response exceeds {MAX_SEARCH_RESPONSE_BYTES} bytes"
+                ));
+            }
+            response_bytes.extend_from_slice(&chunk);
+        }
+        let payload: Value = serde_json::from_slice(&response_bytes)
             .map_err(|error| format!("Elasticsearch search response was invalid: {error}"))?;
+        drop(response_bytes);
         if !status.is_success() {
             return Err(format!(
                 "Elasticsearch workspace search failed: HTTP {status}: {payload}"
