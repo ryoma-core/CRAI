@@ -159,6 +159,45 @@ while ($watch.Elapsed.TotalSeconds -lt $DurationSeconds) {
 $watch.Stop()
 
 $valid = @($script:Samples | Where-Object { $_.status -eq 'OK' })
+
+function Get-Percentile {
+    param([object[]]$Values, [double]$Percentile)
+    $sorted = @($Values | Where-Object { $null -ne $_ } | ForEach-Object { [double]$_ } | Sort-Object)
+    if ($sorted.Count -eq 0) { return $null }
+    $index = [Math]::Max(0, [Math]::Ceiling($Percentile * $sorted.Count) - 1)
+    return [Math]::Round($sorted[$index], 2)
+}
+
+$summary = $null
+if ($valid.Count -gt 0) {
+    $nodeSamples = @($valid | ForEach-Object { $_.cluster.nodes | Select-Object -First 1 })
+    $firstNode = $nodeSamples[0]
+    $lastNode = $nodeSamples[-1]
+    $elapsedSeconds = ([DateTime]::Parse($valid[-1].sampled_at_utc) - [DateTime]::Parse($valid[0].sampled_at_utc)).TotalSeconds
+    $indexDelta = [double]$lastNode.indexing_total - [double]$firstNode.indexing_total
+    $searchDelta = [double]$lastNode.search_query_total - [double]$firstNode.search_query_total
+    $youngGcDelta = [double]$lastNode.young_gc_time_ms - [double]$firstNode.young_gc_time_ms
+    $oldGcDelta = [double]$lastNode.old_gc_time_ms - [double]$firstNode.old_gc_time_ms
+    $summary = [ordered]@{
+        heap_used_mb_p50 = Get-Percentile -Values @($nodeSamples | ForEach-Object { $_.heap_used_mb }) -Percentile 0.50
+        heap_used_mb_p95 = Get-Percentile -Values @($nodeSamples | ForEach-Object { $_.heap_used_mb }) -Percentile 0.95
+        heap_used_percent_p95 = Get-Percentile -Values @($nodeSamples | ForEach-Object { $_.heap_used_percent }) -Percentile 0.95
+        process_rss_mb_p95 = Get-Percentile -Values @($nodeSamples | ForEach-Object { $_.process_rss_mb }) -Percentile 0.95
+        host_available_memory_mb_p05 = Get-Percentile -Values @($valid | ForEach-Object { $_.host.available_memory_mb }) -Percentile 0.05
+        disk_queue_p95 = Get-Percentile -Values @($valid | ForEach-Object { $_.host.disk_queue_length }) -Percentile 0.95
+        disk_latency_ms_p95 = Get-Percentile -Values @($valid | ForEach-Object { $_.host.disk_latency_ms }) -Percentile 0.95
+        indexing_operations_per_second = if ($elapsedSeconds -gt 0 -and $indexDelta -ge 0) { [Math]::Round($indexDelta / $elapsedSeconds, 2) } else { $null }
+        search_queries_per_second = if ($elapsedSeconds -gt 0 -and $searchDelta -ge 0) { [Math]::Round($searchDelta / $elapsedSeconds, 2) } else { $null }
+        young_gc_time_delta_ms = if ($youngGcDelta -ge 0) { $youngGcDelta } else { $null }
+        old_gc_time_delta_ms = if ($oldGcDelta -ge 0) { $oldGcDelta } else { $null }
+        write_queue_max = Get-Percentile -Values @($nodeSamples | ForEach-Object { $_.write_queue }) -Percentile 1.0
+        search_queue_max = Get-Percentile -Values @($nodeSamples | ForEach-Object { $_.search_queue }) -Percentile 1.0
+        write_rejected_delta = [double]$lastNode.write_rejected - [double]$firstNode.write_rejected
+        search_rejected_delta = [double]$lastNode.search_rejected - [double]$firstNode.search_rejected
+        elapsed_seconds = [Math]::Round($elapsedSeconds, 2)
+    }
+}
+
 $report = [ordered]@{
     schema_version = 1
     collector = 'crai-elasticsearch-telemetry'
@@ -170,6 +209,7 @@ $report = [ordered]@{
     sample_count = $script:Samples.Count
     successful_sample_count = $valid.Count
     failed_sample_count = $script:Samples.Count - $valid.Count
+    summary = $summary
     samples = $script:Samples.ToArray()
     interpretation_notes = @(
         'JVM heap is not total Elasticsearch process memory; compare heap, Elasticsearch RSS, and host available memory.',
