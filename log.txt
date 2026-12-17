@@ -844,3 +844,18 @@ All ceilings above are implementation bounds, not measured performance claims. F
 
 
 - 2026-12-17 follow-up: run 862 was cancelled by the repository's master-branch concurrency group when the subsequent log-preservation commit landed. The source code was not changed by that documentation-only commit. A fresh push-triggered Windows validation is being started so the validation result corresponds to the current master HEAD.
+
+
+## Windows CI run 863: workspace scanner iterator lifetime failure (2026-12-17)
+
+- Run: `49984994469`, commit under test: `86ffe6c7e188cf13b737c4b3d36bed62b2c17e8f`.
+- Frontend production build: PASS.
+- Game E2E SDK format/check/Clippy/tests/release build: PASS.
+- Asset Agent format/check/Clippy/tests: PASS; release build was still running at the time of inspection.
+- Backend rustfmt: PASS.
+- Backend cargo check: FAIL with seven related `FnOnce/Iterator is not general enough` diagnostics at the Axum route registration for `workspace_scanner::scan_project`.
+- All seven diagnostics originate from borrowed iterators passed through the async generic `submit_scan_writer_batches` helper in `persist_scan_report_queued`: semantic record slice iteration, file slice iteration, current-change slice iteration, and previous-snapshot HashMap iteration.
+- This is a distinct compiler issue from the earlier `studio_workflow.rs` report. The earlier error no longer appeared in this run.
+- First corrective attempt committed as `74d603b1b36f9e47a02297b3036c48cb3dfbc6fc`: made the iterator lifetime explicit on `submit_scan_writer_batches<'a, I>` and its `IntoIter: Send + 'a` bound. This is a hypothesis to be verified by the next Windows cargo check, not yet a confirmed fix.
+- Next: rerun Windows CI, inspect whether this resolves the handler HRTB errors. If not, refactor persistence to build each bounded SQL statement batch in a synchronous scope and await only after the borrowed iterator has been dropped; do not materialize the full scan into a second unbounded statement vector.
+- The full Evidence/Workspace flow and Elasticsearch E2E remain unverified until the backend test job passes with the real Elasticsearch service.
