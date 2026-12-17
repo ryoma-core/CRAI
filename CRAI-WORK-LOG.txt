@@ -3776,3 +3776,23 @@ Next:
   the opener/terminator remain inside the run: YAML block. GitHub Actions
   execution result is pending; Elasticsearch startup, Backend tests and
   Release Build are not yet verified.
+
+
+2026-12-17 — CI run 808/809: YAML block-scalar indentation correction
+----------------------------------------------------------------------
+- Follow-up inspection of the exact committed workflow text found the remaining
+  YAML defect: the PowerShell here-string body and terminator were at column
+  zero in the YAML file, outside the indentation of the run: literal block.
+  This explains why GitHub rejected the workflow before creating any jobs.
+- Corrected every here-string body line and the closing '@ delimiter to the
+  same 10-space YAML block indentation as the surrounding PowerShell script.
+  YAML removes that common indentation when constructing the run script, so
+  PowerShell receives the here-string opener, content and terminator at the
+  intended script columns.
+- This supersedes the earlier run-808 log statement that described the
+  delimiters as fully corrected; the opener/terminator alignment alone was
+  insufficient because the YAML body lines were still unindented.
+- Workflow correction commit: 0c98f453d452bf1def19ddd8f5fef22133a8fbb6.
+- Validation: source indentation inspected line-by-line. Awaiting GitHub Actions
+  result for this commit; Elasticsearch startup, Backend tests and Release
+  Build remain unverified until the workflow creates and runs its jobs.
