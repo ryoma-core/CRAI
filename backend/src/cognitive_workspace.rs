@@ -1393,7 +1393,7 @@ impl WorkspaceManager {
                         "bool": {
                             "filter": [{ "term": { "workspace_id": workspace_id } }],
                             "should": [
-                                { "terms": { "source_id.keyword": ids } },
+                                { "terms": { "source_id": ids } },
                                 { "terms": { "metadata.target_source_id.keyword": ids } }
                             ],
                             "minimum_should_match": 1
