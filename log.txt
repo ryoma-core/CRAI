@@ -925,3 +925,17 @@ All ceilings above are implementation bounds, not measured performance claims. F
   - `6050196ccbdb4d751bd859944bcf9dfb0ec5b889`
 - Validation: pending fresh Windows CI for these source changes. These edits do not claim to eliminate the broader dead-code warning set.
 - Still not implemented by these changes: full chat HTTP integrated E2E, real Qwen4-35B Elasticsearch telemetry/tuning, and before/after benchmarking.
+
+
+## Windows CI run 873: SQLite test cleanup sharing violation (2026-12-17)
+
+- Run: `49991351673`, tested source commit: `6050196ccbdb4d751bd859944bcf9dfb0ec5b889`.
+- Backend rustfmt, `cargo check --locked`, and Clippy completed successfully.
+- The real Elasticsearch 9.6.0 node started, reached healthy state, and the Cognitive Workspace E2E test passed. The Backend test suite then failed with 1,144 passed, 1 failed, 4 ignored.
+- Sole failing test: `agent_execution::tests::compiler_check_can_be_linked_to_only_one_agent_run`, at its temporary SQLite directory cleanup. Windows returned OS error 32 (sharing violation) from `remove_dir_all`. This is a test teardown/file-handle lifecycle failure, not an Elasticsearch startup failure or a failed assertion in compiler-check linking.
+- Frontend, Asset Agent, and Game E2E SDK jobs all passed.
+- Corrective change committed as `70243935532551af79cbcaea71609ee1e29846ee`:
+  - Explicitly drop the closed SQLite pool container before deleting its temporary directory.
+  - Retry only Windows sharing/lock violations (Win32 errors 32/33), with a bounded 10-attempt, 50 ms backoff.
+  - Preserve immediate failure for every other filesystem error and fail after the bounded retry budget. This avoids masking persistent handle leaks.
+- Validation is pending a fresh Windows CI run. Do not call the fix verified until the test suite passes.
