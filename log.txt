@@ -365,3 +365,15 @@ Confirmed directly from current `master` source after the iterator fix:
 - The next P0 implementation is to replace the live full-vector retrieval/staging/context path with bounded Chunk batches and an ES-backed bounded Evidence aggregation, while preserving the authoritative existing Chunk/Generation artifacts.
 - Add a fail-closed branch when Elasticsearch is configured as required; optional mode may use an explicitly documented fallback, but must emit a distinct status/metric.
 - The current retrieval API's actual source is the retriever's hybrid search over existing Knowledge artifacts, not a proven direct SQLite Item/Category lookup. Trace its index/catalog selection and chunk loading implementation before changing it; do not invent a SQLite schema or mutate durable artifacts.
+
+
+### Retrieval source trace refinement (2026-12-17)
+
+A deeper inspection of `backend/src/retriever.rs` and `backend/src/disk_bm25.rs` refines the earlier audit:
+
+- The live retriever is not loading the entire `chunks.jsonl` into RAM. `Retriever::load` builds/opens the disk BM25 SQLite artifact; its `chunks` table stores `chunk_id`, `source_offset`, and `source_length`, plus category/subcategory metadata.
+- `DiskBm25Index::load_chunk(chunk_id)` resolves the selected Chunk's byte range from SQLite, seeks directly into the immutable `chunks.jsonl`, reads only that record, and verifies the returned `chunk_id`. This already implements a metadata-index -> selected Chunk body lookup without rewriting the durable Chunk/Generation files.
+- Hybrid retrieval first ranks BM25/ANN candidate IDs and performs RRF. The current API then loads the selected Chunk bodies into a `Vec<RetrievedChunk>`; the final count is limited by `retrieval_top_k`, while internal candidate ranking uses larger bounded multiples. Therefore the issue is not an unbounded corpus-wide load; it is that all selected top-K bodies remain resident together during ES staging, search, and prompt construction.
+- This confirms a reusable foundation for the requested architecture: preserve the SQLite BM25 metadata/byte-range index and immutable Chunk JSONL, expose the fused ranked Chunk IDs separately, and read/index selected Chunk records in bounded batches. Do not rebuild or mutate the existing durable artifacts as part of this change.
+- The precise next refactor boundary is after RRF ranking and before `load_chunk` body materialization. The current `search_hybrid_queries_impl` combines ranking and body loading; separate those responsibilities so the caller can fetch bounded batches while preserving ranking order, score, category, source metadata, and trace.
+- The prior audit's phrase "full retrieval vector" means all selected top-K Chunk bodies, not the entire knowledge corpus. This distinction is now explicit; no evidence supports claiming the whole corpus is loaded for each query.
