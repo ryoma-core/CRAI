@@ -3928,3 +3928,38 @@ Next:
 - 수정: traversal의 source-side terms query를 `source_id.keyword`에서 명시적 keyword 필드인 `source_id`로 변경. target-side `metadata.target_source_id.keyword` 조건은 유지. 인덱스 mapping, 저장 데이터, 관계 모델 및 traversal 방향/깊이 로직은 변경하지 않음.
 - 코드 수정 커밋: dfb3154ff9e8d75def02ebd37ef3cca049bf6601.
 - 검증 상태: 실패 로그와 실제 index mapping 정의를 대조해 원인을 확인하고 query field를 수정 반영. 다음 Windows CI에서 trace -> evidence edge traversal, multi-hop traversal, 전체 Backend 테스트 및 Release Build를 재검증해야 함. 아직 최종 통과로 판정하지 않음.
+
+
+## 2026-12-17 SQLite Single Writer + Bounded Knowledge Ingestion 착수
+
+### 작업 범위 및 우선순위
+
+이번 작업은 아래 두 축을 함께 진행한다.
+
+1. **P0 — SQLite Single Writer 완성**
+   - 기존 SQLite Writer/Task 실행 기반은 재사용한다. 별도 Writer Queue를 중복 구현하지 않는다.
+   - Backend 전체에서 운영 SQLite write callsite를 조사하고, Writer를 우회해 SqlitePool/Connection/Transaction에 직접 쓰는 경로를 식별한다.
+   - 직접 쓰기 경로는 기존 트랜잭션 경계와 오류 전파 의미를 보존하면서 User/Agent Writer 경로로 이전한다.
+   - 초기 schema/migration처럼 Writer 생성 전 필요한 bootstrap 경로와 read-only query는 운영 write 우회로 오분류하지 않고 별도 분류한다.
+   - 완료 기준은 운영 데이터 변경 경로 전체가 Writer 단일 실행 경로를 통과하는 것. 단순히 runtime_manager.rs만 수정하고 완료 처리하지 않는다.
+
+2. **P1 — Knowledge → Elasticsearch Bounded Ingestion**
+   - 위험 지점은 Elasticsearch 적재 이후가 아니라, Retrieval/Knowledge source에서 가져온 데이터가 Serializer/Bulk request로 만들어지는 순간의 동시 RAM 점유다.
+   - Batch Reader, byte/item bounded buffer, streaming/저복사 serialization, 최대 Bulk payload, in-flight 제한, ES 처리속도 기반 backpressure, ACK 후 batch 해제, 실패 batch 단위 retry를 구현 대상으로 둔다.
+   - Batch는 item 개수와 payload bytes 두 축으로 제한한다. 단일 거대 record는 별도 reject/oversize 처리해 상한을 우회하지 못하게 한다.
+   - 중복 제거는 실행/Batch 범위의 안정적인 key 또는 content fingerprint를 사용하되, 원본 Knowledge Item/Chunk/Generation을 수정하거나 제거하지 않는다. 서로 다른 provenance를 가진 유효한 source record를 단순 content 동일성만으로 합치지 않는다.
+   - 동일한 in-flight 요청의 중복 로딩/직렬화는 coalescing 또는 bounded dedup set으로 억제한다. dedup 메모리도 제한한다.
+
+### 성능 및 메모리 정책
+
+- 무조건 최소 Batch로 잘게 쪼개는 방식은 사용하지 않는다. 적당한 중간 크기의 byte-bounded batch와 제한된 병렬 Bulk 요청으로 처리량을 유지한다.
+- 초기 기본값은 보수적이되 과도하게 낮지 않게 설정하고, 환경변수로 조정 가능하게 한다. 전체 메모리의 고정 비율을 과도하게 예약하거나 모든 프로세스 메모리를 강제로 제한하지 않는다.
+- 우선 적재 파이프라인 자체에 명시적인 in-flight byte budget을 적용한다. 동시 실행 수까지 포함한 실제 상한을 강제하고, 대기 작업은 backpressure로 지연시킨다.
+- 사용자 목표 응답 시간은 일반적인 Interactive Query에서 약 2–3분 이내다. 이는 보장된 SLA가 아니라 튜닝 목표로 기록한다. interactive retrieval은 background bulk ingestion보다 우선하고, 적재 상한을 지나치게 낮춰 검색/답변을 10분 이상 지연시키는 설계를 피한다.
+- 실제 3.5M+ Knowledge 전체 Sync의 peak RSS/Working Set, Bulk throughput, query p50/p95는 사용자 Windows 환경에서 최종 검증한다. CI는 byte cap, concurrency cap, backpressure, ACK release, batch-only retry, dedup 및 원본 보존 메커니즘을 검증한다.
+
+### 안전 조건
+
+- 기존 User/Agent DB와 Knowledge Item/Chunk/Generation 데이터는 보존한다.
+- SQLite pool 크기만 늘리는 식의 우회, DB 초기화/삭제, Knowledge 전체 재생성은 하지 않는다.
+- 이 로그는 착수/설계 기록이며, 구현 및 테스트가 통과하기 전에는 완료로 표시하지 않는다.
