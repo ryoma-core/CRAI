@@ -3,6 +3,7 @@ use crate::{
     vector_search::reciprocal_rank_fusion,
 };
 use serde::Serialize;
+pub const MAX_WORKSPACE_CHUNK_SOURCE_BYTES: usize = 224 * 1024;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
@@ -678,6 +679,24 @@ impl Retriever {
     /// Resolves ranked Chunk references without changing their RRF order.
     /// The caller controls peak body memory by limiting the input slice.
     pub fn load_ranked_chunk_batch(&self, ranked: &[RankedChunkRef]) -> Vec<RetrievedChunk> {
+        self.resolve_ranked_chunk_batch(ranked, None)
+    }
+
+    /// Workspace ingestion applies a pre-allocation source-line ceiling that
+    /// does not alter the compatibility retrieval API's historical behavior.
+    pub fn load_ranked_chunk_batch_bounded(
+        &self,
+        ranked: &[RankedChunkRef],
+        max_source_bytes: usize,
+    ) -> Vec<RetrievedChunk> {
+        self.resolve_ranked_chunk_batch(ranked, Some(max_source_bytes))
+    }
+
+    fn resolve_ranked_chunk_batch(
+        &self,
+        ranked: &[RankedChunkRef],
+        max_source_bytes: Option<usize>,
+    ) -> Vec<RetrievedChunk> {
         let Some(index) = self.index.as_ref() else {
             return Vec::new();
         };
@@ -689,8 +708,11 @@ impl Retriever {
             .iter()
             .map(|reference| (reference.chunk_id.as_str(), reference.score))
             .collect::<HashMap<_, _>>();
-        index
-            .load_chunks(&chunk_ids)
+        let records = match max_source_bytes {
+            Some(max_bytes) => index.load_chunks_bounded(&chunk_ids, max_bytes),
+            None => index.load_chunks(&chunk_ids),
+        };
+        records
             .into_iter()
             .map(|record| RetrievedChunk {
                 score: scores.get(record.chunk_id.as_str()).copied().unwrap_or_default(),
