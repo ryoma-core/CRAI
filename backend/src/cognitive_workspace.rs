@@ -601,7 +601,7 @@ impl WorkspaceManager {
                 ));
             }
         }
-        let payload: Value = serde_json::from_slice(&response_bytes)
+        let mut payload: Value = serde_json::from_slice(&response_bytes)
             .map_err(|error| format!("Elasticsearch search response was invalid: {error}"))?;
         drop(response_bytes);
         if !status.is_success() {
@@ -609,13 +609,16 @@ impl WorkspaceManager {
                 "Elasticsearch workspace search failed: HTTP {status}: {payload}"
             ));
         }
-        Ok(payload
-            .pointer("/hits/hits")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|hit| hit.get("_source").cloned())
-            .collect())
+        let hits = payload
+            .pointer_mut("/hits/hits")
+            .and_then(Value::as_array_mut)
+            .map(|hits| {
+                hits.drain(..)
+                    .filter_map(|mut hit| hit.as_object_mut()?.remove("_source"))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(hits)
     }
 
     async fn find_workspace_id(&self, execution_id: &str) -> Result<Option<String>, String> {
@@ -1726,7 +1729,7 @@ impl WorkspaceManager {
                 ));
             }
         }
-        let payload: Value = serde_json::from_slice(&response_bytes)
+        let mut payload: Value = serde_json::from_slice(&response_bytes)
             .map_err(|error| format!("Workspace context response was invalid: {error}"))?;
         drop(response_bytes);
         if !status.is_success() {
@@ -1735,23 +1738,26 @@ impl WorkspaceManager {
             ));
         }
         let hits = payload
-            .pointer("/hits/hits")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|hit| {
-                let mut source = hit.get("_source")?.clone();
-                if let Some(object) = source.as_object_mut() {
-                    if let Some(index) = hit.get("_index").and_then(Value::as_str) {
-                        object.insert("_workspace_index".into(), json!(index));
-                    }
-                    if let Some(score) = hit.get("_score") {
-                        object.insert("_relevance_score".into(), score.clone());
-                    }
-                }
-                Some(source)
+            .pointer_mut("/hits/hits")
+            .and_then(Value::as_array_mut)
+            .map(|hits| {
+                hits.drain(..)
+                    .filter_map(|mut hit| {
+                        let object = hit.as_object_mut()?;
+                        let mut source = object.remove("_source")?;
+                        if let Some(source_object) = source.as_object_mut() {
+                            if let Some(index) = object.get("_index").and_then(Value::as_str) {
+                                source_object.insert("_workspace_index".into(), json!(index));
+                            }
+                            if let Some(score) = object.get("_score") {
+                                source_object.insert("_relevance_score".into(), score.clone());
+                            }
+                        }
+                        Some(source)
+                    })
+                    .collect::<Vec<_>>()
             })
-            .collect::<Vec<_>>();
+            .unwrap_or_default();
         Ok(deduplicate_workspace_hits(hits))
     }
 
