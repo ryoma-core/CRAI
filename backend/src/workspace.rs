@@ -1891,7 +1891,13 @@ pub async fn list_project_changes(
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let rows = sqlx::query(
         "SELECT id,scan_id,path,change_type,before_sha256,after_sha256,origin,created_at
-         FROM project_file_changes WHERE project_id=? ORDER BY created_at DESC,id DESC LIMIT 500",
+         FROM project_file_changes
+         WHERE project_id=?
+           AND (scan_id IS NULL OR EXISTS (
+             SELECT 1 FROM workspace_scan_runs s
+             WHERE s.id=project_file_changes.scan_id AND s.persistence_status='complete'
+           ))
+         ORDER BY created_at DESC,id DESC LIMIT 500",
     )
     .bind(&project_id)
     .fetch_all(&state.agent_db)
