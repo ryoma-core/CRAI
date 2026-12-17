@@ -447,3 +447,29 @@ Additional live-path changes:
 - The Evidence path currently performs a bounded Documents search, writes those records to Evidence, refreshes, and re-reads them. The next audit must verify the Evidence index mapping and source fields, and ensure all Agent follow-up roles search the same Workspace ID.
 - Elasticsearch response-size limits should be enforced at the HTTP response boundary, not only by requesting eight hits; Bulk serialization transient copies also remain a memory-optimization target.
 - The ES/JVM optimization goal remains unbenchmarked. Continue with read-only telemetry and controlled before/after measurements only; do not change JVM heap, refresh interval, shard count, or mappings speculatively.
+
+
+### Workspace response byte budgets and Agent sharing audit (2026-12-17)
+
+- Added `MAX_SEARCH_RESPONSE_BYTES = 3 MiB` to Elasticsearch workspace retrieval.
+- Direct WorkspaceLease search now consumes the HTTP response incrementally via Reqwest's streaming response chunks. It rejects a declared oversized Content-Length and also enforces the cap while reading chunked/unknown-length responses before parsing JSON.
+- Agent cross-index `search_context_for_execution` now uses the same streaming byte cap. Its hit count is capped at 8, matching the maximum evidence candidate count and allowing eight 256 KiB records plus JSON envelope within the 3 MiB ceiling.
+- This applies to the shared Agent retrieval surface across Documents, Evidence, Problems, AgentResults, Reasoning, and Relationships. Search remains filtered by the resolved `workspace_id`; the lookup itself is keyed by the same `execution_id`.
+- Agent task admission/claim/status/finish/cancel paths were inspected: they also resolve the Workspace ID from the execution ID and filter task records by both Workspace and Execution identity. This supports shared execution scope; a dedicated end-to-end multi-agent concurrency test is still required.
+- Commits:
+  - `503cb3d8459004d870a43c4ea2e0bc9ef883f61b` Evidence-driven context.
+  - `3a5c5562765ffebeec672fa9b6e66d39feffec60` selected candidate filtering.
+  - `d7dd32da7b9a765bf70d423988be604700d2aa7f` selection candidate alignment.
+  - `c92bc8db687a943290967cd34904361fc54c1dd7` direct search response byte cap.
+  - `79af07c4ad650a7101e5b98824459e5a27fef1c9` Agent context response byte cap.
+  - `9eace56fecf548095d6f38216d0c45e6e6e82c7e` shared context hit-count/byte-budget alignment.
+  - `a69064ef9ee0c48df12a7ebe2537e0e5ee1a8548` bounded candidate-body materialization.
+  - `4fc989b650154002896eda45de0034a2f3cc20d2` adjusted retriever test embedding-call expectation.
+
+### Remaining optimization work
+
+- Bulk ingestion remains bounded by 16 records per caller batch, 256 KiB per record, 8 MiB request ceiling, and two concurrent Bulk requests.
+- The serializer currently retains per-item action/source buffers while constructing the NDJSON request body. This is a bounded but measurable transient duplication; investigate whether it can be reduced without breaking retry of only failed Bulk items.
+- Search result parsing now has a hard byte cap, but other administrative/task responses are separate APIs and should be reviewed for their own bounded payload needs.
+- Elasticsearch JVM heap, process RSS, host available RAM, GC, merge/indexing/search throughput, and disk latency have not yet been measured. Do not claim the Elasticsearch tuning goal complete.
+- CI remains paused. No compile, test, Clippy, E2E, or runtime validation has been executed for this batch.
