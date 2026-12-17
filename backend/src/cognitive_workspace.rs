@@ -406,7 +406,6 @@ impl WorkspaceManager {
                     // been serialized once, so append it after the ACK below.
                     let current = BulkItem { action, source };
                     indexed += self.send_bulk_batch(&url, &mut batch).await?;
-                    batch_bytes = 0;
                     batch.push(current);
                     batch_bytes = item_bytes;
                     break;
@@ -504,7 +503,6 @@ impl WorkspaceManager {
             }
 
             if failed.is_empty() {
-                pending = failed;
                 break;
             }
             if attempt == MAX_BULK_RETRIES {
