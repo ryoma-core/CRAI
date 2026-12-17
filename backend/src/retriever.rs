@@ -678,12 +678,33 @@ impl Retriever {
     /// Resolves ranked Chunk references without changing their RRF order.
     /// The caller controls peak body memory by limiting the input slice.
     pub fn load_ranked_chunk_batch(&self, ranked: &[RankedChunkRef]) -> Vec<RetrievedChunk> {
-        ranked
+        let Some(index) = self.index.as_ref() else {
+            return Vec::new();
+        };
+        let chunk_ids = ranked
             .iter()
-            .filter_map(|reference| {
-                let mut chunk = self.load_chunk(&reference.chunk_id)?;
-                chunk.score = reference.score;
-                Some(chunk)
+            .map(|reference| reference.chunk_id.as_str())
+            .collect::<Vec<_>>();
+        let scores = ranked
+            .iter()
+            .map(|reference| (reference.chunk_id.as_str(), reference.score))
+            .collect::<HashMap<_, _>>();
+        index
+            .load_chunks(&chunk_ids)
+            .into_iter()
+            .map(|record| RetrievedChunk {
+                score: scores.get(record.chunk_id.as_str()).copied().unwrap_or_default(),
+                chunk_id: record.chunk_id,
+                document_id: record.document_id,
+                source_path: record.source_path,
+                extension: record.extension,
+                category: record.category,
+                subcategory: record.subcategory,
+                source_size_bytes: record.source_size_bytes,
+                chunk_index: record.chunk_index,
+                content: record.content,
+                generation_id: self.generation_id.clone(),
+                source_sha256: None,
             })
             .collect()
     }
