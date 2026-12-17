@@ -320,16 +320,10 @@ impl WorkspaceManager {
         kind: WorkspaceIndex,
         workspace_id: &str,
         execution_id: &str,
-        records: Vec<Value>,
+        records: impl IntoIterator<Item = Value>,
     ) -> Result<usize, String> {
-        if records.is_empty() || !self.is_enabled() {
+        if !self.is_enabled() {
             return Ok(0);
-        }
-        if records.len() > MAX_RECORDS_PER_WRITE {
-            return Err(format!(
-                "Workspace write contains {} records; maximum is {MAX_RECORDS_PER_WRITE}",
-                records.len()
-            ));
         }
 
         let index = self.index_name(kind);
@@ -338,14 +332,27 @@ impl WorkspaceManager {
         let url = self.url("_bulk?refresh=false")?;
         let mut input = records.into_iter();
         let mut indexed = 0usize;
+        let mut consumed = 0usize;
+        let mut exhausted = false;
         let mut batch = Vec::<BulkItem>::with_capacity(MAX_BULK_BATCH);
         let mut batch_bytes = 0usize;
 
         loop {
-            while batch.len() < MAX_BULK_BATCH {
+            while batch.len() < MAX_BULK_BATCH && !exhausted {
+                if consumed >= MAX_RECORDS_PER_WRITE {
+                    if input.next().is_some() {
+                        return Err(format!(
+                            "Workspace write exceeds the {MAX_RECORDS_PER_WRITE} record limit"
+                        ));
+                    }
+                    exhausted = true;
+                    break;
+                }
                 let Some(mut record) = input.next() else {
+                    exhausted = true;
                     break;
                 };
+                consumed += 1;
                 let id = workspace_record_id(workspace_id, &record);
                 if !record.is_object() {
                     record = json!({ "content": record.to_string() });
@@ -395,7 +402,7 @@ impl WorkspaceManager {
                 indexed += self.send_bulk_batch(&url, &mut batch).await?;
                 batch_bytes = 0;
             }
-            if input.len() == 0 {
+            if exhausted {
                 break;
             }
         }
@@ -1912,7 +1919,7 @@ impl WorkspaceLease {
     pub async fn index_records(
         &self,
         kind: WorkspaceIndex,
-        records: Vec<Value>,
+        records: impl IntoIterator<Item = Value>,
     ) -> Result<usize, String> {
         self.manager
             .index_records(kind, &self.workspace_id, &self.execution_id, records)
@@ -1924,7 +1931,7 @@ impl WorkspaceLease {
     pub async fn index_records_and_refresh(
         &self,
         kind: WorkspaceIndex,
-        records: Vec<Value>,
+        records: impl IntoIterator<Item = Value>,
     ) -> Result<usize, String> {
         let indexed = self
             .manager
@@ -1959,11 +1966,10 @@ impl Drop for WorkspaceLease {
     }
 }
 
-fn validate_workspace_records(records: &[Value]) -> Result<(), String> {
-    if records.len() > MAX_RECORDS_PER_WRITE {
+fn validate_workspace_record_count(record_count: usize) -> Result<(), String> {
+    if record_count > MAX_RECORDS_PER_WRITE {
         return Err(format!(
-            "Workspace write contains {} records; maximum is {MAX_RECORDS_PER_WRITE}",
-            records.len()
+            "Workspace write contains {record_count} records; maximum is {MAX_RECORDS_PER_WRITE}"
         ));
     }
     Ok(())
@@ -2060,14 +2066,9 @@ mod tests {
     #[test]
     fn workspace_write_budget_rejects_oversized_batches_and_records() {
         assert!(
-            validate_workspace_records(&vec![json!({"content":"x"}); MAX_RECORDS_PER_WRITE])
-                .is_ok()
+            validate_workspace_record_count(MAX_RECORDS_PER_WRITE).is_ok()
         );
-        assert!(validate_workspace_records(&vec![
-            json!({"content":"x"});
-            MAX_RECORDS_PER_WRITE + 1
-        ])
-        .is_err());
+        assert!(validate_workspace_record_count(MAX_RECORDS_PER_WRITE + 1).is_err());
         assert!(validate_workspace_record_size(MAX_RECORD_BYTES).is_ok());
         assert!(validate_workspace_record_size(MAX_RECORD_BYTES + 1).is_err());
     }
