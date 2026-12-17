@@ -9198,7 +9198,7 @@ async fn chat(
             .as_ref()
             .is_some_and(|plan| plan.reasoning.complexity >= 2)
             || query_plan.decomposed;
-        let evidence_selection = if should_select_evidence && selection_candidates.len() > 1 {
+        let mut evidence_selection = if should_select_evidence && selection_candidates.len() > 1 {
             match state
                 .runtime_manager
                 .lease_for_request(
@@ -9252,6 +9252,31 @@ async fn chat(
                 fallback_reason: None,
             }
         };
+        let valid_selected_ids = evidence_selection
+            .selected_chunk_ids
+            .iter()
+            .filter(|selected_id| {
+                selection_candidates
+                    .iter()
+                    .any(|chunk| &chunk.chunk_id == *selected_id)
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        if valid_selected_ids.is_empty() && !selection_candidates.is_empty() {
+            evidence_selection.selected_chunk_ids = selection_candidates
+                .iter()
+                .take(8)
+                .map(|chunk| chunk.chunk_id.clone())
+                .collect();
+            evidence_selection.reasoning_summary =
+                "Evidence selector returned no valid candidate IDs; retained bounded retrieval candidates."
+                    .into();
+            evidence_selection.source = "retrieval_rank_fallback";
+            evidence_selection.fallback_reason =
+                Some("selector returned no IDs from the staged Evidence candidate set".into());
+        } else {
+            evidence_selection.selected_chunk_ids = valid_selected_ids;
+        }
         evidence_selection_metadata = Some(json!({
             "selected_chunk_ids": evidence_selection.selected_chunk_ids.clone(),
             "reasoning_summary": evidence_selection.reasoning_summary.clone(),
