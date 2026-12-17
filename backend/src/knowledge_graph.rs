@@ -2678,12 +2678,20 @@ mod writer_ingest_tests {
             .unwrap();
         let command = IngestKnowledgeGraphCommand {
             request: GraphIngestRequest {
-                entities: vec![GraphEntityInput {
-                    name: "Active Directory".into(),
-                    entity_type: "technology".into(),
-                    identity_key: "technology:active-directory".into(),
-                    aliases: vec!["AD".into()],
-                }],
+                entities: vec![
+                    GraphEntityInput {
+                        name: "Active Directory".into(),
+                        entity_type: "technology".into(),
+                        identity_key: "technology:active-directory".into(),
+                        aliases: vec!["AD".into()],
+                    },
+                    GraphEntityInput {
+                        name: "Missing Dependency".into(),
+                        entity_type: "technology".into(),
+                        identity_key: "technology:missing".into(),
+                        aliases: Vec::new(),
+                    },
+                ],
                 relations: vec![GraphRelationInput {
                     subject_identity_key: "technology:active-directory".into(),
                     predicate: "depends_on".into(),
