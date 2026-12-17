@@ -3898,3 +3898,13 @@ Next:
 - 수정: boolean 필드 기본값 판정을 명시적 비교로 변경. Admission reservation은 `ctx._source.cleanup_requested != true`, release는 `ctx._source.cleanup_requested == true` 및 `ctx._source.workspace_expired == true`를 사용. nullable/missing 값은 false로 취급하면서 Painless primitive Elvis 사용을 제거함. Workspace 상태 전이와 admission 데이터 구조는 변경하지 않음.
 - 코드 수정 커밋: 8ebea07bd90438b4a91534a4374da8bfc0ac2d6e.
 - 검증 상태: 코드 수정 반영 완료. 새 Windows CI에서 Elasticsearch E2E, 전체 Backend 테스트 및 Backend Release Build 통과 여부 확인 필요. 아직 해결 완료로 판정하지 않음.
+
+
+## 2026-12-17 Run #823 실패 분석 및 Task target 검색 수정
+- Run #823 (ID 49955758618, SHA 8ebea07bd90438b4a91534a4374da8bfc0ac2d6e): Frontend, Asset Agent, Game E2E SDK 통과. Backend에서 Elasticsearch E2E 1건 실패, 1133 passed / 1 failed / 4 ignored. Backend Release Build는 테스트 실패로 skip.
+- 이전 Run #822의 Painless primitive Elvis compile 오류는 해소됨. 이번 테스트는 task admission 및 enqueue 이후 동시 claim 검증까지 진행했으며 Elasticsearch 프로세스도 테스트 종료 시 살아 있었음.
+- 실패 assertion: cognitive_workspace.rs:2164, exactly one concurrent worker may own a Task Workspace lease; 두 claim 결과 모두 None (left 0, right 1). 이전 스크립트 컴파일 오류와는 별개의 실패.
+- 원인 분석: claim_task_inner()가 target_id 조건을 Elasticsearch term query의 task.target_id 필드에 직접 적용하고 있었음. Workspace index는 dynamic mapping을 사용하고 task.target_id는 문자열이므로 Elasticsearch 기본 dynamic string mapping에서 해당 필드는 text이며 exact-match 용 keyword multi-field가 생성됨. term query를 analyzed text field에 적용하면 agent-worker 같은 원문 전체가 일치하지 않아 올바른 target의 task까지 검색 후보에서 제외됨. 후보 문서가 0건이 되어 두 worker 모두 None을 반환.
+- 수정: target filter를 task.target_id에서 task.target_id.keyword로 변경하여 exact-match keyword subfield를 조회하도록 수정. 잘못된 target은 계속 제외되고 일치하는 target만 claim 후보가 됨. Task lease script, retry/ownership fence 및 task document schema는 변경하지 않음.
+- 코드 커밋: e4a89334763032e288957824ab58c5f8d3a4fc29.
+- 검증 상태: 정적 mapping/query 분석과 CI 로그 원인 확인 완료. 다음 Windows CI에서 wrong-target rejection, exactly-one concurrent claim, lease expiry/reclaim, 전체 Backend suite 및 Release Build를 검증해야 함.
