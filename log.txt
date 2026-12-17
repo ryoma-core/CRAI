@@ -1131,3 +1131,29 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Corrective production fix: set multi_match lenient=true for this intentionally heterogeneous metadata wildcard. Text fields remain searchable; incompatible numeric/boolean metadata fields are ignored rather than aborting the whole workspace search.
 - Frontend lint also caught React's setState-in-effect rule in the Vercel preview branch. Corrected by initializing Backend/Runtime state directly as disconnected when on a *.vercel.app production host, and making preview effects return without synchronous state updates. This keeps the Vercel page static and prevents /health/API startup polling.
 - Run 905 confirmed the integration harness compiles and Clippy passes. The new Elasticsearch numeric-field correction and frontend lint correction are committed together and require a fresh CI run. Full Chat HTTP E2E is still not PASS until that rerun completes.
+
+
+## CI Run 906 failure analysis and Full Chat response-language correction (2026-12-17)
+
+- GitHub Actions CRAI CI Run 906 (`50011652526`) was triggered by master commit `3c893105cadc922dcdb501f4944192301292a577`.
+- Frontend job passed all checks: lint, button contracts, standard production build, Vercel root-path production build, and Vercel static asset-path contract. Asset Agent and Game E2E SDK jobs also passed.
+- Backend formatting, `cargo check`, and Clippy passed. Elasticsearch 9.6.0 started successfully, the Cognitive Workspace indices were created, and the full backend test binary ran.
+- Backend tests: 1,150 passed, 1 failed, 4 ignored. The only failure was `chat_http_e2e::full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_workspace`, at the assertion requiring the literal phrase `Kerberos 설정 문제`.
+- The HTTP handler intentionally enforces a fail-closed answer gate when evidence claims cannot be independently verified. The deterministic CI mock does not configure an independent reviewer identity/model, so the final user-facing result can be the Korean abstention message rather than the mock's normal Korean answer. The previous assertion incorrectly treated the abstention path as a response-language regression.
+- Corrected the E2E assertion in commit `99a5e2f28a74728accf109d22cabec14251ba743`: assert that the final response contains Hangul for every outcome, and explicitly require the Korean abstention wording when the answer gate reports `blocked`. This does not weaken the production answer gate or bypass evidence verification.
+- This test correction is pending a fresh Windows CI run. It must not be marked verified until Run 907 or a later run passes.
+
+### Separate GitHub Pages workflow failure
+
+- Pages workflow Run 15 (`50011652578`) built the frontend and prepared the Pages artifact successfully, then failed at `actions/configure-pages@v5`.
+- Exact error: `Resource not accessible by integration` while attempting to create the GitHub Pages site. This is a repository/app permission or Pages enablement issue, not a frontend build or Vercel asset-path failure.
+- The requested `crai-six.vercel.app` deployment remains visual-only and does not depend on GitHub Pages, Backend, Elasticsearch, or Qwen4. Vercel build-mode contracts passed in CRAI CI Run 906.
+- Do not claim the live Vercel domain has redeployed until the Vercel deployment status confirms it. GitHub Pages workflow failure remains separately classified and must not be confused with the CRAI CI backend failure.
+
+### Next actions
+
+1. Verify commit `99a5e2f` with a fresh Windows CRAI CI run.
+2. If the Full Chat HTTP E2E still fails, inspect the exact response body and answer-gate metadata before changing production policy.
+3. Keep the independent-reviewer requirement fail-closed; do not weaken it to make a mock test green.
+4. Continue the remaining live-path audit for bounded Chunk streaming, evidence byte/token budgets, iterative retrieval, and final ACK cleanup.
+5. Keep existing Item, Chunk, Generation, Embeddings, BM25, and HNSW durable data unchanged.
