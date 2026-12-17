@@ -6,7 +6,9 @@
 //! crashes. Shared indices are partitioned by workspace_id; we never create an
 //! Elasticsearch index per user request.
 
+use bytes::{Bytes, BytesMut};
 use reqwest::{Client, RequestBuilder, StatusCode};
+use std::ops::Range;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -429,31 +431,22 @@ impl WorkspaceManager {
     }
 
     async fn send_bulk_batch(&self, url: &str, batch: &mut Vec<BulkItem>) -> Result<usize, String> {
-        let mut pending = std::mem::take(batch);
+        let pending = std::mem::take(batch);
+        let (mut body, mut item_ranges) = bulk_body_from_items(pending);
+        let mut pending_count = item_ranges.len();
         let mut indexed = 0usize;
 
         for attempt in 0..=MAX_BULK_RETRIES {
-            if pending.is_empty() {
+            if pending_count == 0 {
                 break;
-            }
-
-            let mut body = Vec::with_capacity(pending.iter().fold(0usize, |total, item| {
-                total
-                    .saturating_add(item.action.len())
-                    .saturating_add(item.source.len())
-                    .saturating_add(2)
-            }));
-            for item in &pending {
-                body.extend_from_slice(&item.action);
-                body.push(b'\n');
-                body.extend_from_slice(&item.source);
-                body.push(b'\n');
             }
 
             let response = self
                 .authenticated(self.client.post(url))
                 .header("Content-Type", "application/x-ndjson")
-                .body(body)
+                // Bytes clones share the same immutable allocation. A transport
+                // retry therefore does not rebuild or duplicate the whole body.
+                .body(body.clone())
                 .send()
                 .await;
 
@@ -493,27 +486,25 @@ impl WorkspaceManager {
                 .json()
                 .await
                 .map_err(|error| format!("Elasticsearch bulk response was invalid: {error}"))?;
-            let success_flags = bulk_item_success_flags(&payload, pending.len())?;
-            let mut failed = Vec::new();
-            for (item, succeeded) in pending.into_iter().zip(success_flags) {
-                if succeeded {
-                    indexed += 1;
-                } else {
-                    failed.push(item);
-                }
-            }
+            let success_flags = bulk_item_success_flags(&payload, pending_count)?;
+            let (failed_body, failed_ranges, succeeded) =
+                retain_failed_bulk_items(&body, &item_ranges, &success_flags)?;
+            indexed += succeeded;
 
-            if failed.is_empty() {
+            if failed_ranges.is_empty() {
                 break;
             }
             if attempt == MAX_BULK_RETRIES {
                 return Err(format!(
                     "Elasticsearch rejected {} Bulk item(s) after {} attempts",
-                    failed.len(),
+                    failed_ranges.len(),
                     MAX_BULK_RETRIES + 1
                 ));
             }
-            pending = failed;
+            // Drop the acknowledged batch body and keep only failed item bytes.
+            body = failed_body;
+            item_ranges = failed_ranges;
+            pending_count = item_ranges.len();
             tokio::time::sleep(Duration::from_millis(100u64 << attempt)).await;
         }
 
@@ -2011,6 +2002,56 @@ impl Drop for WorkspaceLease {
             task.abort();
         }
     }
+}
+
+fn bulk_body_from_items(items: Vec<BulkItem>) -> (Bytes, Vec<Range<usize>>) {
+    let capacity = items.iter().fold(0usize, |total, item| {
+        total
+            .saturating_add(item.action.len())
+            .saturating_add(item.source.len())
+            .saturating_add(2)
+    });
+    let mut body = BytesMut::with_capacity(capacity);
+    let mut ranges = Vec::with_capacity(items.len());
+    for item in items {
+        let start = body.len();
+        body.extend_from_slice(&item.action);
+        body.extend_from_slice(b"\n");
+        body.extend_from_slice(&item.source);
+        body.extend_from_slice(b"\n");
+        ranges.push(start..body.len());
+    }
+    (body.freeze(), ranges)
+}
+
+/// Retain only failed NDJSON item slices for an item-level retry. The original
+/// batch body is immutable/ref-counted, so retrying transport failures is cheap.
+fn retain_failed_bulk_items(
+    body: &Bytes,
+    ranges: &[Range<usize>],
+    success_flags: &[bool],
+) -> Result<(Bytes, Vec<Range<usize>>, usize), String> {
+    if ranges.len() != success_flags.len() {
+        return Err("Elasticsearch Bulk item result count did not match the request".into());
+    }
+    let failed_bytes = ranges
+        .iter()
+        .zip(success_flags)
+        .filter(|(_, succeeded)| !**succeeded)
+        .fold(0usize, |total, (range, _)| total.saturating_add(range.len()));
+    let mut failed_body = BytesMut::with_capacity(failed_bytes);
+    let mut failed_ranges = Vec::with_capacity(ranges.len());
+    let mut indexed = 0usize;
+    for (range, succeeded) in ranges.iter().zip(success_flags) {
+        if *succeeded {
+            indexed += 1;
+            continue;
+        }
+        let start = failed_body.len();
+        failed_body.extend_from_slice(&body[range.clone()]);
+        failed_ranges.push(start..failed_body.len());
+    }
+    Ok((failed_body.freeze(), failed_ranges, indexed))
 }
 
 fn bulk_item_success_flags(payload: &Value, expected_items: usize) -> Result<Vec<bool>, String> {
