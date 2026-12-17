@@ -740,3 +740,7 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - The Evidence re-read vector was still in scope after the bounded prompt was built. Added an explicit `drop(workspace_evidence_chunks)` alongside `drop(chunks)` immediately after context assembly.
 - The LLM inference phase now retains only the bounded prompt/citation envelope, not the source Chunk/Evidence body vectors.
 - Commit: `158fd5e6abbcc5f4989dc9fd94fb0a10f39e34a5`.
+
+
+- Follow-up: also explicitly drops the Cold Archive fallback body vector before inference, after its selected evidence has been staged and the bounded prompt has been assembled.
+- Commit: `24f01a97208d692793c91c511570ece16597d786`.
