@@ -299,3 +299,13 @@ This is a direct reduction in recurring Lucene write work. Expected benefit is l
 - No JVM heap, index mapping, shard, replica, or refresh setting was changed.
 
 - 2026-12-17: Triggering the Windows CRAI CI workflow for the heartbeat write-amplification change and PowerShell telemetry collector; results pending.
+
+
+## CI pause requested by user (2026-12-17)
+
+- User requested that CI be paused while the complete implementation batch is performed, then re-enabled for a consolidated validation pass.
+- Updated `.github/workflows/backend-ci.yml` in commit `3e810589ec662eedef1773e7c052a3b05b6c3213`.
+- Automatic `push` and `pull_request` triggers are temporarily removed. `workflow_dispatch` remains enabled so the final validation can be started manually.
+- This is a reversible workflow-trigger pause, not deletion of the CI workflow. Re-enable the original push-to-master and pull-request triggers after implementation is complete.
+- GitHub connector exposes workflow-run reads and reruns but no cancel-workflow-run action. The already-running CI #861 may therefore continue to completion; the trigger pause prevents subsequent pushes from launching more automatic runs.
+- Do not claim CI #861 was cancelled. Its final status must be checked separately.
