@@ -1570,6 +1570,34 @@ mod tests {
         )
         .unwrap();
         let queries = vec!["alpha token".to_string(), "beta token".to_string()];
+        let (ranked_refs, ranked_trace) = retriever
+            .search_hybrid_chunk_refs_with_trace(queries.clone(), 3)
+            .await;
+        assert!(!ranked_refs.is_empty());
+        assert!(!ranked_trace.channel_metrics.is_empty());
+        let resolved = retriever.load_ranked_chunk_batch(&ranked_refs[..ranked_refs.len().min(2)]);
+        assert_eq!(
+            resolved
+                .iter()
+                .map(|chunk| chunk.chunk_id.as_str())
+                .collect::<Vec<_>>(),
+            ranked_refs
+                .iter()
+                .take(2)
+                .map(|reference| reference.chunk_id.as_str())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            resolved
+                .iter()
+                .map(|chunk| chunk.score)
+                .collect::<Vec<_>>(),
+            ranked_refs
+                .iter()
+                .take(2)
+                .map(|reference| reference.score)
+                .collect::<Vec<_>>()
+        );
         let results = retriever.search_hybrid_queries(queries.clone(), 3).await;
         let ids = results
             .iter()
