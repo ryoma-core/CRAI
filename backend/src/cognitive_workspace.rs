@@ -717,7 +717,7 @@ impl WorkspaceManager {
             "{}/_update/{metadata_id}?retry_on_conflict=10&refresh=true",
             self.index_name(WorkspaceIndex::Metadata)
         ))?;
-        let response: Value = self.authenticated(self.client.post(&url))
+        let response = self.authenticated(self.client.post(&url))
             .json(&json!({
                 "script": {
                     "lang": "painless",
@@ -725,11 +725,19 @@ impl WorkspaceManager {
                     "params": { "admission_id": admission_id }
                 }
             }))
-            .send().await
-            .map_err(|error| format!("Workspace task admission reservation failed: {error}"))?
-            .error_for_status()
-            .map_err(|error| format!("Workspace task admission reservation failed: {error}"))?
-            .json().await
+            .send()
+            .await
+            .map_err(|error| format!("Workspace task admission reservation request failed: {error}"))?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            return Err(format!(
+                "Workspace task admission reservation failed: HTTP {status}: {body}"
+            ));
+        }
+        let response: Value = response
+            .json()
+            .await
             .map_err(|error| format!("Workspace admission response was invalid: {error}"))?;
         if response.get("result").and_then(Value::as_str) != Some("updated") {
             return Err("Workspace is closing and no longer accepts new Agent tasks".into());
