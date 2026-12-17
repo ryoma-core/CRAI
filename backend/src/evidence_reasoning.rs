@@ -158,7 +158,7 @@ fn protect_query_identifiers(query: &str) -> (String, Vec<(String, String)>) {
             if let Some((end, _)) = query[start + 1..].char_indices().find(|(_, ch)| *ch == '\x60') {
                 let absolute_end = start + 1 + end + 1;
                 let literal = query[start..absolute_end].to_string();
-                let placeholder = format!("CRAIQPH{:03}", code_index);
+                let placeholder = format!("QZPH{:03}", code_index);
                 code_index += 1;
                 protected.push((placeholder.clone(), literal));
                 output.push_str(&placeholder);
@@ -190,7 +190,7 @@ fn protect_query_identifiers(query: &str) -> (String, Vec<(String, String)>) {
             let before_ok = start == 0 || !output[..start].chars().next_back().is_some_and(char::is_alphanumeric);
             let after_ok = end == output.len() || !output[end..].chars().next().is_some_and(char::is_alphanumeric);
             if before_ok && after_ok {
-                let placeholder = format!("CRAIQPH{:03}", code_index);
+                let placeholder = format!("QZPH{:03}", code_index);
                 code_index += 1;
                 let original = output[start..end].to_string();
                 output.replace_range(start..end, &placeholder);
@@ -219,7 +219,7 @@ pub async fn translate_korean_retrieval_query(
     }
 
     let (protected_query, protected_identifiers) = protect_query_identifiers(original_query);
-    let system = "You are CRAI's Korean-to-English retrieval-query translator. Translate the supplied Korean query into concise, faithful English for searching an English technical knowledge base. Do not answer, summarize, explain, broaden, or add search constraints. Preserve negation, uncertainty, versions, numbers, technical meaning, and word relationships. Copy every CRAIQPH### placeholder exactly once and in its original spelling. Return ONLY a JSON object: {\"retrieval_query\":\"...\"}.";
+    let system = "You are CRAI's Korean-to-English retrieval-query translator. Translate the supplied Korean query into concise, faithful English for searching an English technical knowledge base. Do not answer, summarize, explain, broaden, or add search constraints. Preserve negation, uncertainty, versions, numbers, technical meaning, and word relationships. Copy every QZPH### placeholder exactly once and in its original spelling. Return ONLY a JSON object: {\"retrieval_query\":\"...\"}.";
     let request = json!({
         "source_language": "ko",
         "target_language": "en",
@@ -445,6 +445,28 @@ pub async fn select_evidence(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_hangul_for_query_translation() {
+        assert!(contains_hangul("Kerberos 인증 실패"));
+        assert!(!contains_hangul("Kerberos authentication failure"));
+    }
+
+    #[test]
+    fn protects_technical_identifiers_and_inline_code() {
+        let query = "Active Directory에서 `Get-ADUser -Identity alice`와 Kerberos 오류를 분석해 줘";
+        let (protected, identifiers) = protect_query_identifiers(query);
+        assert!(!protected.contains("Active Directory"));
+        assert!(!protected.contains("Kerberos"));
+        assert!(!protected.contains("Get-ADUser"));
+        assert_eq!(identifiers.len(), 3);
+        let mut restored = protected;
+        for (placeholder, original) in identifiers {
+            assert_eq!(restored.matches(&placeholder).count(), 1);
+            restored = restored.replace(&placeholder, &original);
+        }
+        assert_eq!(restored, query);
+    }
 
     #[test]
     fn bounds_and_deduplicates_follow_up_queries() {
