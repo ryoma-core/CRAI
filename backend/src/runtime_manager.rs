@@ -354,6 +354,8 @@ impl Drop for DistributedAdmissionLease {
         let _ = self.stop.send(true);
         let writer = self.writer.clone();
         let pool = self.pool.clone();
+        #[cfg(not(test))]
+        let _ = &pool;
         let lease_id = self.lease_id.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
@@ -440,6 +442,8 @@ async fn renew_distributed_admission_lease(
     now_unix: i64,
     expires_at_unix: i64,
 ) -> Result<bool, String> {
+    #[cfg(not(test))]
+    let _ = pool;
     if let Some(writer) = writer {
         let result = writer.execute("runtime-admission-renew-lease", vec![
             crate::sqlite_writer::WriteStatement::new(
