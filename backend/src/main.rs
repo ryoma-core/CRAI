@@ -9178,27 +9178,13 @@ async fn chat(
 
         // Complex requests receive a bounded LLM evidence-selection pass.
         // The model can select only chunk IDs already returned by authoritative retrieval.
-        // Selection must operate on the same bounded candidate set that was
-        // actually staged into the Evidence index. If optional ES staging was
-        // unavailable, retain only the top eight local candidates.
-        let selection_candidates = if workspace_evidence_candidate_ids.is_empty() {
-            chunks.iter().take(8).cloned().collect::<Vec<_>>()
-        } else {
-            chunks
-                .iter()
-                .filter(|chunk| {
-                    workspace_evidence_candidate_ids
-                        .iter()
-                        .any(|candidate_id| candidate_id == &chunk.chunk_id)
-                })
-                .cloned()
-                .collect::<Vec<_>>()
-        };
+        // `chunks` already contains only the bounded Workspace candidate IDs
+        // (or the top-eight local fallback set), so selection can borrow it.
         let should_select_evidence = cognitive_plan
             .as_ref()
             .is_some_and(|plan| plan.reasoning.complexity >= 2)
             || query_plan.decomposed;
-        let mut evidence_selection = if should_select_evidence && selection_candidates.len() > 1 {
+        let mut evidence_selection = if should_select_evidence && chunks.len() > 1 {
             match state
                 .runtime_manager
                 .lease_for_request(
@@ -9221,14 +9207,14 @@ async fn chat(
                         &reasoning_runtime_url,
                         &reasoning_model,
                         &query,
-                        &selection_candidates,
+                        &chunks,
                     )
                     .await;
                     drop(lease);
                     selection
                 }
                 Err(error) => evidence_reasoning::EvidenceSelection {
-                    selected_chunk_ids: selection_candidates
+                    selected_chunk_ids: chunks
                         .iter()
                         .take(6)
                         .map(|chunk| chunk.chunk_id.clone())
@@ -9241,7 +9227,7 @@ async fn chat(
             }
         } else {
             evidence_reasoning::EvidenceSelection {
-                selected_chunk_ids: selection_candidates
+                selected_chunk_ids: chunks
                     .iter()
                     .take(8)
                     .map(|chunk| chunk.chunk_id.clone())
@@ -9256,14 +9242,14 @@ async fn chat(
             .selected_chunk_ids
             .iter()
             .filter(|selected_id| {
-                selection_candidates
+                chunks
                     .iter()
                     .any(|chunk| &chunk.chunk_id == *selected_id)
             })
             .cloned()
             .collect::<Vec<_>>();
-        if valid_selected_ids.is_empty() && !selection_candidates.is_empty() {
-            evidence_selection.selected_chunk_ids = selection_candidates
+        if valid_selected_ids.is_empty() && !chunks.is_empty() {
+            evidence_selection.selected_chunk_ids = chunks
                 .iter()
                 .take(8)
                 .map(|chunk| chunk.chunk_id.clone())
@@ -9284,19 +9270,12 @@ async fn chat(
             "fallback_reason": evidence_selection.fallback_reason.clone(),
             "candidate_count": retrieval_candidate_count
         }));
-        let selected_chunks = evidence_selection
-            .selected_chunk_ids
-            .iter()
-            .filter_map(|selected_id| {
-                selection_candidates
-                    .iter()
-                    .find(|chunk| &chunk.chunk_id == selected_id)
-                    .cloned()
-            })
-            .collect::<Vec<_>>();
-        if !selected_chunks.is_empty() {
-            chunks = selected_chunks;
-        }
+        chunks.retain(|chunk| {
+            evidence_selection
+                .selected_chunk_ids
+                .iter()
+                .any(|selected_id| selected_id == &chunk.chunk_id)
+        });
         if let Some(workspace) = cognitive_workspace_lease.as_ref() {
             let selection_record = json!({
                 "record_kind": "evidence_selection",
