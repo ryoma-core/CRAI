@@ -796,3 +796,14 @@ All ceilings above are implementation bounds, not measured performance claims. F
   - `6b5a7eed9a9a168ecc56549110590ce39caf8cde` final Evidence read includes follow-up query results.
   - `b5a2af5d31328e925f3602fd085351af1abcd2bb` enforce one-round stop and record follow-up metadata.
 - Validation status: source-level review only. Windows rustfmt, cargo check, Clippy, unit tests, and real Elasticsearch E2E have not run. Automatic CI remains paused; no runtime was started and no durable Item/Chunk/Generation data or Elasticsearch configuration was changed.
+
+
+### Evidence-first selector input and duplicate SQLite read removal (2026-12-17)
+
+- Corrected the initial selector input path: when the execution Workspace has successfully staged and refreshed Evidence, the selector now reads its candidate bodies from the Elasticsearch Evidence index.
+- Removed the redundant second SQLite Chunk-body read from the normal successful Workspace path. The first SQLite bounded batches are used only for Documents ingestion and are released after Bulk ACK; Evidence selection consumes the shared Elasticsearch view.
+- The bounded SQLite reader remains available for optional-mode fallback when the Workspace Evidence read yields no usable candidates.
+- The final selected-Evidence completeness check remains independent and re-reads the selected records from Elasticsearch using the original question plus validated follow-up queries.
+- This aligns the order with the intended architecture: SQLite source read -> Elasticsearch Documents -> Evidence -> LLM evidence selection -> optional bounded follow-up -> final Evidence aggregation.
+- Commit: `25d05697494506f2e44992ce0fc0cd953125428a`.
+- Validation remains source-level only; Windows formatting/build/tests and Elasticsearch E2E are still required.
