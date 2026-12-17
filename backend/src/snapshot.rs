@@ -534,7 +534,6 @@ pub async fn get_snapshot(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
 
     struct TestDir(PathBuf);
 
@@ -589,6 +588,7 @@ mod tests {
 
         assert_eq!(first_hash, second_hash);
         let blob = blob_path(&storage, &first_hash).expect("blob path");
+        assert!(blob.is_file(), "deduplicated blob must remain on disk");
     }
 
     #[test]
