@@ -8860,13 +8860,70 @@ async fn chat(
             ));
         }
 
-        // Preserve the existing downstream retrieval metadata and prompt path
-        // while ensuring Elasticsearch ingestion itself never holds all Chunk
-        // bodies at once. The next Evidence-context stage will remove this
-        // compatibility materialization after ES-backed aggregation is wired.
-        let mut chunks = retriever.load_ranked_chunk_batch(&ranked_chunk_refs);
-        chunks.extend(archive_chunks);
-        let retrieval_candidate_count = chunks.len();
+        // Only materialize the bounded Evidence candidate set after the
+        // Elasticsearch search has selected it. The complete retrieval result
+        // remains IDs/scores; full top-K Chunk bodies are not retained.
+        let retrieval_candidate_count = ranked_chunk_refs.len() + archive_chunks.len();
+        let candidate_ids = if workspace_evidence_candidate_ids.is_empty() {
+            let mut ids = ranked_chunk_refs
+                .iter()
+                .take(8)
+                .map(|reference| reference.chunk_id.clone())
+                .collect::<Vec<_>>();
+            for archive in &archive_chunks {
+                if ids.len() >= 8 {
+                    break;
+                }
+                ids.push(archive.chunk_id.clone());
+            }
+            ids
+        } else {
+            workspace_evidence_candidate_ids
+                .iter()
+                .take(8)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let selected_ranked_refs = candidate_ids
+            .iter()
+            .filter_map(|candidate_id| {
+                ranked_chunk_refs
+                    .iter()
+                    .find(|reference| &reference.chunk_id == candidate_id)
+                    .cloned()
+            })
+            .collect::<Vec<_>>();
+        let mut chunks = retriever.load_ranked_chunk_batch(&selected_ranked_refs);
+        for candidate_id in &candidate_ids {
+            if let Some(archive) = archive_chunks
+                .iter()
+                .find(|chunk| &chunk.chunk_id == candidate_id)
+            {
+                chunks.push(archive.clone());
+            }
+        }
+        let mut returned_candidate_metadata = ranked_chunk_refs
+            .iter()
+            .enumerate()
+            .map(|(index, reference)| json!({
+                "source_kind": "knowledge_chunk",
+                "chunk_id": reference.chunk_id,
+                "document_id": Value::Null,
+                "final_rank": index + 1,
+                "retrieval_score_type": "rrf_fusion",
+                "retrieval_score": reference.score,
+                "fusion_score": reference.score
+            }))
+            .collect::<Vec<_>>();
+        returned_candidate_metadata.extend(archive_chunks.iter().enumerate().map(|(index, chunk)| json!({
+            "source_kind": "archive_message",
+            "chunk_id": chunk.chunk_id,
+            "document_id": chunk.document_id,
+            "final_rank": ranked_chunk_refs.len() + index + 1,
+            "retrieval_score_type": "archive_lexical_overlap",
+            "retrieval_score": chunk.score,
+            "fusion_score": Value::Null
+        })));
 
         // Keep the exact retrieved evidence attached to this QueryExecution.
         // The durable Knowledge Generation remains authoritative; these rows
@@ -8930,7 +8987,7 @@ async fn chat(
                 .map(|plan| plan.intent.as_str())
                 .unwrap_or("general_conversation"),
             json!({
-                "candidate_count": chunks.len(),
+                "candidate_count": retrieval_candidate_count,
                 "vector_channel_available": vector_usable,
                 "retrieval_strategy": "multi_query_hybrid_rrf",
                 "retrieval_route_plan": retrieval_route_plan.as_json()
@@ -8951,7 +9008,7 @@ async fn chat(
         retrieval_run_metadata = Some(json!({
             "status": retrieval_status,
             "knowledge_candidate_count": knowledge_candidate_count,
-            "final_candidate_count": chunks.len(),
+            "final_candidate_count": retrieval_candidate_count,
             "hook_lifecycle": retrieval_hook_event,
             "schema": "cr-retrieval-run/1.0.0",
             "parent_execution_id": parent_execution_id,
@@ -8995,15 +9052,7 @@ async fn chat(
                 "result_count": archive_fallback_count,
                 "reason": "active_knowledge_insufficient"
             },
-            "returned_candidates": chunks.iter().enumerate().map(|(index, chunk)| json!({
-                "source_kind": if chunk.source_path.starts_with("cold-archive://") { "archive_message" } else { "knowledge_chunk" },
-                "chunk_id": chunk.chunk_id,
-                "document_id": chunk.document_id,
-                "final_rank": index + 1,
-                "retrieval_score_type": if chunk.source_path.starts_with("cold-archive://") { "archive_lexical_overlap" } else { "rrf_fusion" },
-                "retrieval_score": chunk.score,
-                "fusion_score": if chunk.source_path.starts_with("cold-archive://") { Value::Null } else { json!(chunk.score) }
-            })).collect::<Vec<_>>()
+            "returned_candidates": returned_candidate_metadata
         }));
         database::persist_retrieval_run_queued(
             state.user_writer.clone(),
@@ -9056,7 +9105,7 @@ async fn chat(
                 json!({
                     "parent_execution_id": parent_execution_id,
                     "query_execution_id": query_execution_id,
-                    "candidate_count": chunks.len(),
+                    "candidate_count": retrieval_candidate_count,
                     "retrieval_top_k": retrieval_top_k,
                     "strategy": "multi_query_hybrid_rrf",
                     "vector_channel_available": vector_usable,
@@ -9089,7 +9138,7 @@ async fn chat(
                         "query_execution_id": query_execution_id,
                         "retrieval_run_id": retrieval_run_id,
                         "parent_execution_id": parent_execution_id,
-                        "candidate_count": chunks.len(),
+                        "candidate_count": retrieval_candidate_count,
                         "retrieval_top_k": retrieval_top_k,
                         "strategy": "multi_query_hybrid_rrf",
                         "vector_channel_available": vector_usable,
@@ -9119,7 +9168,6 @@ async fn chat(
 
         // Complex requests receive a bounded LLM evidence-selection pass.
         // The model can select only chunk IDs already returned by authoritative retrieval.
-        let retrieval_candidate_count = chunks.len();
         // Selection must operate on the same bounded candidate set that was
         // actually staged into the Evidence index. If optional ES staging was
         // unavailable, retain only the top eight local candidates.
