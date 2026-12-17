@@ -396,14 +396,14 @@ function App() {
 
   const [runtime, setRuntime] = useState<
     'connected' | 'disconnected' | 'checking'
-  >('checking')
+  >(VISUAL_ONLY_PREVIEW ? 'disconnected' : 'checking')
   const [runtimeInfo, setRuntimeInfo] = useState<RuntimeStatus | null>(null)
   const [runtimeModel, setRuntimeModel] = useState<RuntimeModelInfo | null>(null)
   const [runtimeProfile, setRuntimeProfile] = useState<'general' | 'asset' | null>(null)
   const [runtimeProfileError, setRuntimeProfileError] = useState('')
   const [backendStatus, setBackendStatus] = useState<
     'connected' | 'disconnected' | 'checking'
-  >('checking')
+  >(VISUAL_ONLY_PREVIEW ? 'disconnected' : 'checking')
 
   const [error, setError] = useState('')
   const [selectedFiles, setSelectedFiles] = useState<File[]>([])
@@ -1022,11 +1022,7 @@ function App() {
   }
 
   const checkBackend = useCallback(async () => {
-    if (VISUAL_ONLY_PREVIEW) {
-      setBackendStatus('disconnected')
-      setRuntime('disconnected')
-      return
-    }
+    if (VISUAL_ONLY_PREVIEW) return
     try {
       const response = await fetch('/health', { cache: 'no-store' })
       const connected = response.ok
@@ -1055,11 +1051,7 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if (VISUAL_ONLY_PREVIEW) {
-      setBackendStatus('disconnected')
-      setRuntime('disconnected')
-      return
-    }
+    if (VISUAL_ONLY_PREVIEW) return
     let cancelled = false
     let inFlight = false
     const refreshBackend = async () => {

@@ -590,7 +590,8 @@ impl WorkspaceManager {
                             "multi_match": {
                                 "query": query,
                                 "fields": ["title^2", "content", "metadata.*"],
-                                "type": "best_fields"
+                                "type": "best_fields",
+                                "lenient": true
                             }
                         }]
                     }
