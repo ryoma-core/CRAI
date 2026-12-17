@@ -115,12 +115,20 @@ jobs:
           $arguments = '/c "{0}"' -f $esBatch
           $process = Start-Process -FilePath $env:ComSpec -ArgumentList $arguments -WorkingDirectory $esHome -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
 
+          # GITHUB_ENV applies only to later steps. Set process variables here
+          # because cargo test now runs in this same step.
+          $env:CRAI_ELASTICSEARCH_URL = 'http://127.0.0.1:9200'
+          $env:CRAI_ELASTICSEARCH_REQUIRED = 'true'
+          $env:CRAI_ELASTICSEARCH_INDEX_PREFIX = 'crai-workspace-ci-v1'
+          $env:CRAI_COGNITIVE_WORKSPACE_TTL_SECS = '21600'
+          $env:CRAI_ES_PROCESS_ID = [string]$process.Id
+
           @(
-            'CRAI_ELASTICSEARCH_URL=http://127.0.0.1:9200'
-            'CRAI_ELASTICSEARCH_REQUIRED=true'
-            'CRAI_ELASTICSEARCH_INDEX_PREFIX=crai-workspace-ci-v1'
-            'CRAI_COGNITIVE_WORKSPACE_TTL_SECS=21600'
-            "CRAI_ES_PROCESS_ID=$($process.Id)"
+            "CRAI_ELASTICSEARCH_URL=$env:CRAI_ELASTICSEARCH_URL"
+            "CRAI_ELASTICSEARCH_REQUIRED=$env:CRAI_ELASTICSEARCH_REQUIRED"
+            "CRAI_ELASTICSEARCH_INDEX_PREFIX=$env:CRAI_ELASTICSEARCH_INDEX_PREFIX"
+            "CRAI_COGNITIVE_WORKSPACE_TTL_SECS=$env:CRAI_COGNITIVE_WORKSPACE_TTL_SECS"
+            "CRAI_ES_PROCESS_ID=$env:CRAI_ES_PROCESS_ID"
           ) | Add-Content -LiteralPath $env:GITHUB_ENV -Encoding utf8
 
           $ready = $false
