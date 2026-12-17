@@ -8853,7 +8853,7 @@ async fn chat(
             "fallback_reasons": retrieval_trace.fallback_reasons,
             "archive_fallback": {
                 "attempted": archive_fallback_attempted,
-                "used": !archive_fallback_hits.is_empty(),
+                "used": archive_fallback_count > 0,
                 "result_count": archive_fallback_count,
                 "reason": "active_knowledge_insufficient"
             },
