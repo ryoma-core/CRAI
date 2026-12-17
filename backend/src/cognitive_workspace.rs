@@ -2222,7 +2222,11 @@ mod tests {
     #[test]
     fn workspace_heartbeat_updates_only_metadata_lease_records() {
         let request = workspace_heartbeat_update("workspace-1", 1234);
-        let filters = request.pointer("/query/bool/filter").unwrap().as_array().unwrap();
+        let filters = request
+            .pointer("/query/bool/filter")
+            .unwrap()
+            .as_array()
+            .unwrap();
         assert_eq!(filters.len(), 2);
         assert_eq!(filters[0]["term"]["workspace_id"], "workspace-1");
         assert_eq!(
@@ -2230,7 +2234,9 @@ mod tests {
             json!(["workspace_created", "agent_task"])
         );
         assert_eq!(
-            request.pointer("/script/params/expires_at").and_then(Value::as_i64),
+            request
+                .pointer("/script/params/expires_at")
+                .and_then(Value::as_i64),
             Some(1234)
         );
     }
