@@ -1260,3 +1260,11 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Follow-up review found the legacy launcher delegation should inspect PowerShell's immediate success status rather than a potentially stale external-process LASTEXITCODE. Corrected in commit 82dc8c3b4d569802bdce32b984710628ddbbbec1.
 - Follow-up CI Run 50036933467 is validating that final correction. At log update time, PowerShell parser validation, Frontend, Asset Agent, and Game E2E SDK checks have passed; Backend is running its Elasticsearch-backed test step. Do not deploy until this run completes successfully.
 - After CI passes, deployment remains a separate explicit local step: git pull, run scripts\Install-CraiLauncher.ps1, then validate crai status/start. The install script preserves the existing 1,031-line launcher as crai-legacy.ps1 before replacing the active entrypoint.
+
+## Knowledge Sync live progress monitor (2026-12-17)
+
+- Added scripts/Watch-CRAIKnowledgeSync.ps1 (commit e583217022c0529fa95679ef7655fe174bdc2e93).
+- The monitor polls the existing GET /api/knowledge/sync/status endpoint every 10 seconds by default and displays job status, current stage, elapsed time, job ID, and pause request state.
+- Verified from backend/src/knowledge_sync_job.rs that the persisted SyncJobRecord currently stores status and stage but has no completed/total item counters. Therefore the displayed percentage is explicitly a phase-boundary estimate (starting 0, inventory/extraction 20, embedding 55, retriever preparation 78, generation activation 90, navigation catalog 96, completed 100), not an exact file/chunk percentage.
+- The monitor is read-only: it only GETs status, does not start/resume/pause Sync, and Ctrl+C stops monitoring only. It does not modify Knowledge, SQLite, Generation, Chunk, Embedding, BM25, ANN/HNSW, or Elasticsearch data.
+- To run after pulling master: .\scripts\Watch-CRAIKnowledgeSync.ps1. The exact item-level percentage requires adding durable progress counters to the backend pipeline; that is not claimed by this monitor.
