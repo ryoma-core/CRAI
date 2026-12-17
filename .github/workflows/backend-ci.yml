@@ -91,8 +91,8 @@ jobs:
           # isolated, loopback-only node and must explicitly disable security
           # so the unauthenticated HTTP health probe and CRAI E2E client agree.
           $configPath = Join-Path $esHome 'config/elasticsearch.yml'
-          $dataPath = (Join-Path $installRoot 'data').Replace('\\', '/')
-          $logsPath = (Join-Path $installRoot 'logs').Replace('\\', '/')
+          $dataPath = [IO.Path]::GetFullPath((Join-Path $installRoot 'data')).Replace([char]92, [char]47)
+          $logsPath = [IO.Path]::GetFullPath((Join-Path $installRoot 'logs')).Replace([char]92, [char]47)
           @"
 cluster.name: crai-ci
 node.name: crai-ci-node
