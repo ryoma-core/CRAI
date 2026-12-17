@@ -679,3 +679,7 @@ Inspected both Backend and Frontend source rather than assuming the ACK route wa
 - Bulk HTTP error diagnostics now read only a 64 KiB response prefix rather than calling `Response::text()` and retaining an unbounded error body.
 - Retry classification still uses HTTP status; the bounded prefix is only diagnostic context.
 - Commit: `9ff017a6339b3e09b4cc8e4d957fe72f56cd1b0c`.
+
+
+- Follow-up: applied the same 64 KiB diagnostic response prefix to Elasticsearch index creation, refresh, task enqueue, and task admission errors. This removes the remaining unbounded `Response::text()` reads in `cognitive_workspace.rs`.
+- Commit: `8c6d635e3f0632ec795e588c220be9d5b7f899f0`.
