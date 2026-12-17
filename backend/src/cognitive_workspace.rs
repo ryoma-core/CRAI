@@ -591,12 +591,15 @@ impl WorkspaceManager {
             .await
             .map_err(|error| format!("Elasticsearch search response read failed: {error}"))?
         {
-            if response_bytes.len().saturating_add(chunk.len()) > MAX_SEARCH_RESPONSE_BYTES {
+            if !append_bounded_response_chunk(
+                &mut response_bytes,
+                &chunk,
+                MAX_SEARCH_RESPONSE_BYTES,
+            ) {
                 return Err(format!(
                     "Elasticsearch workspace search response exceeds {MAX_SEARCH_RESPONSE_BYTES} bytes"
                 ));
             }
-            response_bytes.extend_from_slice(&chunk);
         }
         let payload: Value = serde_json::from_slice(&response_bytes)
             .map_err(|error| format!("Elasticsearch search response was invalid: {error}"))?;
@@ -1713,12 +1716,15 @@ impl WorkspaceManager {
             .await
             .map_err(|error| format!("Elasticsearch workspace context response read failed: {error}"))?
         {
-            if response_bytes.len().saturating_add(chunk.len()) > MAX_SEARCH_RESPONSE_BYTES {
+            if !append_bounded_response_chunk(
+                &mut response_bytes,
+                &chunk,
+                MAX_SEARCH_RESPONSE_BYTES,
+            ) {
                 return Err(format!(
                     "Elasticsearch workspace context response exceeds {MAX_SEARCH_RESPONSE_BYTES} bytes"
                 ));
             }
-            response_bytes.extend_from_slice(&chunk);
         }
         let payload: Value = serde_json::from_slice(&response_bytes)
             .map_err(|error| format!("Workspace context response was invalid: {error}"))?;
@@ -2013,6 +2019,18 @@ impl Drop for WorkspaceLease {
     }
 }
 
+fn append_bounded_response_chunk(
+    buffer: &mut Vec<u8>,
+    chunk: &[u8],
+    max_bytes: usize,
+) -> bool {
+    if buffer.len().saturating_add(chunk.len()) > max_bytes {
+        return false;
+    }
+    buffer.extend_from_slice(chunk);
+    true
+}
+
 fn bulk_body_from_items(items: Vec<BulkItem>) -> (Bytes, Vec<Range<usize>>) {
     let capacity = items.iter().fold(0usize, |total, item| {
         total
@@ -2208,6 +2226,15 @@ fn unix_time_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn search_response_buffer_never_exceeds_its_byte_budget() {
+        let mut buffer = Vec::new();
+        assert!(append_bounded_response_chunk(&mut buffer, b"abc", 3));
+        assert!(!append_bounded_response_chunk(&mut buffer, b"d", 3));
+        assert_eq!(buffer, b"abc");
+        assert!(append_bounded_response_chunk(&mut buffer, b"", 3));
+    }
 
     #[test]
     fn workspace_write_budget_rejects_oversized_batches_and_records() {
