@@ -518,6 +518,110 @@ mod tests {
         assert!(!contains_hangul("Kerberos authentication failure"));
     }
 
+    #[derive(Clone)]
+    struct MockTranslationState {
+        response_content: String,
+        last_request: std::sync::Arc<std::sync::Mutex<Option<Value>>>,
+    }
+
+    async fn mock_translation_endpoint(
+        axum::extract::State(state): axum::extract::State<MockTranslationState>,
+        axum::Json(request): axum::Json<Value>,
+    ) -> axum::Json<Value> {
+        *state.last_request.lock().unwrap() = Some(request);
+        axum::Json(json!({
+            "choices": [{
+                "message": {
+                    "content": state.response_content
+                }
+            }]
+        }))
+    }
+
+    async fn start_mock_translation_runtime(
+        response_content: &str,
+    ) -> (
+        String,
+        tokio::task::JoinHandle<()>,
+        std::sync::Arc<std::sync::Mutex<Option<Value>>>,
+    ) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let last_request = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let state = MockTranslationState {
+            response_content: response_content.to_owned(),
+            last_request: last_request.clone(),
+        };
+        let app = axum::Router::new()
+            .route("/v1/chat/completions", axum::routing::post(mock_translation_endpoint))
+            .with_state(state);
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{address}"), server, last_request)
+    }
+
+    #[tokio::test]
+    async fn korean_translation_http_round_trip_preserves_identifiers_and_request_contract() {
+        let response = r#"{"retrieval_query":"Find the cause of authentication failures in QZPH001 and QZPH002 using command QZPH000"}"#;
+        let (runtime_url, server, last_request) =
+            start_mock_translation_runtime(response).await;
+        let client = reqwest::Client::new();
+        let original = "Active Directory에서 `Get-ADUser -Identity alice`와 Kerberos 인증 실패 원인을 찾아줘";
+
+        let translated = translate_korean_retrieval_query(
+            &client,
+            &runtime_url,
+            "mock-qwen4",
+            original,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(
+            translated,
+            "Find the cause of authentication failures in Active Directory and Kerberos using command `Get-ADUser -Identity alice`"
+        );
+        assert!(!contains_hangul(&translated));
+
+        let request = last_request.lock().unwrap().clone().unwrap();
+        assert_eq!(request["model"], "mock-qwen4");
+        assert_eq!(request["temperature"], 0.0);
+        assert_eq!(request["max_tokens"], 256);
+        assert_eq!(request["stream"], false);
+        assert_eq!(request["messages"][1]["content"]["source_language"], "ko");
+        assert_eq!(request["messages"][1]["content"]["target_language"], "en");
+        let protected_query = request["messages"][1]["content"]["query"]
+            .as_str()
+            .unwrap();
+        assert!(!protected_query.contains("Active Directory"));
+        assert!(!protected_query.contains("Kerberos"));
+        assert!(!protected_query.contains("Get-ADUser"));
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn korean_translation_http_rejects_missing_protected_placeholders() {
+        let response = r#"{"retrieval_query":"Find authentication failures in QZPH000"}"#;
+        let (runtime_url, server, _) = start_mock_translation_runtime(response).await;
+        let client = reqwest::Client::new();
+
+        let result = translate_korean_retrieval_query(
+            &client,
+            &runtime_url,
+            "mock-qwen4",
+            "Active Directory에서 Kerberos 인증 실패를 분석해 줘",
+        )
+        .await;
+
+        assert!(result.is_err());
+        assert!(result.unwrap_err().contains("protected identifier placeholder"));
+        server.abort();
+    }
+
     #[tokio::test]
     async fn english_query_bypasses_translation_runtime() {
         let client = reqwest::Client::new();
