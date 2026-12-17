@@ -20,6 +20,8 @@ use crate::AppState;
 const MAX_FILES: usize = 50_000;
 const MAX_SEMANTIC_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_TOTAL_SEMANTIC_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_SEMANTIC_ANALYSIS_BYTES: usize = 384 * 1024;
+const MAX_TOTAL_SEMANTIC_ANALYSIS_BYTES: usize = 8 * 1024 * 1024;
 const MAX_SEMANTIC_FILES: usize = 200;
 
 #[derive(Serialize)]
@@ -162,6 +164,7 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
     let mut semantic_skipped_files = 0usize;
     let mut semantic_total_bytes = 0u64;
     let mut semantic_records = Vec::new();
+    let mut semantic_analysis_bytes = 0usize;
     let mut semantic_candidates = 0usize;
 
     for result in walker {
@@ -311,15 +314,34 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
                                     &source,
                                 ) {
                                     Ok(analysis_json) => {
-                                        semantic_analyzed_files += 1;
-                                        semantic_records.push(SemanticFileRecord {
-                                            path: relative_path.clone(),
-                                            language: detect_source_language(extension.as_deref())
-                                                .unwrap_or("unknown")
-                                                .to_string(),
-                                            analysis_json: Some(analysis_json),
-                                            analysis_error: None,
-                                        });
+                                        if semantic_analysis_fits_budget(
+                                            analysis_json.len(),
+                                            semantic_analysis_bytes,
+                                        ) {
+                                            semantic_analysis_bytes = semantic_analysis_bytes
+                                                .saturating_add(analysis_json.len());
+                                            semantic_analyzed_files += 1;
+                                            semantic_records.push(SemanticFileRecord {
+                                                path: relative_path.clone(),
+                                                language: detect_source_language(extension.as_deref())
+                                                    .unwrap_or("unknown")
+                                                    .to_string(),
+                                                analysis_json: Some(analysis_json),
+                                                analysis_error: None,
+                                            });
+                                        } else {
+                                            semantic_skipped_files += 1;
+                                            semantic_records.push(SemanticFileRecord {
+                                                path: relative_path.clone(),
+                                                language: detect_source_language(extension.as_deref())
+                                                    .unwrap_or("unknown")
+                                                    .to_string(),
+                                                analysis_json: None,
+                                                analysis_error: Some(
+                                                    "serialized semantic analysis exceeds the bounded scan budget".into()
+                                                ),
+                                            });
+                                        }
                                     }
                                     Err(error) => {
                                         semantic_error_files += 1;
@@ -402,6 +424,12 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
         semantic_skipped_files,
         semantic_records,
     })
+}
+
+fn semantic_analysis_fits_budget(encoded_bytes: usize, accumulated_bytes: usize) -> bool {
+    encoded_bytes <= MAX_SEMANTIC_ANALYSIS_BYTES
+        && accumulated_bytes.saturating_add(encoded_bytes)
+            <= MAX_TOTAL_SEMANTIC_ANALYSIS_BYTES
 }
 
 const MAX_SCAN_WRITER_BATCH_STATEMENTS: usize = 256;
@@ -1466,6 +1494,20 @@ mod tests {
             .iter()
             .any(|file| file.path == "module/src/important.rs"));
         assert_eq!(report.scan_status, "complete");
+    }
+
+    #[test]
+    fn semantic_analysis_payloads_respect_per_record_and_total_budgets() {
+        assert!(semantic_analysis_fits_budget(MAX_SEMANTIC_ANALYSIS_BYTES, 0));
+        assert!(!semantic_analysis_fits_budget(MAX_SEMANTIC_ANALYSIS_BYTES + 1, 0));
+        assert!(semantic_analysis_fits_budget(
+            MAX_SEMANTIC_ANALYSIS_BYTES,
+            MAX_TOTAL_SEMANTIC_ANALYSIS_BYTES - MAX_SEMANTIC_ANALYSIS_BYTES
+        ));
+        assert!(!semantic_analysis_fits_budget(
+            1,
+            MAX_TOTAL_SEMANTIC_ANALYSIS_BYTES
+        ));
     }
 
     #[test]
