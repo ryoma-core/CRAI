@@ -9393,21 +9393,40 @@ async fn chat(
                 fallback_reason: None,
             }
         };
-        // Execute at most one bounded follow-up retrieval pass. The model's
-        // query proposals are hints only; retrieval remains authoritative and
-        // every newly loaded body is acknowledged by Elasticsearch before drop.
+        // Iterate bounded follow-up retrieval rounds until the selector is
+        // satisfied or a hard round/chunk/query budget is exhausted. Model
+        // proposals remain untrusted hints; retrieval and ES evidence remain
+        // authoritative, and each source batch is dropped only after Bulk ACK.
         let mut workspace_evidence_search_queries = vec![query.clone()];
         let mut follow_up_evidence_added = 0usize;
-        if evidence_selection.needs_more_evidence && workspace_evidence_ready {
+        let mut follow_up_rounds_executed = 0usize;
+        let mut seen_follow_up_queries = std::collections::HashSet::new();
+        const MAX_FOLLOW_UP_ROUNDS: usize = 3;
+        const MAX_FOLLOW_UP_CHUNKS_PER_ROUND: usize = 4;
+        const MAX_FOLLOW_UP_CHUNKS_TOTAL: usize = 12;
+        const FOLLOW_UP_RETRIEVAL_TOP_K: usize = 8;
+        while evidence_selection.needs_more_evidence
+            && workspace_evidence_ready
+            && follow_up_rounds_executed < MAX_FOLLOW_UP_ROUNDS
+            && follow_up_evidence_added < MAX_FOLLOW_UP_CHUNKS_TOTAL
+        {
+            let evidence_added_before_round = follow_up_evidence_added;
+            follow_up_rounds_executed += 1;
             if let Some(workspace) = cognitive_workspace_lease.as_ref() {
-                const MAX_FOLLOW_UP_CHUNKS: usize = 4;
-                const FOLLOW_UP_RETRIEVAL_TOP_K: usize = 8;
                 let follow_up_queries = evidence_selection
                     .follow_up_queries
                     .iter()
+                    .filter(|candidate| {
+                        seen_follow_up_queries.insert(candidate.trim().to_lowercase())
+                    })
                     .take(2)
                     .cloned()
                     .collect::<Vec<_>>();
+                if follow_up_queries.is_empty() {
+                    evidence_selection.needs_more_evidence = false;
+                    evidence_selection.follow_up_queries.clear();
+                    break;
+                }
                 workspace_evidence_search_queries.extend(follow_up_queries.iter().cloned());
                 let mut known_chunk_ids = chunks
                     .iter()
@@ -9416,7 +9435,9 @@ async fn chat(
                 let mut staged_follow_up_ids = std::collections::HashSet::new();
 
                 for follow_up_query in &follow_up_queries {
-                    let remaining = MAX_FOLLOW_UP_CHUNKS.saturating_sub(staged_follow_up_ids.len());
+                    let remaining = MAX_FOLLOW_UP_CHUNKS_PER_ROUND
+                        .min(MAX_FOLLOW_UP_CHUNKS_TOTAL.saturating_sub(follow_up_evidence_added))
+                        .saturating_sub(staged_follow_up_ids.len());
                     if remaining == 0 {
                         break;
                     }
@@ -9599,7 +9620,8 @@ async fn chat(
                                                                 && known_evidence_ids
                                                                     .insert(chunk.chunk_id.clone())
                                                                 && follow_up_evidence_added
-                                                                    < MAX_FOLLOW_UP_CHUNKS
+                                                                    .saturating_sub(evidence_added_before_round)
+                                                                    < MAX_FOLLOW_UP_CHUNKS_PER_ROUND
                                                             {
                                                                 chunks.push(chunk);
                                                                 follow_up_evidence_added += 1;
@@ -9641,12 +9663,12 @@ async fn chat(
                                                     )
                                                     .await;
                                                     drop(lease);
-                                                    updated_selection.needs_more_evidence = false;
-                                                    updated_selection.follow_up_queries.clear();
                                                     evidence_selection = updated_selection;
                                                 }
                                                 Err(error) => {
-                                                    eprintln!("Follow-up Evidence re-selection unavailable; retaining prior validated selection: {error}");
+                                                    eprintln!("Follow-up Evidence re-selection unavailable; stopping bounded retrieval: {error}");
+                                                    evidence_selection.needs_more_evidence = false;
+                                                    evidence_selection.follow_up_queries.clear();
                                                 }
                                             }
                                         }
@@ -9672,11 +9694,19 @@ async fn chat(
                     }
                 }
             }
+            if follow_up_evidence_added == evidence_added_before_round {
+                // No new Evidence was made visible in this round. Retrying the
+                // same intent would only repeat I/O without increasing context.
+                evidence_selection.needs_more_evidence = false;
+                evidence_selection.follow_up_queries.clear();
+                break;
+            }
         }
 
-        // The query handler permits only one follow-up round. Clear the
-        // model's continuation request even when retrieval produced no new hit.
-        if evidence_selection.needs_more_evidence {
+        // A selector may still request more Evidence after the explicit
+        // execution budget is exhausted. Stop deterministically and record it.
+        let follow_up_budget_exhausted = evidence_selection.needs_more_evidence;
+        if follow_up_budget_exhausted {
             evidence_selection.needs_more_evidence = false;
             evidence_selection.follow_up_queries.clear();
         }
@@ -9688,8 +9718,10 @@ async fn chat(
                     && workspace_evidence_search_queries.len() > 1,
                 "queries": workspace_evidence_search_queries.iter().skip(1).collect::<Vec<_>>(),
                 "evidence_added": follow_up_evidence_added,
-                "max_additional_chunks": 4,
-                "max_rounds": 1
+                "max_additional_chunks": MAX_FOLLOW_UP_CHUNKS_TOTAL,
+                "rounds_executed": follow_up_rounds_executed,
+                "max_rounds": MAX_FOLLOW_UP_ROUNDS,
+                "budget_exhausted": follow_up_budget_exhausted
             });
             if let Some(run_id) = retrieval_run_id.as_deref() {
                 if let Err(error) = state
