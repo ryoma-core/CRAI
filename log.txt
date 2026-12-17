@@ -176,3 +176,66 @@ The Workspace retains accumulated Evidence across retrieval cycles and shares it
 
 - 2026-12-17: User confirmed Elasticsearch optimization as the chosen direction and supplied the authoritative request-to-final-cleanup flow above.
 - 2026-12-17: Optimization plan recorded. Implementation and configuration audit are pending; no Elasticsearch tuning values have been changed in this commit.
+
+
+## Elasticsearch configuration audit and first optimization tooling (2026-12-17)
+
+### Confirmed deployment configuration
+
+Inspected `scripts/Install-CraiElasticsearch.ps1` and `backend/src/cognitive_workspace.rs` on master.
+
+- Installer default Elasticsearch version: `9.6.0`.
+- Local endpoint: `http://127.0.0.1:9200`; listener is loopback-only.
+- Installer writes `xpack.security.enabled: false` for this local development deployment.
+- Installer currently does not write a custom JVM heap options file and does not set `ES_JAVA_OPTS`; effective heap is therefore left to Elasticsearch's automatic sizing unless the operator has separately customized the installation.
+- Installer preserves an existing `elasticsearch.yml`; future tuning must not silently overwrite user configuration.
+- Shared Cognitive Workspace indices are created with 1 primary shard, 0 replicas, and `refresh_interval: 5s`.
+- The current index mapping sets `dynamic: true` globally and for `metadata`; mapping growth must be measured/audited before changing this because dynamic metadata fields may be relied upon by current query paths.
+- Workspace creation currently performs an explicit Metadata index refresh after writing the workspace-created record. This may be necessary for immediate execution_id -> workspace_id lookup; do not remove it without tracing and testing the creation/read race.
+- Bulk ingestion already uses `refresh=false`, a global two-request semaphore, up to 100 records per batch, 500 records per write, 256 KiB per record, and 8 MiB per request. It checks per-item status and retries failed items.
+- The current serializer retains each pending action/source pair while constructing a separate NDJSON request body. This is bounded but can increase transient peak memory; quantify before redesigning retry ownership.
+- `index_for_execution` currently accepts `Vec<Value>`; callers can materialize evidence before the bounded indexer is entered. Call-site streaming remains a P0 audit item.
+- `search_for_execution` returns `Vec<Value>`; hit count is capped, but byte/token budgets remain a P0 audit item.
+- `main.rs` constructs and initializes one shared WorkspaceManager in AppState, and the API exposes a final-delivery cleanup handler. A query handler creates a WorkspaceLease. Full call-path and ACK correctness still require tracing.
+
+### First measurement tool added
+
+Added `scripts/Measure-CraiElasticsearch.ps1` (commit `b8b7d882ba9816c1a269224352b283d4a469a6cf`).
+
+The collector is read-only. It samples:
+- Elasticsearch JVM heap used/max and heap percentage.
+- Elasticsearch process RSS and CPU from the Nodes Stats API.
+- Windows host available/total RAM.
+- Host physical-disk read/write throughput, queue length, and average latency.
+- Elasticsearch cumulative indexing/search counters, merge activity, filesystem I/O counters, and write-thread-pool queue/rejections.
+- Elasticsearch cluster health and node/shard counts.
+- Matching local Elasticsearch Java process working set/private bytes when its command line identifies the Elasticsearch bootstrap class.
+
+The report explicitly distinguishes JVM heap from process RSS and host available RAM, and notes that disk counters are host-wide. Indexing/search/merge counters are cumulative and must be differenced between samples for interval rates.
+
+Usage (run only when the user chooses to start Elasticsearch and collect a baseline):
+```powershell
+.\\scripts\\Measure-CraiElasticsearch.ps1 -DurationSeconds 300 -SampleIntervalSeconds 5
+```
+
+### Optimization decisions from this audit
+
+- Do NOT hard-code a JVM heap size yet. Elastic recommends equal Xms/Xmx when manually overriding, but also recommends automatic sizing for most deployments and emphasizes preserving filesystem cache and accounting for other host processes. CRAI's Qwen/HNSW/BM25 load makes a blind heap value unsafe.
+- Keep the existing 5s refresh interval as the current baseline. It is already longer than the default 1s refresh commonly used by self-managed Elasticsearch. Further increasing it or disabling refresh globally could make iterative Evidence invisible to immediate Agent searches. Optimize refresh only after tracing each read-after-write boundary.
+- Keep the current single-node 1-shard/0-replica settings as the existing local baseline. Do not alter shard count on existing indices; primary shard count is a creation-time decision. Do not add replicas to a single-node local deployment without an explicit availability requirement.
+- Audit dynamic mappings and actual query fields before changing mapping behavior; do not risk breaking Evidence queries or dynamic metadata consumers.
+- Next implementation priority is to finish the live call graph and remove pre-materialization before changing runtime tuning values.
+
+### External technical basis
+
+- Elastic JVM guidance: Xms and Xmx should be equal when manually set; heap should account for other processes and leave memory for filesystem cache. See https://www.elastic.co/docs/reference/elasticsearch/jvm-settings.
+- Elastic refresh guidance: explicit refresh is costly; refresh=false is preferred unless immediate visibility is required. See https://www.elastic.co/docs/reference/elasticsearch/rest-apis/refresh-parameter.
+- Elastic indexing guidance: tune bulk concurrency empirically, monitor 429 rejections, and increase refresh interval only when the visibility delay is acceptable. See https://www.elastic.co/docs/deploy-manage/production-guidance/optimize-performance/indexing-speed.
+
+### Work status
+
+- 2026-12-17: Added authoritative user flow and ES optimization plan to this log.
+- 2026-12-17: Added read-only Elasticsearch/Windows resource telemetry collector.
+- 2026-12-17: Configuration audit confirms current 5s refresh, 1 primary shard, 0 replicas, dynamic mappings, and no installer-managed JVM heap override.
+- 2026-12-17: No runtime settings, existing indices, or durable CRAI data were modified. Baseline telemetry has not yet been collected because no CRAI/Elasticsearch runtime was started by this task.
+- 2026-12-17: Next: trace the full request -> retrieval -> Evidence -> Agent -> final ACK path; add focused streaming and memory-bound tests; then collect a baseline before applying measured JVM/mapping/refresh changes.
