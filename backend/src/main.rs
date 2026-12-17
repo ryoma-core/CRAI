@@ -8667,20 +8667,24 @@ async fn chat(
             {
                 let chunk_batch = retriever.load_ranked_chunk_batch(ranked_batch);
                 if chunk_batch.len() != ranked_batch.len() {
-                    workspace_staging_succeeded = false;
                     eprintln!(
-                        "Cognitive Workspace batch {} could not resolve every selected Chunk body (expected {}, loaded {}).",
+                        "Cognitive Workspace batch {} skipped {} unavailable/oversized Chunk body record(s).",
                         batch_index + 1,
-                        ranked_batch.len(),
-                        chunk_batch.len()
+                        ranked_batch.len().saturating_sub(chunk_batch.len())
                     );
-                    break;
+                }
+                if chunk_batch.is_empty() {
+                    continue;
                 }
                 let first_rank = batch_index * WORKSPACE_CHUNK_BATCH_SIZE;
                 let document_records = chunk_batch
                     .iter()
-                    .enumerate()
-                    .map(|(offset, chunk)| {
+                    .map(|chunk| {
+                        let rank = ranked_batch
+                            .iter()
+                            .position(|reference| reference.chunk_id == chunk.chunk_id)
+                            .map(|offset| first_rank + offset + 1)
+                            .unwrap_or(first_rank + 1);
                         json!({
                             "record_kind": "retrieved_chunk",
                             "title": chunk.source_path,
@@ -8692,7 +8696,7 @@ async fn chat(
                                 "category": chunk.category,
                                 "subcategory": chunk.subcategory,
                                 "generation_id": chunk.generation_id,
-                                "rank": first_rank + offset + 1,
+                                "rank": rank,
                                 "chunk_index": chunk.chunk_index,
                                 "extension": chunk.extension,
                                 "source_size_bytes": chunk.source_size_bytes,
