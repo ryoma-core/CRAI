@@ -1030,3 +1030,9 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Live chat-path integration and response-language/retrieval telemetry: `29f7f3a3f7883038d11f99c142d56b00f6e81611`, `39d3452198fb79b344379afbb99800fbd314359d`.
 - Windows CI Run 880 (`49999640575`) was pending when this entry was written. Do not call the implementation compile/test-verified until this run completes successfully.
 - Still required after CI: inspect exact Windows compiler/test output; add/fix regression coverage as indicated; run the 100+ Korean technical query golden set against the user's actual Qwen4 runtime and measure translation p50/p95 latency, runtime queue wait, and process/RSS impact. No translation quality or performance claim is accepted yet.
+
+
+### Follow-up test and CI trigger status
+- Added an asynchronous regression test proving an English query returns unchanged without contacting the configured runtime endpoint (`9e7dcabccd69fb5c81c7987d95351c0668b0ade1`).
+- The earlier push-triggered CI Run 880 (`49999640575`) was cancelled when the subsequent log-preservation commit updated master. The GitHub connector currently returns no push workflow run for the latest source-test commit, so Windows compile/test validation is not available yet.
+- Source changes remain unverified by CI. Do not treat the helper/unit tests as executed merely because they were added to the repository.
