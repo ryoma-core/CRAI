@@ -8,9 +8,9 @@
 
 use bytes::{Bytes, BytesMut};
 use reqwest::{Client, RequestBuilder, StatusCode};
-use std::ops::Range;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use std::ops::Range;
 use std::{
     env,
     sync::Arc,
@@ -1748,11 +1748,9 @@ impl WorkspaceManager {
                 .unwrap_or(0)
                 .min(MAX_WORKSPACE_RESPONSE_BYTES as u64) as usize,
         );
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|error| format!("Elasticsearch workspace context response read failed: {error}"))?
-        {
+        while let Some(chunk) = response.chunk().await.map_err(|error| {
+            format!("Elasticsearch workspace context response read failed: {error}")
+        })? {
             if !append_bounded_response_chunk(
                 &mut response_bytes,
                 &chunk,
@@ -2059,16 +2057,9 @@ impl Drop for WorkspaceLease {
     }
 }
 
-async fn read_response_prefix_limited(
-    mut response: reqwest::Response,
-    max_bytes: usize,
-) -> String {
-    let mut body = Vec::with_capacity(
-        response
-            .content_length()
-            .unwrap_or(0)
-            .min(max_bytes as u64) as usize,
-    );
+async fn read_response_prefix_limited(mut response: reqwest::Response, max_bytes: usize) -> String {
+    let mut body =
+        Vec::with_capacity(response.content_length().unwrap_or(0).min(max_bytes as u64) as usize);
     while let Ok(Some(chunk)) = response.chunk().await {
         let remaining = max_bytes.saturating_sub(body.len());
         if remaining == 0 {
@@ -2083,11 +2074,7 @@ async fn read_response_prefix_limited(
     String::from_utf8_lossy(&body).into_owned()
 }
 
-fn append_bounded_response_chunk(
-    buffer: &mut Vec<u8>,
-    chunk: &[u8],
-    max_bytes: usize,
-) -> bool {
+fn append_bounded_response_chunk(buffer: &mut Vec<u8>, chunk: &[u8], max_bytes: usize) -> bool {
     if buffer.len().saturating_add(chunk.len()) > max_bytes {
         return false;
     }
@@ -2129,7 +2116,9 @@ fn retain_failed_bulk_items(
         .iter()
         .zip(success_flags)
         .filter(|(_, succeeded)| !**succeeded)
-        .fold(0usize, |total, (range, _)| total.saturating_add(range.len()));
+        .fold(0usize, |total, (range, _)| {
+            total.saturating_add(range.len())
+        });
     let mut failed_body = BytesMut::with_capacity(failed_bytes);
     let mut failed_ranges = Vec::with_capacity(ranges.len());
     let mut indexed = 0usize;

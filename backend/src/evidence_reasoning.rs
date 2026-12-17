@@ -59,9 +59,7 @@ fn validated_follow_up_queries(value: Option<&Value>, original_question: &str) -
         .map(str::trim)
         .filter(|query| {
             let normalized = query.to_lowercase();
-            query.chars().count() >= 8
-                && normalized != original
-                && seen.insert(normalized)
+            query.chars().count() >= 8 && normalized != original && seen.insert(normalized)
         })
         .take(MAX_FOLLOW_UP_QUERIES)
         .map(|query| query.chars().take(MAX_FOLLOW_UP_QUERY_CHARS).collect())
@@ -300,10 +298,7 @@ pub async fn select_evidence(
     if selected_chunk_ids.is_empty() {
         return fallback("model returned no valid candidate identifiers".into());
     }
-    let follow_up_queries = validated_follow_up_queries(
-        parsed.get("follow_up_queries"),
-        question,
-    );
+    let follow_up_queries = validated_follow_up_queries(parsed.get("follow_up_queries"), question);
     let needs_more_evidence = parsed
         .get("needs_more_evidence")
         .and_then(Value::as_bool)

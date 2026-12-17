@@ -713,9 +713,8 @@ impl DiskBm25Index {
         let Ok(connection) = self.acquire_connection() else {
             return Vec::new();
         };
-        let mut locations = HashMap::<String, (i64, i64, String, String)>::with_capacity(
-            chunk_ids.len(),
-        );
+        let mut locations =
+            HashMap::<String, (i64, i64, String, String)>::with_capacity(chunk_ids.len());
         for batch in chunk_ids.chunks(LOOKUP_BATCH_SIZE) {
             let placeholders = (1..=batch.len())
                 .map(|index| format!("?{index}"))
@@ -792,7 +791,11 @@ impl DiskBm25Index {
                 continue;
             }
             let mut line = String::with_capacity((*length as usize).min(1024 * 1024));
-            if (&mut file).take(*length as u64).read_to_string(&mut line).is_err() {
+            if (&mut file)
+                .take(*length as u64)
+                .read_to_string(&mut line)
+                .is_err()
+            {
                 continue;
             }
             let Ok(record) = serde_json::from_str::<ChunkSourceRecord>(&line) else {
@@ -1150,10 +1153,7 @@ mod tests {
             ("first", "first bounded payload".to_string()),
             ("second", "second bounded payload".to_string()),
             ("third", "third bounded payload".to_string()),
-            (
-                "oversized",
-                "x".repeat(224 * 1024 + 1),
-            ),
+            ("oversized", "x".repeat(224 * 1024 + 1)),
         ] {
             writeln!(
                 file,
@@ -1173,12 +1173,13 @@ mod tests {
         drop(file);
 
         let index = DiskBm25Index::build_for_chunks(&source).unwrap();
-        let loaded = index.load_chunks_bounded(
-            &["third", "oversized", "first", "missing"],
-            224 * 1024,
-        );
+        let loaded =
+            index.load_chunks_bounded(&["third", "oversized", "first", "missing"], 224 * 1024);
         assert_eq!(
-            loaded.iter().map(|record| record.chunk_id.as_str()).collect::<Vec<_>>(),
+            loaded
+                .iter()
+                .map(|record| record.chunk_id.as_str())
+                .collect::<Vec<_>>(),
             vec!["third", "first"]
         );
         assert_eq!(loaded[0].content, "third bounded payload");

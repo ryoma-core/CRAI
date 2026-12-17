@@ -205,9 +205,7 @@ async fn shutdown_signal() {
     std::future::pending::<()>().await;
 }
 
-fn workspace_evidence_record_to_chunk(
-    mut record: Value,
-) -> Option<retriever::RetrievedChunk> {
+fn workspace_evidence_record_to_chunk(mut record: Value) -> Option<retriever::RetrievedChunk> {
     let object = record.as_object_mut()?;
     let chunk_id = match object.remove("source_id")? {
         Value::String(value) => value,
@@ -254,10 +252,7 @@ fn workspace_evidence_record_to_chunk(
             .and_then(Value::as_u64)
             .unwrap_or(0) as usize,
         content,
-        score: metadata
-            .get("score")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0),
+        score: metadata.get("score").and_then(Value::as_f64).unwrap_or(0.0),
         generation_id: metadata
             .get("generation_id")
             .and_then(Value::as_str)
@@ -8692,7 +8687,9 @@ async fn chat(
                         if ranked_chunk_refs
                             .iter()
                             .any(|reference| reference.chunk_id == chunk_id)
-                            || archive_chunks.iter().any(|chunk| chunk.chunk_id == chunk_id)
+                            || archive_chunks
+                                .iter()
+                                .any(|chunk| chunk.chunk_id == chunk_id)
                         {
                             continue;
                         }
@@ -8726,8 +8723,9 @@ async fn chat(
         let mut workspace_staging_succeeded = true;
         if let Some(workspace) = cognitive_workspace_lease.as_ref() {
             const WORKSPACE_CHUNK_BATCH_SIZE: usize = 16;
-            for (batch_index, ranked_batch) in
-                ranked_chunk_refs.chunks(WORKSPACE_CHUNK_BATCH_SIZE).enumerate()
+            for (batch_index, ranked_batch) in ranked_chunk_refs
+                .chunks(WORKSPACE_CHUNK_BATCH_SIZE)
+                .enumerate()
             {
                 let chunk_batch = retriever.load_ranked_chunk_batch_bounded(
                     ranked_batch,
@@ -8749,7 +8747,9 @@ async fn chat(
                     .map(|chunk| {
                         let rank = ranked_batch
                             .iter()
-                            .position(|reference| reference.chunk_id.as_str() == chunk.chunk_id.as_str())
+                            .position(|reference| {
+                                reference.chunk_id.as_str() == chunk.chunk_id.as_str()
+                            })
                             .map(|offset| first_rank + offset + 1)
                             .unwrap_or(first_rank + 1);
                         json!({
@@ -8868,7 +8868,10 @@ async fn chat(
                         workspace_evidence_candidate_ids = evidence
                             .iter()
                             .filter_map(|record| {
-                                record.get("source_id").and_then(Value::as_str).map(str::to_owned)
+                                record
+                                    .get("source_id")
+                                    .and_then(Value::as_str)
+                                    .map(str::to_owned)
                             })
                             .collect();
                         let relationships = evidence
@@ -8998,25 +9001,31 @@ async fn chat(
         let mut returned_candidate_metadata = ranked_chunk_refs
             .iter()
             .enumerate()
-            .map(|(index, reference)| json!({
-                "source_kind": "knowledge_chunk",
-                "chunk_id": reference.chunk_id,
-                "document_id": Value::Null,
-                "final_rank": index + 1,
-                "retrieval_score_type": "rrf_fusion",
-                "retrieval_score": reference.score,
-                "fusion_score": reference.score
-            }))
+            .map(|(index, reference)| {
+                json!({
+                    "source_kind": "knowledge_chunk",
+                    "chunk_id": reference.chunk_id,
+                    "document_id": Value::Null,
+                    "final_rank": index + 1,
+                    "retrieval_score_type": "rrf_fusion",
+                    "retrieval_score": reference.score,
+                    "fusion_score": reference.score
+                })
+            })
             .collect::<Vec<_>>();
-        returned_candidate_metadata.extend(archive_chunks.iter().enumerate().map(|(index, chunk)| json!({
-            "source_kind": "archive_message",
-            "chunk_id": chunk.chunk_id,
-            "document_id": chunk.document_id,
-            "final_rank": ranked_chunk_refs.len() + index + 1,
-            "retrieval_score_type": "archive_lexical_overlap",
-            "retrieval_score": chunk.score,
-            "fusion_score": Value::Null
-        })));
+        returned_candidate_metadata.extend(archive_chunks.iter().enumerate().map(
+            |(index, chunk)| {
+                json!({
+                    "source_kind": "archive_message",
+                    "chunk_id": chunk.chunk_id,
+                    "document_id": chunk.document_id,
+                    "final_rank": ranked_chunk_refs.len() + index + 1,
+                    "retrieval_score_type": "archive_lexical_overlap",
+                    "retrieval_score": chunk.score,
+                    "fusion_score": Value::Null
+                })
+            },
+        ));
 
         // Keep the exact retrieved evidence attached to this QueryExecution.
         // The durable Knowledge Generation remains authoritative; these rows
@@ -9474,7 +9483,9 @@ async fn chat(
                             eprintln!("Cognitive Workspace follow-up Documents batch acknowledged no records.");
                         }
                         Err(error) => {
-                            eprintln!("Cognitive Workspace follow-up Documents ingestion failed: {error}");
+                            eprintln!(
+                                "Cognitive Workspace follow-up Documents ingestion failed: {error}"
+                            );
                             if state.workspace_manager.is_required() {
                                 return Err((
                                     StatusCode::SERVICE_UNAVAILABLE,
@@ -9504,7 +9515,9 @@ async fn chat(
                                 })),
                             ));
                         }
-                        eprintln!("Cognitive Workspace follow-up Documents refresh failed: {error}");
+                        eprintln!(
+                            "Cognitive Workspace follow-up Documents refresh failed: {error}"
+                        );
                     } else {
                         let mut staged_evidence_records = Vec::new();
                         let mut seen_evidence_ids = std::collections::HashSet::new();
@@ -9519,9 +9532,8 @@ async fn chat(
                             {
                                 Ok(records) => {
                                     for record in records {
-                                        let Some(source_id) = record
-                                            .get("source_id")
-                                            .and_then(Value::as_str)
+                                        let Some(source_id) =
+                                            record.get("source_id").and_then(Value::as_str)
                                         else {
                                             continue;
                                         };
@@ -9578,11 +9590,16 @@ async fn chat(
                                                 Ok(records) => {
                                                     for record in records {
                                                         if let Some(chunk) =
-                                                            workspace_evidence_record_to_chunk(record)
+                                                            workspace_evidence_record_to_chunk(
+                                                                record,
+                                                            )
                                                         {
-                                                            if staged_follow_up_ids.contains(&chunk.chunk_id)
-                                                                && known_evidence_ids.insert(chunk.chunk_id.clone())
-                                                                && follow_up_evidence_added < MAX_FOLLOW_UP_CHUNKS
+                                                            if staged_follow_up_ids
+                                                                .contains(&chunk.chunk_id)
+                                                                && known_evidence_ids
+                                                                    .insert(chunk.chunk_id.clone())
+                                                                && follow_up_evidence_added
+                                                                    < MAX_FOLLOW_UP_CHUNKS
                                                             {
                                                                 chunks.push(chunk);
                                                                 follow_up_evidence_added += 1;
@@ -9700,11 +9717,7 @@ async fn chat(
         let valid_selected_ids = evidence_selection
             .selected_chunk_ids
             .iter()
-            .filter(|selected_id| {
-                chunks
-                    .iter()
-                    .any(|chunk| &chunk.chunk_id == *selected_id)
-            })
+            .filter(|selected_id| chunks.iter().any(|chunk| &chunk.chunk_id == *selected_id))
             .cloned()
             .collect::<Vec<_>>();
         if valid_selected_ids.is_empty() && !chunks.is_empty() {
@@ -9770,8 +9783,7 @@ async fn chat(
         let mut workspace_evidence_chunks = Vec::<retriever::RetrievedChunk>::new();
         if workspace_evidence_ready {
             if let Some(workspace) = cognitive_workspace_lease.as_ref() {
-                let mut seen_workspace_evidence_ids =
-                    std::collections::HashSet::<String>::new();
+                let mut seen_workspace_evidence_ids = std::collections::HashSet::<String>::new();
                 for evidence_query in &workspace_evidence_search_queries {
                     match workspace
                         .search(
@@ -9788,7 +9800,8 @@ async fn chat(
                                         .selected_chunk_ids
                                         .iter()
                                         .any(|selected_id| selected_id == &chunk.chunk_id)
-                                        && seen_workspace_evidence_ids.insert(chunk.chunk_id.clone())
+                                        && seen_workspace_evidence_ids
+                                            .insert(chunk.chunk_id.clone())
                                     {
                                         workspace_evidence_chunks.push(chunk);
                                     }
@@ -9806,11 +9819,14 @@ async fn chat(
             }
         }
         let workspace_evidence_complete = !evidence_selection.selected_chunk_ids.is_empty()
-            && evidence_selection.selected_chunk_ids.iter().all(|selected_id| {
-                workspace_evidence_chunks
-                    .iter()
-                    .any(|chunk| &chunk.chunk_id == selected_id)
-            });
+            && evidence_selection
+                .selected_chunk_ids
+                .iter()
+                .all(|selected_id| {
+                    workspace_evidence_chunks
+                        .iter()
+                        .any(|chunk| &chunk.chunk_id == selected_id)
+                });
         if !workspace_evidence_complete {
             if state.workspace_manager.is_required() && retrieval_candidate_count > 0 {
                 return Err((
@@ -9833,14 +9849,14 @@ async fn chat(
         };
         citation_sources = context_builder::apply_knowledge_context(&mut payload, context_chunks)
             .map_err(|error| {
-                (
-                    StatusCode::BAD_REQUEST,
-                    Json(json!({
-                        "error": "Failed to build Knowledge context",
-                        "details": error
-                    })),
-                )
-            })?;
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "error": "Failed to build Knowledge context",
+                    "details": error
+                })),
+            )
+        })?;
         let selected_chunk_count = chunks.len();
         // The bounded prompt and citation envelope now own only the evidence
         // needed by inference. Release both the local compatibility candidates
@@ -12989,7 +13005,6 @@ mod execution_trace_http_contract_tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 }
-
 
 #[cfg(test)]
 mod workspace_evidence_conversion_tests {

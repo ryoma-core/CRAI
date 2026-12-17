@@ -652,7 +652,9 @@ impl Retriever {
         queries: Vec<String>,
         top_k: usize,
     ) -> Vec<RetrievedChunk> {
-        let (ranked, _) = self.search_hybrid_chunk_refs_impl(queries, top_k, false).await;
+        let (ranked, _) = self
+            .search_hybrid_chunk_refs_impl(queries, top_k, false)
+            .await;
         self.load_ranked_chunk_batch(&ranked)
     }
 
@@ -663,7 +665,9 @@ impl Retriever {
         queries: Vec<String>,
         top_k: usize,
     ) -> (Vec<RetrievedChunk>, RetrievalRunTrace) {
-        let (ranked, trace) = self.search_hybrid_chunk_refs_impl(queries, top_k, true).await;
+        let (ranked, trace) = self
+            .search_hybrid_chunk_refs_impl(queries, top_k, true)
+            .await;
         (self.load_ranked_chunk_batch(&ranked), trace)
     }
 
@@ -674,7 +678,8 @@ impl Retriever {
         queries: Vec<String>,
         top_k: usize,
     ) -> (Vec<RankedChunkRef>, RetrievalRunTrace) {
-        self.search_hybrid_chunk_refs_impl(queries, top_k, true).await
+        self.search_hybrid_chunk_refs_impl(queries, top_k, true)
+            .await
     }
 
     /// Resolves ranked Chunk references without changing their RRF order.
@@ -716,7 +721,10 @@ impl Retriever {
         records
             .into_iter()
             .map(|record| RetrievedChunk {
-                score: scores.get(record.chunk_id.as_str()).copied().unwrap_or_default(),
+                score: scores
+                    .get(record.chunk_id.as_str())
+                    .copied()
+                    .unwrap_or_default(),
                 chunk_id: record.chunk_id,
                 document_id: record.document_id,
                 source_path: record.source_path,
@@ -1638,10 +1646,7 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         assert_eq!(
-            resolved
-                .iter()
-                .map(|chunk| chunk.score)
-                .collect::<Vec<_>>(),
+            resolved.iter().map(|chunk| chunk.score).collect::<Vec<_>>(),
             ranked_refs
                 .iter()
                 .take(2)
