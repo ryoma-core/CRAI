@@ -575,3 +575,17 @@ Inspected both Backend and Frontend source rather than assuming the ACK route wa
   - `8407bc3b2186034d203772db4a6330736af1ba6d` ordered batch-reader test.
 - This removes repeated per-Chunk SQLite connection acquisition and repeated file open/close in the new bounded ingestion path. It does not modify the SQLite BM25 schema or any durable Item/Chunk/Generation content.
 - Validation remains pending on Windows; do not report tests as passing before final CI.
+
+
+### Batch Reader byte ceiling (2026-12-17)
+
+- Added a 224 KiB source-line ceiling to `DiskBm25Index::load_chunks`. The byte-range length is known from SQLite before reading, so oversized Chunk records are skipped before allocating their content.
+- The ceiling leaves room for Workspace metadata/JSON serialization beneath the existing 256 KiB Elasticsearch record limit.
+- The live ingestion path now verifies that every requested reference in a batch was resolved. An incomplete batch is rejected before any partial batch is staged; required Elasticsearch mode then fails closed through the existing ingestion error path.
+- Added a disk-reader test fixture with an oversized source record and asserts it is skipped while valid records retain requested order.
+- Commits:
+  - `459e3a70cef35e07a7e372d931d2e0a7cba631f6` pre-allocation source-line cap.
+  - `92a20c1afcb9b73618a7f0d38909b9b03f56ec7c` incomplete-batch rejection.
+  - `ddd6f05bbad31481a486d10e1f643b11059101df` oversized-record test.
+- This does not truncate or rewrite any durable Chunk. Oversized records are not silently sent to Elasticsearch; they are excluded from the bounded workspace ingestion candidate set and produce a diagnostic.
+- Validation remains pending.
