@@ -225,7 +225,7 @@ impl WorkspaceManager {
         }
         // Another CRAI process may have created the shared index after our HEAD.
         let status = response.status();
-        let body = response.text().await.unwrap_or_default();
+        let body = read_response_prefix_limited(response, 64 * 1024).await;
         if status == StatusCode::BAD_REQUEST && body.contains("resource_already_exists_exception") {
             return Ok(());
         }
@@ -520,7 +520,7 @@ impl WorkspaceManager {
             .map_err(|error| format!("Elasticsearch workspace refresh failed: {error}"))?;
         if !response.status().is_success() {
             let status = response.status();
-            let body = response.text().await.unwrap_or_default();
+            let body = read_response_prefix_limited(response, 64 * 1024).await;
             return Err(format!(
                 "Elasticsearch workspace refresh failed: HTTP {status}: {body}"
             ));
@@ -767,7 +767,7 @@ impl WorkspaceManager {
                 ));
             }
             if !status.is_success() {
-                let payload = response.text().await.unwrap_or_default();
+                let payload = read_response_prefix_limited(response, 64 * 1024).await;
                 return Err(format!(
                     "Task Workspace enqueue failed: HTTP {status}: {payload}"
                 ));
@@ -899,7 +899,7 @@ impl WorkspaceManager {
             .map_err(|error| format!("Workspace task admission reservation request failed: {error}"))?;
         if !response.status().is_success() {
             let status = response.status();
-            let body = response.text().await.unwrap_or_default();
+            let body = read_response_prefix_limited(response, 64 * 1024).await;
             return Err(format!(
                 "Workspace task admission reservation failed: HTTP {status}: {body}"
             ));
