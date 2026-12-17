@@ -174,6 +174,13 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
     let agent_writer = sqlite_writer::SqliteWriteQueue::start(pools.agent.clone(), "chat-e2e-agent")
         .await
         .unwrap();
+    cold_archive::initialize_queued(
+        &pools.user,
+        &user_writer,
+        &root.join("Archives").join("Cold"),
+    )
+    .await
+    .unwrap();
     let workspace_manager = Arc::new(cognitive_workspace::WorkspaceManager::from_env().unwrap());
     workspace_manager.initialize().await.unwrap();
     let state = Arc::new(AppState {
