@@ -342,3 +342,26 @@ This is a direct reduction in recurring Lucene write work. Expected benefit is l
 2. Continue the live-path audit from SQLite Item/Category selection through bounded Chunk reads, Elasticsearch per-item ACK, Evidence re-read/aggregation, iterative retrieval, Agent workspace sharing, final delivery ACK, and cleanup.
 3. Implement the user's two required outcomes together: (a) Elasticsearch as the shared execution-scoped Cognitive Workspace with bounded streaming/backpressure and final-ACK cleanup; (b) Elasticsearch workstation optimization based on measured heap/RSS, disk I/O, refresh/mapping/search behavior, and before/after benchmarks. No speculative JVM/index tuning.
 4. Keep automatic CI paused until the implementation batch is complete; then restore push/PR triggers and run the full Windows CI suite.
+
+
+### Live-path audit update (2026-12-17)
+
+Confirmed directly from current `master` source after the iterator fix:
+
+- The query path calls `retriever.search_hybrid_queries_with_trace(queries.clone(), retrieval_top_k)` and receives a fully materialized `Vec<RetrievedChunk>`. The later Documents iterator is lazy, but it only lazily wraps an already resident full retrieval vector. This does not satisfy the approved SQLite metadata -> bounded Chunk read -> bounded ES ingestion flow.
+- Cold Archive fallback appends additional full content records to the same in-memory `chunks` vector before staging.
+- The Documents staging call uses `index_records_and_refresh`, so successful per-item Bulk indexing is followed by an index refresh before the immediate Documents search. This read-after-write boundary is correctness-relevant and must not be removed casually.
+- On Documents staging failure, the current handler logs `Cognitive Workspace retrieval staging skipped` and continues to use the in-memory `chunks` for prompt construction. This is a correctness mismatch for a required-ES execution; the error path must distinguish required vs optional mode and must not silently claim the Cognitive Workspace flow succeeded.
+- After staging, the handler searches Documents in the same WorkspaceLease scope and stages derived Evidence/Relationships. However, the final Knowledge prompt is still built from the original in-memory `chunks` via `context_builder::apply_knowledge_context`, not from a bounded Evidence aggregation re-read from Elasticsearch.
+- The handler drops `chunks` only after prompt construction. Therefore the entire retrieval vector remains resident through staging, Documents search, and context assembly. The current 8 MiB Bulk request cap does not bound this caller-owned vector.
+- Generic WorkspaceLease search caps hits at 50 but requests `_source: true` and materializes all returned source documents into `Vec<Value>`; there is no explicit aggregate response-byte/token cap in this path yet.
+- WorkspaceLease Drop intentionally stops heartbeat without deleting data. The explicit `acknowledge_cognitive_workspace_delivery` handler invokes `cleanup_execution_after_delivery`; this preserves the distinction between server response creation and confirmed client delivery. Route/client ACK end-to-end behavior still needs verification.
+- Existing WorkspaceLease API exposes iterator-based `index_records` and `index_records_and_refresh`; these can accept a bounded producer. The live caller is the bottleneck, not the Bulk iterator contract alone.
+
+### Correctness decisions before the next code batch
+
+- Do not remove the Documents refresh boundary until the new flow has an equivalent explicit visibility guarantee.
+- Do not convert the full `Vec<RetrievedChunk>` into another `Vec<Value>`; that would increase peak RAM.
+- The next P0 implementation is to replace the live full-vector retrieval/staging/context path with bounded Chunk batches and an ES-backed bounded Evidence aggregation, while preserving the authoritative existing Chunk/Generation artifacts.
+- Add a fail-closed branch when Elasticsearch is configured as required; optional mode may use an explicitly documented fallback, but must emit a distinct status/metric.
+- The current retrieval API's actual source is the retriever's hybrid search over existing Knowledge artifacts, not a proven direct SQLite Item/Category lookup. Trace its index/catalog selection and chunk loading implementation before changing it; do not invent a SQLite schema or mutate durable artifacts.
