@@ -3,7 +3,7 @@
 param(
     [ValidateSet("Install", "Start", "Status")]
     [string]$Action = "Install",
-    [ValidatePattern("^\\d+\\.\\d+\\.\\d+$")]
+    [ValidatePattern("^\d+\.\d+\.\d+$")]
     [string]$Version = "9.6.0",
     [string]$InstallRoot = $(if ($env:CRAI_ELASTICSEARCH_HOME) {
         $env:CRAI_ELASTICSEARCH_HOME
