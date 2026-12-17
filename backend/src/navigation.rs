@@ -476,9 +476,10 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
            AND NOT EXISTS (
              SELECT 1 FROM workspace_scan_runs s
              WHERE s.id=substr(navigation_source_catalog.namespace,1,instr(navigation_source_catalog.namespace,'|')-1)
+               AND s.persistence_status='complete'
                AND s.project_id=navigation_source_catalog.project_id
                AND s.id=(SELECT latest.id FROM workspace_scan_runs latest
-                         WHERE latest.project_id=s.project_id
+                         WHERE latest.project_id=s.project_id AND latest.persistence_status='complete'
                          ORDER BY latest.scanned_at_unix DESC,latest.rowid DESC LIMIT 1)
            )",
     )
