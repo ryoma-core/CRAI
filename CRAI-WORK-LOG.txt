@@ -3877,3 +3877,13 @@ Next:
 
 - Workflow 후속 점검: Backend tests를 같은 step으로 이동하면 GITHUB_ENV 값은 다음 step부터 적용되므로 현재 step의 cargo test에는 전달되지 않는다는 점을 추가로 발견. 현재 PowerShell 프로세스의 CRAI_ELASTICSEARCH_* 변수를 직접 설정하고, 후속 step용 GITHUB_ENV에도 동일 값을 기록하도록 보완.
 - 최종 CI 변경 커밋: 3f5d8e818b076f500b042ed2067e2dd99d7bf643. Run #819는 이전 Workflow 구성에서 발생한 실패이며 새 구성은 다음 Actions run에서 검증.
+
+
+## 2026-12-17 Run #821 실패 분석 및 후속 수정
+- Run #821 (ID 49952563889, SHA 3f5d8e818b076f500b042ed2067e2dd99d7bf643): Frontend, Asset Agent, Game E2E SDK는 통과. Backend rustfmt/check/Clippy도 통과했으나 Backend test 1건 실패로 Release Build는 실행되지 않음.
+- Elasticsearch 수명 문제는 해결된 것으로 확인: E2E 실패 시점에도 launcher PID 8856이 살아 있었고, stdout에는 CRAI의 7개 workspace index 생성 및 GREEN 상태가 기록됨. 따라서 Run #819의 연결 단절 원인과는 다른 실패.
+- 실패 테스트: cognitive_workspace::elasticsearch_workspace_e2e_tests::elasticsearch_workspace_isolates_retrieves_and_cleans_execution_context, cognitive_workspace.rs:2105. Workspace task admission 예약 중 Elasticsearch가 HTTP 400 Bad Request를 반환: POST /crai-workspace-ci-v1-metadata/_update/<metadata-id>?retry_on_conflict=10&refresh=true.
+- 현재 애플리케이션 오류 처리에서 error_for_status()가 Elasticsearch 응답 본문을 버려 구체적인 400 원인(Painless compile/runtime error, document mapping 등)을 확인할 수 없음. 로그만으로 스크립트 문제라고 단정하지 않음.
+- 수정: reserve_task_admission()에서 non-2xx 응답의 HTTP status와 response body를 오류 문자열에 포함하도록 변경. 이로써 다음 CI에서 Elasticsearch가 반환한 정확한 이유를 수집할 수 있음. Admission script 동작이나 데이터 모델은 아직 변경하지 않음.
+- 변경 커밋: 3c1e7bf1a01fbd08bdcaee770f04b4a1c69beee8.
+- 검증 상태: 상세 400 응답을 확보하는 진단 수정이며, 다음 CI에서 구체적인 Elasticsearch 오류 본문과 Backend Release Build 결과를 확인해야 함.
