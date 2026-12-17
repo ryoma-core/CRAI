@@ -561,7 +561,11 @@ impl WorkspaceManager {
                         }]
                     }
                 },
-                "_source": true
+                "_source": [
+                    "workspace_id", "execution_id", "record_kind", "title", "content",
+                    "source_id", "project_id", "metadata", "created_at_unix",
+                    "lease_expires_at_unix"
+                ]
             }))
             .send()
             .await
@@ -1678,7 +1682,12 @@ impl WorkspaceManager {
                         }]
                     }
                 },
-                "_source": true
+                "_source": [
+                    "workspace_id", "execution_id", "record_kind", "title", "content",
+                    "source_id", "project_id", "metadata", "created_at_unix",
+                    "lease_expires_at_unix", "result", "error", "status", "task_id",
+                    "role", "agent_id", "from_source_id", "to_source_id", "relation"
+                ]
             }))
             .send()
             .await
