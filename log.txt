@@ -1251,3 +1251,12 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - The profile function's start action delegates to $CRAI_HOME\bin\crai.ps1, so after deployment crai start uses the new Elasticsearch-aware entrypoint.
 - PowerShell parser validation is included in the existing Windows CI job through scripts\Test-CraiPowerShellSyntax.ps1; the new files have not yet been CI-verified at the time of this log entry.
 - Do not tell the user to deploy or run the new launcher until the CI run passes. If CI reports a syntax or runtime-contract issue, fix it and append the result here.
+
+## CRAI launcher CI verification update (2026-12-17)
+
+- CI Run 50034772466 for the initial launcher implementation completed SUCCESS across all four Windows jobs (Backend, Frontend, Asset Agent, Game E2E SDK).
+- The repository-wide PowerShell parser validation passed, including bin/crai.ps1 and scripts/Install-CraiLauncher.ps1.
+- Backend Windows formatting, cargo check, Clippy, Elasticsearch-backed test step, and release build passed in that run; Frontend, Asset Agent, and Game E2E SDK jobs also passed.
+- Follow-up review found the legacy launcher delegation should inspect PowerShell's immediate success status rather than a potentially stale external-process LASTEXITCODE. Corrected in commit 82dc8c3b4d569802bdce32b984710628ddbbbec1.
+- Follow-up CI Run 50036933467 is validating that final correction. At log update time, PowerShell parser validation, Frontend, Asset Agent, and Game E2E SDK checks have passed; Backend is running its Elasticsearch-backed test step. Do not deploy until this run completes successfully.
+- After CI passes, deployment remains a separate explicit local step: git pull, run scripts\Install-CraiLauncher.ps1, then validate crai status/start. The install script preserves the existing 1,031-line launcher as crai-legacy.ps1 before replacing the active entrypoint.
