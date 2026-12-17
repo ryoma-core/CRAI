@@ -3856,3 +3856,10 @@ Next:
   cancel-in-progress concurrency policy and are not validation results.
 - The authoritative validation is the run attached to the final log commit;
   all prior intermediate runs are treated as superseded.
+
+
+## 2026-12-17 CI 재실행 트리거
+- 수정된 Backend 테스트 4건과 Elasticsearch 진단 Workflow 변경을 master에 반영한 상태에서 Run #818 (SHA: bb3877dcef7269cc8912d905d95a4c40ffd8f1bb)이 pending 상태로 정체되어 있음을 확인.
+- 이전 Run #812가 in_progress 상태로 남아 최신 검증 실행이 시작되지 못하는 상황을 확인.
+- 사용자 요청에 따라 대기 상태를 그대로 두지 않고, 최신 master 상태를 대상으로 새 CI 실행을 트리거하기 위해 이 기록을 추가.
+- 검증 기준: 새 실행의 Backend Windows 테스트 결과 및 Elasticsearch stdout/stderr 진단 로그. 아직 실행/검증 완료 전.
