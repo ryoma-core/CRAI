@@ -205,6 +205,70 @@ async fn shutdown_signal() {
     std::future::pending::<()>().await;
 }
 
+fn workspace_evidence_record_to_chunk(
+    mut record: Value,
+) -> Option<retriever::RetrievedChunk> {
+    let object = record.as_object_mut()?;
+    let chunk_id = match object.remove("source_id")? {
+        Value::String(value) => value,
+        _ => return None,
+    };
+    let content = match object.remove("content")? {
+        Value::String(value) => value,
+        _ => return None,
+    };
+    let source_path = match object.remove("title") {
+        Some(Value::String(value)) => value,
+        _ => "workspace://evidence".to_owned(),
+    };
+    let metadata = object.remove("metadata").unwrap_or(Value::Null);
+    Some(retriever::RetrievedChunk {
+        chunk_id,
+        document_id: metadata
+            .get("document_id")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_owned(),
+        source_path,
+        extension: metadata
+            .get("extension")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_owned(),
+        category: metadata
+            .get("category")
+            .and_then(Value::as_str)
+            .unwrap_or("General")
+            .to_owned(),
+        subcategory: metadata
+            .get("subcategory")
+            .and_then(Value::as_str)
+            .unwrap_or("Unclassified")
+            .to_owned(),
+        source_size_bytes: metadata
+            .get("source_size_bytes")
+            .and_then(Value::as_u64)
+            .unwrap_or(content.len() as u64),
+        chunk_index: metadata
+            .get("chunk_index")
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as usize,
+        content,
+        score: metadata
+            .get("score")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0),
+        generation_id: metadata
+            .get("generation_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        source_sha256: metadata
+            .get("source_sha256")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    })
+}
+
 const MAX_CHAT_AND_CONVERSATION_BODY_BYTES: usize = 16 * 1024 * 1024;
 const PROJECT_MANIFEST_CONTEXT_LIMIT: usize = 32 * 1024;
 const PROJECT_MANIFEST_FILE_LIMIT: usize = 16 * 1024;
@@ -8880,7 +8944,7 @@ async fn chat(
         // Only materialize the bounded Evidence candidate set after the
         // Elasticsearch search has selected it. The complete retrieval result
         // remains IDs/scores; full top-K Chunk bodies are not retained.
-        let retrieval_candidate_count = ranked_chunk_refs.len() + archive_chunks.len();
+        let mut retrieval_candidate_count = ranked_chunk_refs.len() + archive_chunks.len();
         let candidate_ids = if workspace_evidence_candidate_ids.is_empty() {
             let mut ids = ranked_chunk_refs
                 .iter()
@@ -9252,6 +9316,277 @@ async fn chat(
                 fallback_reason: None,
             }
         };
+        // Execute at most one bounded follow-up retrieval pass. The model's
+        // query proposals are hints only; retrieval remains authoritative and
+        // every newly loaded body is acknowledged by Elasticsearch before drop.
+        let mut follow_up_evidence_added = 0usize;
+        if evidence_selection.needs_more_evidence && workspace_evidence_ready {
+            if let Some(workspace) = cognitive_workspace_lease.as_ref() {
+                const MAX_FOLLOW_UP_CHUNKS: usize = 4;
+                const FOLLOW_UP_RETRIEVAL_TOP_K: usize = 8;
+                let follow_up_queries = evidence_selection
+                    .follow_up_queries
+                    .iter()
+                    .take(2)
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let mut known_chunk_ids = chunks
+                    .iter()
+                    .map(|chunk| chunk.chunk_id.clone())
+                    .collect::<std::collections::HashSet<_>>();
+                let mut staged_follow_up_ids = std::collections::HashSet::new();
+
+                for follow_up_query in &follow_up_queries {
+                    let remaining = MAX_FOLLOW_UP_CHUNKS.saturating_sub(staged_follow_up_ids.len());
+                    if remaining == 0 {
+                        break;
+                    }
+                    let (ranked_refs, _) = retriever
+                        .search_hybrid_chunk_refs_with_trace(
+                            vec![follow_up_query.clone()],
+                            FOLLOW_UP_RETRIEVAL_TOP_K,
+                        )
+                        .await;
+                    let new_refs = ranked_refs
+                        .into_iter()
+                        .filter(|reference| known_chunk_ids.insert(reference.chunk_id.clone()))
+                        .take(remaining)
+                        .collect::<Vec<_>>();
+                    if new_refs.is_empty() {
+                        continue;
+                    }
+
+                    let follow_up_batch = retriever.load_ranked_chunk_batch_bounded(
+                        &new_refs,
+                        retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
+                    );
+                    if follow_up_batch.is_empty() {
+                        continue;
+                    }
+                    let follow_up_records = follow_up_batch
+                        .iter()
+                        .map(|chunk| {
+                            json!({
+                                "record_kind": "retrieved_chunk",
+                                "title": chunk.source_path,
+                                "content": chunk.content,
+                                "source_id": chunk.chunk_id,
+                                "project_id": payload.get("project_id").and_then(Value::as_str),
+                                "metadata": {
+                                    "document_id": chunk.document_id,
+                                    "category": chunk.category,
+                                    "subcategory": chunk.subcategory,
+                                    "generation_id": chunk.generation_id,
+                                    "rank": new_refs.iter().position(|reference| reference.chunk_id == chunk.chunk_id).unwrap_or(0) + 1,
+                                    "chunk_index": chunk.chunk_index,
+                                    "extension": chunk.extension,
+                                    "source_size_bytes": chunk.source_size_bytes,
+                                    "source_sha256": chunk.source_sha256,
+                                    "score": chunk.score,
+                                    "retrieval_pass": "follow_up"
+                                }
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    let indexed = workspace
+                        .index_records(
+                            cognitive_workspace::WorkspaceIndex::Documents,
+                            follow_up_records,
+                        )
+                        .await;
+                    match indexed {
+                        Ok(count) if count > 0 => {
+                            for chunk in &follow_up_batch {
+                                staged_follow_up_ids.insert(chunk.chunk_id.clone());
+                            }
+                        }
+                        Ok(_) => {
+                            eprintln!("Cognitive Workspace follow-up Documents batch acknowledged no records.");
+                        }
+                        Err(error) => {
+                            eprintln!("Cognitive Workspace follow-up Documents ingestion failed: {error}");
+                            if state.workspace_manager.is_required() {
+                                return Err((
+                                    StatusCode::SERVICE_UNAVAILABLE,
+                                    Json(json!({
+                                        "error": "Required Cognitive Workspace follow-up ingestion failed",
+                                        "details": error
+                                    })),
+                                ));
+                            }
+                        }
+                    }
+                    // The source bodies are released after the Bulk item ACK above.
+                    drop(follow_up_batch);
+                }
+
+                if !staged_follow_up_ids.is_empty() {
+                    if let Err(error) = workspace
+                        .refresh(cognitive_workspace::WorkspaceIndex::Documents)
+                        .await
+                    {
+                        if state.workspace_manager.is_required() {
+                            return Err((
+                                StatusCode::SERVICE_UNAVAILABLE,
+                                Json(json!({
+                                    "error": "Required follow-up Documents visibility barrier failed",
+                                    "details": error
+                                })),
+                            ));
+                        }
+                        eprintln!("Cognitive Workspace follow-up Documents refresh failed: {error}");
+                    } else {
+                        let mut staged_evidence_records = Vec::new();
+                        let mut seen_evidence_ids = std::collections::HashSet::new();
+                        for follow_up_query in &follow_up_queries {
+                            match workspace
+                                .search(
+                                    cognitive_workspace::WorkspaceIndex::Documents,
+                                    follow_up_query,
+                                    FOLLOW_UP_RETRIEVAL_TOP_K,
+                                )
+                                .await
+                            {
+                                Ok(records) => {
+                                    for record in records {
+                                        let Some(source_id) = record
+                                            .get("source_id")
+                                            .and_then(Value::as_str)
+                                        else {
+                                            continue;
+                                        };
+                                        if staged_follow_up_ids.contains(source_id)
+                                            && seen_evidence_ids.insert(source_id.to_owned())
+                                        {
+                                            staged_evidence_records.push(record);
+                                        }
+                                    }
+                                }
+                                Err(error) => {
+                                    eprintln!("Cognitive Workspace follow-up Documents search failed: {error}");
+                                }
+                            }
+                        }
+
+                        if !staged_evidence_records.is_empty() {
+                            match workspace
+                                .index_records(
+                                    cognitive_workspace::WorkspaceIndex::Evidence,
+                                    staged_evidence_records,
+                                )
+                                .await
+                            {
+                                Ok(indexed) if indexed > 0 => {
+                                    if let Err(error) = workspace
+                                        .refresh(cognitive_workspace::WorkspaceIndex::Evidence)
+                                        .await
+                                    {
+                                        eprintln!("Cognitive Workspace follow-up Evidence refresh failed: {error}");
+                                        if state.workspace_manager.is_required() {
+                                            return Err((
+                                                StatusCode::SERVICE_UNAVAILABLE,
+                                                Json(json!({
+                                                    "error": "Required follow-up Evidence visibility barrier failed",
+                                                    "details": error
+                                                })),
+                                            ));
+                                        }
+                                    } else {
+                                        let mut known_evidence_ids = chunks
+                                            .iter()
+                                            .map(|chunk| chunk.chunk_id.clone())
+                                            .collect::<std::collections::HashSet<_>>();
+                                        for follow_up_query in &follow_up_queries {
+                                            match workspace
+                                                .search(
+                                                    cognitive_workspace::WorkspaceIndex::Evidence,
+                                                    follow_up_query,
+                                                    FOLLOW_UP_RETRIEVAL_TOP_K,
+                                                )
+                                                .await
+                                            {
+                                                Ok(records) => {
+                                                    for record in records {
+                                                        if let Some(chunk) =
+                                                            workspace_evidence_record_to_chunk(record)
+                                                        {
+                                                            if staged_follow_up_ids.contains(&chunk.chunk_id)
+                                                                && known_evidence_ids.insert(chunk.chunk_id.clone())
+                                                                && follow_up_evidence_added < MAX_FOLLOW_UP_CHUNKS
+                                                            {
+                                                                chunks.push(chunk);
+                                                                follow_up_evidence_added += 1;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                Err(error) => {
+                                                    eprintln!("Cognitive Workspace follow-up Evidence re-read failed: {error}");
+                                                }
+                                            }
+                                        }
+                                        if follow_up_evidence_added > 0 {
+                                            retrieval_candidate_count = retrieval_candidate_count
+                                                .saturating_add(follow_up_evidence_added);
+                                            match state
+                                                .runtime_manager
+                                                .lease_for_request(
+                                                    runtime_manager::RuntimeProfile::General,
+                                                    runtime_manager::RuntimeRequestClass::KnowledgeProcessing,
+                                                )
+                                                .await
+                                            {
+                                                Ok(lease) => {
+                                                    let reasoning_runtime_url = reasoning_runtime_override
+                                                        .as_deref()
+                                                        .unwrap_or_else(|| lease.base_url())
+                                                        .to_string();
+                                                    let reasoning_model = reasoning_model_override
+                                                        .clone()
+                                                        .or_else(|| lease.model_id().map(str::to_owned))
+                                                        .unwrap_or_else(|| "default".to_string());
+                                                    let mut updated_selection = evidence_reasoning::select_evidence(
+                                                        &state.client,
+                                                        &reasoning_runtime_url,
+                                                        &reasoning_model,
+                                                        &query,
+                                                        &chunks,
+                                                    )
+                                                    .await;
+                                                    drop(lease);
+                                                    updated_selection.needs_more_evidence = false;
+                                                    updated_selection.follow_up_queries.clear();
+                                                    evidence_selection = updated_selection;
+                                                }
+                                                Err(error) => {
+                                                    eprintln!("Follow-up Evidence re-selection unavailable; retaining prior validated selection: {error}");
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                Ok(_) => {
+                                    eprintln!("Cognitive Workspace follow-up Evidence staging acknowledged no records.");
+                                }
+                                Err(error) => {
+                                    eprintln!("Cognitive Workspace follow-up Evidence staging failed: {error}");
+                                    if state.workspace_manager.is_required() {
+                                        return Err((
+                                            StatusCode::SERVICE_UNAVAILABLE,
+                                            Json(json!({
+                                                "error": "Required Cognitive Workspace follow-up Evidence staging failed",
+                                                "details": error
+                                            })),
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let valid_selected_ids = evidence_selection
             .selected_chunk_ids
             .iter()
