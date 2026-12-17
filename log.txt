@@ -644,3 +644,11 @@ Inspected both Backend and Frontend source rather than assuming the ACK route wa
 - This removes an avoidable duplicate of the bounded evidence payload during LLM selection and final context preparation.
 - Commit: `2ce46cfcd6458fde4565c2adbf5e6f9f3646a956`.
 - The bounded candidate vector remains alive for compatibility/fallback and metadata; Evidence context is still re-read from Elasticsearch in required mode.
+
+
+### Required-mode Archive-only evidence guard (2026-12-17)
+
+- Tightened the final required-Workspace Evidence guard to use the total retrieval candidate count, not only Knowledge Chunk count.
+- This prevents an Archive-only fallback result from bypassing the required Elasticsearch Evidence re-read and reaching the LLM through the local compatibility path.
+- Empty retrieval with zero Knowledge/Archive candidates remains a valid no-results outcome.
+- Commit: `474559afb4889a437f913282d9122a822b3a0ddd`.
