@@ -8778,7 +8778,7 @@ async fn chat(
                     .search(
                         cognitive_workspace::WorkspaceIndex::Documents,
                         &query,
-                        retrieval_top_k,
+                        retrieval_top_k.min(8),
                     )
                     .await
                 {
@@ -9227,7 +9227,7 @@ async fn chat(
                     .search(
                         cognitive_workspace::WorkspaceIndex::Evidence,
                         &query,
-                        retrieval_top_k,
+                        retrieval_top_k.min(8),
                     )
                     .await
                 {
@@ -9236,6 +9236,13 @@ async fn chat(
                             let Some(chunk_id) = record.get("source_id").and_then(Value::as_str) else {
                                 continue;
                             };
+                            if !evidence_selection
+                                .selected_chunk_ids
+                                .iter()
+                                .any(|selected_id| selected_id == chunk_id)
+                            {
+                                continue;
+                            }
                             let Some(content) = record.get("content").and_then(Value::as_str) else {
                                 continue;
                             };
