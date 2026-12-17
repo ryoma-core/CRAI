@@ -454,20 +454,19 @@ async fn submit_scan_writer_batch(
     Ok(())
 }
 
-async fn submit_scan_writer_batches<'a, I>(
+async fn submit_scan_writer_batches<'a>(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
     request_prefix: &str,
-    statements: I,
+    mut statements: Box<
+        dyn Iterator<Item = crate::sqlite_writer::WriteStatement> + Send + 'a,
+    >,
 ) -> Result<(), String>
-where
-    I: IntoIterator<Item = crate::sqlite_writer::WriteStatement> + 'a,
-    I::IntoIter: Send + 'a,
 {
     let mut batch = Vec::with_capacity(MAX_SCAN_WRITER_BATCH_STATEMENTS);
     let mut batch_bytes = 0usize;
     let mut batch_index = 0usize;
 
-    for statement in statements {
+    for statement in statements.by_ref() {
         let statement_bytes = serde_json::to_vec(&statement)
             .map_err(|error| format!("Workspace scan Writer statement encoding failed: {error}"))?
             .len();
@@ -595,7 +594,7 @@ pub async fn persist_scan_report_queued(
         submit_scan_writer_batches(
             writer,
             &format!("workspace-scan:{}:semantic", report.scan_id),
-            semantic_statements,
+            Box::new(semantic_statements),
         )
         .await?;
 
@@ -620,7 +619,7 @@ pub async fn persist_scan_report_queued(
         submit_scan_writer_batches(
             writer,
             &format!("workspace-scan:{}:files", report.scan_id),
-            file_statements,
+            Box::new(file_statements),
         )
         .await?;
 
@@ -692,7 +691,7 @@ pub async fn persist_scan_report_queued(
         submit_scan_writer_batches(
             writer,
             &format!("workspace-scan:{}:changes", report.scan_id),
-            current_change_statements.chain(deleted_change_statements),
+            Box::new(current_change_statements.chain(deleted_change_statements)),
         )
         .await?;
 
