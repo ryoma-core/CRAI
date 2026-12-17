@@ -441,9 +441,9 @@ impl WorkspaceManager {
             );
             for item in &pending {
                 body.extend_from_slice(&item.action);
-                body.push(b'\\n');
+                body.push(b'\n');
                 body.extend_from_slice(&item.source);
-                body.push(b'\\n');
+                body.push(b'\n');
             }
 
             let permit = self
