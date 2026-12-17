@@ -1121,6 +1121,8 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             skipped_hash_files INTEGER NOT NULL,
             scan_errors INTEGER NOT NULL,
             truncated INTEGER NOT NULL DEFAULT 0,
+            persistence_status TEXT NOT NULL DEFAULT 'complete'
+                CHECK(persistence_status IN ('staging','complete')),
             FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
         );
         CREATE INDEX IF NOT EXISTS idx_workspace_scan_runs_project
@@ -1470,6 +1472,30 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
         "#,
+    )
+    .execute(pool)
+    .await?;
+
+    // A Workspace scan is published only after every bounded Writer batch has
+    // committed. Existing scans predate this marker and are treated as complete.
+    let workspace_scan_columns = sqlx::query("PRAGMA table_info(workspace_scan_runs)")
+        .fetch_all(pool)
+        .await?;
+    if !workspace_scan_columns
+        .iter()
+        .any(|row| row.get::<String, _>("name") == "persistence_status")
+    {
+        sqlx::query(
+            "ALTER TABLE workspace_scan_runs
+             ADD COLUMN persistence_status TEXT NOT NULL DEFAULT 'complete'
+             CHECK(persistence_status IN ('staging','complete'))",
+        )
+        .execute(pool)
+        .await?;
+    }
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_workspace_scan_runs_published
+         ON workspace_scan_runs(project_id,persistence_status,scanned_at_unix DESC)",
     )
     .execute(pool)
     .await?;
