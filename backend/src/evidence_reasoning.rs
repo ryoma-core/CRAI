@@ -591,11 +591,15 @@ mod tests {
         assert_eq!(request["temperature"], 0.0);
         assert_eq!(request["max_tokens"], 256);
         assert_eq!(request["stream"], false);
-        assert_eq!(request["messages"][1]["content"]["source_language"], "ko");
-        assert_eq!(request["messages"][1]["content"]["target_language"], "en");
-        let protected_query = request["messages"][1]["content"]["query"]
-            .as_str()
-            .unwrap();
+        let translation_payload: Value = serde_json::from_str(
+            request["messages"][1]["content"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(translation_payload["source_language"], "ko");
+        assert_eq!(translation_payload["target_language"], "en");
+        assert_eq!(translation_payload["constraints"]["preserve_meaning"], true);
+        assert_eq!(translation_payload["constraints"]["no_query_expansion"], true);
+        let protected_query = translation_payload["query"].as_str().unwrap();
         assert!(!protected_query.contains("Active Directory"));
         assert!(!protected_query.contains("Kerberos"));
         assert!(!protected_query.contains("Get-ADUser"));
