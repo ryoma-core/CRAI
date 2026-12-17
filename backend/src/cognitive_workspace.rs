@@ -333,6 +333,7 @@ impl WorkspaceManager {
         let mut input = records.into_iter();
         let mut indexed = 0usize;
         let mut consumed = 0usize;
+        let mut seen = std::collections::HashSet::with_capacity(MAX_RECORDS_PER_WRITE);
         let mut exhausted = false;
         let mut batch = Vec::<BulkItem>::with_capacity(MAX_BULK_BATCH);
         let mut batch_bytes = 0usize;
@@ -353,7 +354,23 @@ impl WorkspaceManager {
                     break;
                 };
                 consumed += 1;
+                validate_workspace_record_count(consumed)?;
                 let id = workspace_record_id(workspace_id, &record);
+                let duplicate_key = record
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .map(|content| {
+                        format!(
+                            "{id}:{}",
+                            hex::encode(Sha256::digest(content.as_bytes()))
+                        )
+                    });
+                if duplicate_key
+                    .as_ref()
+                    .is_some_and(|key| !seen.insert(key.clone()))
+                {
+                    continue;
+                }
                 if !record.is_object() {
                     record = json!({ "content": record.to_string() });
                 }
