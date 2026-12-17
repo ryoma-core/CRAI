@@ -547,3 +547,12 @@ Inspected both Backend and Frontend source rather than assuming the ACK route wa
 - If the ACK request fails, the Frontend logs cleanup as deferred and the Backend TTL reclaimer remains the fallback. This is preferable to deleting the Workspace when the server merely finishes constructing a response.
 - Backend `cleanup_execution_after_delivery` fences the Workspace into closing and defers deletion while active Agent task/admission state remains. Agent task APIs resolve the same Workspace ID from the execution ID.
 - This confirms the intended ACK handoff is implemented in source. It is not yet an end-to-end delivery/disconnect/active-Agent test; that remains a final CI/E2E acceptance gate.
+
+
+### Retrieval metadata lookup efficiency (2026-12-17)
+
+- Hybrid RRF reference validation previously acquired/queried the disk BM25 SQLite index once per fused Chunk ID.
+- Replaced it with the existing `DiskBm25Index::contains_chunk_ids` bounded batch lookup. This reuses the index's batched SQLite `IN` query path and preserves the original RRF ordering when filtering valid IDs.
+- This is metadata-only; Chunk bodies are still resolved only through the explicit bounded batch API.
+- Commit: `6fd1b8435de80d98b51a9245fb675e49ff26686b`.
+- No durable Knowledge data was changed. Runtime/benchmark validation remains pending.
