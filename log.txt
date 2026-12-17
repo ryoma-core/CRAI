@@ -107,3 +107,72 @@ The Cognitive Workspace implementation already has several mechanisms from the r
 5. Bound Evidence Aggregation by bytes/tokens, not only hit count.
 6. Add focused tests for buffer lifetime, partial Bulk failure/retry, iterative retrieval, workspace isolation, final ACK cleanup, TTL recovery, and preservation of existing Chunk/Generation data.
 7. Run the Windows CI/test pipeline and append exact results here.
+
+
+## Approved target flow and Elasticsearch optimization plan (2026-12-17)
+
+The user reaffirmed that Elasticsearch remains the Cognitive Workspace backend. The current task is to preserve the architecture and optimize Elasticsearch for the CRAI workstation; do not switch to SQLite/FTS5 as the primary workspace backend.
+
+### Authoritative execution flow
+
+```text
+User Question
+  -> LLM Intent Analysis
+  -> Determine required materials
+  -> SQLite Metadata lookup (Item ID / Category)
+  -> Fetch corresponding Chunks
+  -> Bounded Rust temporary Read Buffer
+  -> Index into Elasticsearch execution-scoped Cognitive Workspace
+  -> Confirm per-item Bulk success
+  -> Immediately release the acknowledged Rust Read Buffer and transient serialization buffers
+  -> Retrieve accumulated Evidence from Elasticsearch
+  -> Additional materials required?
+       YES -> repeat SQLite metadata lookup -> Chunk fetch -> bounded buffer -> ES index -> per-item ACK -> release buffer
+       NO  -> Evidence Aggregation
+  -> LLM Reasoning with bounded Evidence context
+  -> Deliver final response
+  -> Final delivery acknowledgement
+  -> Elasticsearch Workspace cleanup
+```
+
+The Workspace retains accumulated Evidence across retrieval cycles and shares it among agents for the same execution. It must not be cleaned after each individual indexing operation. TTL/lease recovery remains a crash/disconnect fallback; eager cleanup follows confirmed final response delivery acknowledgement.
+
+### Elasticsearch optimization principles
+
+1. Keep Elasticsearch as the selected Cognitive Workspace backend while optimizing it; no backend replacement or parallel production workspace implementation is authorized by this task.
+2. Preserve the shared-index/workspace_id isolation model. Do not create one physical Elasticsearch index per execution.
+3. Measure before tuning. Record Elasticsearch version, JVM version, heap configuration, process RSS, JVM heap/non-heap, GC pauses, indexing/search latency, refresh/merge activity, disk throughput/latency/queue, and host available memory.
+4. Heap: inspect the effective JVM heap settings and container/process memory limits first. Set a deliberate bounded heap only after measuring CRAI + Qwen + HNSW/BM25 memory headroom. Do not blindly set a fixed heap size or assume heap equals total Elasticsearch memory.
+5. Preserve OS filesystem page-cache headroom for Lucene. Track process RSS and system available memory separately from JVM heap.
+6. Bulk: retain bounded record count/record bytes/request bytes/in-flight concurrency; account for simultaneous pending action/source buffers plus NDJSON serialization body when estimating peak memory. Avoid building a full evidence Vec before calling the bounded indexer.
+7. Backpressure: ensure readers, serializers, Bulk requests, and concurrent executions have explicit bounded queues/semaphores. Do not increase concurrency merely to improve throughput if HDD queue/latency rises.
+8. Refresh: inspect current index settings and read-after-write requirements. Increase refresh_interval or use an explicit refresh boundary only where the retrieval flow permits it; do not introduce stale/missing Evidence between iterative retrieval and Agent reads.
+9. Mapping: audit each workspace index mapping and query requirements. Disable indexing for fields never searched/filtered/sorted/aggregated; use keyword/text types intentionally; avoid fielddata and nested mappings unless proven necessary. Preserve fields needed for evidence reconstruction and authorization/scope filters.
+10. Search: cap both hit count and response bytes/tokens; retrieve only required fields; avoid unbounded _source materialization. Keep workspace_id/execution scope mandatory.
+11. Cleanup: retain final-ACK eager cleanup and TTL recovery. Measure delete/cleanup latency and segment merge/disk effects. Avoid per-record delete churn and avoid force-merging active indices as a routine cleanup shortcut.
+12. Observability: expose per-workspace indexed record/byte counts, Bulk retries/failures, queue wait, in-flight requests, search hit/byte counts, cleanup duration, and memory/I/O metrics. Logs must not contain sensitive evidence contents.
+13. Benchmark changes using the same representative evidence and workload, with warm/cold cache runs and p50/p95/p99 latency, throughput, Peak RSS, host available RAM, disk active time/queue, GC, and cleanup duration.
+14. Keep Windows-only build/test/runtime constraints. Do not run CRAI or destructive data operations without explicit user authorization.
+
+### Optimization work phases
+
+- E0 Baseline: inspect current Elasticsearch configuration, mappings, settings, startup scripts/service configuration, and existing telemetry. Capture current effective settings; no tuning guesses.
+- E1 Memory: determine safe heap and process memory budget with Qwen4-35B and retrieval components running; preserve page cache.
+- E2 Ingestion: audit end-to-end callers for pre-materialized Vecs; stream bounded chunks; reduce duplicate serialization buffers; validate Bulk item ACK before releasing read buffers.
+- E3 Indexing: inspect refresh interval, replicas (single-node local deployment considerations), shard count, mappings, analyzers, and index lifecycle. Change only settings justified by the actual local topology and correctness requirements.
+- E4 Retrieval: bound hit count, response bytes, source fields, and evidence aggregation tokens; preserve iterative retrieval correctness.
+- E5 Cleanup: measure workspace deletion and TTL recovery I/O; keep final ACK semantics.
+- E6 Benchmark: compare before/after under a fixed workload; report regressions as well as improvements.
+
+### Safety and data-preservation constraints
+
+- Do not delete, rewrite, migrate, or reformat existing Item, Chunk, Generation, Embeddings, BM25, or HNSW durable artifacts.
+- Do not change the approved Evidence sharing and cleanup lifecycle.
+- Do not set JVM heap, refresh interval, shard/replica counts, or index mappings based on generic recommendations alone; inspect deployed configuration and prove compatibility first.
+- No production data cleanup, index recreation, force merge, or runtime startup as part of inspection.
+- Every code/config change must be accompanied by focused tests and exact results in this log.
+
+### Work status
+
+- 2026-12-17: User confirmed Elasticsearch optimization as the chosen direction and supplied the authoritative request-to-final-cleanup flow above.
+- 2026-12-17: Optimization plan recorded. Implementation and configuration audit are pending; no Elasticsearch tuning values have been changed in this commit.
