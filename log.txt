@@ -951,3 +951,51 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Issue #15 records: latest master/build validation, local launcher path verification, Windows backend/frontend build and tests, CRAI/Elasticsearch health, embedding preflight, Incremental Knowledge Sync, Item/Chunk/Generation/Embedding result capture, and the follow-up SQLite Navigation work.
 - Navigation work is intentionally deferred until the user supplies actual local Sync output. Inspect real DB schemas and generated IDs/relationships first; use the existing SQLite Writer/Task Layer contract and do not guess IDs or bypass the production write path.
 - Data safety: no FullRebuild, DB reset, existing Item/Chunk/Generation deletion, or Elasticsearch data deletion is authorized by this handoff.
+
+## Multilingual Query Translation design decision (2026-12-17)
+
+### User requirement
+- CRAI KB source documents are predominantly English.
+- User-facing questions may be Korean.
+- Translate one time before retrieval: Korean original -> English retrieval query.
+- Preserve original question and its detected language; final answer must use the original user's language.
+- Do not run parallel Korean + English retrieval. The English translation is the single retrieval query for the English KB.
+- Translation quality must be high; awkward or semantically incorrect machine translation is not acceptable.
+
+### Selected translation model candidate
+- Primary candidate: Tencent Hunyuan Hy-MT3-7B-GGUF Q4_K_M.
+- Official model repository: https://huggingface.co/tencent/Hy-MT3-7B-GGUF
+- Official model card reports 5.15 GB Q4_K_M and Apache-2.0. Hy-MT3 supports 102 languages and is purpose-built for translation/instruction following.
+- This is a dedicated MT model, not a generic Qwen prompt pretending to be a translator.
+- Do not claim translation quality is accepted based on vendor benchmark claims alone. Acceptance requires CRAI-specific Korean->English technical query golden tests.
+- 1.8B is a smaller fallback candidate only if measured latency/RAM for 7B is unacceptable; do not choose it by default before quality comparison.
+- 30B-A3B is not the initial deployment target because the 7B model is the better fit for short query translation and resource budget.
+
+### Runtime integration constraints
+- CRAI uses llama.cpp GGUF runtime and an existing model router configured for a single loaded model. Do not silently add the translator to that one-model router and cause Qwen4 unload/reload churn.
+- Run translation as a separate local llama-server process/service on a dedicated loopback port (proposed 127.0.0.1:8082), with one request in flight and bounded context/output.
+- Prefer CPU-only execution initially (-ngl 0) so the translator does not compete with Qwen4 for the RTX 4070 SUPER 12 GB. Measure actual CPU latency and memory before deciding whether to alter placement.
+- Existing llama.cpp lock is b13046 / commit 90cbf22e99562f00938dfbc679994686301a49ed (2026-12-07). The Hy-MT3 GGUF model card's suggested minimum commit 5a09582d80600fb5b0a8966e870061bddc8a3732 is dated 2026-11-25, so the pinned commit is newer; still verify actual model load/inference against CRAI's patched Windows build before enabling it.
+- Do not download models, start services, modify the user's local runtime, or change the existing Qwen4 model during repository-only work.
+
+### Translation correctness requirements
+- Keep original_query immutable.
+- Store detected source language and translated retrieval_query separately.
+- For English input, bypass translation.
+- Protect exact technical identifiers, product names, acronyms, commands, paths, code spans, quoted literals, registry paths, event IDs, API names, and numeric values with deterministic placeholders before translation; restore and verify them after translation.
+- Supply a controlled terminology glossary for common systems/software terms. Never translate identifiers such as Active Directory, Entra ID, Kerberos, LDAP, SID, RID, GPO, PowerShell, Rust, Windows, API, and product names.
+- Translation prompt must request faithful meaning-preserving Korean->English translation only, not answer generation, summarization, or query expansion.
+- Reject empty, malformed, or structurally invalid model output. Do not silently fall back to raw Korean as if it were an English query. Surface a bounded translation error or explicit safe fallback policy.
+- Preserve response_language from the original input so the final response is generated in Korean for Korean questions and English for English questions.
+
+### Required quality gate before integration is considered complete
+- Build a versioned golden set of at least 100 Korean technical queries across Windows Internals, Active Directory/Entra ID, networking, Rust/C++, Linux/Windows administration, and CRAI-specific terminology.
+- Include short ambiguous terms, multi-clause questions, negation, version numbers, commands, paths, acronyms, and mixed Korean-English inputs.
+- Compare Hy-MT3-7B Q4_K_M against Hy-MT3-1.8B and current Qwen4 prompt translation on the exact same inputs.
+- Evaluate semantic fidelity, omitted/added constraints, terminology preservation, identifier preservation, and downstream English KB retrieval success. Use human-reviewed references for critical samples; automatic metrics alone are insufficient.
+- Add regression tests for language detection, English bypass, placeholder round-trip, glossary preservation, malformed output, timeout, server unavailable, and response-language preservation.
+- Record p50/p95 translation latency and process RSS; no model-quality or performance claim until measured.
+
+### Implementation status
+- Design decision recorded only. No translator model downloaded, no local service started, and no production request path changed yet.
+- Next: audit the live chat/request call path and existing runtime client abstraction, then implement the translator as an isolated provider and wire it immediately before KB retrieval. Add translation golden tests and include the stage in the Full HTTP E2E.
