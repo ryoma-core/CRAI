@@ -733,3 +733,10 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Compatibility correction: the 224 KiB pre-allocation limit is now scoped to the new Workspace-specific bounded reader API. Existing Retriever APIs continue to load larger immutable Chunk records as before; only the Workspace ingestion path opts into the stricter ceiling.
 - Added a test that verifies both behaviors: bounded Workspace read skips the oversized record, while the legacy unrestricted read still returns it.
 - Commits: `1cb3f9e1815b984dfd83883a5fc388cb10136403`, `099c52c84724ea49816a14fe904c37554f6269d0`, `140ff03f33fbc9d9454a10243ba4ef81d37ebec0`, `306701d582df468a9116d03eff27e77c9d4310e8`.
+
+
+### Pre-inference Evidence buffer release (2026-12-17)
+
+- The Evidence re-read vector was still in scope after the bounded prompt was built. Added an explicit `drop(workspace_evidence_chunks)` alongside `drop(chunks)` immediately after context assembly.
+- The LLM inference phase now retains only the bounded prompt/citation envelope, not the source Chunk/Evidence body vectors.
+- Commit: `158fd5e6abbcc5f4989dc9fd94fb0a10f39e34a5`.
