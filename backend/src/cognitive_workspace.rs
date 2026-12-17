@@ -1931,6 +1931,12 @@ impl WorkspaceLease {
         Ok(indexed)
     }
 
+    /// Makes previously acknowledged writes visible after a multi-batch
+    /// ingestion pass without forcing a refresh for every individual batch.
+    pub async fn refresh(&self, kind: WorkspaceIndex) -> Result<(), String> {
+        self.manager.refresh_index(kind).await
+    }
+
     pub async fn search(
         &self,
         kind: WorkspaceIndex,
