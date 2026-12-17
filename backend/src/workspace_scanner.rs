@@ -733,7 +733,21 @@ pub async fn persist_scan_report_queued(
                  VALUES (?,?, 'workspace_scan','latest',?,?)
                  ON CONFLICT(project_id,memory_type,memory_key) DO UPDATE SET
                    content_json=excluded.content_json,source_scan_id=excluded.source_scan_id,
-                   updated_at=CURRENT_TIMESTAMP",
+                   updated_at=CURRENT_TIMESTAMP
+                 WHERE NOT EXISTS (
+                   SELECT 1
+                   FROM workspace_scan_runs current_scan
+                   JOIN workspace_scan_runs incoming_scan
+                     ON incoming_scan.id=excluded.source_scan_id
+                   WHERE current_scan.id=project_memory.source_scan_id
+                     AND (
+                       current_scan.scanned_at_unix > incoming_scan.scanned_at_unix
+                       OR (
+                         current_scan.scanned_at_unix = incoming_scan.scanned_at_unix
+                         AND current_scan.rowid > incoming_scan.rowid
+                       )
+                     )
+                 )",
                 vec![
                     V::Text(format!("workspace-scan-summary:{project_id}")),
                     V::Text(project_id.to_owned()),
