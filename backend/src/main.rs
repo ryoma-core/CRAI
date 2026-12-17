@@ -8665,7 +8665,10 @@ async fn chat(
             for (batch_index, ranked_batch) in
                 ranked_chunk_refs.chunks(WORKSPACE_CHUNK_BATCH_SIZE).enumerate()
             {
-                let chunk_batch = retriever.load_ranked_chunk_batch(ranked_batch);
+                let chunk_batch = retriever.load_ranked_chunk_batch_bounded(
+                    ranked_batch,
+                    retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
+                );
                 if chunk_batch.len() != ranked_batch.len() {
                     eprintln!(
                         "Cognitive Workspace batch {} skipped {} unavailable/oversized Chunk body record(s).",
@@ -8907,7 +8910,10 @@ async fn chat(
                     .cloned()
             })
             .collect::<Vec<_>>();
-        let mut chunks = retriever.load_ranked_chunk_batch(&selected_ranked_refs);
+        let mut chunks = retriever.load_ranked_chunk_batch_bounded(
+            &selected_ranked_refs,
+            retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
+        );
         for candidate_id in &candidate_ids {
             if let Some(archive) = archive_chunks
                 .iter()
