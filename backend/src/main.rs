@@ -9391,7 +9391,7 @@ async fn chat(
         }
         if workspace_evidence_chunks.is_empty()
             && state.workspace_manager.is_required()
-            && knowledge_candidate_count > 0
+            && retrieval_candidate_count > 0
         {
             return Err((
                 StatusCode::SERVICE_UNAVAILABLE,
