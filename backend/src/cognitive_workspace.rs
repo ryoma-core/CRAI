@@ -35,7 +35,7 @@ const MAX_BULK_REQUEST_BYTES: usize = 8 * 1024 * 1024;
 const MAX_IN_FLIGHT_BULK_REQUESTS: usize = 2;
 const MAX_BULK_RETRIES: usize = 3;
 const MAX_SEARCH_SIZE: usize = 50;
-const MAX_SEARCH_RESPONSE_BYTES: usize = 3 * 1024 * 1024;
+const MAX_WORKSPACE_RESPONSE_BYTES: usize = 3 * 1024 * 1024;
 const MAX_ERROR_RESPONSE_BYTES: usize = 64 * 1024;
 
 struct BulkItem {
@@ -486,10 +486,10 @@ impl WorkspaceManager {
             let status = response.status();
             if response
                 .content_length()
-                .is_some_and(|length| length > MAX_SEARCH_RESPONSE_BYTES as u64)
+                .is_some_and(|length| length > MAX_WORKSPACE_RESPONSE_BYTES as u64)
             {
                 return Err(format!(
-                    "Elasticsearch Bulk response exceeds {MAX_SEARCH_RESPONSE_BYTES} bytes"
+                    "Elasticsearch Bulk response exceeds {MAX_WORKSPACE_RESPONSE_BYTES} bytes"
                 ));
             }
             let mut response = response;
@@ -497,7 +497,7 @@ impl WorkspaceManager {
                 response
                     .content_length()
                     .unwrap_or(0)
-                    .min(MAX_SEARCH_RESPONSE_BYTES as u64) as usize,
+                    .min(MAX_WORKSPACE_RESPONSE_BYTES as u64) as usize,
             );
             while let Some(chunk) = response
                 .chunk()
@@ -507,10 +507,10 @@ impl WorkspaceManager {
                 if !append_bounded_response_chunk(
                     &mut response_bytes,
                     &chunk,
-                    MAX_SEARCH_RESPONSE_BYTES,
+                    MAX_WORKSPACE_RESPONSE_BYTES,
                 ) {
                     return Err(format!(
-                        "Elasticsearch Bulk response exceeds {MAX_SEARCH_RESPONSE_BYTES} bytes"
+                        "Elasticsearch Bulk response exceeds {MAX_WORKSPACE_RESPONSE_BYTES} bytes"
                     ));
                 }
             }
@@ -607,10 +607,10 @@ impl WorkspaceManager {
         let status = response.status();
         if response
             .content_length()
-            .is_some_and(|length| length > MAX_SEARCH_RESPONSE_BYTES as u64)
+            .is_some_and(|length| length > MAX_WORKSPACE_RESPONSE_BYTES as u64)
         {
             return Err(format!(
-                "Elasticsearch workspace search response exceeds {MAX_SEARCH_RESPONSE_BYTES} bytes"
+                "Elasticsearch workspace search response exceeds {MAX_WORKSPACE_RESPONSE_BYTES} bytes"
             ));
         }
         let mut response = response;
@@ -618,7 +618,7 @@ impl WorkspaceManager {
             response
                 .content_length()
                 .unwrap_or(0)
-                .min(MAX_SEARCH_RESPONSE_BYTES as u64) as usize,
+                .min(MAX_WORKSPACE_RESPONSE_BYTES as u64) as usize,
         );
         while let Some(chunk) = response
             .chunk()
@@ -628,10 +628,10 @@ impl WorkspaceManager {
             if !append_bounded_response_chunk(
                 &mut response_bytes,
                 &chunk,
-                MAX_SEARCH_RESPONSE_BYTES,
+                MAX_WORKSPACE_RESPONSE_BYTES,
             ) {
                 return Err(format!(
-                    "Elasticsearch workspace search response exceeds {MAX_SEARCH_RESPONSE_BYTES} bytes"
+                    "Elasticsearch workspace search response exceeds {MAX_WORKSPACE_RESPONSE_BYTES} bytes"
                 ));
             }
         }
@@ -1735,10 +1735,10 @@ impl WorkspaceManager {
         let status = response.status();
         if response
             .content_length()
-            .is_some_and(|length| length > MAX_SEARCH_RESPONSE_BYTES as u64)
+            .is_some_and(|length| length > MAX_WORKSPACE_RESPONSE_BYTES as u64)
         {
             return Err(format!(
-                "Elasticsearch workspace context response exceeds {MAX_SEARCH_RESPONSE_BYTES} bytes"
+                "Elasticsearch workspace context response exceeds {MAX_WORKSPACE_RESPONSE_BYTES} bytes"
             ));
         }
         let mut response = response;
@@ -1746,7 +1746,7 @@ impl WorkspaceManager {
             response
                 .content_length()
                 .unwrap_or(0)
-                .min(MAX_SEARCH_RESPONSE_BYTES as u64) as usize,
+                .min(MAX_WORKSPACE_RESPONSE_BYTES as u64) as usize,
         );
         while let Some(chunk) = response
             .chunk()
@@ -1756,10 +1756,10 @@ impl WorkspaceManager {
             if !append_bounded_response_chunk(
                 &mut response_bytes,
                 &chunk,
-                MAX_SEARCH_RESPONSE_BYTES,
+                MAX_WORKSPACE_RESPONSE_BYTES,
             ) {
                 return Err(format!(
-                    "Elasticsearch workspace context response exceeds {MAX_SEARCH_RESPONSE_BYTES} bytes"
+                    "Elasticsearch workspace context response exceeds {MAX_WORKSPACE_RESPONSE_BYTES} bytes"
                 ));
             }
         }
