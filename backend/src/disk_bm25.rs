@@ -1152,7 +1152,7 @@ mod tests {
             ("third", "third bounded payload".to_string()),
             (
                 "oversized",
-                "x".repeat(MAX_BATCH_CHUNK_SOURCE_BYTES + 1),
+                "x".repeat(224 * 1024 + 1),
             ),
         ] {
             writeln!(
@@ -1173,13 +1173,22 @@ mod tests {
         drop(file);
 
         let index = DiskBm25Index::build_for_chunks(&source).unwrap();
-        let loaded = index.load_chunks(&["third", "oversized", "first", "missing"]);
+        let loaded = index.load_chunks_bounded(
+            &["third", "oversized", "first", "missing"],
+            224 * 1024,
+        );
         assert_eq!(
             loaded.iter().map(|record| record.chunk_id.as_str()).collect::<Vec<_>>(),
             vec!["third", "first"]
         );
         assert_eq!(loaded[0].content, "third bounded payload");
         assert_eq!(loaded[1].document_id, "doc-first");
+
+        // The legacy retrieval API remains unrestricted; only Workspace
+        // ingestion opts into the explicit source-line byte ceiling.
+        let legacy = index.load_chunks(&["oversized"]);
+        assert_eq!(legacy.len(), 1);
+        assert_eq!(legacy[0].content.len(), 224 * 1024 + 1);
 
         drop(index);
         fs::remove_dir_all(root).unwrap();
