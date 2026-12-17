@@ -532,6 +532,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|error| {
             std::io::Error::other(format!("Agent DB writer initialization failed: {error}"))
         })?;
+    workspace_scanner::cleanup_incomplete_scans_queued(&agent_writer)
+        .await
+        .map_err(|error| {
+            std::io::Error::other(format!("Workspace scan recovery failed: {error}"))
+        })?;
     let snapshot_storage_lock = lock_order::TrackedMutex::new("snapshot_storage", ());
     match snapshot::collect_orphaned_blobs(&databases.agent, &agent_writer, &snapshot_storage_lock)
         .await
