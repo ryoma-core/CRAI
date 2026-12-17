@@ -116,8 +116,8 @@ function Invoke-LegacyLauncher {
         throw "Legacy CRAI launcher not found: $LegacyLauncher. Run scripts\Install-CraiLauncher.ps1 to preserve and register the existing launcher."
     }
     & $LegacyLauncher @Arguments
-    if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {
-        throw "Legacy CRAI launcher failed with exit code $LASTEXITCODE."
+    if (-not $?) {
+        throw "Legacy CRAI launcher reported a failure."
     }
 }
 
