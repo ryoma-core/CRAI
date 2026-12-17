@@ -8645,27 +8645,25 @@ async fn chat(
         }
 
         if let Some(workspace) = cognitive_workspace_lease.as_ref() {
-            let document_records = chunks
-                .iter()
-                .enumerate()
-                .map(|(rank, chunk)| {
-                    json!({
-                        "record_kind": "retrieved_chunk",
-                        "title": chunk.source_path,
-                        "content": chunk.content,
-                        "source_id": chunk.chunk_id,
-                        "project_id": payload.get("project_id").and_then(Value::as_str),
-                        "metadata": {
-                            "document_id": chunk.document_id,
-                            "category": chunk.category,
-                            "subcategory": chunk.subcategory,
-                            "generation_id": chunk.generation_id,
-                            "rank": rank + 1,
-                            "score": chunk.score
-                        }
-                    })
+            // Build workspace records lazily from the existing retrieval result.
+            // Avoid allocating a second Vec<Value> containing copies of every chunk.
+            let document_records = chunks.iter().enumerate().map(|(rank, chunk)| {
+                json!({
+                    "record_kind": "retrieved_chunk",
+                    "title": chunk.source_path,
+                    "content": chunk.content,
+                    "source_id": chunk.chunk_id,
+                    "project_id": payload.get("project_id").and_then(Value::as_str),
+                    "metadata": {
+                        "document_id": chunk.document_id,
+                        "category": chunk.category,
+                        "subcategory": chunk.subcategory,
+                        "generation_id": chunk.generation_id,
+                        "rank": rank + 1,
+                        "score": chunk.score
+                    }
                 })
-                .collect::<Vec<_>>();
+            });
             if let Err(error) = workspace
                 .index_records_and_refresh(
                     cognitive_workspace::WorkspaceIndex::Documents,
