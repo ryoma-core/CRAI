@@ -9664,6 +9664,39 @@ async fn chat(
             evidence_selection.follow_up_queries.clear();
         }
 
+        if let Some(metadata) = retrieval_run_metadata.as_mut() {
+            metadata["final_candidate_count"] = json!(retrieval_candidate_count);
+            metadata["evidence_follow_up"] = json!({
+                "requested": !workspace_evidence_search_queries.is_empty()
+                    && workspace_evidence_search_queries.len() > 1,
+                "queries": workspace_evidence_search_queries.iter().skip(1).collect::<Vec<_>>(),
+                "evidence_added": follow_up_evidence_added,
+                "max_additional_chunks": 4,
+                "max_rounds": 1
+            });
+            if let Some(run_id) = retrieval_run_id.as_deref() {
+                if let Err(error) = state
+                    .user_writer
+                    .execute(
+                        "knowledge.update_retrieval_follow_up_metadata",
+                        vec![sqlite_writer::WriteStatement::new(
+                            "UPDATE retrieval_runs SET metadata_json=? WHERE id=? AND query_execution_id=?",
+                            vec![
+                                sqlite_writer::SqliteValue::Text(metadata.to_string()),
+                                sqlite_writer::SqliteValue::Text(run_id.to_owned()),
+                                sqlite_writer::SqliteValue::Text(
+                                    query_execution_id.clone().unwrap_or_default(),
+                                ),
+                            ],
+                        )],
+                    )
+                    .await
+                {
+                    eprintln!("RetrievalRun follow-up metadata update failed: {error}");
+                }
+            }
+        }
+
         let valid_selected_ids = evidence_selection
             .selected_chunk_ids
             .iter()
