@@ -242,7 +242,7 @@ fn protect_query_identifiers(query: &str) -> (String, Vec<(String, String)>) {
                 || !output[end..]
                     .chars()
                     .next()
-                    .is_some_and(char::is_alphanumeric);
+                    .is_some_and(|character| character.is_ascii_alphanumeric() || character == '_');
             if before_ok && after_ok {
                 let placeholder = format!("QZPH{:03}", code_index);
                 code_index += 1;
