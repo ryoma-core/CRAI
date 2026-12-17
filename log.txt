@@ -239,3 +239,61 @@ Usage (run only when the user chooses to start Elasticsearch and collect a basel
 - 2026-12-17: Configuration audit confirms current 5s refresh, 1 primary shard, 0 replicas, dynamic mappings, and no installer-managed JVM heap override.
 - 2026-12-17: No runtime settings, existing indices, or durable CRAI data were modified. Baseline telemetry has not yet been collected because no CRAI/Elasticsearch runtime was started by this task.
 - 2026-12-17: Next: trace the full request -> retrieval -> Evidence -> Agent -> final ACK path; add focused streaming and memory-bound tests; then collect a baseline before applying measured JVM/mapping/refresh changes.
+
+
+## Live-path audit and first measured-cost reduction (2026-12-17)
+
+### Live request path confirmed in backend/src/main.rs
+
+- The backend creates one shared `WorkspaceManager`, initializes it at startup, and stores it in `AppState`.
+- For a user query, the handler creates a `QueryExecution` ID, performs deterministic planning and optional LLM Intent Analysis, then creates one execution-scoped `WorkspaceLease`.
+- Intent and query-plan records are written to the same workspace.
+- Knowledge retrieval currently calls `Retriever::search_hybrid_queries_with_trace`, which returns a materialized `Vec<RetrievedChunk>`. The result is top-K bounded by the query plan, but it is not the exact SQLite Item ID / Category -> Chunk streaming path shown in the user's diagram.
+- The handler lazily maps the already materialized `chunks` vector into Documents records and calls `index_records_and_refresh`. The indexer itself batches its iterator, but the original `Vec<RetrievedChunk>` remains owned by the handler during indexing.
+- The handler searches the execution-scoped Documents index, then stages those results into Evidence and Relationships.
+- Final prompt construction currently calls `context_builder::apply_knowledge_context(&mut payload, &chunks)` using the original in-memory retrieval vector, not the Elasticsearch Evidence results. It then records the selected count and drops the full `chunks` vector before LLM inference.
+- The context builder has explicit bounds: at most 8 sources, 12,000 total content characters, and 3,000 characters per source.
+- Agent follow-up logic strips the initial retrieved Knowledge block from its payload; later Agent roles retrieve requested context from Elasticsearch using `search_context_for_execution`.
+- Elasticsearch context search limits hit count to at most 50 and query bytes to 4 KiB, but currently requests full `_source` and returns a `Vec<Value>`. A byte budget and selected-field projection are still required.
+- A final-delivery cleanup handler calls `cleanup_execution_after_delivery`. The workspace lease Drop intentionally stops heartbeats without deleting data, leaving explicit delivery ACK or TTL reclamation to own cleanup.
+
+### Confirmed architectural gap
+
+The current path has bounded top-K retrieval and releases the retrieval vector before the LLM call, but it does not yet implement the exact user-approved lifecycle in full:
+- SQLite Item/Category metadata selection is not the visible query-time retrieval entry point; the handler uses the loaded Retriever's BM25/ANN search.
+- The full top-K `Vec<RetrievedChunk>` is materialized before Elasticsearch indexing.
+- The prompt's initial evidence is built from the original Rust vector rather than re-read from Elasticsearch after indexing.
+- There is not yet an explicit iterative "need more evidence -> fetch another bounded batch -> append to the same workspace" loop in the inspected section.
+These are implementation gaps to address without changing the durable Chunk/Generation artifacts.
+
+### Implemented Elasticsearch write-amplification reduction
+
+Changed `backend/src/cognitive_workspace.rs` in commit `d2b5ac38f514fa091c3bca7610b129d00e30d8b9`.
+
+Previous behavior:
+- Every workspace heartbeat ran `_update_by_query` against all seven shared indices.
+- This rewrote each matching workspace document's `lease_expires_at_unix`, including Evidence, Documents, Reasoning, Relationships, Problems, and AgentResults.
+- The TTL reclaimer actually decides workspace expiration from the `workspace_created` record in the Metadata index.
+- Agent task records are also stored in Metadata and use the workspace expiry timestamp during task recovery.
+
+New behavior:
+- Heartbeat performs one `_update_by_query` against the Metadata index only.
+- The query is restricted to the same `workspace_id` and `record_kind` in [`workspace_created`, `agent_task`].
+- Other six indices are no longer rewritten just to extend a workspace lease.
+- Existing workspace cleanup and task recovery semantics are preserved by updating both the workspace metadata record and Agent task metadata records.
+- Added a pure unit test proving the heartbeat query scopes by workspace ID and only the two required Metadata record kinds.
+
+This is a direct reduction in recurring Lucene write work. Expected benefit is lower heartbeat I/O and merge pressure for workspaces containing many Evidence records. The actual reduction must be measured under a running multi-agent workload; no numeric improvement is claimed yet.
+
+### Added read-only measurement tooling
+
+- Added `scripts/Measure-CraiElasticsearch.ps1` in commit `b8b7d882ba9816c1a269224352b283d4a469a6cf`.
+- Corrected a PowerShell automatic-variable collision (`$Host`) in commit `7a86c41c0fa7f4564ff4217b7dfd1b3376f32921`.
+- The collector does not start Elasticsearch, modify settings, mutate indices, or touch CRAI durable data.
+
+### Validation status
+
+- Rust unit test added: `workspace_heartbeat_updates_only_metadata_lease_records`.
+- Windows CI is configured to provision Elasticsearch 9.6.0 and run backend tests, so the next push workflow should exercise the Elasticsearch E2E suite as well as Rust formatting/check/Clippy/tests.
+- No local Rust/PowerShell execution was performed in this connector-only session. CI results must be checked before treating the change as validated.
+- No JVM heap, index mapping, shard, replica, or refresh setting was changed.
