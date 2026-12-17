@@ -1,0 +1,79 @@
+# CRAI Architecture Correction: Streaming Evidence into Elasticsearch Cognitive Workspace
+
+Date: 2026-12-17
+Target branch: master
+Status: DESIGN REQUIREMENT RECORDED; IMPLEMENTATION AUDIT REQUIRED
+
+## User-approved target flow
+
+User question
+-> LLM Intent Analysis
+-> determine required evidence
+-> SQLite metadata lookup (Item ID / Category)
+-> fetch only the corresponding Chunk records
+-> bounded Rust temporary Read Buffer
+-> index evidence into Elasticsearch Cognitive Workspace
+-> wait for successful Elasticsearch Bulk item acknowledgement
+-> immediately release the Rust Read Buffer and serialized request buffers
+-> retrieve/inspect accumulated Evidence from Elasticsearch
+-> determine whether more evidence is needed
+   -> YES: repeat SQLite metadata lookup -> Chunk fetch -> bounded Read Buffer -> Elasticsearch index -> ACK -> release buffer
+   -> NO: continue
+-> Evidence Aggregation
+-> LLM Reasoning using bounded evidence context retrieved from Elasticsearch
+-> final response
+-> Elasticsearch workspace cleanup
+
+## Non-negotiable semantics
+
+1. Elasticsearch is the execution-scoped Cognitive Workspace for temporary Documents/Evidence/Problems/Agent Results/Reasoning/Relationships/Metadata.
+2. SQLite remains the durable source of truth for Item/Category metadata and existing CRAI state.
+3. Existing Item, Chunk, and Generation data must NOT be deleted, rewritten, migrated destructively, or have their formats changed as part of this work.
+4. Chunk retrieval and indexing must be streaming/bounded. Do not accumulate the full result set, all chunks, or all serialized Bulk payloads in RAM.
+5. A Rust read buffer may be released only after Elasticsearch confirms successful indexing for the corresponding records. HTTP 200 alone is insufficient if individual Bulk items failed.
+6. Elasticsearch evidence remains available to all agents/LLM steps for the lifetime of the execution workspace. Do not delete evidence after each individual write.
+7. After final response delivery/acknowledgement, eagerly clean up the execution-scoped workspace. TTL/recovery cleanup is the fallback for crashes/disconnects.
+8. LLM reasoning still requires bounded evidence to be supplied in its context window; Elasticsearch is the shared evidence store, not a replacement for model context/KV cache.
+9. Apply bounded backpressure to readers, serializers, Bulk requests, and concurrent executions. Measure actual memory and I/O.
+10. Preserve Windows-only CRAI build/test/runtime requirements and existing repository conventions.
+
+## Required repository audit
+
+Trace the complete live call path, not just module existence:
+- user request -> Intent Analysis / Query Planner
+- SQLite Item/Category metadata selection
+- Item IDs -> Chunk lookup and actual Chunk source (without modifying Chunk/Generation artifacts)
+- Read Buffer allocation, ownership, lifetime, and drop point
+- Elasticsearch workspace write call sites and Bulk per-item acknowledgement handling
+- Evidence search/read path used by agents and LLM
+- iterative retrieval loop and stopping condition
+- Evidence Aggregation and bounded LLM context construction
+- final response delivery acknowledgement
+- eager workspace cleanup, TTL lease heartbeat, and crash recovery
+- fallback behavior when Elasticsearch is disabled/unavailable/partially failing
+- tests proving bounded memory, backpressure, no premature buffer release, iterative retrieval, and cleanup
+
+## Required implementation outcome
+
+Make the live request/reasoning path conform to the target flow above. Reuse and correct existing Cognitive Workspace infrastructure where appropriate; do not create a parallel unused implementation. Remove or bypass legacy paths that keep large evidence/chunk collections resident in RAM when the target path can stream them through bounded buffers. Do not weaken correctness, authorization, project/execution scoping, or failure handling.
+
+## Verification / acceptance criteria
+
+- Each selected Chunk is read in bounded batches.
+- Each batch is indexed into the correct execution workspace.
+- The caller releases its transient Rust buffer only after every corresponding Bulk item is confirmed successful (or retains/retries/fails safely).
+- Bulk requests obey configured record-count and byte-size limits and global concurrency limits.
+- Agents retrieve shared Evidence from Elasticsearch by workspace/execution scope.
+- Additional retrieval cycles append evidence to the same workspace.
+- Evidence aggregation is bounded and deterministic.
+- Final response acknowledgement triggers cleanup; TTL recovers abandoned workspaces.
+- Elasticsearch required/optional modes fail safely and are explicitly tested.
+- Existing Item/Chunk/Generation records and files remain unchanged.
+- Windows formatting, check, Clippy, unit/integration tests and relevant E2E/CI checks pass.
+
+## Work log
+
+- 2026-12-17: User clarified the intended architecture and requested full investigation plus implementation. Existing log.txt was not present at repository root (GitHub Contents API returned 404); this file records the authoritative requirement.
+- 2026-12-17: Initial code inspection confirms backend/src/cognitive_workspace.rs exists and already contains bounded Bulk controls (100 records/batch, 500 records/write, 256 KiB/record, 8 MiB/request, 2 in-flight requests), per-item Bulk result handling, execution-scoped workspace IDs, TTL, heartbeat, and cleanup/recovery mechanisms. This alone does NOT prove the live retrieval/agent path follows the required flow.
+- 2026-12-17: Initial inspection confirms backend/src/pipeline.rs and embedding/ANN/BM25 paths use durable Chunk/Embedding generation artifacts. Preserve these artifacts and their data; trace their read path without destructive changes.
+- 2026-12-17: Pending: end-to-end call graph audit, identify mismatches, implement corrections, add regression tests, run Windows CI/test suite, append results here.
