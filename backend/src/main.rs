@@ -9620,7 +9620,9 @@ async fn chat(
                                                                 && known_evidence_ids
                                                                     .insert(chunk.chunk_id.clone())
                                                                 && follow_up_evidence_added
-                                                                    .saturating_sub(evidence_added_before_round)
+                                                                    .saturating_sub(
+                                                                        evidence_added_before_round,
+                                                                    )
                                                                     < MAX_FOLLOW_UP_CHUNKS_PER_ROUND
                                                             {
                                                                 chunks.push(chunk);
