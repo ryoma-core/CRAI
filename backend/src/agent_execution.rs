@@ -12312,7 +12312,7 @@ async fn recover_stale_agent_runs(
 ) -> Result<u64, sqlx::Error> {
     let writer = crate::sqlite_writer::SqliteWriteQueue::start(pool, "agent-stale-recovery-test")
         .await
-        .map_err(|error| sqlx::Error::Protocol(error))?;
+        .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
     let result = recover_stale_agent_runs_queued(&writer, project_id)
         .await
         .map_err(|error| sqlx::Error::Protocol(error));

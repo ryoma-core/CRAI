@@ -3684,3 +3684,24 @@ Next:
   unnecessary std::io::Error wrapping at all three conversion sites.
 - Cargo Check, Clippy, Elasticsearch-backed Backend tests and Release Build
   remain unverified until the next Windows CI run completes.
+
+2026-12-17 — Windows CI run 800: Backend error adapter and Game E2E process-tree test
+-------------------------------------------------------------------------------------
+- Run 800 reached Backend Clippy and Game E2E SDK tests. Frontend and Asset Agent
+  passed; Game E2E SDK format/check/Clippy passed, but one Windows process-tree
+  test failed. Backend Clippy stopped on one test-only type mismatch.
+- Backend diagnostic: E0308 at backend/src/agent_execution.rs:12315. The
+  SqliteWriteQueue::start error is std::io::Error, while sqlx::Error::Protocol
+  requires String. Convert this one startup error with error.to_string().
+  The queued recovery and shutdown adapters already return String and retain
+  their direct Protocol conversion.
+- Game E2E diagnostic: tests::host_runner_kills_descendants_when_timed_out_parent_is_reaped
+  failed because the PowerShell parent timed out without publishing the child
+  PID file (Windows OS error 2). The nested ProcessStartInfo construction was
+  replaced with PowerShell Start-Process -PassThru, which returns the spawned
+  child Process object directly; the test records that PID before sleeping.
+- The Game E2E failure is a test harness setup failure, not evidence that
+  Job Object descendant termination itself failed. The next Windows run must
+  verify PID publication and that the child exits after the Job Object closes.
+- Backend Clippy, Elasticsearch startup, Backend tests, Game E2E SDK tests,
+  and both release builds remain unverified after these changes.

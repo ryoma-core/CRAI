@@ -708,7 +708,7 @@ mod tests {
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                "$psi = [System.Diagnostics.ProcessStartInfo]::new($env:ComSpec, '/d /c ping -n 90 127.0.0.1 > nul'); $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $child = [System.Diagnostics.Process]::Start($psi); [IO.File]::WriteAllText($env:CRAI_HOST_CHILD_PID_FILE, $child.Id.ToString()); Start-Sleep -Seconds 90",
+                "$child = Start-Process -FilePath $env:ComSpec -ArgumentList '/d /c ping -n 90 127.0.0.1 > nul' -PassThru -WindowStyle Hidden; [IO.File]::WriteAllText($env:CRAI_HOST_CHILD_PID_FILE, [string]$child.Id); Start-Sleep -Seconds 90",
             ])
             .env("CRAI_HOST_CHILD_PID_FILE", &pid_file);
 
