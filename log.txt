@@ -635,3 +635,12 @@ Inspected both Backend and Frontend source rather than assuming the ACK route wa
 - The repository-wide PowerShell parser validation step will include this new script in the final Windows CI run.
 - Commit: `acf53f06f9b7d21406d129b7ac036d4ea0f7ac8f`.
 - No live Elasticsearch process was started and no JVM/index settings were changed. Baseline and candidate telemetry still need to be captured under the same workload before tuning.
+
+
+### Evidence selection peak-memory reduction (2026-12-17)
+
+- Removed the intermediate cloned `selection_candidates` vector. The query handler already holds at most eight Workspace-selected candidate bodies, so the selector now borrows that bounded slice directly.
+- Replaced cloning selected Chunk bodies into a second vector with in-place `Vec::retain` filtering by the validated selected IDs.
+- This removes an avoidable duplicate of the bounded evidence payload during LLM selection and final context preparation.
+- Commit: `2ce46cfcd6458fde4565c2adbf5e6f9f3646a956`.
+- The bounded candidate vector remains alive for compatibility/fallback and metadata; Evidence context is still re-read from Elasticsearch in required mode.
