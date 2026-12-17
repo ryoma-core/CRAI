@@ -356,15 +356,7 @@ impl WorkspaceManager {
                 consumed += 1;
                 validate_workspace_record_count(consumed)?;
                 let id = workspace_record_id(workspace_id, &record);
-                let duplicate_key = record
-                    .get("content")
-                    .and_then(Value::as_str)
-                    .map(|content| {
-                        format!(
-                            "{id}:{}",
-                            hex::encode(Sha256::digest(content.as_bytes()))
-                        )
-                    });
+                let duplicate_key = workspace_record_dedup_key(&id, &record);
                 if duplicate_key
                     .as_ref()
                     .is_some_and(|key| !seen.insert(key.clone()))
@@ -504,20 +496,9 @@ impl WorkspaceManager {
                 .json()
                 .await
                 .map_err(|error| format!("Elasticsearch bulk response was invalid: {error}"))?;
-            let item_results = payload
-                .get("items")
-                .and_then(Value::as_array)
-                .ok_or_else(|| "Elasticsearch Bulk response did not contain item results".to_string())?;
-
+            let success_flags = bulk_item_success_flags(&payload, pending.len())?;
             let mut failed = Vec::new();
-            for (position, item) in pending.into_iter().enumerate() {
-                let succeeded = item_results
-                    .get(position)
-                    .and_then(Value::as_object)
-                    .and_then(|operations| operations.values().next())
-                    .and_then(Value::as_object)
-                    .and_then(|result| result.get("status").and_then(Value::as_u64))
-                    .is_some_and(|status| (200..300).contains(&status));
+            for (item, succeeded) in pending.into_iter().zip(success_flags) {
                 if succeeded {
                     indexed += 1;
                 } else {
@@ -1983,6 +1964,38 @@ impl Drop for WorkspaceLease {
     }
 }
 
+fn bulk_item_success_flags(payload: &Value, expected_items: usize) -> Result<Vec<bool>, String> {
+    let item_results = payload
+        .get("items")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "Elasticsearch Bulk response did not contain item results".to_string())?;
+
+    Ok((0..expected_items)
+        .map(|position| {
+            item_results
+                .get(position)
+                .and_then(Value::as_object)
+                .and_then(|operations| operations.values().next())
+                .and_then(Value::as_object)
+                .and_then(|result| result.get("status").and_then(Value::as_u64))
+                .is_some_and(|status| (200..300).contains(&status))
+        })
+        .collect())
+}
+
+fn workspace_record_dedup_key(record_id: &str, record: &Value) -> Option<String> {
+    record
+        .get("content")
+        .and_then(Value::as_str)
+        .map(|content| {
+            format!(
+                "{record_id}:{}",
+                hex::encode(Sha256::digest(content.as_bytes()))
+            )
+        })
+}
+
+#[cfg(test)]
 fn validate_workspace_record_count(record_count: usize) -> Result<(), String> {
     if record_count > MAX_RECORDS_PER_WRITE {
         return Err(format!(
@@ -2088,6 +2101,50 @@ mod tests {
         assert!(validate_workspace_record_count(MAX_RECORDS_PER_WRITE + 1).is_err());
         assert!(validate_workspace_record_size(MAX_RECORD_BYTES).is_ok());
         assert!(validate_workspace_record_size(MAX_RECORD_BYTES + 1).is_err());
+    }
+
+    #[test]
+    fn bulk_acknowledgement_marks_only_successful_items() {
+        let payload = json!({
+            "items": [
+                { "index": { "status": 201 } },
+                { "index": { "status": 429, "error": { "type": "rejected" } } },
+                { "index": { "status": 200 } }
+            ]
+        });
+        assert_eq!(
+            bulk_item_success_flags(&payload, 4).unwrap(),
+            vec![true, false, true, false]
+        );
+    }
+
+    #[test]
+    fn workspace_ingestion_deduplicates_only_matching_source_and_content() {
+        let record = json!({
+            "record_kind": "retrieved_chunk",
+            "source_id": "chunk-1",
+            "content": "same source payload"
+        });
+        let same = json!({
+            "record_kind": "retrieved_chunk",
+            "source_id": "chunk-1",
+            "content": "same source payload"
+        });
+        let changed = json!({
+            "record_kind": "retrieved_chunk",
+            "source_id": "chunk-1",
+            "content": "updated source payload"
+        });
+        let id = workspace_record_id("workspace-a", &record);
+        assert_eq!(
+            workspace_record_dedup_key(&id, &record),
+            workspace_record_dedup_key(&id, &same)
+        );
+        assert_ne!(
+            workspace_record_dedup_key(&id, &record),
+            workspace_record_dedup_key(&id, &changed)
+        );
+        assert!(workspace_record_dedup_key(&id, &json!({"source_id":"no-content"})).is_none());
     }
 
     #[test]
