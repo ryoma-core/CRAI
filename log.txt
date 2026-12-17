@@ -911,3 +911,17 @@ All ceilings above are implementation bounds, not measured performance claims. F
   - Game E2E SDK Windows format/check/Clippy/tests/release: PASS.
 - Remaining acceptance gap: the Workspace lifecycle E2E is real, but a single integrated HTTP test has not yet exercised the complete Intent -> SQLite metadata -> Chunk batches -> iterative Evidence selector -> LLM context -> client delivery ACK -> cleanup path in one request. Add this integrated test before calling the entire requested workflow fully accepted.
 - Elasticsearch node/JVM tuning remains unmeasured. The app-side bounded ingestion, Bulk backpressure, response caps, evidence-copy reduction, and telemetry/benchmark scripts are implemented, but no local before/after telemetry was captured and no JVM heap/refresh/mapping/shard settings were changed. Do not claim measured ES performance optimization yet.
+
+
+## Clippy warning cleanup: verified low-risk diagnostics (2026-12-17)
+
+- Reviewed the Backend Windows Clippy output from run 870 rather than applying `cargo clippy --fix` wholesale; the report contained hundreds of warnings, including dead-code APIs that may be intentionally retained for compatibility or future call paths.
+- Removed an unused `std::io::Write` import from the snapshot test module.
+- Strengthened the snapshot deduplication test to assert that the content-addressed blob remains present on disk, consuming the previously unused path value and making the test more meaningful.
+- Marked SQLite pool parameters as intentionally used only by test-only fallback paths in `cold_archive::mark_archive_corrupt`, `DistributedAdmissionLease::drop`, and `renew_distributed_admission_lease`. This preserves test fallback behavior and production Writer-queue semantics.
+- Commits:
+  - `206f9a399091783ba78e8bd0da9777629a0fdd0f`
+  - `7386b2ace206847c77e3f23d1f71389ee492d82c`
+  - `6050196ccbdb4d751bd859944bcf9dfb0ec5b889`
+- Validation: pending fresh Windows CI for these source changes. These edits do not claim to eliminate the broader dead-code warning set.
+- Still not implemented by these changes: full chat HTTP integrated E2E, real Qwen4-35B Elasticsearch telemetry/tuning, and before/after benchmarking.
