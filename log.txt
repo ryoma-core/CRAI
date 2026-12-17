@@ -377,3 +377,43 @@ A deeper inspection of `backend/src/retriever.rs` and `backend/src/disk_bm25.rs`
 - This confirms a reusable foundation for the requested architecture: preserve the SQLite BM25 metadata/byte-range index and immutable Chunk JSONL, expose the fused ranked Chunk IDs separately, and read/index selected Chunk records in bounded batches. Do not rebuild or mutate the existing durable artifacts as part of this change.
 - The precise next refactor boundary is after RRF ranking and before `load_chunk` body materialization. The current `search_hybrid_queries_impl` combines ranking and body loading; separate those responsibilities so the caller can fetch bounded batches while preserving ranking order, score, category, source metadata, and trace.
 - The prior audit's phrase "full retrieval vector" means all selected top-K Chunk bodies, not the entire knowledge corpus. This distinction is now explicit; no evidence supports claiming the whole corpus is loaded for each query.
+
+
+### Bounded ranked-Chunk ingestion implementation (2026-12-17)
+
+Implemented the next P0 slice on `master`:
+
+1. `backend/src/retriever.rs`
+   - Added `RankedChunkRef { chunk_id, score }`.
+   - Split multi-query hybrid RRF ranking from Chunk body loading.
+   - Added `search_hybrid_chunk_refs_with_trace` to return fused IDs/scores without reading Chunk bodies.
+   - Added `load_ranked_chunk_batch` so callers explicitly choose how many immutable Chunk records to resolve from the SQLite byte-range metadata index.
+   - Existing `search_hybrid_queries` and `search_hybrid_queries_with_trace` preserve their original public return types and behavior by resolving the ranked references internally.
+   - RRF results are checked against the SQLite Chunk metadata index before being returned, preserving the previous behavior of excluding stale/missing Chunk IDs.
+   - Added coverage in the planned-query test for reference ordering, bounded body resolution, and score preservation.
+   - Commit: `5d1315ab04a9b372fa6dc496832ea1443658291d`.
+   - Test edit commit: `b923fb614d40010311c10912a3f1b192a86715db`.
+
+2. `backend/src/cognitive_workspace.rs`
+   - Added `WorkspaceLease::refresh` as an explicit visibility barrier for a multi-batch ingestion pass.
+   - This avoids forcing one Elasticsearch refresh per individual bounded batch while preserving read-after-write correctness before Documents search.
+   - Commit: `7cd0a68b411bf9cd3de2ffc08898357e4361a412`.
+
+3. `backend/src/main.rs`
+   - Live query retrieval now asks the retriever for ranked Chunk references first.
+   - Resolves at most 16 Chunk bodies per ingestion batch, serializes only that batch, and awaits Elasticsearch Bulk per-item acknowledgements before the batch goes out of scope.
+   - Cold Archive fallback results are kept separate and staged in bounded groups as well.
+   - Performs one Documents refresh after all Knowledge and Archive batches succeed, then starts the same-execution Documents search.
+   - If `CRAI_ELASTICSEARCH_REQUIRED` is enabled, a missing Workspace lease or failed batch/visibility barrier now returns `503 Service Unavailable` rather than silently continuing as if staging succeeded.
+   - Optional mode logs the staging failure and retains the existing Knowledge prompt fallback.
+   - After the ingestion pass, the current compatibility path still resolves the complete selected top-K into `chunks` for downstream metadata and prompt generation. This means ES ingestion peak memory is now batch-bounded, but end-to-end request memory is not yet reduced to Evidence-only. Removing this compatibility materialization is a separate remaining P0 task.
+   - Commit: `33ba5646259004d870a43c4ea2e0bc9efddf8296`.
+
+### Validation status and remaining work
+
+- Automatic GitHub CI remains paused as instructed.
+- No Windows `cargo check`, unit tests, Clippy, or runtime Elasticsearch test has been run for these commits yet. The new test is source-added only; do not report it as passing.
+- No existing Item, Chunk, Generation, Embedding, BM25, or HNSW durable data was modified.
+- Next P0: consume the indexed Documents from Elasticsearch, stage Evidence, refresh the Evidence index, re-read a bounded Evidence set, convert only that bounded set into the existing citation/context builder input, and remove the post-ingestion full `Vec<RetrievedChunk>` compatibility materialization.
+- In parallel, add explicit Elasticsearch search response byte/source-field budgets and verify all Agent roles resolve the same execution-scoped Workspace ID.
+- The two overall goals remain distinct acceptance gates: (1) shared execution-scoped Elasticsearch Cognitive Workspace with bounded ingestion, Evidence-driven reasoning, ACK-gated cleanup; (2) measured Elasticsearch/JVM/RSS/disk/search optimization with before/after benchmarks. The second goal must not be declared complete based only on code inspection or configuration guesses.
