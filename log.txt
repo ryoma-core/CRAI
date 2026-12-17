@@ -999,3 +999,34 @@ All ceilings above are implementation bounds, not measured performance claims. F
 ### Implementation status
 - Design decision recorded only. No translator model downloaded, no local service started, and no production request path changed yet.
 - Next: audit the live chat/request call path and existing runtime client abstraction, then implement the translator as an isolated provider and wire it immediately before KB retrieval. Add translation golden tests and include the stage in the Full HTTP E2E.
+
+
+## Reusing the primary Qwen4 runtime for Korean-to-English retrieval (2026-12-17)
+
+### Decision superseding the separate translation-model proposal
+- The user approved reusing the already-loaded Qwen4-35B-A3B General runtime for Korean-to-English query translation.
+- Do not deploy or download Hy-MT3-7B, Hy-MT3-1.8B, or another separate translation model for this path.
+- This avoids a second model weight allocation and avoids a second llama-server process. Translation is an additional bounded inference request against the existing General runtime, so latency and KV/context usage still need measurement.
+- English/non-Korean input bypasses translation. Korean input is translated once; no parallel Korean + English retrieval is performed.
+- Keep the original user query unchanged for conversation history and final response. Use the English retrieval query for Query Planner, hybrid Knowledge retrieval, Elasticsearch Evidence searches, and evidence-selection prompts. Explicitly preserve Korean as the final response language for Korean input.
+- Translation uses the existing RuntimeManager admission lease and the already configured General model. It does not add a model, alter model routing, or change the Qwen4 model configuration.
+- Translation failure is fail-closed: return a bounded gateway/service error and do not silently send the untranslated Korean query to the English Knowledge retrieval path.
+
+### Implementation committed to master
+- `backend/src/evidence_reasoning.rs` adds `translate_korean_retrieval_query`:
+  - Detects Hangul and bypasses English input.
+  - Uses the existing OpenAI-compatible `/v1/chat/completions` request helper with temperature 0, a 15-second timeout, and a 256-token output cap.
+  - Requests translation only, with no answer generation, summarization, or query expansion.
+  - Protects inline code spans and a controlled glossary of common technical identifiers using deterministic placeholders; validates each placeholder occurs exactly once before restoring the original literal.
+  - Rejects empty, oversized, malformed, or still-Korean output.
+- Unit tests cover Hangul detection and round-trip preservation of Active Directory, Kerberos, and an inline PowerShell command.
+- `backend/src/main.rs` now acquires a short-lived General / KnowledgeProcessing runtime lease for Korean input, translates once before adaptive retrieval and QueryPlan construction, and uses the translated query for the retrieval and evidence-selection paths.
+- The original query remains the durable QueryExecution question and user-facing conversation input. Retrieval metadata records original/retrieval query and source/response language. A system instruction explicitly keeps Korean final responses for Korean questions.
+- No existing Item, Chunk, Generation, Embeddings, BM25, or HNSW data was changed. No local runtime was started, no model was downloaded, and no Elasticsearch data was touched.
+
+### Commits and validation
+- Translation helper: `09ebf0c1361d3fd1994c283018fff79a1c251435`.
+- Translation preservation tests: `2f2654e550659911d2c42b8c94f56c706c960c28`.
+- Live chat-path integration and response-language/retrieval telemetry: `29f7f3a3f7883038d11f99c142d56b00f6e81611`, `39d3452198fb79b344379afbb99800fbd314359d`.
+- Windows CI Run 880 (`49999640575`) was pending when this entry was written. Do not call the implementation compile/test-verified until this run completes successfully.
+- Still required after CI: inspect exact Windows compiler/test output; add/fix regression coverage as indicated; run the 100+ Korean technical query golden set against the user's actual Qwen4 runtime and measure translation p50/p95 latency, runtime queue wait, and process/RSS impact. No translation quality or performance claim is accepted yet.
