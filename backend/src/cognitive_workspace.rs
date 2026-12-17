@@ -14,6 +14,7 @@ use std::{
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 const WORKSPACE_INDEX_KINDS: [WorkspaceIndex; 7] = [
@@ -29,7 +30,14 @@ const MAX_BULK_BATCH: usize = 100;
 const MAX_RECORDS_PER_WRITE: usize = 500;
 const MAX_RECORD_BYTES: usize = 256 * 1024;
 const MAX_BULK_REQUEST_BYTES: usize = 8 * 1024 * 1024;
+const MAX_IN_FLIGHT_BULK_REQUESTS: usize = 2;
+const MAX_BULK_RETRIES: usize = 3;
 const MAX_SEARCH_SIZE: usize = 50;
+
+struct BulkItem {
+    action: Vec<u8>,
+    source: Vec<u8>,
+}
 const MAX_QUERY_BYTES: usize = 4 * 1024;
 
 #[derive(Debug, Clone, Copy)]
@@ -65,6 +73,7 @@ pub struct WorkspaceManager {
     index_prefix: String,
     ttl: Duration,
     required: bool,
+    bulk_slots: Arc<Semaphore>,
 }
 
 impl WorkspaceManager {
@@ -130,6 +139,7 @@ impl WorkspaceManager {
             index_prefix,
             ttl: Duration::from_secs(ttl_secs),
             required,
+            bulk_slots: Arc::new(Semaphore::new(MAX_IN_FLIGHT_BULK_REQUESTS)),
         })
     }
 
@@ -315,28 +325,32 @@ impl WorkspaceManager {
         if records.is_empty() || !self.is_enabled() {
             return Ok(0);
         }
-        validate_workspace_records(&records)?;
+        if records.len() > MAX_RECORDS_PER_WRITE {
+            return Err(format!(
+                "Workspace write contains {} records; maximum is {MAX_RECORDS_PER_WRITE}",
+                records.len()
+            ));
+        }
+
         let index = self.index_name(kind);
-        // Avoid blocking every Agent write on an Elasticsearch refresh. The
-        // shared index refresh interval provides bounded search visibility.
+        // Keep only a bounded batch in the serializer and cap concurrent Bulk
+        // requests across all executions sharing this WorkspaceManager.
         let url = self.url("_bulk?refresh=false")?;
+        let mut input = records.into_iter();
         let mut indexed = 0usize;
-        for batch in records.chunks(MAX_BULK_BATCH) {
-            let mut body = String::new();
-            for record in batch {
+        let mut batch = Vec::<BulkItem>::with_capacity(MAX_BULK_BATCH);
+        let mut batch_bytes = 0usize;
+
+        loop {
+            while batch.len() < MAX_BULK_BATCH {
+                let Some(mut record) = input.next() else {
+                    break;
+                };
                 let id = workspace_record_id(workspace_id, &record);
-                body.push_str(
-                    &serde_json::to_string(&json!({
-                        "index": { "_index": index, "_id": id }
-                    }))
-                    .map_err(|error| error.to_string())?,
-                );
-                body.push('\n');
-                let mut source = record.clone();
-                if !source.is_object() {
-                    source = json!({ "content": source.to_string() });
+                if !record.is_object() {
+                    record = json!({ "content": record.to_string() });
                 }
-                let object = source
+                let object = record
                     .as_object_mut()
                     .expect("workspace record is an object");
                 object.insert("workspace_id".into(), json!(workspace_id));
@@ -347,34 +361,166 @@ impl WorkspaceManager {
                     "lease_expires_at_unix".into(),
                     json!(lease_expires_at(now, self.ttl)),
                 );
-                body.push_str(
-                    &serde_json::to_string(&source).map_err(|error| {
-                        format!("Workspace record serialization failed: {error}")
-                    })?,
-                );
-                body.push('\n');
+
+                let source = serde_json::to_vec(&record)
+                    .map_err(|error| format!("Workspace record serialization failed: {error}"))?;
+                if source.len() > MAX_RECORD_BYTES {
+                    return Err(format!(
+                        "Workspace record is {} bytes; maximum is {MAX_RECORD_BYTES}",
+                        source.len()
+                    ));
+                }
+                let action = serde_json::to_vec(&json!({
+                    "index": { "_index": index, "_id": id }
+                }))
+                .map_err(|error| error.to_string())?;
+                let item_bytes = action.len().saturating_add(source.len()).saturating_add(2);
+                if item_bytes > MAX_BULK_REQUEST_BYTES {
+                    return Err("Workspace record exceeds the Bulk request byte budget".into());
+                }
+
+                if !batch.is_empty()
+                    && batch_bytes.saturating_add(item_bytes) > MAX_BULK_REQUEST_BYTES
+                {
+                    // Keep the current item for the next batch. It has already
+                    // been serialized once, so append it after the ACK below.
+                    let current = BulkItem { action, source };
+                    indexed += self.send_bulk_batch(&url, &mut batch).await?;
+                    batch_bytes = 0;
+                    batch.push(current);
+                    batch_bytes = item_bytes;
+                    break;
+                }
+
+                batch_bytes = batch_bytes.saturating_add(item_bytes);
+                batch.push(BulkItem { action, source });
             }
+
+            if !batch.is_empty() {
+                indexed += self.send_bulk_batch(&url, &mut batch).await?;
+                batch_bytes = 0;
+            }
+            if input.len() == 0 {
+                break;
+            }
+        }
+
+        Ok(indexed)
+    }
+
+    async fn send_bulk_batch(
+        &self,
+        url: &str,
+        batch: &mut Vec<BulkItem>,
+    ) -> Result<usize, String> {
+        let mut pending = std::mem::take(batch);
+        let mut indexed = 0usize;
+
+        for attempt in 0..=MAX_BULK_RETRIES {
+            if pending.is_empty() {
+                break;
+            }
+
+            let mut body = Vec::with_capacity(
+                pending.iter().fold(0usize, |total, item| {
+                    total.saturating_add(item.action.len())
+                        .saturating_add(item.source.len())
+                        .saturating_add(2)
+                }),
+            );
+            for item in &pending {
+                body.extend_from_slice(&item.action);
+                body.push(b'\\n');
+                body.extend_from_slice(&item.source);
+                body.push(b'\\n');
+            }
+
+            let permit = self
+                .bulk_slots
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| "Elasticsearch Bulk admission is closed".to_string())?;
             let response = self
-                .authenticated(self.client.post(&url))
+                .authenticated(self.client.post(url))
                 .header("Content-Type", "application/x-ndjson")
                 .body(body)
                 .send()
-                .await
-                .map_err(|error| format!("Elasticsearch bulk indexing failed: {error}"))?;
+                .await;
+            drop(permit);
+
+            let response = match response {
+                Ok(response) => response,
+                Err(error) => {
+                    if attempt == MAX_BULK_RETRIES {
+                        return Err(format!(
+                            "Elasticsearch bulk indexing failed after {} attempts: {error}",
+                            MAX_BULK_RETRIES + 1
+                        ));
+                    }
+                    tokio::time::sleep(Duration::from_millis(100u64 << attempt)).await;
+                    continue;
+                }
+            };
+
             let status = response.status();
+            if !status.is_success() {
+                let payload = response.text().await.unwrap_or_default();
+                if attempt == MAX_BULK_RETRIES {
+                    return Err(format!(
+                        "Elasticsearch bulk indexing failed after {} attempts: HTTP {status}: {payload}",
+                        MAX_BULK_RETRIES + 1
+                    ));
+                }
+                if !(status.is_server_error() || status == StatusCode::TOO_MANY_REQUESTS) {
+                    return Err(format!(
+                        "Elasticsearch bulk indexing rejected the request: HTTP {status}: {payload}"
+                    ));
+                }
+                tokio::time::sleep(Duration::from_millis(100u64 << attempt)).await;
+                continue;
+            }
+
             let payload: Value = response
                 .json()
                 .await
                 .map_err(|error| format!("Elasticsearch bulk response was invalid: {error}"))?;
-            if !status.is_success() || payload.get("errors").and_then(Value::as_bool) == Some(true)
-            {
+            let item_results = payload
+                .get("items")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "Elasticsearch Bulk response did not contain item results".to_string())?;
+
+            let mut failed = Vec::new();
+            for (position, item) in pending.into_iter().enumerate() {
+                let succeeded = item_results
+                    .get(position)
+                    .and_then(Value::as_object)
+                    .and_then(|operations| operations.values().next())
+                    .and_then(Value::as_object)
+                    .and_then(|result| result.get("status").and_then(Value::as_u64))
+                    .is_some_and(|status| (200..300).contains(&status));
+                if succeeded {
+                    indexed += 1;
+                } else {
+                    failed.push(item);
+                }
+            }
+
+            if failed.is_empty() {
+                pending = failed;
+                break;
+            }
+            if attempt == MAX_BULK_RETRIES {
                 return Err(format!(
-                    "Elasticsearch bulk indexing failed: HTTP {status}: {}",
-                    payload
+                    "Elasticsearch rejected {} Bulk item(s) after {} attempts",
+                    failed.len(),
+                    MAX_BULK_RETRIES + 1
                 ));
             }
-            indexed += batch.len();
+            pending = failed;
+            tokio::time::sleep(Duration::from_millis(100u64 << attempt)).await;
         }
+
         Ok(indexed)
     }
 
@@ -1825,24 +1971,9 @@ fn validate_workspace_records(records: &[Value]) -> Result<(), String> {
             records.len()
         ));
     }
-    let mut total_bytes = 0usize;
-    for record in records {
-        let encoded = serde_json::to_vec(record)
-            .map_err(|error| format!("Workspace record serialization failed: {error}"))?;
-        if encoded.len() > MAX_RECORD_BYTES {
-            return Err(format!(
-                "Workspace record is {} bytes; maximum is {MAX_RECORD_BYTES}",
-                encoded.len()
-            ));
-        }
-        total_bytes = total_bytes.saturating_add(encoded.len());
-        if total_bytes > MAX_BULK_REQUEST_BYTES {
-            return Err(format!(
-                "Workspace write exceeds the {} MiB request budget",
-                MAX_BULK_REQUEST_BYTES / (1024 * 1024)
-            ));
-        }
-    }
+    // Byte limits are enforced on the serialized, metadata-enriched records
+    // while constructing each bounded Bulk batch. Do not serialize the entire
+    // input once for validation and then serialize it again for transmission.
     Ok(())
 }
 
