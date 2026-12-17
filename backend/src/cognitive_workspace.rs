@@ -2702,15 +2702,54 @@ mod elasticsearch_workspace_e2e_tests {
             "another execution must not observe this workspace's evidence"
         );
 
-        // Cleanup is driven by the explicit response-delivery ACK, never by
-        // dropping a request-side lease before the HTTP response is confirmed.
-        let removed = manager
+        // A delivery ACK fences new Agent admissions but must defer deletion
+        // while a pending Agent task still belongs to this execution.
+        let mut deferred_task = task.clone();
+        deferred_task.task_id = format!("task-deferred-{}", Uuid::new_v4());
+        deferred_task.correlation_id = format!("corr-deferred-{}", Uuid::new_v4());
+        manager
+            .enqueue_task(&execution_id, &deferred_task)
+            .await
+            .unwrap();
+        manager
+            .refresh_index(WorkspaceIndex::Metadata)
+            .await
+            .unwrap();
+
+        let deferred = manager
             .cleanup_execution_after_delivery(&execution_id)
             .await
             .unwrap();
+        assert_eq!(
+            deferred, 0,
+            "delivery ACK must defer deletion while an Agent task is pending"
+        );
+        assert!(
+            manager
+                .find_workspace_id(&execution_id)
+                .await
+                .unwrap()
+                .is_some(),
+            "the shared workspace must remain available until its Agent task is terminal"
+        );
+
+        assert!(manager
+            .request_task_cancellation(&execution_id, &deferred_task.task_id)
+            .await
+            .unwrap());
+        assert!(manager
+            .acknowledge_task(&execution_id, &deferred_task.task_id, Duration::ZERO)
+            .await
+            .unwrap());
+        manager
+            .refresh_index(WorkspaceIndex::Metadata)
+            .await
+            .unwrap();
+
+        let removed = manager.cleanup_deferred_workspaces(500).await.unwrap();
         assert!(
             removed > 0,
-            "delivery ACK must eagerly delete the execution workspace"
+            "deferred cleanup must finish after the last Agent task becomes terminal"
         );
         assert!(
             manager
@@ -2718,7 +2757,7 @@ mod elasticsearch_workspace_e2e_tests {
                 .await
                 .unwrap()
                 .is_none(),
-            "delivery ACK must remove the workspace metadata"
+            "deferred cleanup must remove the execution workspace metadata"
         );
         drop(lease);
 
