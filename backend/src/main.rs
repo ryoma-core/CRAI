@@ -9437,6 +9437,7 @@ async fn chat(
         // and the Elasticsearch re-read bodies before the LLM call.
         drop(chunks);
         drop(workspace_evidence_chunks);
+        drop(archive_chunks);
 
         println!(
             "Query Planner: {} search queries, decomposed={}",
