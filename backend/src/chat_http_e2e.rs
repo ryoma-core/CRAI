@@ -280,11 +280,23 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
         .expect("the English retrieval query plan must be persisted in Elasticsearch");
     let metadata = query_plan.get("metadata").expect("query-plan metadata");
     assert_eq!(metadata.get("original_query").and_then(Value::as_str), Some(original_query));
+    assert_eq!(metadata.get("source_language").and_then(Value::as_str), Some("ko"));
+    assert_eq!(metadata.get("response_language").and_then(Value::as_str), Some("ko"));
     let retrieval_query = metadata.get("retrieval_query").and_then(Value::as_str).unwrap();
     assert_eq!(retrieval_query, "Kerberos configuration troubleshooting");
     assert!(!retrieval_query.chars().any(|character| {
         matches!(character as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF)
     }));
+    let planned_queries = metadata.get("queries").and_then(Value::as_array).unwrap();
+    assert_eq!(planned_queries.len(), 1, "the fixture must exercise one English retrieval query");
+    assert!(planned_queries.iter().all(|query| query.as_str().is_some_and(|value| {
+        !value.chars().any(|character| matches!(character as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF))
+    })));
+    assert_eq!(
+        response.pointer("/crai_evidence_flow/user_query").and_then(Value::as_str),
+        Some(original_query),
+        "the durable evidence envelope must preserve the original Korean question"
+    );
 
     let staged_documents = workspace_manager
         .search_for_execution(
