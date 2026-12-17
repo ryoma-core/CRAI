@@ -755,11 +755,24 @@ pub async fn persist_scan_report_queued(
         if let Err(cleanup_error) = writer
             .execute(
                 "workspace-scan-staging-cleanup",
-                vec![S::new(
-                    "DELETE FROM workspace_scan_runs
-                     WHERE id=? AND project_id=? AND persistence_status='staging'",
-                    vec![V::Text(report.scan_id.clone()), V::Text(project_id.to_owned())],
-                )],
+                vec![
+                    S::new(
+                        "DELETE FROM project_file_changes
+                         WHERE scan_id=? AND EXISTS (
+                           SELECT 1 FROM workspace_scan_runs
+                           WHERE id=? AND persistence_status='staging'
+                         )",
+                        vec![
+                            V::Text(report.scan_id.clone()),
+                            V::Text(report.scan_id.clone()),
+                        ],
+                    ),
+                    S::new(
+                        "DELETE FROM workspace_scan_runs
+                         WHERE id=? AND project_id=? AND persistence_status='staging'",
+                        vec![V::Text(report.scan_id.clone()), V::Text(project_id.to_owned())],
+                    ),
+                ],
             )
             .await
         {
@@ -780,10 +793,19 @@ pub async fn cleanup_incomplete_scans_queued(
     let result = writer
         .execute(
             "workspace-scan-incomplete-reclaim",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "DELETE FROM workspace_scan_runs WHERE persistence_status='staging'",
-                vec![],
-            )],
+            vec![
+                crate::sqlite_writer::WriteStatement::new(
+                    "DELETE FROM project_file_changes
+                     WHERE scan_id IN (
+                       SELECT id FROM workspace_scan_runs WHERE persistence_status='staging'
+                     )",
+                    vec![],
+                ),
+                crate::sqlite_writer::WriteStatement::new(
+                    "DELETE FROM workspace_scan_runs WHERE persistence_status='staging'",
+                    vec![],
+                ),
+            ],
         )
         .await?;
     Ok(result.rows_affected)
