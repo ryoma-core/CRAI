@@ -257,15 +257,19 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
         .pointer("/choices/0/message/content")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let contains_hangul = final_answer.chars().any(|character| {
-        matches!(character as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF)
-    });
+    let contains_hangul = final_answer.chars().any(
+        |character| matches!(character as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF),
+    );
     assert!(
         contains_hangul,
         "the final user-facing response must remain Korean; actual response: {final_answer:?}; answer gate: {}",
         response.get("crai_answer_gate").unwrap_or(&Value::Null)
     );
-    if response.pointer("/crai_answer_gate/status").and_then(Value::as_str) == Some("blocked") {
+    if response
+        .pointer("/crai_answer_gate/status")
+        .and_then(Value::as_str)
+        == Some("blocked")
+    {
         assert!(
             final_answer.contains("근거 검증"),
             "a fail-closed answer-gate response must use the Korean abstention message"
