@@ -3748,3 +3748,12 @@ Next:
 - Validation: source/workflow change committed. The next Windows CI run must
   prove the health probe succeeds, then execute Elasticsearch-backed Backend
   tests and Release Build. These remain unverified.
+
+
+- Follow-up static review caught a path-escaping defect in the new CI YAML
+  generation: PowerShell was asked to replace a two-character backslash
+  sequence, while Windows paths contain a single backslash. Replaced this
+  with explicit [char]92 to [char]47 normalization before writing quoted YAML
+  paths. This is a CI configuration correction, not an application-data
+  change.
+- Follow-up workflow commit: 92df5708431fa0b59dc1827285b1ec97913baa4e.
