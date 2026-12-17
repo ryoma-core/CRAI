@@ -473,3 +473,28 @@ Additional live-path changes:
 - Search result parsing now has a hard byte cap, but other administrative/task responses are separate APIs and should be reviewed for their own bounded payload needs.
 - Elasticsearch JVM heap, process RSS, host available RAM, GC, merge/indexing/search throughput, and disk latency have not yet been measured. Do not claim the Elasticsearch tuning goal complete.
 - CI remains paused. No compile, test, Clippy, E2E, or runtime validation has been executed for this batch.
+
+
+### Bulk serializer transient-memory optimization (2026-12-17)
+
+Implemented a bounded retry representation to remove the second retained copy of acknowledged Bulk item buffers:
+
+- Added the existing locked `bytes` crate as an explicit backend dependency; `backend/Cargo.lock` already contained the package, so no new package/version resolution was introduced.
+- `send_bulk_batch` now serializes a batch once into immutable reference-counted `Bytes`, with a small vector of item byte ranges.
+- Transport-level retries reuse `Bytes::clone()`, which shares the same allocation instead of rebuilding/copying the entire NDJSON request body.
+- After an HTTP-successful Bulk response, per-item ACK flags are checked against the exact request item count. Only failed item ranges are copied into the next retry body; acknowledged bytes and the original batch buffers are released.
+- Added a unit test proving successful item bytes are omitted from retry payloads, failed item bytes remain byte-identical, and mismatched ACK counts are rejected.
+- Commits:
+  - `9baf84c2c435f413059c6c740ce8dd3a87f40d54` declare direct `bytes` dependency.
+  - `112f49892c9e14e4489d0263d0d235d45f731504` update backend lock dependency list.
+  - `81cf727d50560895c3d1d3b8a7d08ab7d2ed87fc` shared immutable Bulk body and failed-slice retries.
+  - `2c76d1908592f10898c2a42f9ae66da160714b27` retry-slice unit test.
+
+Memory-bound implications:
+- This removes repeated whole-body construction on transport retries and avoids retaining per-item action/source allocations alongside the request body.
+- During initial serialization, the bounded item buffers and combined body coexist briefly until the item vector is dropped. This peak remains bounded by the existing 8 MiB Bulk request ceiling plus per-record/action overhead.
+- Failed-item retries allocate only the failed subset, not the original full batch.
+- No throughput or RSS improvement percentage is claimed until measured.
+
+Validation:
+- Source and lockfile edits are committed, but Windows `cargo check` and tests have not run. CI remains paused.
