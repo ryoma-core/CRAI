@@ -1,0 +1,355 @@
+use super::*;
+use axum::{
+    body::{to_bytes, Body},
+    extract::State,
+    http::{Request, StatusCode},
+    routing::{get, post},
+};
+use serde_json::{json, Value};
+use std::{sync::Arc, time::Duration};
+use tokio::{net::TcpListener, sync::Mutex};
+use tower::ServiceExt;
+
+type RuntimeCalls = Arc<Mutex<Vec<Value>>>;
+
+async fn mock_props() -> Json<Value> {
+    Json(json!({
+        "default_generation_settings": { "n_ctx": 8192 }
+    }))
+}
+
+async fn mock_tokenize(Json(_request): Json<Value>) -> Json<Value> {
+    Json(json!({ "tokens": [1, 2, 3] }))
+}
+
+async fn mock_chat_completion(
+    State(calls): State<RuntimeCalls>,
+    Json(request): Json<Value>,
+) -> Json<Value> {
+    calls.lock().await.push(request.clone());
+    let messages = request.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
+    let system = messages
+        .iter()
+        .find(|message| message.get("role").and_then(Value::as_str) == Some("system"))
+        .and_then(|message| message.get("content").and_then(Value::as_str))
+        .unwrap_or_default();
+    let user_content = messages
+        .iter()
+        .rev()
+        .find(|message| message.get("role").and_then(Value::as_str) == Some("user"))
+        .and_then(|message| message.get("content").and_then(Value::as_str))
+        .unwrap_or_default();
+    let user_json = serde_json::from_str::<Value>(user_content).unwrap_or(Value::Null);
+
+    let content = if system.contains("Korean-to-English retrieval-query translator") {
+        json!({ "retrieval_query": "Kerberos configuration troubleshooting" }).to_string()
+    } else if system.contains("bounded intent-analysis stage") {
+        json!({
+            "intent": "troubleshooting",
+            "subquestions": [],
+            "reasoning_summary": "The question asks about a Kerberos configuration issue.",
+            "verification_required": true
+        }).to_string()
+    } else if system.contains("evidence-selection stage") {
+        let selected = user_json
+            .get("candidates")
+            .and_then(Value::as_array)
+            .and_then(|candidates| candidates.first())
+            .and_then(|candidate| candidate.get("chunk_id"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        json!({
+            "selected_chunk_ids": [selected],
+            "needs_more_evidence": false,
+            "follow_up_queries": [],
+            "reasoning_summary": "The retrieved Kerberos passage directly matches the question."
+        }).to_string()
+    } else {
+        "Kerberos 설정 문제는 시간 동기화, SPN 중복, DNS 및 도메인 컨트롤러 연결 상태를 확인해야 합니다. [K1]".to_string()
+    };
+
+    Json(json!({
+        "id": "chatcmpl-crai-e2e",
+        "object": "chat.completion",
+        "created": 1,
+        "model": request.get("model").and_then(Value::as_str).unwrap_or("mock-model"),
+        "choices": [{
+            "index": 0,
+            "message": { "role": "assistant", "content": content },
+            "finish_reason": "stop"
+        }],
+        "usage": { "prompt_tokens": 12, "completion_tokens": 24, "total_tokens": 36 }
+    }))
+}
+
+async fn send_json(
+    app: &Router,
+    method: &str,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(uri);
+    let request_body = if let Some(value) = body {
+        builder = builder.header("content-type", "application/json");
+        Body::from(value.to_string())
+    } else {
+        Body::empty()
+    };
+    let response = app
+        .clone()
+        .oneshot(builder.body(request_body).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 4 * 1024 * 1024).await.unwrap();
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap()
+    };
+    (status, value)
+}
+
+#[tokio::test]
+async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_workspace() {
+    if std::env::var("CRAI_ELASTICSEARCH_URL").is_err() {
+        if std::env::var("CRAI_ELASTICSEARCH_REQUIRED").is_ok_and(|value| {
+            matches!(value.as_str(), "1" | "true" | "TRUE")
+        }) {
+            panic!("CRAI_ELASTICSEARCH_REQUIRED is enabled but the Full Chat E2E Elasticsearch endpoint is missing.");
+        }
+        eprintln!("Skipping Full Chat HTTP E2E: CRAI_ELASTICSEARCH_URL is not configured.");
+        return;
+    }
+
+    let root = std::env::temp_dir().join(format!("crai-full-chat-http-e2e-{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let user_db_path = root.join("user.db");
+    let agent_db_path = root.join("agent.db");
+    let pools = database::initialize_split(
+        user_db_path.to_str().unwrap(),
+        agent_db_path.to_str().unwrap(),
+        None,
+    )
+    .await
+    .unwrap();
+
+    engineering_intelligence::initialize(&pools.agent).await.unwrap();
+    native_runtime_telemetry::initialize(&pools.agent).await.unwrap();
+    asset_research::initialize(&pools.agent).await.unwrap();
+    knowledge_graph::initialize(&pools.agent).await.unwrap();
+    cognitive_memory::initialize(&pools.agent).await.unwrap();
+    navigation::initialize(&pools.agent).await.unwrap();
+    memory_lifecycle::initialize(&pools.user).await.unwrap();
+
+    let chunks_path = root.join("chunks.jsonl");
+    let chunk = json!({
+        "chunk_id": "chat-e2e-kerberos-001",
+        "document_id": "chat-e2e-document-kerberos",
+        "source_path": "ActiveDirectory/Kerberos-Troubleshooting.md",
+        "extension": "md",
+        "source_size_bytes": 512,
+        "chunk_index": 0,
+        "content": "Kerberos authentication troubleshooting: verify client and domain controller time synchronization, inspect Service Principal Name (SPN) uniqueness, validate DNS resolution, and confirm domain controller connectivity."
+    });
+    std::fs::write(&chunks_path, format!("{}\n", chunk)).unwrap();
+    let mut test_retriever = retriever::Retriever::new();
+    assert_eq!(test_retriever.load(&chunks_path).unwrap(), 1);
+
+    let calls: RuntimeCalls = Arc::new(Mutex::new(Vec::new()));
+    let mock_runtime = Router::new()
+        .route("/props", get(mock_props))
+        .route("/tokenize", post(mock_tokenize))
+        .route("/v1/chat/completions", post(mock_chat_completion))
+        .with_state(calls.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let runtime_url = format!("http://{}", listener.local_addr().unwrap());
+    let runtime_server = tokio::spawn(async move {
+        axum::serve(listener, mock_runtime).await.unwrap();
+    });
+
+    let user_writer = sqlite_writer::SqliteWriteQueue::start(pools.user.clone(), "chat-e2e-user")
+        .await
+        .unwrap();
+    let agent_writer = sqlite_writer::SqliteWriteQueue::start(pools.agent.clone(), "chat-e2e-agent")
+        .await
+        .unwrap();
+    let workspace_manager = Arc::new(cognitive_workspace::WorkspaceManager::from_env().unwrap());
+    workspace_manager.initialize().await.unwrap();
+    let state = Arc::new(AppState {
+        backend_instance_id: Uuid::new_v4().to_string(),
+        knowledge_root: root.join("Knowledge"),
+        archive_root: root.join("Archives").join("Cold"),
+        runtime_manager: Arc::new(runtime_manager::RuntimeManager::new(
+            Client::new(),
+            runtime_url.clone(),
+            String::new(),
+            String::new(),
+        )),
+        client: Client::builder().timeout(Duration::from_secs(30)).build().unwrap(),
+        runtime_url,
+        system_prompt: String::new(),
+        retriever: Arc::new(tokio::sync::RwLock::new(Arc::new(test_retriever))),
+        knowledge_status: Arc::new(tokio::sync::RwLock::new("ready".to_string())),
+        embedding_provider: None,
+        user_db: pools.user.clone(),
+        agent_db: pools.agent.clone(),
+        user_writer,
+        agent_writer,
+        pipeline_lock: lock_order::TrackedMutex::new("pipeline", ()),
+        snapshot_storage_lock: lock_order::TrackedMutex::new("snapshot_storage", ()),
+        project_lifecycle_lock: lock_order::TrackedMutex::new("project_lifecycle", ()),
+        asset_vision_qa_lock: lock_order::TrackedMutex::new("asset_vision_qa", ()),
+        sync_jobs: knowledge_sync_job::SyncJobManager::open(&root.join("Knowledge")).unwrap(),
+        workspace_manager: workspace_manager.clone(),
+        disk_io_pressure: disk_io_pressure::DiskIoPressure::default(),
+    });
+
+    let app = Router::new()
+        .route(
+            "/api/chat",
+            post(chat).layer(DefaultBodyLimit::max(MAX_CHAT_AND_CONVERSATION_BODY_BYTES)),
+        )
+        .route(
+            "/api/cognitive/workspaces/{execution_id}/acknowledge",
+            post(acknowledge_cognitive_workspace_delivery),
+        )
+        .with_state(state.clone());
+
+    let original_query = "Kerberos 설정 오류를 해결하는 방법은?";
+    let (status, response) = send_json(
+        &app,
+        "POST",
+        "/api/chat",
+        Some(json!({
+            "model": "mock-model",
+            "messages": [{ "role": "user", "content": original_query }],
+            "stream": false,
+            "max_tokens": 512
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "chat response: {response}");
+    assert_eq!(
+        response.pointer("/choices/0/message/content").and_then(Value::as_str)
+            .map(|answer| answer.contains("Kerberos 설정 문제")),
+        Some(true),
+        "the final answer must remain Korean"
+    );
+
+    let execution_id = response
+        .get("crai_query_execution_id")
+        .and_then(Value::as_str)
+        .expect("chat response must expose its QueryExecution ID")
+        .to_owned();
+
+    let request_log = calls.lock().await.clone();
+    let translator_calls = request_log
+        .iter()
+        .filter(|request| {
+            request.get("messages")
+                .and_then(Value::as_array)
+                .is_some_and(|messages| messages.iter().any(|message| {
+                    message.get("content").and_then(Value::as_str)
+                        .is_some_and(|content| content.contains("Korean-to-English retrieval-query translator"))
+                }))
+        })
+        .count();
+    assert_eq!(translator_calls, 1, "Korean query translation must run exactly once");
+
+    workspace_manager.refresh_index(cognitive_workspace::WorkspaceIndex::Reasoning).await.unwrap();
+    let plan_records = workspace_manager
+        .search_for_execution(
+            cognitive_workspace::WorkspaceIndex::Reasoning,
+            &execution_id,
+            "Kerberos",
+            20,
+        )
+        .await
+        .unwrap();
+    let query_plan = plan_records
+        .iter()
+        .find(|record| record.get("record_kind").and_then(Value::as_str) == Some("query_plan"))
+        .expect("the English retrieval query plan must be persisted in Elasticsearch");
+    let metadata = query_plan.get("metadata").expect("query-plan metadata");
+    assert_eq!(metadata.get("original_query").and_then(Value::as_str), Some(original_query));
+    let retrieval_query = metadata.get("retrieval_query").and_then(Value::as_str).unwrap();
+    assert_eq!(retrieval_query, "Kerberos configuration troubleshooting");
+    assert!(!retrieval_query.chars().any(|character| {
+        matches!(character as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF)
+    }));
+
+    let staged_documents = workspace_manager
+        .search_for_execution(
+            cognitive_workspace::WorkspaceIndex::Documents,
+            &execution_id,
+            "Kerberos",
+            10,
+        )
+        .await
+        .unwrap();
+    assert!(
+        staged_documents.iter().any(|record| {
+            record.get("source_id").and_then(Value::as_str) == Some("chat-e2e-kerberos-001")
+        }),
+        "the bounded Chunk staging path must index the retrieved source into the execution workspace"
+    );
+
+    let evidence_records = workspace_manager
+        .search_for_execution(
+            cognitive_workspace::WorkspaceIndex::Evidence,
+            &execution_id,
+            "Kerberos",
+            10,
+        )
+        .await
+        .unwrap();
+    assert!(
+        evidence_records.iter().any(|record| {
+            record.get("source_id").and_then(Value::as_str) == Some("chat-e2e-kerberos-001")
+        }),
+        "the chat path must read and retain selected evidence from Elasticsearch"
+    );
+    assert!(
+        response.pointer("/crai_evidence_flow/citations").and_then(Value::as_array).is_some_and(|items| !items.is_empty()),
+        "final response must carry a citation linked to the selected Elasticsearch evidence"
+    );
+
+    let ack_uri = format!("/api/cognitive/workspaces/{execution_id}/acknowledge");
+    let (ack_status, ack_response) = send_json(&app, "POST", &ack_uri, None).await;
+    assert_eq!(ack_status, StatusCode::OK, "delivery ACK response: {ack_response}");
+    assert_eq!(ack_response.get("cleanup").and_then(Value::as_str), Some("completed"));
+    assert!(
+        ack_response.get("deleted_records").and_then(Value::as_u64).unwrap_or(0) > 0,
+        "delivery ACK must remove execution-scoped workspace records"
+    );
+    let after_ack = workspace_manager
+        .search_for_execution(
+            cognitive_workspace::WorkspaceIndex::Evidence,
+            &execution_id,
+            "Kerberos",
+            10,
+        )
+        .await
+        .unwrap();
+    assert!(after_ack.is_empty(), "ACK must clean the delivered execution workspace");
+
+    drop(app);
+    runtime_server.abort();
+    let user_shutdown = state.user_writer.shutdown().await.unwrap();
+    let agent_shutdown = state.agent_writer.shutdown().await.unwrap();
+    drop(state);
+    pools.user.close().await;
+    pools.agent.close().await;
+    drop(pools);
+    for _ in 0..10 {
+        match std::fs::remove_dir_all(&root) {
+            Ok(()) => break,
+            Err(error) if matches!(error.raw_os_error(), Some(32 | 33)) => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(error) => panic!("failed to clean Full Chat E2E temp directory: {error}"),
+        }
+    }
+    let _ = (user_shutdown, agent_shutdown);
+}
