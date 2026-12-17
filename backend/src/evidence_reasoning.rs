@@ -136,6 +136,126 @@ fn allowed_intent(value: &str) -> bool {
     )
 }
 
+
+const QUERY_TRANSLATION_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_TRANSLATION_QUERY_CHARS: usize = 2048;
+
+fn contains_hangul(value: &str) -> bool {
+    value.chars().any(|character| {
+        matches!(character as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF)
+    })
+}
+
+fn protect_query_identifiers(query: &str) -> (String, Vec<(String, String)>) {
+    let mut protected = Vec::<(String, String)>::new();
+    let mut output = String::with_capacity(query.len());
+    let mut chars = query.char_indices().peekable();
+    let mut code_index = 0usize;
+
+    // Preserve inline code spans byte-for-byte.
+    while let Some((start, character)) = chars.next() {
+        if character == '\x60' {
+            if let Some((end, _)) = query[start + 1..].char_indices().find(|(_, ch)| *ch == '\x60') {
+                let absolute_end = start + 1 + end + 1;
+                let literal = query[start..absolute_end].to_string();
+                let placeholder = format!("CRAIQPH{:03}", code_index);
+                code_index += 1;
+                protected.push((placeholder.clone(), literal));
+                output.push_str(&placeholder);
+                while chars.peek().is_some_and(|(index, _)| *index < absolute_end) {
+                    chars.next();
+                }
+                continue;
+            }
+        }
+        output.push(character);
+    }
+
+    const TERMS: &[&str] = &[
+        "Active Directory", "Microsoft Entra ID", "Entra ID", "Azure AD",
+        "Kerberos", "LDAP", "LDAPS", "SID", "RID", "GPO", "PowerShell",
+        "C++", "C#", "Rust", "Windows", "Linux", "Win32", "NTLM",
+        "SMB", "DNS", "DHCP", "HTTP", "HTTPS", "TLS", "TCP", "UDP",
+        "OAuth", "OIDC", "JWT", "API", "REST", "Graph API", "SQL",
+        "SQLite", "Elasticsearch", "Qwen4", "CRAI", "llama.cpp",
+        "HNSW", "ANN", "BM25", "GUID", "UUID", "HRESULT", "WinRM",
+        "WMI", "COM", "RPC", "DCOM", "PowerShell Remoting",
+    ];
+    for term in TERMS {
+        let mut search_from = 0usize;
+        while search_from < output.len() {
+            let Some(relative) = output[search_from..].find(term) else { break; };
+            let start = search_from + relative;
+            let end = start + term.len();
+            let before_ok = start == 0 || !output[..start].chars().next_back().is_some_and(char::is_alphanumeric);
+            let after_ok = end == output.len() || !output[end..].chars().next().is_some_and(char::is_alphanumeric);
+            if before_ok && after_ok {
+                let placeholder = format!("CRAIQPH{:03}", code_index);
+                code_index += 1;
+                let original = output[start..end].to_string();
+                output.replace_range(start..end, &placeholder);
+                protected.push((placeholder.clone(), original));
+                search_from = start + placeholder.len();
+            } else {
+                search_from = end;
+            }
+        }
+    }
+    (output, protected)
+}
+
+pub async fn translate_korean_retrieval_query(
+    client: &reqwest::Client,
+    runtime_url: &str,
+    model: &str,
+    original_query: &str,
+) -> Result<String, String> {
+    let original_query = original_query.trim();
+    if original_query.is_empty() || original_query.len() > MAX_TRANSLATION_QUERY_CHARS {
+        return Err("query translation input must contain 1 to 2048 bytes".into());
+    }
+    if !contains_hangul(original_query) {
+        return Ok(original_query.to_string());
+    }
+
+    let (protected_query, protected_identifiers) = protect_query_identifiers(original_query);
+    let system = "You are CRAI's Korean-to-English retrieval-query translator. Translate the supplied Korean query into concise, faithful English for searching an English technical knowledge base. Do not answer, summarize, explain, broaden, or add search constraints. Preserve negation, uncertainty, versions, numbers, technical meaning, and word relationships. Copy every CRAIQPH### placeholder exactly once and in its original spelling. Return ONLY a JSON object: {\"retrieval_query\":\"...\"}.";
+    let request = json!({
+        "source_language": "ko",
+        "target_language": "en",
+        "query": protected_query,
+        "constraints": {
+            "preserve_meaning": true,
+            "preserve_negation": true,
+            "no_query_expansion": true,
+            "no_answer_generation": true,
+            "protected_identifiers": protected_identifiers.iter().map(|(placeholder, _)| placeholder).collect::<Vec<_>>()
+        }
+    });
+    let parsed = complete_json(
+        client, runtime_url, model, system, request, 256, QUERY_TRANSLATION_TIMEOUT,
+    ).await?;
+    let mut translated = parsed.get("retrieval_query")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "translation response has no retrieval_query string".to_string())?
+        .trim()
+        .to_string();
+    if translated.is_empty() || translated.chars().count() > MAX_TRANSLATION_QUERY_CHARS {
+        return Err("translation response is empty or exceeds the query length limit".into());
+    }
+
+    for (placeholder, original) in &protected_identifiers {
+        if translated.matches(placeholder).count() != 1 {
+            return Err(format!("translation changed protected identifier placeholder {placeholder}"));
+        }
+        translated = translated.replace(placeholder, original);
+    }
+    if contains_hangul(&translated) {
+        return Err("translation output still contains Hangul after Korean-to-English translation".into());
+    }
+    Ok(translated)
+}
+
 pub async fn analyze_intent(
     client: &reqwest::Client,
     runtime_url: &str,
