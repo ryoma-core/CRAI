@@ -230,6 +230,16 @@ jobs:
         run: npm run build
         working-directory: frontend
 
+      - name: Vercel root-path production build
+        run: npm run build
+        working-directory: frontend
+        env:
+          VERCEL: '1'
+
+      - name: Vercel static asset path contract
+        run: npm run test:vercel-preview
+        working-directory: frontend
+
   asset-agent-windows:
     name: Asset Agent Windows format, check, tests, and release build
     runs-on: windows-latest
