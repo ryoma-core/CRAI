@@ -8600,11 +8600,12 @@ async fn chat(
 
         // Each planned query gets hybrid retrieval; RRF then combines the
         // independently ranked query lists without comparing raw BM25/vector scores.
-        let (mut chunks, retrieval_trace) = retriever
-            .search_hybrid_queries_with_trace(queries.clone(), retrieval_top_k)
+        let (ranked_chunk_refs, retrieval_trace) = retriever
+            .search_hybrid_chunk_refs_with_trace(queries.clone(), retrieval_top_k)
             .await;
-        let knowledge_candidate_count = chunks.len();
+        let knowledge_candidate_count = ranked_chunk_refs.len();
         let archive_fallback_attempted = knowledge_candidate_count < 2;
+        let mut archive_chunks = Vec::<retriever::RetrievedChunk>::new();
         let mut archive_fallback_count = 0usize;
         if archive_fallback_attempted {
             let archive_query = queries.join(" ");
@@ -8624,11 +8625,15 @@ async fn chat(
                         let message_id = hit.message_id;
                         let content = hit.content;
                         let chunk_id = format!("cold-archive:{archive_id}:{message_id}");
-                        if chunks.iter().any(|chunk| chunk.chunk_id == chunk_id) {
+                        if ranked_chunk_refs
+                            .iter()
+                            .any(|reference| reference.chunk_id == chunk_id)
+                            || archive_chunks.iter().any(|chunk| chunk.chunk_id == chunk_id)
+                        {
                             continue;
                         }
                         let source_size_bytes = content.len() as u64;
-                        chunks.push(retriever::RetrievedChunk {
+                        archive_chunks.push(retriever::RetrievedChunk {
                             chunk_id,
                             document_id: conversation_id.clone(),
                             category: "General".to_string(),
@@ -8649,89 +8654,181 @@ async fn chat(
             }
         }
 
+        // Keep the source Chunk bodies bounded while Elasticsearch acknowledges
+        // each batch. The ranked ID/score list is small metadata; body reads are
+        // deferred until each batch is ready to be indexed.
+        let mut workspace_staging_succeeded = true;
         if let Some(workspace) = cognitive_workspace_lease.as_ref() {
-            // Build workspace records lazily from the existing retrieval result.
-            // Avoid allocating a second Vec<Value> containing copies of every chunk.
-            let document_records = chunks
-                .iter()
-                .enumerate()
-                .map(|(rank, chunk): (usize, &retriever::RetrievedChunk)| {
-                json!({
-                    "record_kind": "retrieved_chunk",
-                    "title": chunk.source_path,
-                    "content": chunk.content,
-                    "source_id": chunk.chunk_id,
-                    "project_id": payload.get("project_id").and_then(Value::as_str),
-                    "metadata": {
-                        "document_id": chunk.document_id,
-                        "category": chunk.category,
-                        "subcategory": chunk.subcategory,
-                        "generation_id": chunk.generation_id,
-                        "rank": rank + 1,
-                        "score": chunk.score
-                    }
-                })
-            });
-            if let Err(error) = workspace
-                .index_records_and_refresh(
-                    cognitive_workspace::WorkspaceIndex::Documents,
-                    document_records,
-                )
-                .await
+            const WORKSPACE_CHUNK_BATCH_SIZE: usize = 16;
+            for (batch_index, ranked_batch) in
+                ranked_chunk_refs.chunks(WORKSPACE_CHUNK_BATCH_SIZE).enumerate()
             {
-                eprintln!("Cognitive Workspace retrieval staging skipped: {error}");
+                let chunk_batch = retriever.load_ranked_chunk_batch(ranked_batch);
+                let first_rank = batch_index * WORKSPACE_CHUNK_BATCH_SIZE;
+                let document_records = chunk_batch
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, chunk)| {
+                        json!({
+                            "record_kind": "retrieved_chunk",
+                            "title": chunk.source_path,
+                            "content": chunk.content,
+                            "source_id": chunk.chunk_id,
+                            "project_id": payload.get("project_id").and_then(Value::as_str),
+                            "metadata": {
+                                "document_id": chunk.document_id,
+                                "category": chunk.category,
+                                "subcategory": chunk.subcategory,
+                                "generation_id": chunk.generation_id,
+                                "rank": first_rank + offset + 1,
+                                "score": chunk.score
+                            }
+                        })
+                    })
+                    .collect::<Vec<_>>();
+                if let Err(error) = workspace
+                    .index_records(
+                        cognitive_workspace::WorkspaceIndex::Documents,
+                        document_records,
+                    )
+                    .await
+                {
+                    workspace_staging_succeeded = false;
+                    eprintln!(
+                        "Cognitive Workspace bounded Documents batch {} failed: {error}",
+                        batch_index + 1
+                    );
+                    break;
+                }
+                // chunk_batch and its serialized records are dropped here only
+                // after the Bulk API has returned per-item acknowledgements.
             }
-            // Re-query the staged candidates inside this execution's namespace.
-            // This is a second-stage workspace lookup, not a replacement for the
-            // authoritative Knowledge BM25/ANN retrieval path.
-            match workspace
-                .search(
-                    cognitive_workspace::WorkspaceIndex::Documents,
-                    &query,
-                    retrieval_top_k,
-                )
-                .await
-            {
-                Ok(evidence) if !evidence.is_empty() => {
-                    let relationships = evidence
+
+            if workspace_staging_succeeded {
+                for archive_batch in archive_chunks.chunks(WORKSPACE_CHUNK_BATCH_SIZE) {
+                    let archive_records = archive_batch
                         .iter()
-                        .filter_map(|record| {
-                            let source_id = record.get("source_id")?.as_str()?;
-                            Some(json!({
-                                "record_kind": "query_evidence",
-                                "title": "Query-to-evidence relationship",
-                                "content": format!("{} -> {}", query_execution_id.as_deref().unwrap_or_default(), source_id),
-                                "source_id": source_id,
+                        .enumerate()
+                        .map(|(offset, chunk)| {
+                            json!({
+                                "record_kind": "retrieved_chunk",
+                                "title": chunk.source_path,
+                                "content": chunk.content,
+                                "source_id": chunk.chunk_id,
+                                "project_id": payload.get("project_id").and_then(Value::as_str),
                                 "metadata": {
-                                    "query_execution_id": query_execution_id,
-                                    "workspace_id": workspace.id(),
-                                    "relation": "retrieved_for"
+                                    "document_id": chunk.document_id,
+                                    "category": chunk.category,
+                                    "subcategory": chunk.subcategory,
+                                    "generation_id": Value::Null,
+                                    "rank": knowledge_candidate_count + offset + 1,
+                                    "score": chunk.score,
+                                    "source_kind": "cold_archive"
                                 }
-                            }))
+                            })
                         })
                         .collect::<Vec<_>>();
                     if let Err(error) = workspace
-                        .index_records(cognitive_workspace::WorkspaceIndex::Evidence, evidence)
-                        .await
-                    {
-                        eprintln!("Cognitive Workspace evidence staging skipped: {error}");
-                    }
-                    if let Err(error) = workspace
                         .index_records(
-                            cognitive_workspace::WorkspaceIndex::Relationships,
-                            relationships,
+                            cognitive_workspace::WorkspaceIndex::Documents,
+                            archive_records,
                         )
                         .await
                     {
-                        eprintln!("Cognitive Workspace relationship staging skipped: {error}");
+                        workspace_staging_succeeded = false;
+                        eprintln!("Cognitive Workspace archive batch staging failed: {error}");
+                        break;
                     }
                 }
-                Ok(_) => {}
-                Err(error) => {
-                    eprintln!("Cognitive Workspace second-stage search skipped: {error}");
+            }
+
+            if workspace_staging_succeeded {
+                if let Err(error) = workspace
+                    .refresh(cognitive_workspace::WorkspaceIndex::Documents)
+                    .await
+                {
+                    workspace_staging_succeeded = false;
+                    eprintln!("Cognitive Workspace Documents visibility barrier failed: {error}");
                 }
             }
+
+            if !workspace_staging_succeeded && state.workspace_manager.is_required() {
+                return Err((
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({
+                        "error": "Required Cognitive Workspace ingestion failed",
+                        "details": "A bounded Documents batch or its visibility barrier was not acknowledged"
+                    })),
+                ));
+            }
+
+            // Re-query only after every batch is acknowledged and the single
+            // visibility barrier has completed.
+            if workspace_staging_succeeded {
+                match workspace
+                    .search(
+                        cognitive_workspace::WorkspaceIndex::Documents,
+                        &query,
+                        retrieval_top_k,
+                    )
+                    .await
+                {
+                    Ok(evidence) if !evidence.is_empty() => {
+                        let relationships = evidence
+                            .iter()
+                            .filter_map(|record| {
+                                let source_id = record.get("source_id")?.as_str()?;
+                                Some(json!({
+                                    "record_kind": "query_evidence",
+                                    "title": "Query-to-evidence relationship",
+                                    "content": format!("{} -> {}", query_execution_id.as_deref().unwrap_or_default(), source_id),
+                                    "source_id": source_id,
+                                    "metadata": {
+                                        "query_execution_id": query_execution_id,
+                                        "workspace_id": workspace.id(),
+                                        "relation": "retrieved_for"
+                                    }
+                                }))
+                            })
+                            .collect::<Vec<_>>();
+                        if let Err(error) = workspace
+                            .index_records(cognitive_workspace::WorkspaceIndex::Evidence, evidence)
+                            .await
+                        {
+                            eprintln!("Cognitive Workspace evidence staging skipped: {error}");
+                        }
+                        if let Err(error) = workspace
+                            .index_records(
+                                cognitive_workspace::WorkspaceIndex::Relationships,
+                                relationships,
+                            )
+                            .await
+                        {
+                            eprintln!("Cognitive Workspace relationship staging skipped: {error}");
+                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        eprintln!("Cognitive Workspace second-stage search skipped: {error}");
+                    }
+                }
+            }
+        } else if state.workspace_manager.is_required() && knowledge_candidate_count > 0 {
+            return Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "error": "Required Cognitive Workspace lease is unavailable"
+                })),
+            ));
         }
+
+        // Preserve the existing downstream retrieval metadata and prompt path
+        // while ensuring Elasticsearch ingestion itself never holds all Chunk
+        // bodies at once. The next Evidence-context stage will remove this
+        // compatibility materialization after ES-backed aggregation is wired.
+        let mut chunks = retriever.load_ranked_chunk_batch(&ranked_chunk_refs);
+        chunks.extend(archive_chunks);
+        let retrieval_candidate_count = chunks.len();
 
         // Keep the exact retrieved evidence attached to this QueryExecution.
         // The durable Knowledge Generation remains authoritative; these rows
