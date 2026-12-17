@@ -1090,3 +1090,14 @@ All ceilings above are implementation bounds, not measured performance claims. F
 4. **Actual Qwen4 runtime acceptance:** cannot be proven by mock CI. Requires the user's running Qwen4-35B-A3B runtime; measure translation p50/p95, queue wait, and process/RSS impact with a versioned 100+ query golden set.
 5. **Local Knowledge Sync and SQLite Navigation acceptance:** remains dependent on the user's Windows workstation and real local Source/DB state. Continue under Issue #15; do not guess IDs or mutate existing Item/Chunk/Generation data.
 - No model downloads, local service startup, FullRebuild, DB reset, or existing Knowledge data mutation was performed.
+
+
+## Vercel visual-only frontend deployment path (2026-12-17)
+
+- Clarified deployment scope: `crai-six.vercel.app` is a **visual-only frontend preview**. It does not need a public CRAI Backend, Elasticsearch, Qwen4 runtime, API proxy, or CORS expansion.
+- Root cause found in `frontend/vite.config.ts`: Vite always emitted the GitHub Pages project base `/CRAI/`, but Vercel serves the site at `/`. This makes built JS/CSS asset URLs point to the wrong path on the Vercel domain.
+- Updated Vite base selection: `VERCEL=1` -> `/`; otherwise retain `/CRAI/` for GitHub Pages compatibility.
+- Added `frontend/scripts/check-vercel-preview.mjs` and `npm run test:vercel-preview`: verify no GitHub Pages base leaks into the Vercel build, require root-relative `/assets/` references, and confirm every referenced asset exists in `dist`.
+- Extended Windows GitHub Actions frontend job to run both the existing default production build and a Vercel-mode production build plus asset-path contract check.
+- This intentionally keeps the frontend static and visual-only. Backend-dependent controls remain offline on Vercel; no Backend API, CORS, runtime, or data service was exposed.
+- Validation is pending the CI run triggered by these commits. Vercel's automatic deployment is also pending its deployment status; source changes alone do not prove the live domain updated.
