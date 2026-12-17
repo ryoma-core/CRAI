@@ -8682,7 +8682,7 @@ async fn chat(
                     .map(|chunk| {
                         let rank = ranked_batch
                             .iter()
-                            .position(|reference| reference.chunk_id == chunk.chunk_id)
+                            .position(|reference| reference.chunk_id.as_str() == chunk.chunk_id.as_str())
                             .map(|offset| first_rank + offset + 1)
                             .unwrap_or(first_rank + 1);
                         json!({
