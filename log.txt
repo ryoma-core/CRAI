@@ -939,3 +939,15 @@ All ceilings above are implementation bounds, not measured performance claims. F
   - Retry only Windows sharing/lock violations (Win32 errors 32/33), with a bounded 10-attempt, 50 ms backoff.
   - Preserve immediate failure for every other filesystem error and fail after the bounded retry budget. This avoids masking persistent handle leaks.
 - Validation is pending a fresh Windows CI run. Do not call the fix verified until the test suite passes.
+
+
+## Local Windows acceptance handoff and documentation consolidation (2026-12-17)
+
+- Confirmed GitHub Actions Run 874 (`49992501395`) completed SUCCESS for source commit `70243935532551af79cbcaea71609ee1e29846ee`. Backend Windows format/check/Clippy/tests/release, real Elasticsearch Workspace E2E, Frontend lint/UI contracts/build, Asset Agent and Game E2E SDK gates all passed.
+- Removed the two obsolete top-level planning documents at the user's direction:
+  - `CRAI-WORK-LOG.txt`
+  - `CRAI_RUST_FAILURE_ANALYSIS_AND_NEXT_PLAN.txt`
+- Created GitHub Issue #15, `[Local Acceptance] Windows 빌드 및 Knowledge Sync 후 SQLite Navigation 경로 구성`, as the operator's home-PC validation checklist.
+- Issue #15 records: latest master/build validation, local launcher path verification, Windows backend/frontend build and tests, CRAI/Elasticsearch health, embedding preflight, Incremental Knowledge Sync, Item/Chunk/Generation/Embedding result capture, and the follow-up SQLite Navigation work.
+- Navigation work is intentionally deferred until the user supplies actual local Sync output. Inspect real DB schemas and generated IDs/relationships first; use the existing SQLite Writer/Task Layer contract and do not guess IDs or bypass the production write path.
+- Data safety: no FullRebuild, DB reset, existing Item/Chunk/Generation deletion, or Elasticsearch data deletion is authorized by this handoff.
