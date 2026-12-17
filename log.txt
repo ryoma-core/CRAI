@@ -841,3 +841,6 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - New run: GitHub Actions run `49984843397` (run 862), event `push`, in progress when this entry was written.
 - Source-level audit confirms the main query path builds initial Documents batches from the bounded 16-Chunk reader, awaits Workspace Bulk completion before leaving the batch scope, and uses the same execution-scoped lease for follow-up Documents/Evidence indexing and retrieval.
 - Validation remains pending: run 862 must establish whether the prior lifetime failure is resolved and whether Evidence conversion, iterative retrieval, RetrievalRun metadata, and real Elasticsearch E2E tests compile and pass.
+
+
+- 2026-12-17 follow-up: run 862 was cancelled by the repository's master-branch concurrency group when the subsequent log-preservation commit landed. The source code was not changed by that documentation-only commit. A fresh push-triggered Windows validation is being started so the validation result corresponds to the current master HEAD.
