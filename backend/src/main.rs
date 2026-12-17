@@ -8605,7 +8605,7 @@ async fn chat(
             .await;
         let knowledge_candidate_count = chunks.len();
         let archive_fallback_attempted = knowledge_candidate_count < 2;
-        let mut archive_fallback_hits = Vec::new();
+        let mut archive_fallback_count = 0usize;
         if archive_fallback_attempted {
             let archive_query = queries.join(" ");
             match cold_archive::search_archives(
@@ -8619,30 +8619,30 @@ async fn chat(
             {
                 Ok(hits) => {
                     for hit in hits {
-                        let chunk_id =
-                            format!("cold-archive:{}:{}", hit.archive_id, hit.message_id);
+                        let archive_id = hit.archive_id;
+                        let conversation_id = hit.conversation_id;
+                        let message_id = hit.message_id;
+                        let content = hit.content;
+                        let chunk_id = format!("cold-archive:{archive_id}:{message_id}");
                         if chunks.iter().any(|chunk| chunk.chunk_id == chunk_id) {
                             continue;
                         }
+                        let source_size_bytes = content.len() as u64;
                         chunks.push(retriever::RetrievedChunk {
                             chunk_id,
-                            document_id: hit.conversation_id.clone(),
+                            document_id: conversation_id.clone(),
                             category: "General".to_string(),
                             subcategory: "Unclassified".to_string(),
-
-                            source_path: format!(
-                                "cold-archive://{}/{}",
-                                hit.archive_id, hit.conversation_id
-                            ),
+                            source_path: format!("cold-archive://{archive_id}/{conversation_id}"),
                             extension: "archive".to_string(),
-                            source_size_bytes: hit.content.len() as u64,
+                            source_size_bytes,
                             chunk_index: 0,
-                            content: hit.content.clone(),
+                            content,
                             score: hit.score,
                             generation_id: None,
                             source_sha256: None,
                         });
-                        archive_fallback_hits.push(hit);
+                        archive_fallback_count += 1;
                     }
                 }
                 Err(error) => eprintln!("Cold Archive retrieval deferred: {error}"),
@@ -8801,7 +8801,7 @@ async fn chat(
         let retrieval_status =
             if knowledge_candidate_count == 0 && retriever.generation_id().is_none() {
                 "failed"
-            } else if knowledge_candidate_count == 0 && !archive_fallback_hits.is_empty() {
+            } else if knowledge_candidate_count == 0 && archive_fallback_count > 0 {
                 "partial"
             } else if knowledge_candidate_count == 0 {
                 "no_results"
@@ -8854,7 +8854,7 @@ async fn chat(
             "archive_fallback": {
                 "attempted": archive_fallback_attempted,
                 "used": !archive_fallback_hits.is_empty(),
-                "result_count": archive_fallback_hits.len(),
+                "result_count": archive_fallback_count,
                 "reason": "active_knowledge_insufficient"
             },
             "returned_candidates": chunks.iter().enumerate().map(|(index, chunk)| json!({
@@ -9096,6 +9096,10 @@ async fn chat(
                     })),
                 )
             })?;
+        let selected_chunk_count = chunks.len();
+        // The bounded prompt and citation envelope now own only the evidence
+        // needed by inference. Release full retrieval payloads before the LLM call.
+        drop(chunks);
 
         println!(
             "Query Planner: {} search queries, decomposed={}",
@@ -9104,7 +9108,7 @@ async fn chat(
         println!(
             "Knowledge Retrieval: {} candidates, {} selected, {} citation sources injected",
             retrieval_candidate_count,
-            chunks.len(),
+            selected_chunk_count,
             citation_sources.len()
         );
 
