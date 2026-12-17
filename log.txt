@@ -297,3 +297,5 @@ This is a direct reduction in recurring Lucene write work. Expected benefit is l
 - Windows CI is configured to provision Elasticsearch 9.6.0 and run backend tests, so the next push workflow should exercise the Elasticsearch E2E suite as well as Rust formatting/check/Clippy/tests.
 - No local Rust/PowerShell execution was performed in this connector-only session. CI results must be checked before treating the change as validated.
 - No JVM heap, index mapping, shard, replica, or refresh setting was changed.
+
+- 2026-12-17: Triggering the Windows CRAI CI workflow for the heartbeat write-amplification change and PowerShell telemetry collector; results pending.
