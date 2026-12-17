@@ -25,7 +25,6 @@ const QUERY_CONNECTION_COUNT: usize = 4;
 const DEFAULT_BM25_CACHE_MIB: usize = 64;
 const MIN_BM25_CACHE_MIB: usize = 8;
 const MAX_BM25_CACHE_MIB: usize = 256;
-const MAX_BATCH_CHUNK_SOURCE_BYTES: usize = 224 * 1024;
 
 fn configured_bm25_cache_kib() -> i64 {
     bm25_cache_kib_from(std::env::var("CRAI_BM25_CACHE_MIB").ok().as_deref())
@@ -685,9 +684,27 @@ impl DiskBm25Index {
         })
     }
 
-    /// Resolves a caller-bounded set of Chunk bodies using one SQLite
-    /// metadata lookup and one open source-file handle, preserving caller order.
+    /// Resolves selected Chunk bodies using one SQLite metadata lookup and
+    /// one open source-file handle, preserving caller order.
     pub fn load_chunks(&self, chunk_ids: &[&str]) -> Vec<DiskChunkRecord> {
+        self.load_chunks_with_limit(chunk_ids, None)
+    }
+
+    /// Resolves a caller-bounded set of Chunk bodies, skipping source lines
+    /// above the supplied byte ceiling before allocating their content.
+    pub fn load_chunks_bounded(
+        &self,
+        chunk_ids: &[&str],
+        max_source_bytes: usize,
+    ) -> Vec<DiskChunkRecord> {
+        self.load_chunks_with_limit(chunk_ids, Some(max_source_bytes))
+    }
+
+    fn load_chunks_with_limit(
+        &self,
+        chunk_ids: &[&str],
+        max_source_bytes: Option<usize>,
+    ) -> Vec<DiskChunkRecord> {
         const LOOKUP_BATCH_SIZE: usize = 400;
 
         if chunk_ids.is_empty() {
@@ -763,9 +780,11 @@ impl DiskBm25Index {
             if *offset < 0 || *length <= 0 {
                 continue;
             }
-            if *length as u64 > MAX_BATCH_CHUNK_SOURCE_BYTES as u64 {
+            if let Some(max_bytes) =
+                max_source_bytes.filter(|max_bytes| *length as u64 > *max_bytes as u64)
+            {
                 eprintln!(
-                    "Skipped oversized Chunk body during bounded batch read: {chunk_id} ({length} bytes; limit {MAX_BATCH_CHUNK_SOURCE_BYTES})"
+                    "Skipped oversized Chunk body during bounded batch read: {chunk_id} ({length} bytes; limit {max_bytes})"
                 );
                 continue;
             }
