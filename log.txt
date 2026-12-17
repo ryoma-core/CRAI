@@ -1230,3 +1230,24 @@ All ceilings above are implementation bounds, not measured performance claims. F
 6. Deploy the verified tracked launcher to `D:\\RYOMA-AI\\bin\\crai.ps1` only after the source and tests are established. Record exact commit, deployment hash, and test results here.
 
 - Safety invariants: preserve SQLite and all existing Item, Chunk, Generation, Embedding, BM25, and HNSW data; no FullRebuild/reset/index deletion; no blind process termination; do not claim local E2E success until the tests are actually rerun.
+
+## Elasticsearch-aware Windows CRAI launcher added (2026-12-17)
+
+- Added canonical launcher source: bin/crai.ps1 (commit 382eff11d28d20e15910549288f32af3a8131e27).
+- Added safe deployment script: scripts/Install-CraiLauncher.ps1 (commit f395375287a0706d447e7abf3d6fbdf55a2a136f).
+- The deployment script preserves the currently installed $CRAI_HOME\bin\crai.ps1 as sibling crai-legacy.ps1 before copying the tracked launcher. It verifies source/deployed SHA-256 equality and refuses deployment if the existing launcher cannot be preserved.
+- The new tracked launcher delegates existing CRAI service lifecycle and legacy Git/log commands to the preserved launcher, rather than reimplementing or deleting those established behaviors.
+- crai start [all|runtime|backend|web] checks the configured Elasticsearch endpoint first. If Elasticsearch 9.6.0 is already healthy, it adopts the existing instance without launching a duplicate. If it is not running, it starts the existing installation in the background and waits for green or yellow cluster health before invoking the legacy service startup.
+- Port 9200 occupied by a non-Elasticsearch listener is a hard failure. The launcher never kills an unknown listener.
+- crai status delegates existing CRAI status output and adds Elasticsearch version, endpoint, cluster health, node count, and active shard count.
+- crai sync in the tracked launcher checks Elasticsearch and Backend readiness before POSTing the existing Incremental Sync API.
+- crai stop and legacy Git/log commands are delegated unchanged. Elasticsearch is intentionally left running as a persistent local datastore; the launcher does not force-kill the JVM or an unmanaged process.
+- Existing Elasticsearch config, data paths, indices, SQLite metadata, Item/Chunk/Generation/Embedding/BM25/HNSW data are not modified by these launcher changes.
+
+### Deployment / invocation notes
+
+- Deployment is intentionally separate from Git checkout. After pulling master, run scripts\Install-CraiLauncher.ps1 to preserve the current launcher and install the tracked entrypoint under $CRAI_HOME\bin.
+- The user's current PowerShell profile function handles crai sync directly and bypasses the launcher. Therefore the existing crai sync command currently remains the profile's prior Backend-only preflight path; the tracked launcher's sync action has the stronger Elasticsearch preflight when invoked directly as & "$env:CRAI_HOME\bin\crai.ps1" sync. The next deployment refinement should route the profile function's sync case through the tracked launcher without disturbing its other command dispatch.
+- The profile function's start action delegates to $CRAI_HOME\bin\crai.ps1, so after deployment crai start uses the new Elasticsearch-aware entrypoint.
+- PowerShell parser validation is included in the existing Windows CI job through scripts\Test-CraiPowerShellSyntax.ps1; the new files have not yet been CI-verified at the time of this log entry.
+- Do not tell the user to deploy or run the new launcher until the CI run passes. If CI reports a syntax or runtime-contract issue, fix it and append the result here.
