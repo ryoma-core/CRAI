@@ -454,14 +454,14 @@ async fn submit_scan_writer_batch(
     Ok(())
 }
 
-async fn submit_scan_writer_batches<I>(
+async fn submit_scan_writer_batches<'a, I>(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
     request_prefix: &str,
     statements: I,
 ) -> Result<(), String>
 where
-    I: IntoIterator<Item = crate::sqlite_writer::WriteStatement>,
-    I::IntoIter: Send,
+    I: IntoIterator<Item = crate::sqlite_writer::WriteStatement> + 'a,
+    I::IntoIter: Send + 'a,
 {
     let mut batch = Vec::with_capacity(MAX_SCAN_WRITER_BATCH_STATEMENTS);
     let mut batch_bytes = 0usize;
