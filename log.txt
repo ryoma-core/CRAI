@@ -807,3 +807,12 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - This aligns the order with the intended architecture: SQLite source read -> Elasticsearch Documents -> Evidence -> LLM evidence selection -> optional bounded follow-up -> final Evidence aggregation.
 - Commit: `25d05697494506f2e44992ce0fc0cd953125428a`.
 - Validation remains source-level only; Windows formatting/build/tests and Elasticsearch E2E are still required.
+
+
+### Workspace Evidence conversion regression tests (2026-12-17)
+
+- Added unit coverage for converting Elasticsearch Evidence source projections into the existing RetrievedChunk representation.
+- The test verifies Chunk ID, document/source provenance, content, category, extension, source size, chunk index, score, Generation ID, and source fingerprint metadata.
+- Added rejection cases for records missing the required source ID or content.
+- Commit: `eaaaadb2c4b24c277d0a210dc16cbf6687068583`.
+- Tests are committed but have not been executed; Windows CI remains paused pending completion of the implementation review.
