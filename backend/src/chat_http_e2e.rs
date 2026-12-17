@@ -36,7 +36,13 @@ async fn mock_chat_completion(
     let user_json = serde_json::from_str::<Value>(user_content).unwrap_or(Value::Null);
 
     let content = if system.contains("Korean-to-English retrieval-query translator") {
-        json!({ "retrieval_query": "Kerberos configuration troubleshooting" }).to_string()
+        let protected = user_json
+            .pointer("/constraints/protected_identifiers/0")
+            .and_then(Value::as_str);
+        let retrieval_query = protected
+            .map(|placeholder| format!("{placeholder} configuration troubleshooting"))
+            .unwrap_or_else(|| "Kerberos configuration troubleshooting".to_string());
+        json!({ "retrieval_query": retrieval_query }).to_string()
     } else if system.contains("bounded intent-analysis stage") {
         json!({
             "intent": "troubleshooting",
