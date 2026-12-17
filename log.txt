@@ -309,3 +309,17 @@ This is a direct reduction in recurring Lucene write work. Expected benefit is l
 - This is a reversible workflow-trigger pause, not deletion of the CI workflow. Re-enable the original push-to-master and pull-request triggers after implementation is complete.
 - GitHub connector exposes workflow-run reads and reruns but no cancel-workflow-run action. The already-running CI #861 may therefore continue to completion; the trigger pause prevents subsequent pushes from launching more automatic runs.
 - Do not claim CI #861 was cancelled. Its final status must be checked separately.
+
+
+### Last in-flight CI result after pause
+
+- CI #861 (run ID `49978379023`) completed after the pause request with conclusion `failure`.
+- Asset Agent Windows: PASS.
+- Game E2E SDK Windows: PASS.
+- Frontend: PASS.
+- Backend failed at `cargo check`; later backend Clippy, Elasticsearch E2E tests, and release build were skipped.
+- Compiler diagnostics:
+  - `backend/src/main.rs:8655`: lazy `chunks.iter().enumerate().map(...)` closure does not satisfy the higher-ranked `FnOnce` lifetime requirement.
+  - The same non-general closure type propagates through the spawned future in `backend/src/studio_workflow.rs:1868`, producing additional `assert_send_future` / `cancel_on_lease_loss` diagnostics.
+- Rustfmt auto-committed formatting during this already-running CI run as commit `10bb3ca`; this is why the exact current master must be re-read before the next edit.
+- This compile failure is now a tracked P0 fix for the consolidated implementation batch. Do not re-enable automatic CI until the user-approved work and focused local/static validation are ready.
