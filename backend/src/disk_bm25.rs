@@ -1128,9 +1128,13 @@ mod tests {
         let source = root.join("chunks.jsonl");
         let mut file = File::create(&source).unwrap();
         for (id, content) in [
-            ("first", "first bounded payload"),
-            ("second", "second bounded payload"),
-            ("third", "third bounded payload"),
+            ("first", "first bounded payload".to_string()),
+            ("second", "second bounded payload".to_string()),
+            ("third", "third bounded payload".to_string()),
+            (
+                "oversized",
+                "x".repeat(MAX_BATCH_CHUNK_SOURCE_BYTES + 1),
+            ),
         ] {
             writeln!(
                 file,
@@ -1150,7 +1154,7 @@ mod tests {
         drop(file);
 
         let index = DiskBm25Index::build_for_chunks(&source).unwrap();
-        let loaded = index.load_chunks(&["third", "first", "missing"]);
+        let loaded = index.load_chunks(&["third", "oversized", "first", "missing"]);
         assert_eq!(
             loaded.iter().map(|record| record.chunk_id.as_str()).collect::<Vec<_>>(),
             vec!["third", "first"]
