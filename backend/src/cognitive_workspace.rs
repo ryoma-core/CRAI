@@ -36,6 +36,7 @@ const MAX_IN_FLIGHT_BULK_REQUESTS: usize = 2;
 const MAX_BULK_RETRIES: usize = 3;
 const MAX_SEARCH_SIZE: usize = 50;
 const MAX_SEARCH_RESPONSE_BYTES: usize = 3 * 1024 * 1024;
+const MAX_ERROR_RESPONSE_BYTES: usize = 64 * 1024;
 
 struct BulkItem {
     action: Vec<u8>,
@@ -225,7 +226,7 @@ impl WorkspaceManager {
         }
         // Another CRAI process may have created the shared index after our HEAD.
         let status = response.status();
-        let body = read_response_prefix_limited(response, 64 * 1024).await;
+        let body = read_response_prefix_limited(response, MAX_ERROR_RESPONSE_BYTES).await;
         if status == StatusCode::BAD_REQUEST && body.contains("resource_already_exists_exception") {
             return Ok(());
         }
