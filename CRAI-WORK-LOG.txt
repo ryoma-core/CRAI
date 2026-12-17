@@ -3908,3 +3908,13 @@ Next:
 - 수정: target filter를 task.target_id에서 task.target_id.keyword로 변경하여 exact-match keyword subfield를 조회하도록 수정. 잘못된 target은 계속 제외되고 일치하는 target만 claim 후보가 됨. Task lease script, retry/ownership fence 및 task document schema는 변경하지 않음.
 - 코드 커밋: e4a89334763032e288957824ab58c5f8d3a4fc29.
 - 검증 상태: 정적 mapping/query 분석과 CI 로그 원인 확인 완료. 다음 Windows CI에서 wrong-target rejection, exactly-one concurrent claim, lease expiry/reclaim, 전체 Backend suite 및 Release Build를 검증해야 함.
+
+
+## 2026-12-17 Run #824 실패 분석 및 Task cancellation assertion 수정
+- Run #824 (ID 49957815339, SHA e4a89334763032e288957824ab58c5f8d3a4fc29): Frontend, Asset Agent, Game E2E SDK 전체 통과. Backend rustfmt, Cargo Check, Clippy 및 Elasticsearch startup/health check도 통과했으나 Backend 테스트 1건 실패. 결과는 1133 passed, 1 failed, 4 ignored이며 Backend Release Build는 테스트 실패로 skip.
+- 실패 테스트: cognitive_workspace::elasticsearch_workspace_e2e_tests::elasticsearch_workspace_isolates_retrieves_and_cleans_execution_context, backend/src/cognitive_workspace.rs:2246. Assertion은 취소한 미할당 Task의 status가 cancelled인지 확인하려 했지만 left=None, right=Some("cancelled")로 실패.
+- 원인 확인: WorkspaceManager::task_status()는 Elasticsearch GET 응답의 `_source` 객체 자체를 반환한다(`response.get("_source").cloned()`). 따라서 호출자가 받는 Value의 최상위 경로는 `/status`이다. 해당 테스트만 `/_source/status`를 조회해 항상 None을 얻고 있었다. 반면 claim 경로에서 Elasticsearch search hit 전체를 다루는 코드는 `/_source/status`를 사용하므로 해당 경로는 올바르며 변경 대상이 아님.
+- 직접 원인: 테스트 assertion의 JSON Pointer 경로 오류. Task cancellation API의 update 요청은 성공했고, task_status 조회도 문서를 반환했으나 테스트가 반환 값의 실제 구조와 다른 경로를 사용함.
+- 수정: cancellation assertion을 `cancelled_status.pointer("/status")`로 변경. 런타임 cancellation 상태 전이, Elasticsearch Painless script, task schema, lease ownership 및 cleanup 동작은 변경하지 않음.
+- 코드 수정 커밋: 78972f9d621a7c69a618b12079e4625c664ea81d.
+- 검증 상태: 실패 assertion의 반환 데이터 구조와 코드 경로를 대조해 수정 반영. 다음 Windows CI에서 Elasticsearch E2E 및 전체 Backend 테스트 재실행 후 Release Build까지 확인해야 함. 아직 최종 통과로 판정하지 않음.
