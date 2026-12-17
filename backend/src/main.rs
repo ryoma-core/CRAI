@@ -9589,6 +9589,13 @@ async fn chat(
             }
         }
 
+        // The query handler permits only one follow-up round. Clear the
+        // model's continuation request even when retrieval produced no new hit.
+        if evidence_selection.needs_more_evidence {
+            evidence_selection.needs_more_evidence = false;
+            evidence_selection.follow_up_queries.clear();
+        }
+
         let valid_selected_ids = evidence_selection
             .selected_chunk_ids
             .iter()
@@ -9619,7 +9626,10 @@ async fn chat(
             "reasoning_summary": evidence_selection.reasoning_summary.clone(),
             "source": evidence_selection.source,
             "fallback_reason": evidence_selection.fallback_reason.clone(),
-            "candidate_count": retrieval_candidate_count
+            "candidate_count": retrieval_candidate_count,
+            "follow_up_pass_executed": follow_up_evidence_added > 0,
+            "follow_up_evidence_added": follow_up_evidence_added,
+            "follow_up_search_queries": workspace_evidence_search_queries.iter().skip(1).collect::<Vec<_>>()
         }));
         chunks.retain(|chunk| {
             evidence_selection
