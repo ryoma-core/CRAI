@@ -4021,3 +4021,44 @@ Next:
 - 전체 Knowledge Sync의 Retrieval source 자체가 생성하는 peak RSS는 아직 완전히 해결된 것으로 간주하지 않는다. 실제 대규모 KB 환경에서 Windows Working Set/RSS 및 query p50/p95를 측정해야 한다.
 
 상태: 부분 구현. SQLite Single Writer 전체 완료 및 Ingestion E2E 검증 전까지 Open.
+
+ 
+### 2026-12-17 구현 진행 기록 — SQLite Workspace Scan Writer 통합 및 Retrieval RAM Lifecycle
+
+#### Elasticsearch Cognitive Workspace bounded ingestion
+- WorkspaceManager::index_records() 입력을 lazy IntoIterator<Item=Value>로 변경했다. Chat Retrieval의 chunks에서 Workspace Value를 별도 전체 Vec<Value>로 collect()하지 않고 한 번에 생성/직렬화한다.
+- 한 번의 Writer 호출은 최대 500 records, 개별 record는 직렬화 후 256 KiB, Bulk 요청은 100 records 및 8 MiB 상한을 적용한다. 실제 NDJSON action+source bytes로 Batch를 나눈다.
+- Global Semaphore 2개를 Reader가 iterator를 소비하기 전에 획득하도록 변경했다. ES가 느려지면 Reader가 다음 Batch를 생성하지 않고 대기하며, 대기 중인 호출들이 직렬화된 Bulk buffer를 무제한 쌓지 않는다.
+- Value::clone()을 제거하고 record를 소유권으로 소비한다. ACK 이전에는 현재 bounded Batch와 요청 body만 유지한다.
+- Bulk response의 item별 HTTP status를 확인한다. 성공 item은 ACK 후 해제하고 실패 item만 다음 시도에 남긴다. Transport/429/5xx 및 item failure는 최대 3회 재시도하며, 4xx는 재시도하지 않는다. 재시도는 deterministic Workspace document ID로 idempotent하게 처리한다.
+- Workspace document ID + source content SHA-256으로 동일 source/content를 제한된 HashSet에서 제거한다. 동일 source ID라도 content가 다르면 보존한다.
+- 단위 테스트에 Bulk ACK status parsing 및 dedup identity 검증을 추가했다.
+
+#### Retrieval 데이터 메모리 Lifecycle
+- Chat Retrieval의 Workspace staging을 lazy iterator로 연결했다.
+- Cold Archive fallback에서 hit.content.clone()로 동일 content를 두 번 보유하던 경로를 제거하고, content 소유권을 RetrievedChunk로 이동했다.
+- Evidence selection 및 bounded prompt/citation context 생성이 끝나면 전체 RetrievedChunk vector를 명시적으로 drop한다. LLM 요청에는 최대 8개 source / 총 12,000 characters로 제한된 context와 citation evidence만 남는다.
+- Frontend App.tsx에서 응답이 화면에 표시되고 conversation save가 끝난 뒤 /api/cognitive/workspaces/{execution_id}/acknowledge를 호출하는 것을 확인했다. Backend는 ACK를 받으면 active Agent task 상태를 확인하고 ES Workspace를 정리하며, 연결 종료/ACK 실패는 TTL reclaim이 처리한다.
+
+#### SQLite Single Writer — 추가 direct-write bypass 발견 및 이전
+- 전체 Backend Rust source의 SQL write/transaction callsite를 조사하면서 workspace_scanner::persist_scan_report()가 production에서 SqlitePool transaction을 직접 열어 workspace_scan_runs, workspace_files, workspace_semantic_files, project_file_changes, project_memory를 쓰는 bypass를 발견했다.
+- 이를 persist_scan_report_queued()로 교체했다. 모든 변경은 Agent SQLite Writer의 submit_with_request_id()를 통과하며, 256 statements / 900 KiB request budget으로 batch를 분리하고 각 batch ACK를 기다린다. Statement batch는 lazy iterator로 만들어 전체 SQL statement vector를 만들지 않는다.
+- Scan publication 상태 persistence_status = staging|complete를 추가했다. Batch가 모두 성공한 마지막 Writer transaction에서만 complete로 바꾸고 project_memory summary를 upsert한다. 기존 DB row는 migration default로 complete 처리한다.
+- Navigation Catalog, Workspace Semantic Analysis, latest scan 조회는 complete scan만 참조한다. workspace.rs의 Project Changes API도 staging scan 변경을 노출하지 않는다.
+- 오류/프로세스 재시작 시 staging scan과 그 scan에 속한 project_file_changes를 Writer로 정리한다. project_file_changes.scan_id의 FK가 ON DELETE SET NULL이므로 parent 삭제 전에 변경 row를 먼저 삭제하도록 처리했다.
+- Semantic analysis JSON은 record당 384 KiB, 전체 8 MiB로 제한해 Writer request size와 scan RAM을 관리한다. 한도를 넘는 분석 결과는 전체 scan 실패 대신 해당 semantic record를 skipped로 기록한다.
+- 동시 scan 완료 순서가 뒤바뀌어도 오래된 scan이 최신 project_memory summary를 덮지 않도록 scanned_at_unix + rowid 순서를 비교하는 upsert guard를 추가했다.
+- database.rs의 구형 Pool 기반 create_query_execution() 및 persist_retrieval_run() API는 테스트 전용(#[cfg(test)])으로 제한했다. Production은 queued Writer API만 사용한다.
+
+#### CI 실패와 수정 이력
+- Run #838에서 cognitive_workspace.rs의 NDJSON newline byte literal이 잘못 escape되어 rustfmt가 실패했다. literal을 b'\n'로 바로잡았다.
+- Run #854의 Backend cargo check에서 chunks를 drop한 뒤 Knowledge Gap 처리부가 chunks.len()을 다시 참조하는 E0382가 발견되었다. 선택된 Chunk 수를 scalar로 보존하고 이후 참조를 해당 값으로 바꿔 수정했다.
+- 동일 과정에서 불필요한 batch_bytes / pending 재할당 경고와 test-only Connection import warning도 정리했다.
+- 최신 코드 commit a704e03e0b8a3e7247254c4f97357f3a8ff709c5 기준 CI Run #858이 대기 중이다. 이 기록 시점에는 최신 코드의 Backend cargo check/test 결과가 아직 확인되지 않았다.
+
+#### 남은 검증
+- CI에서 Backend format/check/tests/release build 및 Elasticsearch E2E를 통과시킨다.
+- SQLite direct-write 감사는 startup schema/migration/legacy import/recovery처럼 Writer 생성 전에 단일 bootstrap 경로로 실행되는 예외와 WAL checkpoint maintenance를 구분했다. 운영 요청 write 경로에서 추가 bypass가 발견되면 계속 Writer로 이전한다.
+- 대규모 Knowledge 전체 Retrieval의 실제 peak RSS/Working Set, HDD I/O, Elasticsearch 처리량, query p50/p95 및 일반 응답 2–3분 목표는 사용자 Windows 환경의 전체 KB Sync 후 검증한다. CI는 메커니즘 검증이며 실제 3.5M+ KB 성능 검증을 대체하지 않는다.
+
+상태: 부분 구현. CI 통과 및 실제 Windows 대규모 KB 측정 전까지 SQLite Single Writer / Cognitive Resource Budget 작업은 Open.
