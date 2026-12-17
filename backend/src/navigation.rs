@@ -368,9 +368,9 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
         "SELECT s.project_id,s.id AS scan_id,f.path,f.language,f.analysis_json
          FROM workspace_scan_runs s
          JOIN workspace_semantic_files f ON f.scan_id=s.id
-         WHERE s.id=(
+         WHERE s.persistence_status='complete' AND s.id=(
            SELECT latest.id FROM workspace_scan_runs latest
-           WHERE latest.project_id=s.project_id
+           WHERE latest.project_id=s.project_id AND latest.persistence_status='complete'
            ORDER BY latest.scanned_at_unix DESC,latest.rowid DESC LIMIT 1
          )",
     )
@@ -1895,7 +1895,7 @@ pub async fn resolve(
                 "SELECT f.path,f.language,f.analysis_json,f.analysis_error,s.project_id
                  FROM workspace_semantic_files f
                  JOIN workspace_scan_runs s ON s.id=f.scan_id
-                 WHERE f.scan_id=? AND f.path=? AND (? IS NULL OR s.project_id=?)",
+                 WHERE f.scan_id=? AND f.path=? AND s.persistence_status='complete' AND (? IS NULL OR s.project_id=?)",
             )
             .bind(scan_id)
             .bind(&request.source_id)
@@ -2276,7 +2276,8 @@ mod tests {
             CREATE TABLE workspace_scan_runs (
                 id TEXT PRIMARY KEY,
                 project_id TEXT NOT NULL,
-                scanned_at_unix INTEGER NOT NULL
+                scanned_at_unix INTEGER NOT NULL,
+                persistence_status TEXT NOT NULL DEFAULT 'complete'
             );
             CREATE TABLE workspace_semantic_files (
                 scan_id TEXT NOT NULL,
