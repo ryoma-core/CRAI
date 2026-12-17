@@ -136,14 +136,13 @@ fn allowed_intent(value: &str) -> bool {
     )
 }
 
-
 const QUERY_TRANSLATION_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_TRANSLATION_QUERY_CHARS: usize = 2048;
 
 fn contains_hangul(value: &str) -> bool {
-    value.chars().any(|character| {
-        matches!(character as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF)
-    })
+    value.chars().any(
+        |character| matches!(character as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF),
+    )
 }
 
 fn protect_query_identifiers(query: &str) -> (String, Vec<(String, String)>) {
@@ -155,7 +154,10 @@ fn protect_query_identifiers(query: &str) -> (String, Vec<(String, String)>) {
     // Preserve inline code spans byte-for-byte.
     while let Some((start, character)) = chars.next() {
         if character == '\x60' {
-            if let Some((end, _)) = query[start + 1..].char_indices().find(|(_, ch)| *ch == '\x60') {
+            if let Some((end, _)) = query[start + 1..]
+                .char_indices()
+                .find(|(_, ch)| *ch == '\x60')
+            {
                 let absolute_end = start + 1 + end + 1;
                 let literal = query[start..absolute_end].to_string();
                 let placeholder = format!("QZPH{:03}", code_index);
@@ -172,23 +174,75 @@ fn protect_query_identifiers(query: &str) -> (String, Vec<(String, String)>) {
     }
 
     const TERMS: &[&str] = &[
-        "Active Directory", "Microsoft Entra ID", "Entra ID", "Azure AD",
-        "Kerberos", "LDAP", "LDAPS", "SID", "RID", "GPO", "PowerShell",
-        "C++", "C#", "Rust", "Windows", "Linux", "Win32", "NTLM",
-        "SMB", "DNS", "DHCP", "HTTP", "HTTPS", "TLS", "TCP", "UDP",
-        "OAuth", "OIDC", "JWT", "API", "REST", "Graph API", "SQL",
-        "SQLite", "Elasticsearch", "Qwen4", "CRAI", "llama.cpp",
-        "HNSW", "ANN", "BM25", "GUID", "UUID", "HRESULT", "WinRM",
-        "WMI", "COM", "RPC", "DCOM", "PowerShell Remoting",
+        "Active Directory",
+        "Microsoft Entra ID",
+        "Entra ID",
+        "Azure AD",
+        "Kerberos",
+        "LDAP",
+        "LDAPS",
+        "SID",
+        "RID",
+        "GPO",
+        "PowerShell",
+        "C++",
+        "C#",
+        "Rust",
+        "Windows",
+        "Linux",
+        "Win32",
+        "NTLM",
+        "SMB",
+        "DNS",
+        "DHCP",
+        "HTTP",
+        "HTTPS",
+        "TLS",
+        "TCP",
+        "UDP",
+        "OAuth",
+        "OIDC",
+        "JWT",
+        "API",
+        "REST",
+        "Graph API",
+        "SQL",
+        "SQLite",
+        "Elasticsearch",
+        "Qwen4",
+        "CRAI",
+        "llama.cpp",
+        "HNSW",
+        "ANN",
+        "BM25",
+        "GUID",
+        "UUID",
+        "HRESULT",
+        "WinRM",
+        "WMI",
+        "COM",
+        "RPC",
+        "DCOM",
+        "PowerShell Remoting",
     ];
     for term in TERMS {
         let mut search_from = 0usize;
         while search_from < output.len() {
-            let Some(relative) = output[search_from..].find(term) else { break; };
+            let Some(relative) = output[search_from..].find(term) else {
+                break;
+            };
             let start = search_from + relative;
             let end = start + term.len();
-            let before_ok = start == 0 || !output[..start].chars().next_back().is_some_and(char::is_alphanumeric);
-            let after_ok = end == output.len() || !output[end..].chars().next().is_some_and(char::is_alphanumeric);
+            let before_ok = start == 0
+                || !output[..start]
+                    .chars()
+                    .next_back()
+                    .is_some_and(char::is_alphanumeric);
+            let after_ok = end == output.len()
+                || !output[end..]
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_alphanumeric);
             if before_ok && after_ok {
                 let placeholder = format!("QZPH{:03}", code_index);
                 code_index += 1;
@@ -233,9 +287,17 @@ pub async fn translate_korean_retrieval_query(
         }
     });
     let parsed = complete_json(
-        client, runtime_url, model, system, request, 256, QUERY_TRANSLATION_TIMEOUT,
-    ).await?;
-    let mut translated = parsed.get("retrieval_query")
+        client,
+        runtime_url,
+        model,
+        system,
+        request,
+        256,
+        QUERY_TRANSLATION_TIMEOUT,
+    )
+    .await?;
+    let mut translated = parsed
+        .get("retrieval_query")
         .and_then(Value::as_str)
         .ok_or_else(|| "translation response has no retrieval_query string".to_string())?
         .trim()
@@ -246,12 +308,16 @@ pub async fn translate_korean_retrieval_query(
 
     for (placeholder, original) in &protected_identifiers {
         if translated.matches(placeholder).count() != 1 {
-            return Err(format!("translation changed protected identifier placeholder {placeholder}"));
+            return Err(format!(
+                "translation changed protected identifier placeholder {placeholder}"
+            ));
         }
         translated = translated.replace(placeholder, original);
     }
     if contains_hangul(&translated) {
-        return Err("translation output still contains Hangul after Korean-to-English translation".into());
+        return Err(
+            "translation output still contains Hangul after Korean-to-English translation".into(),
+        );
     }
     Ok(translated)
 }
@@ -463,7 +529,10 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(translated, "Kerberos authentication failure in Active Directory");
+        assert_eq!(
+            translated,
+            "Kerberos authentication failure in Active Directory"
+        );
     }
 
     #[test]

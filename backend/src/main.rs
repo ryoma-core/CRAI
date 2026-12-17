@@ -8449,8 +8449,10 @@ async fn chat(
             .as_ref()
             .map(|plan| plan.retrieval_top_k)
             .unwrap_or(20);
-        let adaptive_retrieval =
-            query_planner::AdaptiveRetrievalProfile::for_question(&retrieval_query, base_retrieval_top_k);
+        let adaptive_retrieval = query_planner::AdaptiveRetrievalProfile::for_question(
+            &retrieval_query,
+            base_retrieval_top_k,
+        );
         let retrieval_top_k = adaptive_retrieval.recommended_top_k;
         let query_plan = query_planner::QueryPlan::from_question(&retrieval_query);
         let deterministic_intent = cognitive_plan
