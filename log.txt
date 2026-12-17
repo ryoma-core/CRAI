@@ -589,3 +589,11 @@ Inspected both Backend and Frontend source rather than assuming the ACK route wa
   - `ddd6f05bbad31481a486d10e1f643b11059101df` oversized-record test.
 - This does not truncate or rewrite any durable Chunk. Oversized records are not silently sent to Elasticsearch; they are excluded from the bounded workspace ingestion candidate set and produce a diagnostic.
 - Validation remains pending.
+
+
+### Evidence selector validation hardening (2026-12-17)
+
+- The LLM Evidence selector output is now intersected with the exact bounded candidate IDs staged into the current execution's Evidence workspace.
+- If the selector returns no valid IDs, the handler falls back to the bounded ranked candidate set (maximum eight), records the fallback source/reason, and avoids an empty ES Evidence context caused by invalid model output.
+- This prevents a model-generated ID outside the authoritative retrieval candidate set from silently suppressing valid evidence or causing an avoidable required-workspace failure.
+- Commit: `32260f6689df7450688d5e0a50e12860db25a530`.
