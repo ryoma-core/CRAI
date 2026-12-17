@@ -690,3 +690,41 @@ Inspected both Backend and Frontend source rather than assuming the ACK route wa
 - Elasticsearch Bulk ACK responses now stream into a 3 MiB bounded buffer before JSON parsing, using the same append-cap primitive as Workspace search.
 - Oversized declared or chunked responses fail the ingestion call instead of allowing an unbounded per-item result/error payload to accumulate in RAM.
 - Commit: `c57090964a15d564071aa05e2e413a1a536669ec`.
+
+
+### Consolidated memory/backpressure budgets (2026-12-17)
+
+The current code-level ceilings are now aligned as follows:
+
+| Boundary | Ceiling / behavior |
+|---|---|
+| Selected source Chunk line | 224 KiB, checked from SQLite byte length before body allocation |
+| Knowledge ingestion batch | 16 Chunk bodies per caller batch |
+| Serialized Workspace record | 256 KiB |
+| Bulk request body | 8 MiB hard cap in the indexer |
+| Bulk in-flight concurrency | 2 global permits per WorkspaceManager |
+| Main query Documents/Evidence candidates | At most 8 |
+| Agent cross-index context hits | At most 8 |
+| Workspace/Bulk ACK HTTP response | 3 MiB streaming cap |
+| Elasticsearch control-plane error diagnostics | 64 KiB prefix |
+| Context builder | 8 sources, 12,000 total characters, 3,000 per source |
+
+Operational behavior:
+- Bulk admission is acquired before the record iterator is consumed, so slow Elasticsearch applies backpressure to readers rather than allowing serialized batches to queue in memory.
+- Each bounded caller batch is awaited through item-level Bulk ACK before its source body buffer is dropped.
+- Transport retries reuse immutable reference-counted Bytes; item-level retries retain only failed item byte ranges.
+- Missing/oversized source Chunk records are skipped individually; valid records in the same batch continue, preserving original RRF rank. Required mode still fails if no usable ES Evidence can be assembled.
+- Search and Bulk ACK response bodies are streamed into byte-capped buffers before JSON parsing.
+- The final LLM prompt continues to use the existing context builder's explicit source/character budgets.
+
+Latest follow-up commits:
+- 91373c2091d1ffc00232c499e80e7978f9ba4322: continue valid records when one Chunk is unavailable/oversized.
+- fc52420e0bcf3f4a94bbf6c03e23079760c22937: compare Chunk IDs by borrowed string slices.
+- d65eb06eb7b0948b3efad70ab3110e995d384a8b: move Evidence body strings from parsed Values.
+- f2da02f95bfa04d765cb09fcf8bc6531d7567a67: move Elasticsearch source hits out of parsed response payloads.
+- 9ff017a6339b3e09b4cc8e4d957fe72f56cd1b0c: cap Bulk error diagnostics.
+- 8c6d635e3f0632ec795e588c220be9d5b7f899f0: cap remaining Workspace control-plane error diagnostics.
+- c57090964a15d564071aa05e2e413a1a536669ec: cap Bulk ACK response bytes.
+- 06ddda26d0b8422a580fd2c83c30db6c18be0c26: centralize the shared Workspace response budget constant.
+
+All ceilings above are implementation bounds, not measured performance claims. Final Windows compilation, tests, Clippy, Elasticsearch E2E, telemetry baseline, and before/after benchmark remain outstanding.
