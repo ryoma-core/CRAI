@@ -463,7 +463,7 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
              WHERE s.id=navigation_source_catalog.namespace
                AND s.project_id=navigation_source_catalog.project_id
                AND s.id=(SELECT latest.id FROM workspace_scan_runs latest
-                         WHERE latest.project_id=s.project_id
+                         WHERE latest.project_id=s.project_id AND latest.persistence_status='complete'
                          ORDER BY latest.scanned_at_unix DESC,latest.rowid DESC LIMIT 1)
            )",
     )
@@ -1158,7 +1158,7 @@ pub async fn search(
 
     if request.project_id.is_some() && source_enabled(&request, "workspace") {
         let latest_scan: Option<String> = sqlx::query_scalar(
-            "SELECT id FROM workspace_scan_runs WHERE project_id=? ORDER BY scanned_at_unix DESC LIMIT 1"
+            "SELECT id FROM workspace_scan_runs WHERE project_id=? AND persistence_status='complete' ORDER BY scanned_at_unix DESC LIMIT 1"
         )
         .bind(request.project_id.as_deref().unwrap_or(""))
         .fetch_optional(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
@@ -1853,7 +1853,7 @@ pub async fn resolve(
             let row = sqlx::query(
                 "SELECT f.analysis_json,s.project_id FROM workspace_semantic_files f
                  JOIN workspace_scan_runs s ON s.id=f.scan_id
-                 WHERE f.scan_id=? AND f.path=? AND (? IS NULL OR s.project_id=?)",
+                 WHERE f.scan_id=? AND f.path=? AND s.persistence_status='complete' AND (? IS NULL OR s.project_id=?)",
             )
             .bind(scan_id)
             .bind(path)
