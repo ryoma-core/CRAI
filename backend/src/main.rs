@@ -79,6 +79,9 @@ mod task_dispatcher;
 mod task_protocol;
 mod vector_search;
 mod workspace;
+#[cfg(test)]
+#[path = "chat_http_e2e.rs"]
+mod chat_http_e2e;
 mod workspace_diff;
 mod workspace_evaluation;
 mod workspace_intelligence;
