@@ -3796,3 +3796,53 @@ Next:
 - Validation: source indentation inspected line-by-line. Awaiting GitHub Actions
   result for this commit; Elasticsearch startup, Backend tests and Release
   Build remain unverified until the workflow creates and runs its jobs.
+
+
+2026-12-17 — Windows CI run 811: five Backend test failures after infrastructure recovery
+------------------------------------------------------------------------------------------
+- Run 811 successfully parsed the workflow. Game E2E SDK, Asset Agent and
+  Frontend jobs passed. Backend rustfmt, Cargo Check, Clippy and Elasticsearch
+  startup/health check also passed. Backend tests reported 1129 passed,
+  5 failed and 4 ignored; Release Build was skipped.
+- asset_research::tests::initialize_adds_columns_and_preserves_existing_research_records:
+  the test queried the source license after recover_interrupted_jobs(), but
+  that recovery operation intentionally deletes sources belonging to
+  interrupted jobs. Moved the migration-default license assertion to directly
+  after initialize(), before recovery; recovery status and source cleanup
+  assertions remain after recovery.
+- embedding_pipeline::tests::published_generation_embeddings_are_preferred_over_active_generation:
+  load_generation_or_previous_store() uses EmbeddingStore::load_on_demand().
+  The returned record is intentionally lazy and get() only checks materialized
+  in-memory records. Changed this membership assertion to contains(), which
+  checks the lazy source index without loading vectors into memory.
+- knowledge_graph::writer_ingest_tests::invalid_source_claim_rolls_back_entities_inserted_earlier_in_the_writer_transaction:
+  the fixture referenced technology:missing as the relation object but did not
+  include that entity in the request. Validation therefore correctly stopped
+  at "Unknown object entity key" before reaching the missing source-claim
+  branch. Added the missing object entity so the test reaches the intended
+  source-claim validation and transaction rollback assertion.
+- task_protocol::tests::validates_lifecycle_and_clears_lease_on_terminal_transition:
+  Pending -> Claimed is explicitly allowed by TaskStatus::can_transition_to().
+  The test incorrectly expected that transition to fail. Changed the invalid
+  transition assertion to Pending -> Processing, then performs the valid
+  Pending -> Claimed transition before continuing the lease lifecycle checks.
+- cognitive_workspace::elasticsearch_workspace_e2e_tests:
+  Elasticsearch reported GREEN with one node before tests, but the E2E later
+  failed with a reqwest connection-send error while probing the documents
+  index. The available log proves initial readiness but does not contain the
+  Elasticsearch process stdout/stderr after the test failure, so the reason
+  for the later disconnect is not yet established.
+- Added an always-run CI diagnostics step to report the Elasticsearch launcher
+  process state and tail its stdout/stderr after Backend tests. The process ID
+  is now exported from the startup step for this diagnostic only.
+- Test fixes committed individually:
+  asset_research a167d7ca96c7df0e43e1212cac101ff0b35b7167;
+  embedding_pipeline 073a69579b5937eed010a3cf300e09fbe940ec4a;
+  knowledge_graph c2932cf68f4da48e7eef58aab9a76ffec8ea3488;
+  task_protocol 4230b56e51f63713123df694ef1fafb9dcdf1c56.
+- Elasticsearch diagnostics workflow commit:
+  4de51ba1a1ae1a236f1500389484fbf43bb70f45.
+- Validation status: test expectation/fixture corrections and CI diagnostics
+  committed. A new Windows run must verify all four repaired tests, determine
+  the Elasticsearch disconnect from captured process logs, execute the full
+  Backend suite and reach the Release Build.
