@@ -683,3 +683,10 @@ Inspected both Backend and Frontend source rather than assuming the ACK route wa
 
 - Follow-up: applied the same 64 KiB diagnostic response prefix to Elasticsearch index creation, refresh, task enqueue, and task admission errors. This removes the remaining unbounded `Response::text()` reads in `cognitive_workspace.rs`.
 - Commit: `8c6d635e3f0632ec795e588c220be9d5b7f899f0`.
+
+
+### Bulk ACK response byte budget (2026-12-17)
+
+- Elasticsearch Bulk ACK responses now stream into a 3 MiB bounded buffer before JSON parsing, using the same append-cap primitive as Workspace search.
+- Oversized declared or chunked responses fail the ingestion call instead of allowing an unbounded per-item result/error payload to accumulate in RAM.
+- Commit: `c57090964a15d564071aa05e2e413a1a536669ec`.
