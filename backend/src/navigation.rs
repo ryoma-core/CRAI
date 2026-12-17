@@ -144,7 +144,7 @@ pub async fn synchronize_catalog(
     let result = synchronize_catalog_queued(&writer, knowledge_root).await;
     let shutdown = writer.shutdown().await;
     match (result, shutdown) {
-        (Ok(value), Ok(())) => Ok(value),
+        (Ok(value), Ok(_)) => Ok(value),
         (Err(error), _) => Err(error),
         (Ok(_), Err(error)) => Err(error),
     }

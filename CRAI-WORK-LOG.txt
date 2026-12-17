@@ -3647,3 +3647,24 @@ Next:
 - Re-triggering the full Windows CI from this commit. Cargo Check, Clippy,
   Elasticsearch-backed tests and Release Build remain unverified until the
   run finishes.
+
+
+2026-12-17 — Windows CI run 798: Backend Clippy test-target compile failure
+----------------------------------------------------------------------------
+- Run 798 passed Asset Agent, Frontend, Game E2E SDK, Backend rustfmt and
+  Backend Cargo Check. Backend Clippy failed while compiling the Backend test
+  target; Elasticsearch startup, Backend tests and Release Build were skipped.
+- Recorded the exact 16 Rust errors from the Windows job log. Root causes:
+  missing test-only Pool captures/arguments after Writer migration, test
+  adapters still matching the old Writer shutdown return type, stale test
+  calls to the old runtime observability signature, and test code calling the
+  removed non-queued Agent Action experience helper.
+- Corrected Cold Archive corruption marking and orphan recovery test adapters;
+  fixed runtime lease Drop Pool capture, Writer-aware lease renewal test calls,
+  and the admission test branch's missing boolean result.
+- Updated stale Agent Run recovery test error conversion and Writer shutdown
+  result matching. Migrated Agent Action experience regression coverage to the
+  existing queued Writer API, preserving the failed-to-recovered upsert check.
+- Updated runtime observability tests to use the required SQLite Writer queue.
+- These source repairs are not considered complete until Windows Clippy,
+  Backend tests, Elasticsearch-backed E2E and Release Build pass on CI.

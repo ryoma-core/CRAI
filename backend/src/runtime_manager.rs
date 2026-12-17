@@ -353,6 +353,7 @@ impl Drop for DistributedAdmissionLease {
     fn drop(&mut self) {
         let _ = self.stop.send(true);
         let writer = self.writer.clone();
+        let pool = self.pool.clone();
         let lease_id = self.lease_id.clone();
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
@@ -433,7 +434,7 @@ fn unix_time_seconds() -> Result<i64, String> {
 }
 
 async fn renew_distributed_admission_lease(
-    _pool: &SqlitePool,
+    pool: &SqlitePool,
     writer: Option<&crate::sqlite_writer::SqliteWriteQueue>,
     lease_id: &str,
     now_unix: i64,
@@ -940,7 +941,7 @@ async fn acquire_distributed_admission_inner(
                     .commit()
                     .await
                     .map_err(|error| format!("Commit shared runtime admission slot: {error}"))?;
-
+                acquired
                 }
                 #[cfg(not(test))]
                 {
@@ -2188,7 +2189,7 @@ mod tests {
         .unwrap();
 
         assert!(
-            !renew_distributed_admission_lease(&pool, "expired-owner", 100, 400)
+            !renew_distributed_admission_lease(&pool, None, "expired-owner", 100, 400)
                 .await
                 .unwrap()
         );
@@ -2207,12 +2208,12 @@ mod tests {
         .unwrap();
 
         assert!(
-            !renew_distributed_admission_lease(&pool, "expired-owner", 101, 401)
+            !renew_distributed_admission_lease(&pool, None, "expired-owner", 101, 401)
                 .await
                 .unwrap()
         );
         assert!(
-            renew_distributed_admission_lease(&pool, "replacement-owner", 101, 401)
+            renew_distributed_admission_lease(&pool, None, "replacement-owner", 101, 401)
                 .await
                 .unwrap()
         );

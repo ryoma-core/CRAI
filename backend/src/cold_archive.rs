@@ -564,7 +564,7 @@ async fn recover_orphan_files(
 }
 
 async fn mark_archive_corrupt(
-    _pool: &SqlitePool,
+    pool: &SqlitePool,
     writer: Option<&crate::sqlite_writer::SqliteWriteQueue>,
     archive_id: String,
 ) {
@@ -2071,7 +2071,7 @@ mod tests {
             .execute(&pool)
             .await
             .unwrap();
-        recover_orphan_files(&pool, &root).await.unwrap();
+        recover_orphan_files(&pool, &root, None).await.unwrap();
 
         let recovered: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM cold_archives WHERE id=? AND status='ready'")

@@ -12312,13 +12312,13 @@ async fn recover_stale_agent_runs(
 ) -> Result<u64, sqlx::Error> {
     let writer = crate::sqlite_writer::SqliteWriteQueue::start(pool, "agent-stale-recovery-test")
         .await
-        .map_err(|error| sqlx::Error::Protocol(error.into()))?;
+        .map_err(|error| sqlx::Error::Protocol(std::io::Error::other(error).into()))?;
     let result = recover_stale_agent_runs_queued(&writer, project_id)
         .await
-        .map_err(sqlx::Error::Protocol);
-    let shutdown = writer.shutdown().await.map_err(sqlx::Error::Protocol);
+        .map_err(|error| sqlx::Error::Protocol(std::io::Error::other(error).into()));
+    let shutdown = writer.shutdown().await.map_err(|error| sqlx::Error::Protocol(std::io::Error::other(error).into()));
     match (result, shutdown) {
-        (Ok(count), Ok(())) => Ok(count),
+        (Ok(count), Ok(_)) => Ok(count),
         (Err(error), _) => Err(error),
         (Ok(_), Err(error)) => Err(error),
     }
@@ -16812,25 +16812,34 @@ mod tests {
             "INSERT INTO agent_runs(id,project_id,status,request_text,started_at_unix,updated_at_unix)
              VALUES('experience-run','experience-project','running','experience',?,?)"
         ).bind(now).bind(now).execute(&databases.agent).await.unwrap();
+        let writer = crate::sqlite_writer::SqliteWriteQueue::start(
+            databases.agent.clone(),
+            "agent-experience-test",
+        )
+        .await
+        .unwrap();
         let actions = vec![AgentAction::InspectProjectArchitecture {}];
         let failed = vec![json!({"index":0,"status":"failed","error":"temporary database lock"})];
-        persist_action_experiences(
-            databases.agent.clone(),
+        persist_action_experiences_queued(
+            &writer,
             "experience-project".to_owned(),
             "experience-run".to_owned(),
             actions.clone(),
             failed.clone(),
         )
-        .await;
+        .await
+        .unwrap();
         let recovered = vec![json!({"index":0,"status":"recovered","recovered_on_resume":true})];
-        persist_action_experiences(
-            databases.agent.clone(),
+        persist_action_experiences_queued(
+            &writer,
             "experience-project".to_owned(),
             "experience-run".to_owned(),
             actions.clone(),
             recovered.clone(),
         )
-        .await;
+        .await
+        .unwrap();
+        writer.shutdown().await.unwrap();
 
         let row = sqlx::query(
             "SELECT outcome,summary FROM agent_experiences WHERE id='experience-run:action:0'",

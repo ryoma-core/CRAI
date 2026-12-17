@@ -4690,8 +4690,15 @@ mod agent_runtime_observability_tests {
              INSERT INTO agent_task_dispatches VALUES('p1','run-1','task-1');"
         ).execute(&pool).await.unwrap();
 
+        let writer = crate::sqlite_writer::SqliteWriteQueue::start(
+            pool.clone(),
+            "engineering-observability-test",
+        )
+        .await
+        .unwrap();
         record_agent_runtime_event(
             pool.clone(),
+            &writer,
             "p1".to_owned(),
             "run-1".to_owned(),
             Some("task-1".to_owned()),
@@ -4705,6 +4712,7 @@ mod agent_runtime_observability_tests {
         .unwrap();
         record_agent_runtime_event(
             pool.clone(),
+            &writer,
             "p1".to_owned(),
             "run-1".to_owned(),
             Some("task-1".to_owned()),
@@ -4730,6 +4738,7 @@ mod agent_runtime_observability_tests {
 
         assert!(record_agent_runtime_event(
             pool.clone(),
+            &writer,
             "p1".to_owned(),
             "run-1".to_owned(),
             Some("task-foreign".to_owned()),
@@ -4741,6 +4750,7 @@ mod agent_runtime_observability_tests {
         )
         .await
         .is_err());
+        writer.shutdown().await.unwrap();
     }
 }
 
