@@ -3865,3 +3865,12 @@ Next:
 - 검증 기준: 새 실행의 Backend Windows 테스트 결과 및 Elasticsearch stdout/stderr 진단 로그. 아직 실행/검증 완료 전.
 
 - CI 실행 트리거 보완: 직전 로그 기록 커밋은 [skip ci] 정책 때문에 Actions 실행을 발생시키지 않으므로, 이 커밋은 CI skip 지시자를 사용하지 않고 최신 master 검증을 시작한다.
+
+
+## 2026-12-17 Run #819 실패 분석 및 수정
+- Run #819 (ID 49950852310, SHA da9a00731d40833c24c04b72d855002a815363260f) 결과: Backend Windows 테스트 1133 passed, 1 failed, 4 ignored. Asset Agent, Game E2E SDK, Frontend 전체 통과.
+- 실패 테스트: cognitive_workspace::elasticsearch_workspace_e2e_tests::elasticsearch_workspace_isolates_retrieves_and_cleans_execution_context. 최초 Documents index probe에서 reqwest가 http://127.0.0.1:9200 연결 실패.
+- 진단 로그에서 Elasticsearch는 별도 Start Elasticsearch step에서 정상 기동했고, Backend tests 실행 중에는 서비스 연결이 끊겼으며 진단 시점에는 launcher PID 7980이 이미 종료됨. stderr에는 JVM 경고만 있고 Elasticsearch FATAL/ERROR/OOM/shutdown 메시지는 확인되지 않음.
+- 근본 원인 판단: GitHub Actions step 경계에서 이전 step이 생성한 백그라운드 프로세스가 정리될 수 있는데 Elasticsearch를 시작 step과 테스트 step으로 분리해 수명이 보장되지 않는 구조였음. 로그는 프로세스 종료와 연결 단절을 확인하지만 JVM 자체 종료 원인 메시지는 없으므로, step 경계 프로세스 수명 문제를 가장 유력한 원인으로 보고 구조적으로 제거.
+- 수정: Elasticsearch 시작, health check, Backend cargo test, 종료 시 진단 출력을 하나의 PowerShell step 안에서 실행하도록 통합. 테스트 exit code는 진단 출력 이후에도 그대로 반환. 이 변경은 CI orchestration에만 적용하며 CRAI 런타임/데이터/인덱스 설계는 변경하지 않음.
+- 검증: 새 CI 실행 대기. 성공 여부는 다음 run의 Backend tests 및 release build 결과로 판단.
