@@ -8,7 +8,8 @@
     "build": "tsc -b && vite build",
     "lint": "eslint .",
     "preview": "vite preview",
-    "test:ui-contracts": "node scripts/check-button-contracts.mjs"
+    "test:ui-contracts": "node scripts/check-button-contracts.mjs",
+    "test:vercel-preview": "node scripts/check-vercel-preview.mjs"
   },
   "dependencies": {
     "react": "^19.3.1",
