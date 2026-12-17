@@ -3668,3 +3668,19 @@ Next:
 - Updated runtime observability tests to use the required SQLite Writer queue.
 - These source repairs are not considered complete until Windows Clippy,
   Backend tests, Elasticsearch-backed E2E and Release Build pass on CI.
+
+2026-12-17 — Windows CI run 799: stale Agent Run test error conversion
+-------------------------------------------------------------------------
+- Run 799 passed Backend rustfmt and Cargo Check. Backend Clippy failed while
+  compiling the Backend test target; Frontend and Game E2E SDK passed, as did
+  Asset Agent. Elasticsearch startup, Backend tests and Release Build were
+  skipped because Clippy is a prerequisite.
+- Three E0277 diagnostics occurred at backend/src/agent_execution.rs lines
+  12315, 12318 and 12322. The test adapter attempted to convert
+  std::io::Error into String using std::io::Error::other(error).into(),
+  but String does not implement From<std::io::Error>.
+- The queued recovery helper already returns String errors, and
+  sqlx::Error::Protocol accepts the String payload directly. Removed the
+  unnecessary std::io::Error wrapping at all three conversion sites.
+- Cargo Check, Clippy, Elasticsearch-backed Backend tests and Release Build
+  remain unverified until the next Windows CI run completes.
