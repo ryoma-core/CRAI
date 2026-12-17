@@ -2224,6 +2224,37 @@ mod tests {
     }
 
     #[test]
+    fn bulk_retry_body_retains_only_unacknowledged_item_slices() {
+        let items = vec![
+            BulkItem {
+                action: br#"{ "index": { "_id": "one" } }"#.to_vec(),
+                source: br#"{ "content": "first" }"#.to_vec(),
+            },
+            BulkItem {
+                action: br#"{ "index": { "_id": "two" } }"#.to_vec(),
+                source: br#"{ "content": "second" }"#.to_vec(),
+            },
+            BulkItem {
+                action: br#"{ "index": { "_id": "three" } }"#.to_vec(),
+                source: br#"{ "content": "third" }"#.to_vec(),
+            },
+        ];
+        let (body, ranges) = bulk_body_from_items(items);
+        assert_eq!(ranges.len(), 3);
+        let (retry_body, retry_ranges, acknowledged) =
+            retain_failed_bulk_items(&body, &ranges, &[true, false, true]).unwrap();
+
+        assert_eq!(acknowledged, 2);
+        assert_eq!(retry_ranges.len(), 1);
+        assert_eq!(
+            &retry_body[retry_ranges[0].clone()],
+            b"{ \"index\": { \"_id\": \"two\" } }\n{ \"content\": \"second\" }\n"
+        );
+        assert_eq!(ranges.len(), 3, "original body ranges remain immutable");
+        assert!(retain_failed_bulk_items(&body, &ranges, &[true]).is_err());
+    }
+
+    #[test]
     fn workspace_ingestion_deduplicates_only_matching_source_and_content() {
         let record = json!({
             "record_kind": "retrieved_chunk",
