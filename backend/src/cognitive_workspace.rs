@@ -2232,7 +2232,7 @@ mod tests {
         let mut buffer = Vec::new();
         assert!(append_bounded_response_chunk(&mut buffer, b"abc", 3));
         assert!(!append_bounded_response_chunk(&mut buffer, b"d", 3));
-        assert_eq!(buffer, b"abc");
+        assert_eq!(buffer.as_slice(), b"abc");
         assert!(append_bounded_response_chunk(&mut buffer, b"", 3));
     }
 
