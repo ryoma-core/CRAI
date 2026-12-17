@@ -605,3 +605,16 @@ Inspected both Backend and Frontend source rather than assuming the ACK route wa
 - Added a unit test for exact-cap acceptance, over-cap rejection, and no partial append on rejection.
 - Commit: `4385006cbc4ee151a66776a1dc2b53b58ebe33d0`.
 - This tests the in-memory byte-budget primitive; the actual HTTP streaming path still requires Windows Elasticsearch E2E validation.
+
+
+### Delivery ACK with active-Agent deferral E2E coverage (2026-12-17)
+
+- Extended the Elasticsearch Workspace E2E test to create a pending Agent task before the delivery ACK.
+- The test now asserts:
+  1. Delivery ACK sets the cleanup fence but deletes zero records while the Agent task is pending.
+  2. Workspace metadata remains discoverable while the task is non-terminal.
+  3. Cancelling and acknowledging the task makes it terminal.
+  4. The deferred cleanup sweep then removes the execution-scoped Workspace.
+- This complements the existing checks for one-worker task claiming, stale lease fencing, Agent context retrieval across shared indices, execution isolation, eager cleanup when no tasks remain, and TTL orphan reclamation.
+- Commit: `bcb3d58a61fda5130a4cf0e0eb70a1af03743b7e`.
+- This is an E2E test addition only; it has not run yet because automatic CI is paused.
