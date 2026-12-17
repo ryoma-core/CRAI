@@ -1702,45 +1702,40 @@ impl WorkspaceManager {
         }
         let now = unix_time();
         let expires_at = lease_expires_at(now, self.ttl);
-        for kind in WORKSPACE_INDEX_KINDS {
-            let url = self.url(&format!(
-                "{}/_update_by_query?conflicts=proceed&refresh=false",
-                self.index_name(kind)
-            ))?;
-            let response = self
-                .authenticated(self.client.post(&url))
-                .json(&json!({
-                    "query": { "term": { "workspace_id": workspace_id } },
-                    "script": {
-                        "lang": "painless",
-                        "source": "ctx._source.lease_expires_at_unix = params.expires_at;",
-                        "params": { "expires_at": expires_at }
-                    }
-                }))
-                .send()
-                .await
-                .map_err(|error| format!("Workspace heartbeat failed: {error}"))?;
-            let status = response.status();
-            let payload: Value = response
-                .json()
-                .await
-                .map_err(|error| format!("Workspace heartbeat response was invalid: {error}"))?;
-            if !status.is_success() {
-                return Err(format!(
-                    "Workspace heartbeat failed for {}: HTTP {status}: {payload}",
-                    kind.suffix()
-                ));
-            }
-            if payload
-                .get("failures")
-                .and_then(Value::as_array)
-                .is_some_and(|items| !items.is_empty())
-            {
-                return Err(format!(
-                    "Workspace heartbeat reported update failures for {}: {payload}",
-                    kind.suffix()
-                ));
-            }
+
+        // Workspace expiry is driven by the workspace_created metadata record.
+        // Agent task records also live in the Metadata index and carry the
+        // workspace lease expiry used by task recovery. Updating the other six
+        // shared indices only rewrites evidence/reasoning documents without
+        // changing the reclaimer's decision, creating avoidable Lucene writes.
+        let url = self.url(&format!(
+            "{}/_update_by_query?conflicts=proceed&refresh=false",
+            self.index_name(WorkspaceIndex::Metadata)
+        ))?;
+        let response = self
+            .authenticated(self.client.post(&url))
+            .json(&workspace_heartbeat_update(workspace_id, expires_at))
+            .send()
+            .await
+            .map_err(|error| format!("Workspace heartbeat failed: {error}"))?;
+        let status = response.status();
+        let payload: Value = response
+            .json()
+            .await
+            .map_err(|error| format!("Workspace heartbeat response was invalid: {error}"))?;
+        if !status.is_success() {
+            return Err(format!(
+                "Workspace heartbeat failed for Metadata: HTTP {status}: {payload}"
+            ));
+        }
+        if payload
+            .get("failures")
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty())
+        {
+            return Err(format!(
+                "Workspace heartbeat reported update failures for Metadata: {payload}"
+            ));
         }
         Ok(())
     }
@@ -2065,6 +2060,24 @@ fn env_flag(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn workspace_heartbeat_update(workspace_id: &str, expires_at: i64) -> Value {
+    json!({
+        "query": {
+            "bool": {
+                "filter": [
+                    { "term": { "workspace_id": workspace_id } },
+                    { "terms": { "record_kind": ["workspace_created", "agent_task"] } }
+                ]
+            }
+        },
+        "script": {
+            "lang": "painless",
+            "source": "ctx._source.lease_expires_at_unix = params.expires_at;",
+            "params": { "expires_at": expires_at }
+        }
+    })
+}
+
 fn lease_expires_at(now: i64, ttl: Duration) -> i64 {
     now.saturating_add(ttl.as_secs().min(i64::MAX as u64) as i64)
 }
@@ -2204,6 +2217,22 @@ mod tests {
         let ttl = Duration::from_secs(600);
         let cutoff = unix_time().saturating_sub(ttl.as_secs() as i64);
         assert!(cutoff <= unix_time());
+    }
+
+    #[test]
+    fn workspace_heartbeat_updates_only_metadata_lease_records() {
+        let request = workspace_heartbeat_update("workspace-1", 1234);
+        let filters = request.pointer("/query/bool/filter").unwrap().as_array().unwrap();
+        assert_eq!(filters.len(), 2);
+        assert_eq!(filters[0]["term"]["workspace_id"], "workspace-1");
+        assert_eq!(
+            filters[1]["terms"]["record_kind"],
+            json!(["workspace_created", "agent_task"])
+        );
+        assert_eq!(
+            request.pointer("/script/params/expires_at").and_then(Value::as_i64),
+            Some(1234)
+        );
     }
 
     #[test]
