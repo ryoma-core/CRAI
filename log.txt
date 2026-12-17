@@ -618,3 +618,20 @@ Inspected both Backend and Frontend source rather than assuming the ACK route wa
 - This complements the existing checks for one-worker task claiming, stale lease fencing, Agent context retrieval across shared indices, execution isolation, eager cleanup when no tasks remain, and TTL orphan reclamation.
 - Commit: `bcb3d58a61fda5130a4cf0e0eb70a1af03743b7e`.
 - This is an E2E test addition only; it has not run yet because automatic CI is paused.
+
+
+### Before/after Elasticsearch benchmark comparison tool (2026-12-17)
+
+- Added `scripts/Compare-CraiElasticsearchTelemetry.ps1`.
+- It consumes two JSON reports from the read-only telemetry collector and compares:
+  - Heap used p95 and heap percent p95.
+  - Elasticsearch process RSS p95.
+  - Host available RAM p05.
+  - Disk latency p95.
+  - Indexing operations/sec and search queries/sec.
+  - Write/search thread-pool rejection deltas.
+  - Young/old GC pause time normalized to milliseconds per second.
+- Positive improvement percentages indicate movement in the preferred direction; negative values indicate regression. The script deliberately does not declare any configuration safe/optimal automatically.
+- The repository-wide PowerShell parser validation step will include this new script in the final Windows CI run.
+- Commit: `acf53f06f9b7d21406d129b7ac036d4ea0f7ac8f`.
+- No live Elasticsearch process was started and no JVM/index settings were changed. Baseline and candidate telemetry still need to be captured under the same workload before tuning.
