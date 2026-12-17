@@ -8658,6 +8658,7 @@ async fn chat(
         // each batch. The ranked ID/score list is small metadata; body reads are
         // deferred until each batch is ready to be indexed.
         let mut workspace_evidence_ready = false;
+        let mut workspace_evidence_candidate_ids = Vec::<String>::new();
         let mut workspace_staging_succeeded = true;
         if let Some(workspace) = cognitive_workspace_lease.as_ref() {
             const WORKSPACE_CHUNK_BATCH_SIZE: usize = 16;
@@ -8783,6 +8784,12 @@ async fn chat(
                     .await
                 {
                     Ok(evidence) if !evidence.is_empty() => {
+                        workspace_evidence_candidate_ids = evidence
+                            .iter()
+                            .filter_map(|record| {
+                                record.get("source_id").and_then(Value::as_str).map(str::to_owned)
+                            })
+                            .collect();
                         let relationships = evidence
                             .iter()
                             .filter_map(|record| {
@@ -9113,11 +9120,27 @@ async fn chat(
         // Complex requests receive a bounded LLM evidence-selection pass.
         // The model can select only chunk IDs already returned by authoritative retrieval.
         let retrieval_candidate_count = chunks.len();
+        // Selection must operate on the same bounded candidate set that was
+        // actually staged into the Evidence index. If optional ES staging was
+        // unavailable, retain only the top eight local candidates.
+        let selection_candidates = if workspace_evidence_candidate_ids.is_empty() {
+            chunks.iter().take(8).cloned().collect::<Vec<_>>()
+        } else {
+            chunks
+                .iter()
+                .filter(|chunk| {
+                    workspace_evidence_candidate_ids
+                        .iter()
+                        .any(|candidate_id| candidate_id == &chunk.chunk_id)
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        };
         let should_select_evidence = cognitive_plan
             .as_ref()
             .is_some_and(|plan| plan.reasoning.complexity >= 2)
             || query_plan.decomposed;
-        let evidence_selection = if should_select_evidence && chunks.len() > 1 {
+        let evidence_selection = if should_select_evidence && selection_candidates.len() > 1 {
             match state
                 .runtime_manager
                 .lease_for_request(
@@ -9140,14 +9163,14 @@ async fn chat(
                         &reasoning_runtime_url,
                         &reasoning_model,
                         &query,
-                        &chunks,
+                        &selection_candidates,
                     )
                     .await;
                     drop(lease);
                     selection
                 }
                 Err(error) => evidence_reasoning::EvidenceSelection {
-                    selected_chunk_ids: chunks
+                    selected_chunk_ids: selection_candidates
                         .iter()
                         .take(6)
                         .map(|chunk| chunk.chunk_id.clone())
@@ -9160,7 +9183,7 @@ async fn chat(
             }
         } else {
             evidence_reasoning::EvidenceSelection {
-                selected_chunk_ids: chunks
+                selected_chunk_ids: selection_candidates
                     .iter()
                     .take(8)
                     .map(|chunk| chunk.chunk_id.clone())
@@ -9182,7 +9205,7 @@ async fn chat(
             .selected_chunk_ids
             .iter()
             .filter_map(|selected_id| {
-                chunks
+                selection_candidates
                     .iter()
                     .find(|chunk| &chunk.chunk_id == selected_id)
                     .cloned()
