@@ -2244,9 +2244,7 @@ mod elasticsearch_workspace_e2e_tests {
             .unwrap()
             .unwrap();
         assert_eq!(
-            cancelled_status
-                .pointer("/status")
-                .and_then(Value::as_str),
+            cancelled_status.pointer("/status").and_then(Value::as_str),
             Some("cancelled"),
             "cancelling an unclaimed task must make it terminal"
         );
