@@ -9319,6 +9319,7 @@ async fn chat(
         // Execute at most one bounded follow-up retrieval pass. The model's
         // query proposals are hints only; retrieval remains authoritative and
         // every newly loaded body is acknowledged by Elasticsearch before drop.
+        let mut workspace_evidence_search_queries = vec![query.clone()];
         let mut follow_up_evidence_added = 0usize;
         if evidence_selection.needs_more_evidence && workspace_evidence_ready {
             if let Some(workspace) = cognitive_workspace_lease.as_ref() {
@@ -9330,6 +9331,7 @@ async fn chat(
                     .take(2)
                     .cloned()
                     .collect::<Vec<_>>();
+                workspace_evidence_search_queries.extend(follow_up_queries.iter().cloned());
                 let mut known_chunk_ids = chunks
                     .iter()
                     .map(|chunk| chunk.chunk_id.clone())
@@ -9657,89 +9659,37 @@ async fn chat(
         let mut workspace_evidence_chunks = Vec::<retriever::RetrievedChunk>::new();
         if workspace_evidence_ready {
             if let Some(workspace) = cognitive_workspace_lease.as_ref() {
-                match workspace
-                    .search(
-                        cognitive_workspace::WorkspaceIndex::Evidence,
-                        &query,
-                        retrieval_top_k.min(8),
-                    )
-                    .await
-                {
-                    Ok(records) => {
-                        for mut record in records {
-                            let (chunk_id, content, source_path, metadata) = {
-                                let Some(object) = record.as_object_mut() else {
-                                    continue;
-                                };
-                                let Some(Value::String(chunk_id)) = object.remove("source_id") else {
-                                    continue;
-                                };
-                                if !evidence_selection
-                                    .selected_chunk_ids
-                                    .iter()
-                                    .any(|selected_id| selected_id == &chunk_id)
-                                {
-                                    continue;
+                let mut seen_workspace_evidence_ids =
+                    std::collections::HashSet::<String>::new();
+                for evidence_query in &workspace_evidence_search_queries {
+                    match workspace
+                        .search(
+                            cognitive_workspace::WorkspaceIndex::Evidence,
+                            evidence_query,
+                            retrieval_top_k.min(8),
+                        )
+                        .await
+                    {
+                        Ok(records) => {
+                            for record in records {
+                                if let Some(chunk) = workspace_evidence_record_to_chunk(record) {
+                                    if evidence_selection
+                                        .selected_chunk_ids
+                                        .iter()
+                                        .any(|selected_id| selected_id == &chunk.chunk_id)
+                                        && seen_workspace_evidence_ids.insert(chunk.chunk_id.clone())
+                                    {
+                                        workspace_evidence_chunks.push(chunk);
+                                    }
                                 }
-                                let Some(Value::String(content)) = object.remove("content") else {
-                                    continue;
-                                };
-                                let source_path = match object.remove("title") {
-                                    Some(Value::String(title)) => title,
-                                    _ => "workspace://evidence".to_owned(),
-                                };
-                                let metadata = object.remove("metadata").unwrap_or(Value::Null);
-                                (chunk_id, content, source_path, metadata)
-                            };
-                            workspace_evidence_chunks.push(retriever::RetrievedChunk {
-                                chunk_id,
-                                document_id: metadata
-                                    .get("document_id")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("unknown")
-                                    .to_owned(),
-                                source_path,
-                                extension: metadata
-                                    .get("extension")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("unknown")
-                                    .to_owned(),
-                                category: metadata
-                                    .get("category")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("General")
-                                    .to_owned(),
-                                subcategory: metadata
-                                    .get("subcategory")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("Unclassified")
-                                    .to_owned(),
-                                source_size_bytes: metadata
-                                    .get("source_size_bytes")
-                                    .and_then(Value::as_u64)
-                                    .unwrap_or(content.len() as u64),
-                                chunk_index: metadata
-                                    .get("chunk_index")
-                                    .and_then(Value::as_u64)
-                                    .unwrap_or(0) as usize,
-                                content,
-                                score: metadata
-                                    .get("score")
-                                    .and_then(Value::as_f64)
-                                    .unwrap_or(0.0),
-                                generation_id: metadata
-                                    .get("generation_id")
-                                    .and_then(Value::as_str)
-                                    .map(str::to_owned),
-                                source_sha256: metadata
-                                    .get("source_sha256")
-                                    .and_then(Value::as_str)
-                                    .map(str::to_owned),
-                            });
+                            }
                         }
-                    }
-                    Err(error) => {
-                        eprintln!("Cognitive Workspace Evidence re-read failed: {error}");
+                        Err(error) => {
+                            eprintln!(
+                                "Cognitive Workspace Evidence re-read failed for query '{}': {error}",
+                                evidence_query
+                            );
+                        }
                     }
                 }
             }
