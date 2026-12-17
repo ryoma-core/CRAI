@@ -25,6 +25,7 @@ const QUERY_CONNECTION_COUNT: usize = 4;
 const DEFAULT_BM25_CACHE_MIB: usize = 64;
 const MIN_BM25_CACHE_MIB: usize = 8;
 const MAX_BM25_CACHE_MIB: usize = 256;
+const MAX_BATCH_CHUNK_SOURCE_BYTES: usize = 224 * 1024;
 
 fn configured_bm25_cache_kib() -> i64 {
     bm25_cache_kib_from(std::env::var("CRAI_BM25_CACHE_MIB").ok().as_deref())
@@ -760,6 +761,12 @@ impl DiskBm25Index {
                 continue;
             };
             if *offset < 0 || *length <= 0 {
+                continue;
+            }
+            if *length as u64 > MAX_BATCH_CHUNK_SOURCE_BYTES as u64 {
+                eprintln!(
+                    "Skipped oversized Chunk body during bounded batch read: {chunk_id} ({length} bytes; limit {MAX_BATCH_CHUNK_SOURCE_BYTES})"
+                );
                 continue;
             }
             if file.seek(std::io::SeekFrom::Start(*offset as u64)).is_err() {
