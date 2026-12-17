@@ -885,3 +885,29 @@ All ceilings above are implementation bounds, not measured performance claims. F
   1. Application-path acceptance: test the full user-question -> intent/planner -> SQLite Item/Category -> Chunk -> bounded buffer -> ES Documents/Evidence -> follow-up pass -> aggregation -> LLM -> client delivery ACK -> cleanup path as an integrated request, not only the Workspace lifecycle E2E.
   2. Elasticsearch node optimization: collect the user's local baseline while Qwen4-35B and CRAI are under representative load, then decide JVM heap, refresh, mapping, and shard settings from measurements. No measured before/after gain is claimed yet.
   3. Inspect and eliminate the remaining Clippy/dead-code warnings where appropriate without deleting APIs that are intentionally reserved for compatibility.
+
+
+## Multi-round Evidence retrieval loop correction (2026-12-17)
+
+- The previous implementation performed only one follow-up retrieval round and then forcibly cleared `needs_more_evidence`. This did not fully match the user's YES -> retrieve -> reassess -> repeat diagram.
+- Replaced the one-round guard in the main query handler with a bounded iterative loop:
+  - Continue while Evidence selection requests more material and the execution-scoped Elasticsearch Workspace is ready.
+  - Maximum 3 follow-up rounds.
+  - Maximum 2 validated, previously unseen follow-up query hints per round.
+  - Maximum 4 newly staged Chunk bodies per round.
+  - Maximum 12 additional Chunk bodies across the execution.
+  - Each pass searches hybrid BM25/ANN, excludes already-known Chunk IDs, reads only bounded Chunk bodies, indexes Documents, waits for Bulk item acknowledgement, drops the source batch, refreshes Documents, re-selects staged Documents into Evidence, refreshes Evidence, and re-reads Evidence from Elasticsearch.
+  - The selector is invoked again after each successful round. It may request another round; the loop stops when it says no, when no new Evidence is available, when runtime re-selection fails, or when the explicit round/query/chunk budget is exhausted.
+  - Repeated follow-up query strings are deduplicated case-insensitively.
+  - RetrievalRun metadata now records rounds executed, maximum rounds, total additional Chunk budget, and whether the selector still requested more Evidence when the hard budget stopped execution.
+- This preserves bounded resource usage while implementing the diagram's iterative YES/NO behavior; it intentionally does not permit an unbounded model-directed loop.
+- Commit: `001e6e096e90e5100a8466afdd0698a0d78df32b`.
+- Windows CI run `49987843366`: SUCCESS across all four jobs.
+  - Backend rustfmt, `cargo check --locked`, Clippy, Elasticsearch 9.6.0 E2E, tests, and release build: PASS.
+  - Backend tests: 1,145 passed, 0 failed, 4 ignored; worker-process tests: 2 passed, 0 failed.
+  - The real Elasticsearch E2E `elasticsearch_workspace_isolates_retrieves_and_cleans_execution_context`: PASS.
+  - Frontend lint/UI contracts/production build: PASS.
+  - Asset Agent Windows format/check/Clippy/tests/release: PASS.
+  - Game E2E SDK Windows format/check/Clippy/tests/release: PASS.
+- Remaining acceptance gap: the Workspace lifecycle E2E is real, but a single integrated HTTP test has not yet exercised the complete Intent -> SQLite metadata -> Chunk batches -> iterative Evidence selector -> LLM context -> client delivery ACK -> cleanup path in one request. Add this integrated test before calling the entire requested workflow fully accepted.
+- Elasticsearch node/JVM tuning remains unmeasured. The app-side bounded ingestion, Bulk backpressure, response caps, evidence-copy reduction, and telemetry/benchmark scripts are implemented, but no local before/after telemetry was captured and no JVM heap/refresh/mapping/shard settings were changed. Do not claim measured ES performance optimization yet.
