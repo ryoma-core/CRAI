@@ -2,9 +2,11 @@ name: CRAI CI
 
 # Validate master pushes, pull requests, and manual runs on Windows.
 # The Backend job provisions Elasticsearch so the Cognitive Workspace E2E cannot silently skip.
-# Automatic CI is temporarily paused while the approved implementation batch is completed.
-# Keep manual dispatch available for the final validation pass.
 on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
   workflow_dispatch:
 
 permissions:
