@@ -330,6 +330,15 @@ impl WorkspaceManager {
         // Keep only a bounded batch in the serializer and cap concurrent Bulk
         // requests across all executions sharing this WorkspaceManager.
         let url = self.url("_bulk?refresh=false")?;
+        // Reserve a global ingestion slot before consuming the iterator. Slow
+        // Elasticsearch therefore pauses readers instead of accumulating
+        // serialized batches in callers waiting for a request slot.
+        let _bulk_permit = self
+            .bulk_slots
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| "Elasticsearch Bulk admission is closed".to_string())?;
         let mut input = records.into_iter();
         let mut indexed = 0usize;
         let mut consumed = 0usize;
@@ -446,19 +455,12 @@ impl WorkspaceManager {
                 body.push(b'\n');
             }
 
-            let permit = self
-                .bulk_slots
-                .clone()
-                .acquire_owned()
-                .await
-                .map_err(|_| "Elasticsearch Bulk admission is closed".to_string())?;
             let response = self
                 .authenticated(self.client.post(url))
                 .header("Content-Type", "application/x-ndjson")
                 .body(body)
                 .send()
                 .await;
-            drop(permit);
 
             let response = match response {
                 Ok(response) => response,
