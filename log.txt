@@ -1053,3 +1053,6 @@ All ceilings above are implementation bounds, not measured performance claims. F
   - Fix committed as `696e077dc3167683d88e5d88e558a8f4d4fb2d33`: explicitly drop the database container after closing both pools and retry directory removal up to 10 times with 50ms backoff only for Windows sharing violations 32/33; all other errors fail immediately.
 - Run 883 stopped before the backend release build because the backend test command failed. The Elasticsearch process was still running when the workflow's failure diagnostics ran; Elasticsearch itself had initialized and the Cognitive Workspace E2E test passed. The run log's terminal failure was the two backend tests above.
 - The latest changes require a fresh Windows CI run. Do not mark the fixes verified until the new run completes.
+
+
+- Follow-up source review found the first boundary correction had updated only the prefix check; the suffix check still used Unicode alphanumeric classification. Corrected the remaining suffix check in `99336a22ec6b856b40cb012a399bbbf5e35a0587`, so both sides now use ASCII identifier boundaries. This is included in the next CI run; the earlier queued run must not be used to validate this final state.
