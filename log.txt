@@ -1056,3 +1056,37 @@ All ceilings above are implementation bounds, not measured performance claims. F
 
 
 - Follow-up source review found the first boundary correction had updated only the prefix check; the suffix check still used Unicode alphanumeric classification. Corrected the remaining suffix check in `99336a22ec6b856b40cb012a399bbbf5e35a0587`, so both sides now use ASCII identifier boundaries. This is included in the next CI run; the earlier queued run must not be used to validate this final state.
+
+
+## CI Run 888 success and Korean translation HTTP integration coverage (2026-12-17)
+
+- Confirmed GitHub Actions Run 888 (`50002224778`) completed **SUCCESS** for master commit `8923944967fd0cfd32aefb03694f076b499c883b`.
+- All four jobs passed:
+  - Backend Windows format, cargo check, Clippy, all-target tests, and release build.
+  - Frontend install, lint, UI contracts, and production build.
+  - Asset Agent Windows format/check/Clippy/tests/release.
+  - Game E2E SDK format/check/Clippy/tests/release.
+- This verifies the source state at `8923944`; it does not validate subsequent commits or the user's local KB/runtime.
+
+### Added translation HTTP contract E2E tests
+
+- Added a loopback mock OpenAI-compatible chat-completions endpoint in `backend/src/evidence_reasoning.rs`.
+- New test `korean_translation_http_round_trip_preserves_identifiers_and_request_contract` exercises the real HTTP request helper and translation function end-to-end:
+  - Korean input with Active Directory, Kerberos, and an inline PowerShell command.
+  - Verifies the outgoing model/temperature/token/stream contract and ko->en request metadata.
+  - Verifies protected technical terms and inline code are replaced before dispatch and restored byte-for-byte in the final English retrieval query.
+  - Verifies no Hangul remains in the retrieval query.
+- New test `korean_translation_http_rejects_missing_protected_placeholders` verifies malformed model output cannot silently drop a protected technical identifier.
+- Commits:
+  - `faa8a8ea4fe0f0e24c2274d71b062271f588f5af`
+  - `cbef46409c2a3c4d42caf944708a4bb6525b21ca`
+- Validation for these new tests is **pending** a fresh Windows CI run. Do not treat them as executed until CI completes.
+
+### Remaining E2E acceptance matrix
+
+1. **Existing Elasticsearch Cognitive Workspace E2E:** already exercises real Elasticsearch index setup, execution isolation, evidence/Agent-result/relationship indexing and retrieval, relationship traversal, target-scoped task claim, concurrent claim fencing, lease expiry/retry, stale-owner rejection, task completion, task ACK/TTL cleanup, delivery ACK deferral, deferred cleanup, and orphan workspace TTL reclamation. CI Run 888 passed this test.
+2. **Translation HTTP E2E:** newly added above; pending CI.
+3. **Full Chat HTTP E2E:** still outstanding. Must exercise the actual Axum `/api/chat` request path with isolated SQLite databases, a deterministic OpenAI-compatible mock runtime, and the CI Elasticsearch node; assert original Korean query preservation, one English retrieval query, bounded Chunk staging, Elasticsearch evidence reads, final response language, delivery ACK, and cleanup. Avoid using a real model in CI.
+4. **Actual Qwen4 runtime acceptance:** cannot be proven by mock CI. Requires the user's running Qwen4-35B-A3B runtime; measure translation p50/p95, queue wait, and process/RSS impact with a versioned 100+ query golden set.
+5. **Local Knowledge Sync and SQLite Navigation acceptance:** remains dependent on the user's Windows workstation and real local Source/DB state. Continue under Issue #15; do not guess IDs or mutate existing Item/Chunk/Generation data.
+- No model downloads, local service startup, FullRebuild, DB reset, or existing Knowledge data mutation was performed.
