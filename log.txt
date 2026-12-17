@@ -963,9 +963,9 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Translation quality must be high; awkward or semantically incorrect machine translation is not acceptable.
 
 ### Selected translation model candidate
-- Primary candidate: Tencent Hunyuan Hy-MT3-7B-GGUF Q4_K_M.
+- Primary candidate: Tencent Hunyuan Hy-MT3-7B-GGUF Q8_0.
 - Official model repository: https://huggingface.co/tencent/Hy-MT3-7B-GGUF
-- Official model card reports 5.15 GB Q4_K_M and Apache-2.0. Hy-MT3 supports 102 languages and is purpose-built for translation/instruction following.
+- Official model card reports 8.73 GB Q8_0 (Q4_K_M is 5.15 GB) and Apache-2.0. Start with Q8_0 to minimize quantization loss; benchmark Q4_K_M as a latency/RAM alternative. Hy-MT3 supports 102 languages and is purpose-built for translation/instruction following.
 - This is a dedicated MT model, not a generic Qwen prompt pretending to be a translator.
 - Do not claim translation quality is accepted based on vendor benchmark claims alone. Acceptance requires CRAI-specific Korean->English technical query golden tests.
 - 1.8B is a smaller fallback candidate only if measured latency/RAM for 7B is unacceptable; do not choose it by default before quality comparison.
@@ -991,7 +991,7 @@ All ceilings above are implementation bounds, not measured performance claims. F
 ### Required quality gate before integration is considered complete
 - Build a versioned golden set of at least 100 Korean technical queries across Windows Internals, Active Directory/Entra ID, networking, Rust/C++, Linux/Windows administration, and CRAI-specific terminology.
 - Include short ambiguous terms, multi-clause questions, negation, version numbers, commands, paths, acronyms, and mixed Korean-English inputs.
-- Compare Hy-MT3-7B Q4_K_M against Hy-MT3-1.8B and current Qwen4 prompt translation on the exact same inputs.
+- Compare Hy-MT3-7B Q8_0 against Hy-MT3-7B Q4_K_M, Hy-MT3-1.8B, and current Qwen4 prompt translation on the exact same inputs.
 - Evaluate semantic fidelity, omitted/added constraints, terminology preservation, identifier preservation, and downstream English KB retrieval success. Use human-reviewed references for critical samples; automatic metrics alone are insufficient.
 - Add regression tests for language detection, English bypass, placeholder round-trip, glossary preservation, malformed output, timeout, server unavailable, and response-language preservation.
 - Record p50/p95 translation latency and process RSS; no model-quality or performance claim until measured.
