@@ -556,3 +556,22 @@ Inspected both Backend and Frontend source rather than assuming the ACK route wa
 - This is metadata-only; Chunk bodies are still resolved only through the explicit bounded batch API.
 - Commit: `6fd1b8435de80d98b51a9245fb675e49ff26686b`.
 - No durable Knowledge data was changed. Runtime/benchmark validation remains pending.
+
+
+### SQLite Batch Reader optimization (2026-12-17)
+
+- Added `DiskBm25Index::load_chunks` for a bounded list of selected Chunk IDs:
+  - One SQLite connection is acquired for the batch.
+  - Chunk byte offsets/lengths and category metadata are fetched in bounded SQL `IN` groups (400 IDs per lookup).
+  - The source `chunks.jsonl` file is opened once for the batch.
+  - The reader seeks to each requested byte range in caller order and verifies each decoded record still has the requested Chunk ID.
+  - Missing/stale IDs are skipped without changing the relative order of valid records.
+- Updated `Retriever::load_ranked_chunk_batch` to use the batch reader and restore the original RRF scores from the ranked references.
+- Added a disk BM25 unit test for requested ordering, content correctness, and missing-ID exclusion.
+- Commits:
+  - `48e98b46472ccf46884767fc814d0ad22c8e8a8c` SQLite metadata batch + shared file handle.
+  - `7fb00655fd794805714d1028138b643964a3ca6b` retriever batch resolver.
+  - `4276282403b9672cf6018476938609c0f856d671` HashMap import correction.
+  - `8407bc3b2186034d203772db4a6330736af1ba6d` ordered batch-reader test.
+- This removes repeated per-Chunk SQLite connection acquisition and repeated file open/close in the new bounded ingestion path. It does not modify the SQLite BM25 schema or any durable Item/Chunk/Generation content.
+- Validation remains pending on Windows; do not report tests as passing before final CI.
