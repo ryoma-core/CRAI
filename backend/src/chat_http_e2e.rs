@@ -21,7 +21,11 @@ async fn mock_chat_completion(
     Json(request): Json<Value>,
 ) -> Json<Value> {
     calls.lock().await.push(request.clone());
-    let messages = request.get("messages").and_then(Value::as_array).cloned().unwrap_or_default();
+    let messages = request
+        .get("messages")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
     let system = messages
         .iter()
         .find(|message| message.get("role").and_then(Value::as_str) == Some("system"))
@@ -49,7 +53,8 @@ async fn mock_chat_completion(
             "subquestions": [],
             "reasoning_summary": "The question asks about a Kerberos configuration issue.",
             "verification_required": true
-        }).to_string()
+        })
+        .to_string()
     } else if system.contains("evidence-selection stage") {
         let selected = user_json
             .get("candidates")
@@ -63,7 +68,8 @@ async fn mock_chat_completion(
             "needs_more_evidence": false,
             "follow_up_queries": [],
             "reasoning_summary": "The retrieved Kerberos passage directly matches the question."
-        }).to_string()
+        })
+        .to_string()
     } else {
         "Kerberos 설정 문제는 시간 동기화, SPN 중복, DNS 및 도메인 컨트롤러 연결 상태를 확인해야 합니다. [K1]".to_string()
     };
@@ -101,7 +107,9 @@ async fn send_json(
         .await
         .unwrap();
     let status = response.status();
-    let bytes = to_bytes(response.into_body(), 4 * 1024 * 1024).await.unwrap();
+    let bytes = to_bytes(response.into_body(), 4 * 1024 * 1024)
+        .await
+        .unwrap();
     let value = if bytes.is_empty() {
         Value::Null
     } else {
@@ -113,9 +121,9 @@ async fn send_json(
 #[tokio::test]
 async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_workspace() {
     if std::env::var("CRAI_ELASTICSEARCH_URL").is_err() {
-        if std::env::var("CRAI_ELASTICSEARCH_REQUIRED").is_ok_and(|value| {
-            matches!(value.as_str(), "1" | "true" | "TRUE")
-        }) {
+        if std::env::var("CRAI_ELASTICSEARCH_REQUIRED")
+            .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"))
+        {
             panic!("CRAI_ELASTICSEARCH_REQUIRED is enabled but the Full Chat E2E Elasticsearch endpoint is missing.");
         }
         eprintln!("Skipping Full Chat HTTP E2E: CRAI_ELASTICSEARCH_URL is not configured.");
@@ -134,8 +142,12 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
     .await
     .unwrap();
 
-    engineering_intelligence::initialize(&pools.agent).await.unwrap();
-    native_runtime_telemetry::initialize(&pools.agent).await.unwrap();
+    engineering_intelligence::initialize(&pools.agent)
+        .await
+        .unwrap();
+    native_runtime_telemetry::initialize(&pools.agent)
+        .await
+        .unwrap();
     asset_research::initialize(&pools.agent).await.unwrap();
     knowledge_graph::initialize(&pools.agent).await.unwrap();
     cognitive_memory::initialize(&pools.agent).await.unwrap();
@@ -171,9 +183,10 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
     let user_writer = sqlite_writer::SqliteWriteQueue::start(pools.user.clone(), "chat-e2e-user")
         .await
         .unwrap();
-    let agent_writer = sqlite_writer::SqliteWriteQueue::start(pools.agent.clone(), "chat-e2e-agent")
-        .await
-        .unwrap();
+    let agent_writer =
+        sqlite_writer::SqliteWriteQueue::start(pools.agent.clone(), "chat-e2e-agent")
+            .await
+            .unwrap();
     cold_archive::initialize_queued(
         &pools.user,
         &user_writer,
@@ -193,7 +206,10 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
             String::new(),
             String::new(),
         )),
-        client: Client::builder().timeout(Duration::from_secs(30)).build().unwrap(),
+        client: Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap(),
         runtime_url,
         system_prompt: String::new(),
         retriever: Arc::new(tokio::sync::RwLock::new(Arc::new(test_retriever))),
@@ -238,7 +254,9 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
     .await;
     assert_eq!(status, StatusCode::OK, "chat response: {response}");
     assert_eq!(
-        response.pointer("/choices/0/message/content").and_then(Value::as_str)
+        response
+            .pointer("/choices/0/message/content")
+            .and_then(Value::as_str)
             .map(|answer| answer.contains("Kerberos 설정 문제")),
         Some(true),
         "the final answer must remain Korean"
@@ -254,17 +272,30 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
     let translator_calls = request_log
         .iter()
         .filter(|request| {
-            request.get("messages")
+            request
+                .get("messages")
                 .and_then(Value::as_array)
-                .is_some_and(|messages| messages.iter().any(|message| {
-                    message.get("content").and_then(Value::as_str)
-                        .is_some_and(|content| content.contains("Korean-to-English retrieval-query translator"))
-                }))
+                .is_some_and(|messages| {
+                    messages.iter().any(|message| {
+                        message
+                            .get("content")
+                            .and_then(Value::as_str)
+                            .is_some_and(|content| {
+                                content.contains("Korean-to-English retrieval-query translator")
+                            })
+                    })
+                })
         })
         .count();
-    assert_eq!(translator_calls, 1, "Korean query translation must run exactly once");
+    assert_eq!(
+        translator_calls, 1,
+        "Korean query translation must run exactly once"
+    );
 
-    workspace_manager.refresh_index(cognitive_workspace::WorkspaceIndex::Reasoning).await.unwrap();
+    workspace_manager
+        .refresh_index(cognitive_workspace::WorkspaceIndex::Reasoning)
+        .await
+        .unwrap();
     let plan_records = workspace_manager
         .search_for_execution(
             cognitive_workspace::WorkspaceIndex::Reasoning,
@@ -279,21 +310,39 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
         .find(|record| record.get("record_kind").and_then(Value::as_str) == Some("query_plan"))
         .expect("the English retrieval query plan must be persisted in Elasticsearch");
     let metadata = query_plan.get("metadata").expect("query-plan metadata");
-    assert_eq!(metadata.get("original_query").and_then(Value::as_str), Some(original_query));
-    assert_eq!(metadata.get("source_language").and_then(Value::as_str), Some("ko"));
-    assert_eq!(metadata.get("response_language").and_then(Value::as_str), Some("ko"));
-    let retrieval_query = metadata.get("retrieval_query").and_then(Value::as_str).unwrap();
+    assert_eq!(
+        metadata.get("original_query").and_then(Value::as_str),
+        Some(original_query)
+    );
+    assert_eq!(
+        metadata.get("source_language").and_then(Value::as_str),
+        Some("ko")
+    );
+    assert_eq!(
+        metadata.get("response_language").and_then(Value::as_str),
+        Some("ko")
+    );
+    let retrieval_query = metadata
+        .get("retrieval_query")
+        .and_then(Value::as_str)
+        .unwrap();
     assert_eq!(retrieval_query, "Kerberos configuration troubleshooting");
     assert!(!retrieval_query.chars().any(|character| {
         matches!(character as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF)
     }));
     let planned_queries = metadata.get("queries").and_then(Value::as_array).unwrap();
-    assert_eq!(planned_queries.len(), 1, "the fixture must exercise one English retrieval query");
+    assert_eq!(
+        planned_queries.len(),
+        1,
+        "the fixture must exercise one English retrieval query"
+    );
     assert!(planned_queries.iter().all(|query| query.as_str().is_some_and(|value| {
         !value.chars().any(|character| matches!(character as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF))
     })));
     assert_eq!(
-        response.pointer("/crai_evidence_flow/user_query").and_then(Value::as_str),
+        response
+            .pointer("/crai_evidence_flow/user_query")
+            .and_then(Value::as_str),
         Some(original_query),
         "the durable evidence envelope must preserve the original Korean question"
     );
@@ -330,16 +379,30 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
         "the chat path must read and retain selected evidence from Elasticsearch"
     );
     assert!(
-        response.pointer("/crai_evidence_flow/citations").and_then(Value::as_array).is_some_and(|items| !items.is_empty()),
+        response
+            .pointer("/crai_evidence_flow/citations")
+            .and_then(Value::as_array)
+            .is_some_and(|items| !items.is_empty()),
         "final response must carry a citation linked to the selected Elasticsearch evidence"
     );
 
     let ack_uri = format!("/api/cognitive/workspaces/{execution_id}/acknowledge");
     let (ack_status, ack_response) = send_json(&app, "POST", &ack_uri, None).await;
-    assert_eq!(ack_status, StatusCode::OK, "delivery ACK response: {ack_response}");
-    assert_eq!(ack_response.get("cleanup").and_then(Value::as_str), Some("completed"));
+    assert_eq!(
+        ack_status,
+        StatusCode::OK,
+        "delivery ACK response: {ack_response}"
+    );
+    assert_eq!(
+        ack_response.get("cleanup").and_then(Value::as_str),
+        Some("completed")
+    );
     assert!(
-        ack_response.get("deleted_records").and_then(Value::as_u64).unwrap_or(0) > 0,
+        ack_response
+            .get("deleted_records")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            > 0,
         "delivery ACK must remove execution-scoped workspace records"
     );
     let after_ack = workspace_manager
@@ -351,7 +414,10 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
         )
         .await
         .unwrap();
-    assert!(after_ack.is_empty(), "ACK must clean the delivered execution workspace");
+    assert!(
+        after_ack.is_empty(),
+        "ACK must clean the delivered execution workspace"
+    );
 
     drop(app);
     runtime_server.abort();
