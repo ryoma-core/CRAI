@@ -568,6 +568,8 @@ async fn mark_archive_corrupt(
     writer: Option<&crate::sqlite_writer::SqliteWriteQueue>,
     archive_id: String,
 ) {
+    #[cfg(not(test))]
+    let _ = pool;
     if let Some(writer) = writer {
         if let Err(error) = writer
             .execute(
