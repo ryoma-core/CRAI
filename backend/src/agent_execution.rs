@@ -19709,7 +19709,27 @@ mod tests {
 
         databases.user.close().await;
         databases.agent.close().await;
-        std::fs::remove_dir_all(&directory).unwrap();
+        // Drop the closed pool handles before removing SQLite files. Windows can
+        // otherwise briefly retain the database file handle after Pool::close.
+        drop(databases);
+
+        let mut cleanup_result = std::fs::remove_dir_all(&directory);
+        for attempt in 0..10 {
+            match cleanup_result {
+                Ok(()) => break,
+                Err(error)
+                    if attempt < 9
+                        && matches!(error.raw_os_error(), Some(32) | Some(33)) =>
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                    cleanup_result = std::fs::remove_dir_all(&directory);
+                }
+                Err(error) => panic!(
+                    "failed to remove compiler-check test database directory after {} retries: {error}",
+                    attempt
+                ),
+            }
+        }
     }
 
     #[test]
