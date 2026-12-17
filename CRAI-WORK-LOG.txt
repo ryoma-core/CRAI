@@ -3993,3 +3993,31 @@ Next:
 - 일반 Interactive query 2–3분은 튜닝 목표로 사용하되, 메모리 상한을 지나치게 낮춰 처리량과 응답 시간을 희생하지 않는다.
 
 상태: 초기 코드 감사 완료. 구현/테스트 미완료. 이슈 #12 및 #13은 계속 Open 상태로 유지한다.
+
+
+### 2026-12-17 구현 진행 기록 — Workspace bounded ingestion / SQLite direct API 차단
+
+#### Elasticsearch Workspace ingestion 반영
+- `WorkspaceManager::index_records()`를 `Vec<Value>` 고정 입력에서 `IntoIterator<Item=Value>` 기반 입력으로 변경했다. 호출자는 Iterator를 직접 전달할 수 있고, Retrieval 후보의 Workspace 변환을 eager `collect::<Vec<Value>>()` 없이 lazy 생성하도록 `main.rs`를 변경했다.
+- 기존 Retrieval 결과 `chunks`는 최종 LLM context 및 응답 처리에도 사용되므로 원본 retrieval vector 자체는 유지한다. 다만 Workspace staging을 위해 같은 Chunk payload를 담은 두 번째 전체 `Vec<Value>`는 더 이상 생성하지 않는다.
+- Writer는 최대 100 records / Bulk request 8 MiB / record 256 KiB / write 500 records를 유지하며, 직렬화된 실제 NDJSON byte 기준으로 batch를 자른다.
+- record를 `clone()`하지 않고 소유권으로 소비해 JSON 직렬화한다. Bulk 요청마다 최대 2개까지 전역 동시 요청을 허용하며, 요청 body와 현재 batch만 유지한다.
+- Elasticsearch Bulk 응답의 `items[].status`를 확인해 성공 항목은 ACK 처리하고 실패 항목만 다음 Retry에 남긴다. Transport/429/5xx는 최대 3회 재시도하며, 재시도 backoff는 100ms부터 지수 증가한다. 4xx는 재시도하지 않고 오류 반환한다.
+- 각 batch의 성공 ACK 후 batch item bytes와 request body를 해제한다. Stable Workspace ID와 source content SHA-256 조합으로 같은 batch/write 입력 내 동일 source+content 중복을 제한된 HashSet(최대 500 entries)으로 제거한다. Source ID가 같더라도 content가 다르면 별도 항목으로 유지한다.
+- 기존 Knowledge Item/Chunk/Generation 원본은 변경하지 않는다.
+
+#### SQLite Single Writer 감사 및 반영
+- 운영 QueryExecution 생성과 RetrievalRun 저장은 `main.rs`에서 이미 `create_query_execution_queued()` / `persist_retrieval_run_queued()`를 사용한다. 기존 Pool 직접 쓰기 함수는 저장소 내 테스트에서만 호출되는 것으로 확인되어 `#[cfg(test)]`로 제한했다. 이를 통해 향후 production 코드가 legacy direct-write API를 호출하면 컴파일 단계에서 차단된다.
+- Navigation Catalog Sync는 `synchronize_catalog_queued()` 및 `WriterOperation::NavigationCatalogSync`를 통과한다. Connection 기반 transaction handler는 Writer worker가 제공한 transaction 내부에서 실행된다.
+- Working Memory의 운영 Store/Release/Reconcile 경로는 queued Writer API를 사용한다. Pool 직접 write helper는 `#[cfg(test)]`로 제한되어 있다. Cleanup worker의 WAL checkpoint는 DB 데이터 변경이 아닌 SQLite maintenance PRAGMA로 별도 분류한다.
+- Runtime Admission은 운영 경로에서 Writer를 요구하며, Pool direct fallback은 `#[cfg(test)]`에만 존재한다.
+- Agent execution, Asset, Agent Control, Knowledge Graph, Engineering Intelligence, Compiler Check, Studio Workflow, Cross-system Ledger 등의 `*_in_transaction` 함수는 Writer dispatch가 전달한 transaction 내부에서 실행되는지 operation dispatch와 route callsite를 계속 대조한다. Connection/Transaction 사용 자체만으로 Writer bypass라고 판단하지 않는다.
+- `initialize_split()`의 Schema/Migration/Legacy import/Startup recovery/backfill은 Writer가 시작되기 전 bootstrap 단계에서 실행된다. 이 작업은 운영 요청 처리 경로와 분리된 startup exception으로 명시한다. Writer 시작 이후 동일한 작업이 재호출되는 경로가 없는지 추가 확인한다.
+
+#### 검증 상태 및 다음 작업
+- 현재 master에는 ingestion iterator/batch/ACK/retry/dedup 코드와 legacy direct QueryExecution/RetrievalRun API의 test-only 제한이 반영되어 있다.
+- GitHub Actions CI Run #834가 commit `9465a1b4d11867fc847212c14a9d37f8f73c06a5`에서 실행 중이며, 후속 commit들은 별도 CI 결과 확인이 필요하다.
+- 다음 단계: Bulk item result parser와 dedup identity unit tests 추가, `cargo fmt` / `cargo check` / Windows Backend tests 및 Elasticsearch E2E 결과 확인, 추가 SQLite direct-write callsite audit, Writer bypass가 발견되면 typed operation/queued API로 이전.
+- 전체 Knowledge Sync의 Retrieval source 자체가 생성하는 peak RSS는 아직 완전히 해결된 것으로 간주하지 않는다. 실제 대규모 KB 환경에서 Windows Working Set/RSS 및 query p50/p95를 측정해야 한다.
+
+상태: 부분 구현. SQLite Single Writer 전체 완료 및 Ingestion E2E 검증 전까지 Open.
