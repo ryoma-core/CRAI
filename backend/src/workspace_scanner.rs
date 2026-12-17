@@ -7,6 +7,7 @@ use ignore::{DirEntry, WalkBuilder};
 use serde::Serialize;
 use serde_json::Value;
 use sqlx::Row;
+use sha2::{Digest, Sha256};
 use std::{fs, path::PathBuf, sync::Arc, time::UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -403,168 +404,379 @@ fn scan_workspace(root: PathBuf, scan_id: String) -> Result<WorkspaceScanReport,
     })
 }
 
+const MAX_SCAN_WRITER_BATCH_STATEMENTS: usize = 256;
+const MAX_SCAN_WRITER_BATCH_BYTES: usize = 512 * 1024;
+
+async fn submit_scan_writer_batch(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    request_id: String,
+    statements: Vec<crate::sqlite_writer::WriteStatement>,
+) -> Result<(), String> {
+    if statements.is_empty() {
+        return Ok(());
+    }
+    let ticket = writer
+        .submit_with_request_id(request_id, "workspace-scanner", statements)
+        .await?;
+    ticket
+        .wait()
+        .await
+        .map_err(|error| format!("Workspace scan SQLite Writer request failed: {error}"))?;
+    Ok(())
+}
+
+async fn submit_scan_writer_batches<I>(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    request_prefix: &str,
+    statements: I,
+) -> Result<(), String>
+where
+    I: IntoIterator<Item = crate::sqlite_writer::WriteStatement>,
+    I::IntoIter: Send,
+{
+    let mut batch = Vec::with_capacity(MAX_SCAN_WRITER_BATCH_STATEMENTS);
+    let mut batch_bytes = 0usize;
+    let mut batch_index = 0usize;
+
+    for statement in statements {
+        let statement_bytes = serde_json::to_vec(&statement)
+            .map_err(|error| format!("Workspace scan Writer statement encoding failed: {error}"))?
+            .len();
+        if statement_bytes > MAX_SCAN_WRITER_BATCH_BYTES {
+            return Err(format!(
+                "Workspace scan Writer statement is {statement_bytes} bytes; maximum is {MAX_SCAN_WRITER_BATCH_BYTES}"
+            ));
+        }
+        if !batch.is_empty()
+            && (batch.len() >= MAX_SCAN_WRITER_BATCH_STATEMENTS
+                || batch_bytes.saturating_add(statement_bytes) > MAX_SCAN_WRITER_BATCH_BYTES)
+        {
+            let request_id = format!("{request_prefix}:{batch_index}");
+            submit_scan_writer_batch(writer, request_id, std::mem::take(&mut batch)).await?;
+            batch_index += 1;
+            batch_bytes = 0;
+        }
+        batch_bytes = batch_bytes.saturating_add(statement_bytes);
+        batch.push(statement);
+    }
+
+    if !batch.is_empty() {
+        let request_id = format!("{request_prefix}:{batch_index}");
+        submit_scan_writer_batch(writer, request_id, batch).await?;
+    }
+    Ok(())
+}
+
+fn workspace_change_id(scan_id: &str, change_type: &str, path: &str) -> String {
+    let digest = Sha256::digest(path.as_bytes());
+    format!(
+        "workspace-scan:{scan_id}:{change_type}:{}",
+        hex::encode(digest)
+    )
+}
+
+/// Persist a scan through the Agent DB single-writer. The scan is first marked
+/// staging; bounded, idempotent batches populate its rows, and a final Writer
+/// transaction publishes it as complete. Readers never observe partial scans.
+pub async fn persist_scan_report_queued(
+    pool: &sqlx::SqlitePool,
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    project_id: &str,
+    report: &WorkspaceScanReport,
+) -> Result<(), String> {
+    use crate::sqlite_writer::{SqliteValue as V, WriteStatement as S};
+    use std::collections::{HashMap, HashSet};
+
+    let result = async {
+        // The previous snapshot is read-only input to the diff. Every mutation
+        // below, including the scan's publication marker, goes through Writer.
+        let previous_run = sqlx::query(
+            "SELECT id, truncated, scan_errors FROM workspace_scan_runs
+             WHERE project_id = ? AND root_path = ? AND persistence_status = 'complete'
+             ORDER BY scanned_at_unix DESC, rowid DESC LIMIT 1",
+        )
+        .bind(project_id)
+        .bind(&report.root_path)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| format!("Read previous workspace scan: {error}"))?;
+        let previous_scan = previous_run.as_ref().map(|row| row.get::<String, _>("id"));
+        let previous_complete = previous_run.as_ref().is_some_and(|row| {
+            row.get::<i64, _>("truncated") == 0 && row.get::<i64, _>("scan_errors") == 0
+        });
+
+        let mut previous = HashMap::<String, (i64, Option<i64>)>::new();
+        if let Some(previous_id) = previous_scan.as_deref() {
+            let rows = sqlx::query(
+                "SELECT path, size_bytes, modified_unix FROM workspace_files WHERE scan_id = ?",
+            )
+            .bind(previous_id)
+            .fetch_all(pool)
+            .await
+            .map_err(|error| format!("Read previous workspace files: {error}"))?;
+            for row in rows {
+                previous.insert(
+                    row.try_get("path").map_err(|error| error.to_string())?,
+                    (
+                        row.try_get("size_bytes").map_err(|error| error.to_string())?,
+                        row.try_get("modified_unix").map_err(|error| error.to_string())?,
+                    ),
+                );
+            }
+        }
+
+        let begin = S::new(
+            "INSERT OR IGNORE INTO workspace_scan_runs (
+                id,project_id,root_path,scanned_at_unix,total_files,total_bytes,
+                hashed_files,skipped_hash_files,scan_errors,truncated,persistence_status
+             ) VALUES (?,?,?,?,?,?,?,?,?,?,'staging')",
+            vec![
+                V::Text(report.scan_id.clone()),
+                V::Text(project_id.to_owned()),
+                V::Text(report.root_path.clone()),
+                V::Integer(report.scanned_at_unix.min(i64::MAX as u64) as i64),
+                V::Integer(report.total_files.min(i64::MAX as usize) as i64),
+                V::Integer(report.total_bytes.min(i64::MAX as u64) as i64),
+                V::Integer(report.hashed_files.min(i64::MAX as usize) as i64),
+                V::Integer(report.skipped_hash_files.min(i64::MAX as usize) as i64),
+                V::Integer(report.scan_errors.min(i64::MAX as usize) as i64),
+                V::Integer(i64::from(report.truncated)),
+            ],
+        );
+        submit_scan_writer_batch(
+            writer,
+            format!("workspace-scan:{}:begin", report.scan_id),
+            vec![begin],
+        )
+        .await?;
+
+        let semantic_statements = report.semantic_records.iter().map(|record| {
+            S::new(
+                "INSERT OR IGNORE INTO workspace_semantic_files
+                 (scan_id,path,language,analysis_json,analysis_error) VALUES (?,?,?,?,?)",
+                vec![
+                    V::Text(report.scan_id.clone()),
+                    V::Text(record.path.clone()),
+                    V::Text(record.language.clone()),
+                    record.analysis_json.clone().map(V::Text).unwrap_or(V::Null),
+                    record.analysis_error.clone().map(V::Text).unwrap_or(V::Null),
+                ],
+            )
+        });
+        submit_scan_writer_batches(
+            writer,
+            &format!("workspace-scan:{}:semantic", report.scan_id),
+            semantic_statements,
+        )
+        .await?;
+
+        let file_statements = report.files.iter().map(|file| {
+            S::new(
+                "INSERT OR IGNORE INTO workspace_files
+                 (scan_id,path,extension,size_bytes,modified_unix,sha256,hash_skipped)
+                 VALUES (?,?,?,?,?,?,?)",
+                vec![
+                    V::Text(report.scan_id.clone()),
+                    V::Text(file.path.clone()),
+                    file.extension.clone().map(V::Text).unwrap_or(V::Null),
+                    V::Integer(file.size_bytes.min(i64::MAX as u64) as i64),
+                    file.modified_unix
+                        .map(|value| V::Integer(value.min(i64::MAX as u64) as i64))
+                        .unwrap_or(V::Null),
+                    file.sha256.clone().map(V::Text).unwrap_or(V::Null),
+                    V::Integer(i64::from(file.hash_skipped)),
+                ],
+            )
+        });
+        submit_scan_writer_batches(
+            writer,
+            &format!("workspace-scan:{}:files", report.scan_id),
+            file_statements,
+        )
+        .await?;
+
+        let mut current_paths = HashSet::with_capacity(report.files.len());
+        let mut added = 0usize;
+        let mut modified = 0usize;
+        let mut unchanged = 0usize;
+        let mut unverified = 0usize;
+
+        for file in &report.files {
+            current_paths.insert(file.path.as_str());
+            let size = file.size_bytes.min(i64::MAX as u64) as i64;
+            if let Some((before_size, before_modified)) = previous.get(&file.path) {
+                let current_modified = file
+                    .modified_unix
+                    .map(|value| value.min(i64::MAX as u64) as i64);
+                if *before_size != size || *before_modified != current_modified {
+                    modified += 1;
+                } else {
+                    unchanged += 1;
+                }
+            } else if previous_complete {
+                added += 1;
+            } else if previous_scan.is_some() {
+                unverified += 1;
+            }
+        }
+
+        let current_change_statements = report.files.iter().filter_map(|file| {
+            let change_type = if let Some((before_size, before_modified)) = previous.get(&file.path) {
+                let size = file.size_bytes.min(i64::MAX as u64) as i64;
+                let modified = file
+                    .modified_unix
+                    .map(|value| value.min(i64::MAX as u64) as i64);
+                (*before_size != size || *before_modified != modified)
+                    .then_some("modified_unverified")
+            } else if previous_complete {
+                Some("added")
+            } else {
+                None
+            }?;
+            Some(S::new(
+                "INSERT OR IGNORE INTO project_file_changes
+                 (id,project_id,scan_id,path,change_type,origin) VALUES (?,?,?,?,?,'observed')",
+                vec![
+                    V::Text(workspace_change_id(&report.scan_id, change_type, &file.path)),
+                    V::Text(project_id.to_owned()),
+                    V::Text(report.scan_id.clone()),
+                    V::Text(file.path.clone()),
+                    V::Text(change_type.to_owned()),
+                ],
+            ))
+        });
+        let deleted_change_statements = previous.iter().filter_map(|(path, _)| {
+            if !previous_complete || current_paths.contains(path.as_str()) {
+                return None;
+            }
+            Some(S::new(
+                "INSERT OR IGNORE INTO project_file_changes
+                 (id,project_id,scan_id,path,change_type,origin) VALUES (?,?,?,?, 'deleted','observed')",
+                vec![
+                    V::Text(workspace_change_id(&report.scan_id, "deleted", path)),
+                    V::Text(project_id.to_owned()),
+                    V::Text(report.scan_id.clone()),
+                    V::Text(path.clone()),
+                ],
+            ))
+        });
+        submit_scan_writer_batches(
+            writer,
+            &format!("workspace-scan:{}:changes", report.scan_id),
+            current_change_statements.chain(deleted_change_statements),
+        )
+        .await?;
+
+        let summary = serde_json::json!({
+            "scan_id": report.scan_id,
+            "root_path": report.root_path,
+            "total_files": report.total_files,
+            "total_bytes": report.total_bytes,
+            "hashed_files": report.hashed_files,
+            "scan_errors": report.scan_errors,
+            "scan_error_samples": report.scan_error_samples,
+            "directories_visited": report.directories_visited,
+            "max_depth": report.max_depth,
+            "excluded_directories": report.excluded_directories,
+            "scan_status": report.scan_status,
+            "truncated": report.truncated,
+            "semantic": {
+                "analyzed": report.semantic_analyzed_files,
+                "errors": report.semantic_error_files,
+                "skipped": report.semantic_skipped_files
+            },
+            "delta": {
+                "added": added,
+                "modified": modified,
+                "unchanged": unchanged,
+                "unverified": unverified
+            }
+        });
+        let finalize = vec![
+            S::new(
+                "UPDATE workspace_scan_runs SET persistence_status='complete'
+                 WHERE id=? AND project_id=? AND persistence_status='staging'",
+                vec![V::Text(report.scan_id.clone()), V::Text(project_id.to_owned())],
+            ),
+            S::new(
+                "INSERT INTO project_memory
+                 (id,project_id,memory_type,memory_key,content_json,source_scan_id)
+                 VALUES (?,?, 'workspace_scan','latest',?,?)
+                 ON CONFLICT(project_id,memory_type,memory_key) DO UPDATE SET
+                   content_json=excluded.content_json,source_scan_id=excluded.source_scan_id,
+                   updated_at=CURRENT_TIMESTAMP",
+                vec![
+                    V::Text(format!("workspace-scan-summary:{project_id}")),
+                    V::Text(project_id.to_owned()),
+                    V::Text(summary.to_string()),
+                    V::Text(report.scan_id.clone()),
+                ],
+            ),
+        ];
+        submit_scan_writer_batch(
+            writer,
+            format!("workspace-scan:{}:complete", report.scan_id),
+            finalize,
+        )
+        .await?;
+        Ok::<(), String>(())
+    }
+    .await;
+
+    if let Err(error) = result {
+        if let Err(cleanup_error) = writer
+            .execute(
+                "workspace-scan-staging-cleanup",
+                vec![S::new(
+                    "DELETE FROM workspace_scan_runs
+                     WHERE id=? AND project_id=? AND persistence_status='staging'",
+                    vec![V::Text(report.scan_id.clone()), V::Text(project_id.to_owned())],
+                )],
+            )
+            .await
+        {
+            eprintln!(
+                "Workspace scan {} staging cleanup deferred: {cleanup_error}",
+                report.scan_id
+            );
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Reclaim incomplete workspace scans left behind by a process crash.
+pub async fn cleanup_incomplete_scans_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+) -> Result<u64, String> {
+    let result = writer
+        .execute(
+            "workspace-scan-incomplete-reclaim",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "DELETE FROM workspace_scan_runs WHERE persistence_status='staging'",
+                vec![],
+            )],
+        )
+        .await?;
+    Ok(result.rows_affected)
+}
+
+#[cfg(test)]
 async fn persist_scan_report(
     pool: &sqlx::SqlitePool,
     project_id: &str,
     report: &WorkspaceScanReport,
-) -> Result<(), sqlx::Error> {
-    use std::collections::{HashMap, HashSet};
-
-    let mut tx = pool.begin().await?;
-    // A project can be re-pointed to a different workspace directory.
-    // Only compare scans of the same canonical root; otherwise every file in
-    // the new directory would be misreported as an add/delete in project history.
-    let previous_run = sqlx::query(
-        "SELECT id, truncated, scan_errors FROM workspace_scan_runs
-         WHERE project_id = ? AND root_path = ?
-         ORDER BY scanned_at_unix DESC, rowid DESC LIMIT 1",
-    )
-    .bind(project_id)
-    .bind(&report.root_path)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let previous_scan = previous_run.as_ref().map(|row| row.get::<String, _>("id"));
-    let previous_complete = previous_run.as_ref().is_some_and(|row| {
-        row.get::<i64, _>("truncated") == 0 && row.get::<i64, _>("scan_errors") == 0
-    });
-
-    let mut previous = HashMap::<String, (i64, Option<i64>)>::new();
-    if let Some(previous_id) = previous_scan.as_deref() {
-        let rows = sqlx::query(
-            "SELECT path, size_bytes, modified_unix FROM workspace_files WHERE scan_id = ?",
-        )
-        .bind(previous_id)
-        .fetch_all(&mut *tx)
-        .await?;
-        for row in rows {
-            previous.insert(
-                row.get("path"),
-                (row.get("size_bytes"), row.get("modified_unix")),
-            );
-        }
+) -> Result<(), String> {
+    let writer = crate::sqlite_writer::SqliteWriteQueue::start(pool.clone(), "workspace-scan-test")
+        .await
+        .map_err(|error| error.to_string())?;
+    let result = persist_scan_report_queued(pool, &writer, project_id, report).await;
+    let shutdown = writer.shutdown().await;
+    match (result, shutdown) {
+        (Ok(()), Ok(_)) => Ok(()),
+        (Err(error), _) => Err(error),
+        (Ok(()), Err(error)) => Err(error),
     }
-
-    sqlx::query(
-        "INSERT INTO workspace_scan_runs (
-            id, project_id, root_path, scanned_at_unix, total_files, total_bytes,
-            hashed_files, skipped_hash_files, scan_errors, truncated
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-    .bind(&report.scan_id)
-    .bind(project_id)
-    .bind(&report.root_path)
-    .bind(report.scanned_at_unix.min(i64::MAX as u64) as i64)
-    .bind(report.total_files.min(i64::MAX as usize) as i64)
-    .bind(report.total_bytes.min(i64::MAX as u64) as i64)
-    .bind(report.hashed_files.min(i64::MAX as usize) as i64)
-    .bind(report.skipped_hash_files.min(i64::MAX as usize) as i64)
-    .bind(report.scan_errors.min(i64::MAX as usize) as i64)
-    .bind(i64::from(report.truncated))
-    .execute(&mut *tx)
-    .await?;
-
-    for record in &report.semantic_records {
-        sqlx::query(
-            "INSERT INTO workspace_semantic_files (scan_id, path, language, analysis_json, analysis_error)
-             VALUES (?, ?, ?, ?, ?)",
-        )
-        .bind(&report.scan_id)
-        .bind(&record.path)
-        .bind(&record.language)
-        .bind(record.analysis_json.as_deref())
-        .bind(record.analysis_error.as_deref())
-        .execute(&mut *tx)
-        .await?;
-    }
-
-    let mut current_paths = HashSet::with_capacity(report.files.len());
-    let mut added = 0usize;
-    let mut modified = 0usize;
-    let mut unchanged = 0usize;
-    let mut unverified = 0usize;
-
-    for file in &report.files {
-        current_paths.insert(file.path.as_str());
-        let size = file.size_bytes.min(i64::MAX as u64) as i64;
-        sqlx::query(
-            "INSERT INTO workspace_files (scan_id, path, extension, size_bytes, modified_unix, sha256, hash_skipped)
-             VALUES (?, ?, ?, ?, ?, ?, ?)"
-        )
-        .bind(&report.scan_id).bind(&file.path).bind(file.extension.as_deref()).bind(size)
-        .bind(file.modified_unix.map(|v| v.min(i64::MAX as u64) as i64))
-        .bind(file.sha256.as_deref()).bind(i64::from(file.hash_skipped))
-        .execute(&mut *tx).await?;
-
-        if let Some((before_size, before_modified)) = previous.get(&file.path) {
-            let current_modified = file
-                .modified_unix
-                .map(|value| value.min(i64::MAX as u64) as i64);
-            if *before_size != size || *before_modified != current_modified {
-                modified += 1;
-                sqlx::query(
-                    "INSERT INTO project_file_changes (id, project_id, scan_id, path, change_type, origin)
-                     VALUES (?, ?, ?, ?, 'modified_unverified', 'observed')"
-                )
-                .bind(Uuid::new_v4().to_string()).bind(project_id).bind(&report.scan_id)
-                .bind(&file.path).execute(&mut *tx).await?;
-            } else {
-                unchanged += 1;
-            }
-        } else if previous_complete {
-            added += 1;
-            sqlx::query(
-                "INSERT INTO project_file_changes (id, project_id, scan_id, path, change_type, origin)
-                 VALUES (?, ?, ?, ?, 'added', 'observed')"
-            )
-            .bind(Uuid::new_v4().to_string()).bind(project_id).bind(&report.scan_id)
-            .bind(&file.path).execute(&mut *tx).await?;
-        } else if previous_scan.is_some() {
-            // A partial previous scan cannot prove that this path is newly added.
-            unverified += 1;
-        }
-    }
-
-    if previous_complete && !report.truncated && report.scan_errors == 0 {
-        for (path, (_before_size, _before_modified)) in &previous {
-            if !current_paths.contains(path.as_str()) {
-                sqlx::query(
-                    "INSERT INTO project_file_changes (id, project_id, scan_id, path, change_type, origin)
-                     VALUES (?, ?, ?, ?, 'deleted', 'observed')"
-                )
-                .bind(Uuid::new_v4().to_string()).bind(project_id).bind(&report.scan_id)
-                .bind(path).execute(&mut *tx).await?;
-            }
-        }
-    }
-
-    let summary = serde_json::json!({
-        "scan_id": report.scan_id,
-        "root_path": report.root_path,
-        "total_files": report.total_files,
-        "total_bytes": report.total_bytes,
-        "hashed_files": report.hashed_files,
-        "scan_errors": report.scan_errors,
-        "scan_error_samples": report.scan_error_samples,
-        "directories_visited": report.directories_visited,
-        "max_depth": report.max_depth,
-        "excluded_directories": report.excluded_directories,
-        "scan_status": report.scan_status,
-        "truncated": report.truncated,
-        "semantic": { "analyzed": report.semantic_analyzed_files, "errors": report.semantic_error_files, "skipped": report.semantic_skipped_files },
-        "delta": { "added": added, "modified": modified, "unchanged": unchanged, "unverified": unverified }
-    });
-    sqlx::query(
-        "INSERT INTO project_memory (id, project_id, memory_type, memory_key, content_json, source_scan_id)
-         VALUES (?, ?, 'workspace_scan', 'latest', ?, ?)
-         ON CONFLICT(project_id, memory_type, memory_key) DO UPDATE SET
-            content_json = excluded.content_json, source_scan_id = excluded.source_scan_id,
-            updated_at = CURRENT_TIMESTAMP"
-    )
-    .bind(Uuid::new_v4().to_string()).bind(project_id)
-    .bind(summary.to_string()).bind(&report.scan_id).execute(&mut *tx).await?;
-
-    tx.commit().await?;
-    Ok(())
 }
 
 fn api_error(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) {
@@ -614,7 +826,7 @@ pub async fn scan_project(
 
     let report = result.map_err(|e| api_error(StatusCode::BAD_REQUEST, e))?;
 
-    persist_scan_report(&state.agent_db, &id, &report)
+    persist_scan_report_queued(&state.agent_db, &state.agent_writer, &id, &report)
         .await
         .map_err(|e| {
             api_error(
