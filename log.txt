@@ -771,3 +771,28 @@ All ceilings above are implementation bounds, not measured performance claims. F
   - `fd1da02038acab110fa51b1458642e47d447ae21` main-path fallback initializer compatibility.
   - `083ad5681ac3be885a2340d1d2b5a0d653420821` follow-up validation tests.
 - Important status: this commit establishes the bounded decision contract only. The main query handler does not yet execute the second SQLite/Chunk/Elasticsearch retrieval pass. That wiring, final Evidence re-selection, Windows compilation/tests, and ES E2E remain outstanding. No runtime was started, no durable Knowledge data was modified, and CI remains manually dispatchable only.
+
+
+### Bounded iterative SQLite/Chunk/Elasticsearch Evidence retrieval wired (2026-12-17)
+
+- Connected the previously added `needs_more_evidence` / `follow_up_queries` contract to the Main Query Handler.
+- The handler now performs at most one follow-up round and accepts at most two validated queries:
+  1. Run hybrid BM25/ANN retrieval for each follow-up query and retain only new Chunk IDs.
+  2. Limit the entire follow-up round to four additional Chunk bodies.
+  3. Resolve those bodies through the Workspace-only 224 KiB pre-allocation bounded reader.
+  4. Stage each bounded batch into the same execution-scoped Elasticsearch Documents index.
+  5. Wait for Bulk item ACK before explicitly dropping the source Read Buffer.
+  6. Refresh Documents once after the bounded follow-up ingestion pass.
+  7. Search Documents for the follow-up queries, filter results to IDs actually staged in this pass, and stage those records into Evidence.
+  8. Refresh Evidence and re-read the new Evidence from Elasticsearch. No follow-up source Chunk body is retained as the selector input after the Bulk ACK.
+  9. Merge at most four newly re-read Evidence records with the initial bounded candidates and invoke Evidence selection again.
+- The final Evidence read now searches both the original question and the bounded follow-up queries, deduplicates by Chunk ID, and verifies that every finally selected ID is present before context assembly.
+- The one-round guard clears any further continuation request after the pass. This prevents an unbounded model-directed retrieval loop; a later design change would need an explicit total time/byte/candidate budget before allowing more rounds.
+- Added follow-up counts and search queries to Evidence-selection metadata.
+- Required Workspace mode returns 503 on follow-up ingestion/visibility failures rather than silently constructing a partial ES-backed answer. Optional mode logs failures and retains the validated initial evidence path.
+- A small conversion helper moves Evidence fields out of Elasticsearch response Values into the existing RetrievedChunk structure.
+- Commits:
+  - `dd1167895e66ceab5498fdb2d87c36b833abad01` initial one-round follow-up ingestion/re-read/reselection.
+  - `6b5a7eed9a9a168ecc56549110590ce39caf8cde` final Evidence read includes follow-up query results.
+  - `b5a2af5d31328e925f3602fd085351af1abcd2bb` enforce one-round stop and record follow-up metadata.
+- Validation status: source-level review only. Windows rustfmt, cargo check, Clippy, unit tests, and real Elasticsearch E2E have not run. Automatic CI remains paused; no runtime was started and no durable Item/Chunk/Generation data or Elasticsearch configuration was changed.
