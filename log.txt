@@ -744,3 +744,11 @@ All ceilings above are implementation bounds, not measured performance claims. F
 
 - Follow-up: also explicitly drops the Cold Archive fallback body vector before inference, after its selected evidence has been staged and the bounded prompt has been assembled.
 - Commit: `24f01a97208d692793c91c511570ece16597d786`.
+
+
+### Evidence completeness gate (2026-12-17)
+
+- Required Elasticsearch mode now verifies that every selected Chunk ID is present in the Evidence re-read before context assembly.
+- A partial ES Evidence result no longer silently produces a partial answer in required mode.
+- Optional mode clears the partial ES result and falls back to the bounded local candidate set as a whole, avoiding mixed evidence from two different retrieval views.
+- Commit: `72106b0bdc963b27cc71eec9b309111837f1d24c`.
