@@ -94,17 +94,17 @@ jobs:
           $dataPath = [IO.Path]::GetFullPath((Join-Path $installRoot 'data')).Replace([char]92, [char]47)
           $logsPath = [IO.Path]::GetFullPath((Join-Path $installRoot 'logs')).Replace([char]92, [char]47)
           @'
-cluster.name: crai-ci
-node.name: crai-ci-node
-discovery.type: single-node
-network.host: 127.0.0.1
-http.host: 127.0.0.1
-http.port: 9200
-transport.host: 127.0.0.1
-path.data: "$dataPath"
-path.logs: "$logsPath"
-xpack.security.enabled: false
-'@ | Set-Content -LiteralPath $configPath -Encoding utf8
+          cluster.name: crai-ci
+          node.name: crai-ci-node
+          discovery.type: single-node
+          network.host: 127.0.0.1
+          http.host: 127.0.0.1
+          http.port: 9200
+          transport.host: 127.0.0.1
+          path.data: "$dataPath"
+          path.logs: "$logsPath"
+          xpack.security.enabled: false
+          '@ | Set-Content -LiteralPath $configPath -Encoding utf8
 
           if (-not (Test-Path -LiteralPath $esBatch -PathType Leaf)) {
             throw "Elasticsearch launcher was not installed: $esBatch"
