@@ -1112,3 +1112,13 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - The test deliberately skips only when Elasticsearch is not configured; the CI job sets `CRAI_ELASTICSEARCH_REQUIRED=true`, so a missing CI service fails rather than silently skipping.
 - The test does not download or launch Qwen4, does not use user-local SQLite/Knowledge data, and only creates a unique temporary Chunk fixture and isolated SQLite files.
 - This is a newly added test harness, **not yet a verified PASS**. A fresh Windows Actions run must compile and execute it; any compile/runtime failures must be fixed before calling Full Chat HTTP E2E complete.
+
+
+## Run 904 findings and Vercel visual-only behavior (2026-12-17)
+
+- GitHub Actions Run 904 (50009491892) reached all jobs. Frontend passed, including the new Vercel root-path production build and static asset-path contract; Game E2E SDK passed; Asset Agent passed.
+- Backend format and cargo check passed. Backend Clippy failed while compiling the new test target with one concrete error: backend/src/chat_http_e2e.rs called WorkspaceManager::refresh_index, which was private (E0624). No Full Chat HTTP E2E runtime assertions executed in this run.
+- Corrective change: expose refresh_index as pub(crate) so the in-crate HTTP integration harness can explicitly refresh the execution-scoped Reasoning index before deterministic assertions. This does not change runtime behavior or external API visibility.
+- Vercel visual-only behavior: production pages hosted on *.vercel.app now skip the /health probe entirely, remain disconnected from Backend/Runtime, and label the connection panel as Vercel Preview / Visual Only / Disabled. This prevents a static SPA fallback response from being mistaken for a live Backend and prevents startup API polling. Local development and non-Vercel builds retain their normal Backend checks.
+- Vercel's GitHub deployment status continues to report Deployment rate limited — retry in 24 hours; the source/build contract is ready, but the live crai-six.vercel.app redeployment cannot be confirmed until Vercel accepts a new deployment.
+- The corrective source changes below require a fresh CI run. Full Chat HTTP E2E remains pending until that run executes the test with CI Elasticsearch and reports PASS.

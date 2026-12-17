@@ -263,6 +263,11 @@ type KnowledgePipelineStatus = {
   generation_count?: number
 }
 
+const VISUAL_ONLY_PREVIEW =
+  import.meta.env.PROD &&
+  typeof window !== 'undefined' &&
+  window.location.hostname.endsWith('.vercel.app')
+
 const API_BASE = '/api'
 
 type ApiErrorBody = {
@@ -1017,6 +1022,11 @@ function App() {
   }
 
   const checkBackend = useCallback(async () => {
+    if (VISUAL_ONLY_PREVIEW) {
+      setBackendStatus('disconnected')
+      setRuntime('disconnected')
+      return
+    }
     try {
       const response = await fetch('/health', { cache: 'no-store' })
       const connected = response.ok
@@ -1045,6 +1055,11 @@ function App() {
   }, [])
 
   useEffect(() => {
+    if (VISUAL_ONLY_PREVIEW) {
+      setBackendStatus('disconnected')
+      setRuntime('disconnected')
+      return
+    }
     let cancelled = false
     let inFlight = false
     const refreshBackend = async () => {
@@ -3055,12 +3070,12 @@ ${fileContext}`
 
           <div className="connection-row">
             <span className="connection-dot online" />
-            Web <code>:5173</code>
+            Web <code>{VISUAL_ONLY_PREVIEW ? 'VERCEL PREVIEW' : ':5173'}</code>
           </div>
 
           <div className="connection-row">
-            <span className="connection-dot online" />
-            Backend <code>:8080</code>
+            <span className={`connection-dot ${backendStatus === 'connected' ? 'online' : 'offline'}`} />
+            Backend <code>{VISUAL_ONLY_PREVIEW ? 'VISUAL ONLY' : ':8080'}</code>
           </div>
 
           <div className="connection-row">
@@ -3069,7 +3084,7 @@ ${fileContext}`
                 runtime === 'connected' ? 'online' : 'offline'
               }`}
             />
-            Runtime <code>{runtimeInfo?.runtime_url ? runtimeInfo.runtime_url.replace(/^https?:\/\//, '') : 'Unknown'}</code>
+            Runtime <code>{VISUAL_ONLY_PREVIEW ? 'DISABLED' : runtimeInfo?.runtime_url ? runtimeInfo.runtime_url.replace(/^https?:\/\//, '') : 'Unknown'}</code>
           </div>
         </section>
 
@@ -3077,8 +3092,8 @@ ${fileContext}`
           <div className="security-mark">⬡</div>
 
           <div>
-            <strong>LOCAL FIRST</strong>
-            <span>No cloud dependency</span>
+            <strong>{VISUAL_ONLY_PREVIEW ? 'VISUAL PREVIEW' : 'LOCAL FIRST'}</strong>
+            <span>{VISUAL_ONLY_PREVIEW ? 'Backend and Runtime intentionally offline' : 'No cloud dependency'}</span>
           </div>
         </div>
       </aside>

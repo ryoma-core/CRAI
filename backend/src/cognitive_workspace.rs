@@ -545,7 +545,7 @@ impl WorkspaceManager {
         Ok(indexed)
     }
 
-    async fn refresh_index(&self, kind: WorkspaceIndex) -> Result<(), String> {
+    pub(crate) async fn refresh_index(&self, kind: WorkspaceIndex) -> Result<(), String> {
         let url = self.url(&format!("{}/_refresh", self.index_name(kind)))?;
         let response = self
             .authenticated(self.client.post(&url))
