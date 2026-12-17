@@ -9229,6 +9229,8 @@ async fn chat(
                         .take(6)
                         .map(|chunk| chunk.chunk_id.clone())
                         .collect(),
+                    needs_more_evidence: false,
+                    follow_up_queries: Vec::new(),
                     reasoning_summary:
                         "Runtime admission unavailable; highest-ranked evidence retained.".into(),
                     source: "retrieval_rank_fallback",
@@ -9242,6 +9244,8 @@ async fn chat(
                     .take(8)
                     .map(|chunk| chunk.chunk_id.clone())
                     .collect(),
+                needs_more_evidence: false,
+                follow_up_queries: Vec::new(),
                 reasoning_summary: "Direct retrieval path; retained highest-ranked candidates."
                     .into(),
                 source: "retrieval_rank_direct",
