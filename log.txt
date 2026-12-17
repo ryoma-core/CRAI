@@ -597,3 +597,11 @@ Inspected both Backend and Frontend source rather than assuming the ACK route wa
 - If the selector returns no valid IDs, the handler falls back to the bounded ranked candidate set (maximum eight), records the fallback source/reason, and avoids an empty ES Evidence context caused by invalid model output.
 - This prevents a model-generated ID outside the authoritative retrieval candidate set from silently suppressing valid evidence or causing an avoidable required-workspace failure.
 - Commit: `32260f6689df7450688d5e0a50e12860db25a530`.
+
+
+### Search response byte-budget test coverage (2026-12-17)
+
+- Factored the incremental response append/cap check into `append_bounded_response_chunk`, shared by direct Workspace search and cross-index Agent context search.
+- Added a unit test for exact-cap acceptance, over-cap rejection, and no partial append on rejection.
+- Commit: `4385006cbc4ee151a66776a1dc2b53b58ebe33d0`.
+- This tests the in-memory byte-budget primitive; the actual HTTP streaming path still requires Windows Elasticsearch E2E validation.
