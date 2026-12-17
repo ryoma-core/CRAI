@@ -3757,3 +3757,22 @@ Next:
   paths. This is a CI configuration correction, not an application-data
   change.
 - Follow-up workflow commit: 92df5708431fa0b59dc1827285b1ec97913baa4e.
+
+
+2026-12-17 — CI run 807: invalid YAML caused by PowerShell here-string delimiter
+--------------------------------------------------------------------------------
+- GitHub rejected the workflow before creating any jobs. The reported parser
+  location was .github/workflows/backend-ci.yml around line 107.
+- Root cause: the PowerShell here-string used a double-quoted opener (@")
+  indented inside a YAML block scalar, while its closing delimiter ( "@ ) was
+  at column zero in the embedded script. That delimiter escaped the YAML
+  block-scalar indentation and made the workflow invalid.
+- Corrected the generated Elasticsearch configuration to use a single-quoted
+  PowerShell here-string (@' ... '@), keeping the terminator indented at the
+  same PowerShell/YAML script indentation. This avoids interpolation and
+  keeps the full script inside the YAML literal block.
+- Workflow correction committed as 409225e32ae7137aad3b709eef7926f084d78c2e.
+- Static validation: confirmed matching @' and '@ delimiters and verified
+  the opener/terminator remain inside the run: YAML block. GitHub Actions
+  execution result is pending; Elasticsearch startup, Backend tests and
+  Release Build are not yet verified.
