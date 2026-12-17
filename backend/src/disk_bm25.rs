@@ -1115,6 +1115,47 @@ mod tests {
     }
 
     #[test]
+    fn disk_chunk_batch_load_preserves_requested_order_and_content() {
+        let root = std::env::temp_dir().join(format!("crai-disk-chunk-batch-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let source = root.join("chunks.jsonl");
+        let mut file = File::create(&source).unwrap();
+        for (id, content) in [
+            ("first", "first bounded payload"),
+            ("second", "second bounded payload"),
+            ("third", "third bounded payload"),
+        ] {
+            writeln!(
+                file,
+                "{}",
+                serde_json::json!({
+                    "chunk_id": id,
+                    "document_id": format!("doc-{id}"),
+                    "source_path": format!("docs/{id}.md"),
+                    "extension": "md",
+                    "source_size_bytes": content.len(),
+                    "chunk_index": 0,
+                    "content": content
+                })
+            )
+            .unwrap();
+        }
+        drop(file);
+
+        let index = DiskBm25Index::build_for_chunks(&source).unwrap();
+        let loaded = index.load_chunks(&["third", "first", "missing"]);
+        assert_eq!(
+            loaded.iter().map(|record| record.chunk_id.as_str()).collect::<Vec<_>>(),
+            vec!["third", "first"]
+        );
+        assert_eq!(loaded[0].content, "third bounded payload");
+        assert_eq!(loaded[1].document_id, "doc-first");
+
+        drop(index);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn disk_bm25_matches_in_memory_scores_and_order() {
         let root = std::env::temp_dir().join(format!("crai-disk-bm25-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
