@@ -22,4 +22,4 @@ for (const asset of assets) {
   await access(file)
 }
 
-process.stdout.write('PASS: Vercel root deployment references ' + assets.length + ' existing root-relative assets.\\n')
+process.stdout.write('PASS: Vercel root deployment references ' + assets.length + ' existing root-relative assets.\n')
