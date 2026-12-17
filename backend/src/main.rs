@@ -8666,6 +8666,16 @@ async fn chat(
                 ranked_chunk_refs.chunks(WORKSPACE_CHUNK_BATCH_SIZE).enumerate()
             {
                 let chunk_batch = retriever.load_ranked_chunk_batch(ranked_batch);
+                if chunk_batch.len() != ranked_batch.len() {
+                    workspace_staging_succeeded = false;
+                    eprintln!(
+                        "Cognitive Workspace batch {} could not resolve every selected Chunk body (expected {}, loaded {}).",
+                        batch_index + 1,
+                        ranked_batch.len(),
+                        chunk_batch.len()
+                    );
+                    break;
+                }
                 let first_rank = batch_index * WORKSPACE_CHUNK_BATCH_SIZE;
                 let document_records = chunk_batch
                     .iter()
