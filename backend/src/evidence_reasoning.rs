@@ -452,6 +452,20 @@ mod tests {
         assert!(!contains_hangul("Kerberos authentication failure"));
     }
 
+    #[tokio::test]
+    async fn english_query_bypasses_translation_runtime() {
+        let client = reqwest::Client::new();
+        let translated = translate_korean_retrieval_query(
+            &client,
+            "http://127.0.0.1:1",
+            "unused-model",
+            "Kerberos authentication failure in Active Directory",
+        )
+        .await
+        .unwrap();
+        assert_eq!(translated, "Kerberos authentication failure in Active Directory");
+    }
+
     #[test]
     fn protects_technical_identifiers_and_inline_code() {
         let query = "Active Directory에서 `Get-ADUser -Identity alice`와 Kerberos 오류를 분석해 줘";
