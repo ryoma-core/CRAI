@@ -4729,7 +4729,7 @@ mod observability_provenance_tests {
 
 #[cfg(test)]
 mod agent_runtime_observability_tests {
-    use super::record_agent_runtime_event;
+    use super::{record_agent_runtime_event, AgentRuntimeEventInput};
     use serde_json::json;
     use sqlx::{sqlite::SqlitePoolOptions, Row};
 
