@@ -41,7 +41,7 @@ The runtime must not count mapped virtual bytes as resident RAM. Telemetry must 
 - Windows-only `ExpertWeightReader` now connects the manifest to `WeightManager`. Construction verifies the mapped model file size exactly matches the manifest's declared file size. `map_tensor(ExpertId, tensor_name)` resolves the exact registered range and maps only that tensor window; unknown experts/tensors and file-size mismatches fail closed. Returned `MappedExpertTensor` retains the mapped view through RAII.
 - The reader maps one tensor per call rather than mapping an entire Expert's tensors eagerly. Callers should stage/consume and drop each view before requesting more ranges to keep view lifetime bounded.
 - `ExpertDispatchCoordinator` accepts backend-provided layer-scoped Router selections, validates the complete route batch against the manifest, records distinct Expert observations atomically, and produces an opaque residency plan from `ExpertCachePlanner`.
-- `map_selected_tensor` requires an Expert present in the supplied coordinator-generated plan before delegating to `ExpertWeightReader`. This connects route decisions to exact file-backed tensor bytes without pretending to implement model-specific Router math.
+- The dispatch plan distinguishes the current batch's `routed_experts` from `cache_resident_experts`. `map_routed_tensor` allows any Expert selected by the current Router batch to be read from the file-backed tier, even if its hot-cache observation threshold has not been reached. `map_cached_tensor` is separately gated by the cache residency plan. A cold active Expert must never become unavailable merely because it is not hot.
 
 ## Explicit non-claims
 
@@ -90,6 +90,11 @@ The initial file-backed policy can use Windows demand-paged mmap as the canonica
 - Added model-independent `runtime-core/src/expert_dispatch.rs` with `ExpertDispatchCoordinator`, opaque `ExpertDispatchPlan`, and snapshot/error types.
 - Construction registers every Expert in the verified manifest with `ExpertCachePlanner`, using the descriptor's validated aggregate tensor byte count as its cache-cost estimate.
 - Backend adapters submit a batch of layer-scoped `ExpertId` values through `observe_routes`. Duplicate IDs in one batch count once. The full batch is validated before mutation and observations are applied to a cloned planner, then published atomically; an unknown Expert or counter failure cannot partially update the hotness state.
-- The resulting plan is an opaque coordinator-created value. `map_selected_tensor` refuses an Expert not present in that plan, then maps only the named tensor through `ExpertWeightReader`.
+- The resulting plan is an opaque coordinator-created value with separate active-route and cache-residency sets. `map_routed_tensor` permits current active Experts to be fetched from the file-backed tier even when cold; `map_cached_tensor` only permits Experts selected for cache residency.
 - This is the seam where a future llama.cpp/native backend adapter can translate real Router outputs into canonical IDs. It does not parse logits, execute a Router, prefetch experts, allocate Host/pinned memory, or submit CUDA transfers.
 - Added source-level tests for route hotness, duplicate route IDs, selected tensor mapping, capacity exclusion, and rejection of an unknown route without partial state mutation. Tests remain unexecuted.
+
+
+## Active route versus cache residency correction
+
+The dispatch contract explicitly separates execution availability from hot-cache promotion. Every valid Expert selected by the current Router batch must remain readable from the canonical file-backed weight store, regardless of the cache planner's observation threshold or VRAM capacity. The residency plan only decides which Experts are candidates for cache promotion; it must never gate whether an active route can execute. `ExpertDispatchPlan` therefore carries both the current batch's routed Expert IDs and the planner's cache-resident placements. `map_routed_tensor` uses the former, while `map_cached_tensor` uses the latter.
