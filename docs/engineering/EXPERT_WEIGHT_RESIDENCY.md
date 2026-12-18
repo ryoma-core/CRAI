@@ -143,3 +143,16 @@ The process-level `PinnedHostMemoryManager` now owns the shared `ResourceBudget`
 - `TransferCoordinator` now retains a composite containing the adapter/event-stream owner, pinned source, and destination device allocation/context. Neither endpoint nor adapter-owned event resources can be released until completion is reconciled, including when the caller drops its `TrackedCudaTransfer`.
 - Submission is marked in the coordinator before calling the adapter, eliminating a fallible ownership transition after DMA may have been queued. Adapter submission errors must guarantee that no DMA was enqueued; uncertain submission state must be drained/reconciled before returning.
 - Fake-adapter source tests cover context mismatch rejection, source/destination/context retention through event completion, cleanup when submission is rejected before enqueue, and adapter retention after the tracked handle is dropped. `TrackedCudaTransfer` polls/waits through the exact adapter instance that created its event. Tests remain unexecuted. No concrete CUDA runtime, stream, event, allocator, device reset, or kernel path has been implemented.
+
+### Ordered CUDA shutdown barrier
+
+The runtime now has an explicit shutdown contract spanning transfer admission, device allocations, backend work, and native context synchronization.
+
+1. `TransferCoordinator::begin_shutdown` atomically closes new transfer admission. A lease that was reserved but not yet promoted to submitted is rejected by `mark_submitted` and releases its unsubmitted reservation.
+2. `CudaContext::begin_shutdown` closes new `CudaDeviceBuffer` allocation admission. Each accepted device buffer registers a live allocation; its registration is released only after the native allocation owner drops.
+3. `CudaTransferAdapter::begin_shutdown` stops new backend work and serializes with in-progress submissions. It must be idempotent because shutdown can be retried after a partial backend failure.
+4. The completion watcher continues polling tracked events and reconciling detached transfer IDs. `TransferCoordinator::wait_until_drained` blocks until all transfer records are gone. It never treats timeout as permission to free memory.
+5. `CudaContext::wait_for_allocations` waits until every registered device allocation has dropped.
+6. Only after transfer and allocation drain does `CudaTransferAdapter::synchronize` synchronize the native context. A successful `CudaShutdownReport` means the caller can drop all remaining context/adapter owners; native context destruction occurs when the final backend owner is dropped.
+
+`CudaShutdownCoordinator::finish` is retryable after timeout. The event watcher must remain active concurrently with `finish`; a detached transfer without a live reconciliation owner intentionally causes a timeout rather than unsafe cleanup. This is lifecycle orchestration and fake-adapter coverage only, not a concrete CUDA runtime implementation.
