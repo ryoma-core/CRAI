@@ -6,7 +6,7 @@
 
 use std::{
     sync::{Arc, Condvar, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use crate::budget::{BudgetError, BudgetKind, BudgetLease, ResourceBudget};
@@ -234,7 +234,7 @@ mod tests {
     impl CudaTransferAdapter for FakeCudaAdapter {
         fn context_id(&self) -> u64 { self.context }
         fn begin_shutdown(&self) -> Result<(), CudaTransferError> { Ok(()) }
-        fn synchronize(&self) -> Result<(), CudaTransferError> { Ok(()) }
+        fn synchronize(&self, _timeout: Duration) -> Result<(), CudaTransferError> { Ok(()) }
         fn submit_host_to_device(&self, source: *const u8, _destination: &CudaDeviceBuffer, _bytes: u64) -> Result<CudaTransferEvent, CudaTransferError> {
             if source.is_null() { return Err(CudaTransferError::Backend("null source".into())); }
             Ok(CudaTransferEvent(7))
@@ -428,7 +428,7 @@ mod tests {
     impl CudaTransferAdapter for RejectingCudaAdapter {
         fn context_id(&self) -> u64 { self.context }
         fn begin_shutdown(&self) -> Result<(), CudaTransferError> { Ok(()) }
-        fn synchronize(&self) -> Result<(), CudaTransferError> { Ok(()) }
+        fn synchronize(&self, _timeout: Duration) -> Result<(), CudaTransferError> { Ok(()) }
         fn submit_host_to_device(
             &self,
             _source: *const u8,
@@ -481,7 +481,7 @@ mod tests {
     impl CudaTransferAdapter for DropObservedCudaAdapter {
         fn context_id(&self) -> u64 { self.context }
         fn begin_shutdown(&self) -> Result<(), CudaTransferError> { Ok(()) }
-        fn synchronize(&self) -> Result<(), CudaTransferError> { Ok(()) }
+        fn synchronize(&self, _timeout: Duration) -> Result<(), CudaTransferError> { Ok(()) }
         fn submit_host_to_device(
             &self,
             _source: *const u8,
@@ -768,7 +768,8 @@ pub trait CudaTransferAdapter: Send + Sync {
     fn begin_shutdown(&self) -> Result<(), CudaTransferError>;
 
     /// Synchronizes the native context after tracked transfers are reconciled.
-    fn synchronize(&self) -> Result<(), CudaTransferError>;
+    /// Implementations must honor the supplied remaining shutdown timeout.
+    fn synchronize(&self, timeout: Duration) -> Result<(), CudaTransferError>;
 
     fn submit_host_to_device(
         &self,
@@ -877,9 +878,12 @@ impl CudaShutdownCoordinator {
     /// and the caller may retry after the outstanding work is resolved.
     pub fn finish(&self, timeout: Duration) -> Result<CudaShutdownReport, CudaTransferError> {
         if !self.started { return Err(CudaTransferError::ShutdownNotStarted); }
+        let started_at = Instant::now();
         self.transfers.wait_until_drained(timeout)?;
-        self.context.wait_for_allocations(timeout)?;
-        self.adapter.synchronize()?;
+        let remaining = timeout.saturating_sub(started_at.elapsed());
+        self.context.wait_for_allocations(remaining)?;
+        let remaining = timeout.saturating_sub(started_at.elapsed());
+        self.adapter.synchronize(remaining)?;
         Ok(CudaShutdownReport {
             transfers: self.transfers.snapshot(),
             context: self.context.snapshot(),
