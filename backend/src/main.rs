@@ -9202,7 +9202,7 @@ async fn chat(
             json!({
                 "candidate_count": retrieval_candidate_count,
                 "vector_channel_available": vector_usable,
-                "retrieval_strategy": "sqlite_fts5_navigation_catalog",
+                "retrieval_strategy": "sqlite_item_navigation_on_demand",
                 "retrieval_route_plan": retrieval_route_plan.as_json()
             }),
         );
@@ -9244,8 +9244,8 @@ async fn chat(
             "per_query_fusion_limit": retrieval_top_k.saturating_mul(4),
             "per_query_channel_candidate_limit": retrieval_top_k.saturating_mul(16),
             "channels": {
-                "sqlite_fts5": { "enabled": true, "score_semantics": "SQLite FTS5 rank" },
-                "bm25_artifact": { "enabled": false, "reason": "not used by Navigation runtime" },
+                "sqlite_item_navigation": { "enabled": true, "score_semantics": "classified Item path candidate + on-demand Chunk lexical match" },
+                "bm25_artifact": { "enabled": false, "reason": "offline evaluation only; not used by Navigation runtime" },
                 "ann": {
                     "enabled": primary_vector_usable,
                     "model_id": Value::Null,
