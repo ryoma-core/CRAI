@@ -3602,7 +3602,7 @@ pub(crate) enum AgentAction {
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-struct PatchFile {
+pub(crate) struct PatchFile {
     path: String,
     expected_sha256: String,
     #[serde(default)]
@@ -13466,7 +13466,7 @@ pub(crate) async fn attach_agent_run_verification_in_writer_transaction(
         "UPDATE agent_runs SET status=?,result_json=?,error_text=?,updated_at_unix=?,
          finished_at_unix=COALESCE(finished_at_unix,?) WHERE id=? AND project_id=?",
     )
-    .bind(run_status.clone())
+    .bind(run_status)
     .bind(results.to_string())
     .bind(next_error)
     .bind(now)
@@ -15072,11 +15072,11 @@ pub(crate) async fn resume_run_impl(
     {
         match run_tool_followup(ToolFollowupRequest {
             state: state.clone(),
-            project_id: (&project_id).to_owned(),
-            run_id: (&run_id).to_owned(),
-            request_payload: (&request_payload).to_owned(),
-            previous_answer: (&initial_answer).to_owned(),
-            action_results: (&results).to_owned(),
+            project_id: project_id.to_owned(),
+            run_id: run_id.to_owned(),
+            request_payload: request_payload.to_owned(),
+            previous_answer: initial_answer.to_owned(),
+            action_results: results.to_owned(),
             current_action_count: all_actions.len(),
             role: AgentRole::Developer,
             allow_one_more_action_round: true,
@@ -15252,11 +15252,11 @@ pub(crate) async fn resume_run_impl(
                 );
                 match run_tool_followup(ToolFollowupRequest {
                     state: state.clone(),
-                    project_id: (&project_id).to_owned(),
-                    run_id: (&run_id).to_owned(),
-                    request_payload: (&request_payload).to_owned(),
-                    previous_answer: (&repair_context).to_owned(),
-                    action_results: (&results).to_owned(),
+                    project_id: project_id.to_owned(),
+                    run_id: run_id.to_owned(),
+                    request_payload: request_payload.to_owned(),
+                    previous_answer: repair_context.to_owned(),
+                    action_results: results.to_owned(),
                     current_action_count: all_actions.len(),
                     role: AgentRole::Developer,
                     allow_one_more_action_round: true,
@@ -15421,11 +15421,11 @@ pub(crate) async fn resume_run_impl(
     if execution_error.is_none() && !cancellation_requested && round2.is_some() {
         match run_tool_followup(ToolFollowupRequest {
             state: state.clone(),
-            project_id: (&project_id).to_owned(),
-            run_id: (&run_id).to_owned(),
-            request_payload: (&request_payload).to_owned(),
-            previous_answer: (&tool_feedback).to_owned(),
-            action_results: (&results).to_owned(),
+            project_id: project_id.to_owned(),
+            run_id: run_id.to_owned(),
+            request_payload: request_payload.to_owned(),
+            previous_answer: tool_feedback.to_owned(),
+            action_results: results.to_owned(),
             current_action_count: all_actions.len(),
             role: AgentRole::Reviewer,
             allow_one_more_action_round: false,

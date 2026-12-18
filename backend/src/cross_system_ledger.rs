@@ -190,12 +190,11 @@ fn causation_id_from_payload(payload: &Value) -> Result<Option<String>, String> 
     }
 }
 
-fn validate_causation_parent<'a>(
-    connection: &'a mut SqliteConnection,
+async fn validate_causation_parent(
+    connection: &mut SqliteConnection,
     project_id: String,
     payload_json: String,
-) -> impl std::future::Future<Output = Result<Option<String>, String>> + Send + 'a {
-    async move {
+) -> Result<Option<String>, String> {
         let payload: Value = serde_json::from_str(&payload_json)
             .map_err(|error| format!("Causation payload parsing failed: {error}"))?;
         let Some(causation_id) = causation_id_from_payload(&payload)? else {
@@ -214,7 +213,6 @@ fn validate_causation_parent<'a>(
             );
         }
         Ok(Some(causation_id))
-    }
 }
 
 fn event_hash(
