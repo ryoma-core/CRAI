@@ -8347,7 +8347,9 @@ async fn chat(
     if let Some(query) = user_query.clone() {
         query_execution_id = Some(Uuid::new_v4().to_string());
         retrieval_run_id = Some(Uuid::new_v4().to_string());
-        let retriever = retriever::Retriever::new();
+        let active_generation_id = tokio::fs::read_to_string(
+            state.knowledge_root.join("State").join("active-generation.txt"),
+        ).await.ok().map(|value| value.trim().to_string()).filter(|value| !value.is_empty());
         // Translate Korean once with the already-loaded General model before
         // planning/retrieval. Keep the original query untouched for conversation
         // history and final response language.
@@ -8679,9 +8681,11 @@ async fn chat(
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error":"Navigation catalog search failed","details":error})),
         ))?;
-        let retrieval_trace = retriever
-            .search_hybrid_chunk_refs_with_trace(Vec::new(), 0)
-            .await.1;
+        let retrieval_trace = retriever::RetrievalRunTrace {
+            channel_hits: Vec::new(),
+            channel_metrics: Vec::new(),
+            fallback_reasons: Vec::new(),
+        };
         let knowledge_candidate_count = ranked_chunk_refs.len();
         let archive_fallback_attempted = knowledge_candidate_count < 2;
         let mut archive_chunks = Vec::<retriever::RetrievedChunk>::new();
@@ -9056,8 +9060,8 @@ async fn chat(
         // Keep the exact retrieved evidence attached to this QueryExecution.
         // The durable Knowledge Generation remains authoritative; these rows
         // are temporary execution context and are cascade-deleted on release.
-        let primary_vector_usable = retriever.vector_index_usable();
-        let secondary_vector_usable = retriever.secondary_vector_index_usable();
+        let primary_vector_usable = false;
+        let secondary_vector_usable = false;
         let vector_usable = primary_vector_usable || secondary_vector_usable;
         let retrieval_route_plan = query_planner::RetrievalRoutePlan::for_question(
             &retrieval_query,
@@ -9122,7 +9126,7 @@ async fn chat(
             }),
         );
         let retrieval_status =
-            if knowledge_candidate_count == 0 && retriever.generation_id().is_none() {
+            if knowledge_candidate_count == 0 && active_generation_id.is_none() {
                 "failed"
             } else if knowledge_candidate_count == 0 && archive_fallback_count > 0 {
                 "partial"
@@ -9155,7 +9159,7 @@ async fn chat(
                 "queries": queries,
                 "query_count": query_count
             },
-            "generation_id": retriever.generation_id(),
+            "generation_id": active_generation_id,
             "top_k": retrieval_top_k,
             "per_query_fusion_limit": retrieval_top_k.saturating_mul(4),
             "per_query_channel_candidate_limit": retrieval_top_k.saturating_mul(16),
@@ -9163,16 +9167,16 @@ async fn chat(
                 "bm25": { "enabled": true, "score_semantics": "BM25 score" },
                 "ann": {
                     "enabled": primary_vector_usable,
-                    "model_id": retriever.ann_model_id(),
-                    "index_state": retriever.vector_index_state(),
+                    "model_id": Value::Null,
+                    "index_state": "disabled_navigation_catalog",
                     "score_semantics": "HNSW distance; lower is nearer"
                 },
                 "ann_secondary": {
                     "enabled": secondary_vector_usable,
-                    "provider_model_id": retriever.secondary_embedding_model_id(),
-                    "index_model_id": retriever.secondary_ann_model_id(),
-                    "index_state": retriever.secondary_vector_index_state(),
-                    "index_error": retriever.secondary_vector_index_error(),
+                    "provider_model_id": Value::Null,
+                    "index_model_id": Value::Null,
+                    "index_state": "disabled_navigation_catalog",
+                    "index_error": Value::Null,
                     "score_semantics": "HNSW distance; lower is nearer"
                 }
             },
@@ -9195,7 +9199,7 @@ async fn chat(
             query_execution_id
                 .clone()
                 .expect("QueryExecution ID was initialized"),
-            retriever.generation_id().map(str::to_owned),
+            active_generation_id.clone(),
             "multi_query_hybrid_rrf".to_owned(),
             retrieval_top_k,
             retrieval_run_metadata
