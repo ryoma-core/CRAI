@@ -1635,3 +1635,22 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - These changes are not yet verified by a workflow on the current HEAD. No runtime startup, Knowledge Sync, or persistent Knowledge data mutation was performed.
 
 - Validation trigger for the idiomatic Rust cleanup: non-`[skip ci]` commit requests a fresh push workflow on the current complete `master` tree; this log-only change does not modify source or runtime data.
+
+
+### Master Knowledge retrieval correction: SQLite Item-first on-demand navigation (2026-12-19)
+
+- Replaced the interactive Knowledge FTS5/BM25 content-mirror path with SQLite Item-first navigation.
+- Root cause found in the previous implementation: Navigation catalog synchronization streamed the entire aggregate `chunks.jsonl`, inserted every Chunk locator, and also copied each Chunk's full `content` into the SQLite FTS5 virtual table. This duplicated the Knowledge payload in the Agent DB and made the runtime depend on a corpus-wide text index.
+- Navigation initialization no longer creates the FTS5 table. It best-effort drops the legacy derived `navigation_knowledge_fts` table. No VACUUM is run automatically; SQLite can retain freed pages in the database file, so physical file compaction remains a separate maintenance task.
+- Catalog synchronization now indexes only each Item's metadata: document ID, generation, source path/classification, chunk count, and `documents/{document_id}.jsonl` artifact locator. It no longer opens or scans aggregate `chunks.jsonl`, creates per-Chunk catalog rows, or stores Chunk body text in SQLite. Legacy `knowledge_chunk` catalog rows are removed as derived navigation records.
+- Interactive search now:
+  1. Finds candidate Items from SQLite using their classified source paths/metadata.
+  2. Inspects only those selected Item JSONL artifacts, with an 8 MiB per-Item and 32 MiB total query read budget.
+  3. Ranks matching Chunk references using their actual content inside the selected Items.
+  4. Resolves `{document_id}:{chunk_index}` against the owning `documents/{document_id}.jsonl` artifact.
+- Batch loading, Navigation search, `/api/knowledge/search`, and `/api/navigation/resolve` now follow Item identity and Chunk number rather than the legacy aggregate byte-offset catalog.
+- Offline Retriever Evaluation remains intact. Existing aggregate `chunks.jsonl`, Embedding, ANN, Item, Chunk, and Generation artifacts are not deleted or rewritten by this change. No Knowledge Sync or CRAI runtime startup was performed.
+- Updated Navigation architecture and Knowledge resource policy documents to describe the Item-first runtime contract.
+- Main source commits on `master` include: `0c12a8ea`, `bfb5606c`, `83f6bba7`, `8b640f85`, `19569f0f`, `8399cc05`, `884e8105`, `2b53f91e`, `0526b06a`, `9f544c75`, `32ac4021`, `ef271300`, `c56d0c22`, `cd083b45`, and `e74c823a`.
+- Validation status: tests were updated to assert Item-only cataloging, absence of the legacy FTS table, and Chunk-number resolution from per-Item files. These tests have not yet run on the current source. Do not mark the change CI-verified until a workflow for the exact current `master` HEAD completes.
+- Disk note: dropping the FTS virtual table releases its derived SQLite pages for reuse but does not guarantee the physical Agent DB file shrinks. Do not run VACUUM automatically because it can require substantial temporary free disk space.
