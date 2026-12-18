@@ -864,13 +864,23 @@ pub async fn search_knowledge_chunk_refs(
         if index > 0 {
             sql.push_str(" OR ");
         }
-        sql.push_str("(lower(display_label) LIKE ? OR lower(metadata_json) LIKE ?)");
+        sql.push_str("(lower(display_label) LIKE ? OR lower(json_extract(metadata_json,'$.source_path')) LIKE ?)");
     }
-    sql.push_str(") ORDER BY display_label,native_id LIMIT ?");
+    sql.push_str(") ORDER BY (");
+    for index in 0..terms.len() {
+        if index > 0 {
+            sql.push_str(" + ");
+        }
+        sql.push_str("(CASE WHEN lower(display_label) LIKE ? THEN 1 ELSE 0 END)");
+    }
+    sql.push_str(") DESC,display_label,native_id LIMIT ?");
     let mut statement = sqlx::query(&sql);
     for term in &terms {
         let pattern = format!("%{term}%");
         statement = statement.bind(pattern.clone()).bind(pattern);
+    }
+    for term in &terms {
+        statement = statement.bind(format!("%{term}%"));
     }
     let rows = statement
         .bind(MAX_ITEM_SEARCH_CANDIDATES)
@@ -1326,7 +1336,7 @@ pub async fn search(
             "SELECT namespace,native_id,display_label,metadata_json
              FROM navigation_source_catalog
              WHERE source_kind='knowledge_item'
-               AND (lower(display_label) LIKE ? OR lower(metadata_json) LIKE ?)
+               AND (lower(display_label) LIKE ? OR lower(json_extract(metadata_json,'$.source_path')) LIKE ?)
              ORDER BY updated_at DESC LIMIT ?",
         )
         .bind(&pattern)
