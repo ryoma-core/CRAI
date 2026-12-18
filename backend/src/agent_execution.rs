@@ -2720,8 +2720,7 @@ async fn persist_agent_role_state_fenced(
     Ok(())
 }
 
-async fn persist_agent_role_state_fenced_queued(
-    writer: &crate::sqlite_writer::SqliteWriteQueue,
+struct FencedAgentRoleStateRequest {
     project_id: String,
     run_id: String,
     role: AgentRole,
@@ -2730,7 +2729,22 @@ async fn persist_agent_role_state_fenced_queued(
     status: String,
     output: Value,
     request_payload: Value,
+}
+
+async fn persist_agent_role_state_fenced_queued(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    request: FencedAgentRoleStateRequest,
 ) -> Result<(), String> {
+    let FencedAgentRoleStateRequest {
+        project_id,
+        run_id,
+        role,
+        stage,
+        cycle,
+        status,
+        output,
+        request_payload,
+    } = request;
     let dispatch_id = request_payload
         .get("crai_task_dispatch_id")
         .and_then(Value::as_str)
@@ -6377,17 +6391,19 @@ async fn run_tool_followup(
         };
         if let Err(persist_error) = persist_agent_role_state_fenced_queued(
             &state.agent_writer,
-            project_id.clone(),
-            run_id.clone(),
-            role,
-            stage.to_owned(),
-            current_action_count,
-            "failed".to_owned(),
-            json!({
+            FencedAgentRoleStateRequest {
+                project_id: project_id.clone(),
+                run_id: run_id.clone(),
+                role: role,
+                stage: stage.to_owned(),
+                cycle: current_action_count,
+                status: "failed".to_owned(),
+                output: json!({
                 "error":truncate_text(&error,1200),
                 "task_id":request_payload.get("crai_active_task_id").or_else(|| request_payload.get("crai_task_id"))
             }),
-            request_payload.clone(),
+                request_payload: request_payload.clone(),
+            },
         )
         .await
         {
@@ -7282,18 +7298,20 @@ async fn run_tool_followup_inner(
     // dispatch before network I/O so a restart can identify in-flight role work.
     persist_agent_role_state_fenced_queued(
         &state.agent_writer,
-        project_id.to_owned(),
-        run_id.to_owned(),
-        role,
-        stage.to_owned(),
-        current_action_count,
-        "running".to_owned(),
-        json!({
+        FencedAgentRoleStateRequest {
+            project_id: project_id.to_owned(),
+            run_id: run_id.to_owned(),
+            role: role,
+            stage: stage.to_owned(),
+            cycle: current_action_count,
+            status: "running".to_owned(),
+            output: json!({
             "dispatch":"model_request",
             "action_count":current_action_count,
             "task_id":request_payload.get("crai_active_task_id")
         }),
-        request_payload.clone(),
+            request_payload: request_payload.clone(),
+        },
     )
     .await?;
     set_execution_stage_fenced_queued(
@@ -7712,19 +7730,21 @@ async fn run_tool_followup_inner(
     budget["runtime_identity"] = runtime_identity.clone();
     persist_agent_role_state_fenced_queued(
         &state.agent_writer,
-        project_id.to_owned(),
-        run_id.to_owned(),
-        role,
-        stage.to_owned(),
-        current_action_count,
-        "running".to_owned(),
-        json!({
+        FencedAgentRoleStateRequest {
+            project_id: project_id.to_owned(),
+            run_id: run_id.to_owned(),
+            role: role,
+            stage: stage.to_owned(),
+            cycle: current_action_count,
+            status: "running".to_owned(),
+            output: json!({
             "dispatch":"model_request",
             "task_id":request_payload.get("crai_active_task_id"),
             "runtime_identity":runtime_identity.clone(),
             "prompt_policy":prompt_policy_metadata.clone()
         }),
-        request_payload.clone(),
+            request_payload: request_payload.clone(),
+        },
     )
     .await?;
     let observability_task_id = request_payload
@@ -7756,14 +7776,16 @@ async fn run_tool_followup_inner(
         let error="Reviewer/Tester runtime model identity could not be verified; refusing to count this pass as an independent review".to_string();
         persist_agent_role_state_fenced_queued(
             &state.agent_writer,
-            project_id.to_owned(),
-            run_id.to_owned(),
-            role,
-            stage.to_owned(),
-            current_action_count,
-            "warning".to_owned(),
-            json!({"error":error.clone(),"runtime_identity":runtime_identity.clone()}),
-            request_payload.clone(),
+            FencedAgentRoleStateRequest {
+                project_id: project_id.to_owned(),
+                run_id: run_id.to_owned(),
+                role: role,
+                stage: stage.to_owned(),
+                cycle: current_action_count,
+                status: "warning".to_owned(),
+                output: json!({"error":error.clone(),"runtime_identity":runtime_identity.clone()}),
+                request_payload: request_payload.clone(),
+            },
         )
         .await?;
         if let Err(record_error)=crate::engineering_intelligence::record_agent_runtime_event(
@@ -8029,13 +8051,14 @@ async fn run_tool_followup_inner(
     };
     persist_agent_role_state_fenced_queued(
         &state.agent_writer,
-        project_id.to_owned(),
-        run_id.to_owned(),
-        role,
-        stage.to_owned(),
-        current_action_count,
-        "completed".to_owned(),
-        json!({
+        FencedAgentRoleStateRequest {
+            project_id: project_id.to_owned(),
+            run_id: run_id.to_owned(),
+            role: role,
+            stage: stage.to_owned(),
+            cycle: current_action_count,
+            status: "completed".to_owned(),
+            output: json!({
             "summary":truncate_text(&content,1200),
             "task_id":request_payload.get("crai_active_task_id"),
             "next_action_count":next_actions.len(),
@@ -8045,7 +8068,8 @@ async fn run_tool_followup_inner(
             "arbitration":arbitration,
             "specialist_findings":specialist_findings
         }),
-        request_payload.clone(),
+            request_payload: request_payload.clone(),
+        },
     )
     .await?;
     Ok((content, next_actions, deferred, budget))
