@@ -10,7 +10,10 @@ param(
     } else {
         Join-Path $env:LOCALAPPDATA "CRAI\Elasticsearch"
     }),
-    [switch]$ForceDownload
+    [ValidateSet("1g", "2g", "4g", "8g")]
+    [string]$HeapSize = $(if ($env:CRAI_ELASTICSEARCH_HEAP_SIZE) { $env:CRAI_ELASTICSEARCH_HEAP_SIZE } else { "2g" }),
+    [switch]$ForceDownload,
+    [switch]$ForceHeapOptions
 )
 
 $ErrorActionPreference = "Stop"
@@ -20,6 +23,8 @@ $InstallRoot = [IO.Path]::GetFullPath($InstallRoot)
 $EsHome = Join-Path $InstallRoot "elasticsearch-$Version"
 $EsBatch = Join-Path $EsHome "bin\elasticsearch.bat"
 $ConfigPath = Join-Path $EsHome "config\elasticsearch.yml"
+$JvmOptionsDirectory = Join-Path $EsHome "config\jvm.options.d"
+$CraiJvmOptionsPath = Join-Path $JvmOptionsDirectory "crai.options"
 $DataRoot = Join-Path $InstallRoot "data"
 $LogsRoot = Join-Path $InstallRoot "logs"
 $Endpoint = "http://127.0.0.1:9200"
@@ -38,6 +43,25 @@ function Test-Elasticsearch {
     catch {
         return $null
     }
+}
+
+function Set-CraiJvmHeapOptions {
+    New-Item -ItemType Directory -Force -Path $JvmOptionsDirectory | Out-Null
+
+    if ((Test-Path -LiteralPath $CraiJvmOptionsPath -PathType Leaf) -and -not $ForceHeapOptions) {
+        Write-Step "Existing CRAI JVM heap options were preserved: $CraiJvmOptionsPath"
+        return
+    }
+
+    if (Test-Path -LiteralPath $CraiJvmOptionsPath -PathType Leaf) {
+        $backupPath = "$CraiJvmOptionsPath.backup-$((Get-Date).ToString('yyyyMMdd-HHmmss'))"
+        Copy-Item -LiteralPath $CraiJvmOptionsPath -Destination $backupPath
+        Write-Step "Previous CRAI JVM options backed up to $backupPath"
+    }
+
+    @("-Xms$HeapSize", "-Xmx$HeapSize") |
+        Set-Content -LiteralPath $CraiJvmOptionsPath -Encoding ASCII
+    Write-Step "Configured Elasticsearch JVM heap: Xms=$HeapSize, Xmx=$HeapSize"
 }
 
 function Set-CraiEnvironment {
@@ -136,6 +160,7 @@ xpack.security.enabled: false
         Write-Step "Existing elasticsearch.yml was preserved: $ConfigPath"
     }
 
+    Set-CraiJvmHeapOptions
     Set-CraiEnvironment
     Write-Step "Configured CRAI user environment variables."
     Write-Host ""
@@ -146,6 +171,7 @@ xpack.security.enabled: false
     Write-Host ""
     Write-Host "Next: open a NEW PowerShell window and run:"
     Write-Host "  .\scripts\Install-CraiElasticsearch.ps1 -Action Start"
+    Write-Host "  Heap limit: $HeapSize (override with -HeapSize 4g or CRAI_ELASTICSEARCH_HEAP_SIZE)"
     Write-Host ""
     Write-Host "After Elasticsearch reports green/yellow health, restart CRAI Backend."
 }
@@ -155,6 +181,7 @@ function Start-Elasticsearch {
         throw "Elasticsearch is not installed at $EsHome. Run this script with -Action Install first."
     }
 
+    Set-CraiJvmHeapOptions
     $existing = Test-Elasticsearch
     if ($existing) {
         Write-Step ("Elasticsearch is already responding: version {0}, cluster {1}" -f $existing.version.number, $existing.cluster_name)
