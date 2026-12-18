@@ -1305,25 +1305,25 @@ fn resource_component_below_release(component: &str, p: &ResourceSampleInput) ->
                     || p.process_cpu_percent.is_some_and(|value| value >= 75.0))
         }
         "host_memory_pressure" => p.memory_percent >= 88.0 || p.free_memory_mb < 1280,
-        "gpu_vram_pressure" => p.gpu_memory_percent.map_or(true, |value| value >= 85.0),
+        "gpu_vram_pressure" => p.gpu_memory_percent.is_none_or(|value| value >= 85.0),
         "gpu_compute_saturation" => {
             workload_active
                 && p.gpu_utilization_percent
-                    .map_or(true, |value| value >= 90.0)
+                    .is_none_or(|value| value >= 90.0)
         }
         "disk_io_contention" => {
-            p.disk_queue_length.map_or(true, |value| value >= 3.0)
-                && p.disk_latency_ms.map_or(true, |value| value >= 18.0)
+            p.disk_queue_length.is_none_or(|value| value >= 3.0)
+                && p.disk_latency_ms.is_none_or(|value| value >= 18.0)
         }
         "network_or_remote_runtime_path_pressure_suspected" => {
             p.network_utilization_percent
-                .map_or(true, |value| value >= 75.0)
+                .is_none_or(|value| value >= 75.0)
                 && p.llm_lease_duration_ms
-                    .map_or(true, |value| value >= 2400.0)
+                    .is_none_or(|value| value >= 2400.0)
         }
         "llm_queue_congestion" => {
-            p.llm_queue_depth.map_or(true, |value| value > 0)
-                && p.llm_queue_wait_ms.map_or(true, |value| value >= 750.0)
+            p.llm_queue_depth.is_none_or(|value| value > 0)
+                && p.llm_queue_wait_ms.is_none_or(|value| value >= 750.0)
         }
         _ => false,
     }
@@ -1650,7 +1650,7 @@ fn resource_capacity(
         (1, "critical_resource_pressure")
     } else if pressure {
         (
-            base.min(((base + 1) / 2).max(1)),
+            base.min(base.div_ceil(2).max(1)),
             "resource_pressure_throttled",
         )
     } else {
@@ -1688,7 +1688,7 @@ pub async fn effective_parallelism(
                     Some("warning") => {
                         let base = requested.min(4);
                         return Ok((
-                            base.min(((base + 1) / 2).max(1)),
+                            base.min(base.div_ceil(2).max(1)),
                             "resource_bottleneck_throttled",
                         ));
                     }
@@ -1759,7 +1759,7 @@ pub async fn effective_parallelism(
         let policy_limit = requested
             .min(policy.get::<i64, _>("max_parallelism").max(1) as usize)
             .min(4);
-        let diagnosis_limit = ((policy_limit + 1) / 2).max(1);
+        let diagnosis_limit = policy_limit.div_ceil(2).max(1);
         return Ok((
             base_capacity.min(diagnosis_limit),
             "resource_bottleneck_throttled",
@@ -2183,7 +2183,7 @@ pub async fn get_resource_status(
         .unwrap_or(1);
     let host_effective_llm_limit = match host_pressure_severity {
         "critical" => 1,
-        "warning" => ((configured_llm_limit + 1) / 2).max(1),
+        "warning" => configured_llm_limit.div_ceil(2).max(1),
         _ => configured_llm_limit,
     };
     let runtime_effective_llm_limit = runtime_admission
