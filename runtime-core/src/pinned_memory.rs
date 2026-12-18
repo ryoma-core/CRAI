@@ -651,7 +651,7 @@ impl CudaContext {
         let (state, wait) = self.lifecycle.allocations_drained
             .wait_timeout_while(state, timeout, |s| s.live_allocations != 0)
             .unwrap_or_else(|p| p.into_inner());
-        if state.live_allocations != 0 || wait.timed_out() {
+        if state.live_allocations != 0 {
             return Err(CudaTransferError::ContextShutdownTimeout { live_allocations: state.live_allocations });
         }
         Ok(())
