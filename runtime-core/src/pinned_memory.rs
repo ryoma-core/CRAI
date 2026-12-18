@@ -277,9 +277,9 @@ mod tests {
             }),
         ).unwrap());
         let transfers = TransferCoordinator::default();
-        let adapter = FakeCudaAdapter { complete: AtomicBool::new(false), context: 32 };
+        let adapter = Arc::new(FakeCudaAdapter { complete: AtomicBool::new(false), context: 32 });
         assert!(matches!(
-            PinnedHostBuffer::submit_host_to_device(source, destination, 16, &transfers, &adapter),
+            PinnedHostBuffer::submit_host_to_device(source, destination, 16, &transfers, adapter.clone()),
             Err(CudaTransferError::DeviceContextMismatch { expected: 31, actual: 32 })
         ));
         assert_eq!(transfers.snapshot().active_transfers, 0);
@@ -321,9 +321,9 @@ mod tests {
         ).unwrap());
 
         let transfers = TransferCoordinator::default();
-        let adapter = RejectingCudaAdapter { context: 41 };
+        let adapter = Arc::new(RejectingCudaAdapter { context: 41 });
         assert!(matches!(
-            PinnedHostBuffer::submit_host_to_device(source, destination, 16, &transfers, &adapter),
+            PinnedHostBuffer::submit_host_to_device(source, destination, 16, &transfers, adapter.clone()),
             Err(CudaTransferError::Backend(_))
         ));
         assert_eq!(transfers.snapshot().active_transfers, 0);
@@ -351,19 +351,19 @@ mod tests {
                 context_id: 11, bytes: 64, handle: 3, drops: device_drops.clone(),
             }),
         ).unwrap());
-        let adapter = FakeCudaAdapter { complete: AtomicBool::new(false), context: 11 };
+        let adapter = Arc::new(FakeCudaAdapter { complete: AtomicBool::new(false), context: 11 });
         let mut tracked = PinnedHostBuffer::submit_host_to_device(
-            buffer.clone(), destination.clone(), 48, &transfers, &adapter,
+            buffer.clone(), destination.clone(), 48, &transfers, adapter.clone(),
         ).unwrap();
         drop(buffer);
         drop(destination);
         assert_eq!(budget.snapshot().pinned_host_ram_reserved_bytes, 48);
         assert_eq!(device_drops.load(Ordering::SeqCst), 0);
         assert_eq!(context_drops.load(Ordering::SeqCst), 0);
-        assert_eq!(tracked.poll_complete(&adapter).unwrap(), false);
+        assert_eq!(tracked.poll_complete(adapter.as_ref()).unwrap(), false);
         assert_eq!(transfers.snapshot().in_flight_bytes, 48);
         adapter.complete.store(true, Ordering::SeqCst);
-        assert_eq!(tracked.poll_complete(&adapter).unwrap(), true);
+        assert_eq!(tracked.poll_complete(adapter.as_ref()).unwrap(), true);
         drop(tracked);
         assert_eq!(transfers.snapshot().in_flight_bytes, 0);
         assert_eq!(budget.snapshot().pinned_host_ram_reserved_bytes, 0);
@@ -531,8 +531,11 @@ impl TrackedCudaTransfer {
 }
 
 struct CudaTransferResources {
-    _source: Arc<PinnedHostBuffer>,
+    // Drop adapter-owned event/stream resources while the destination context
+    // is still retained. Then release the allocation, context, and host source.
+    _adapter: Arc<dyn CudaTransferAdapter>,
     _destination: Arc<CudaDeviceBuffer>,
+    _source: Arc<PinnedHostBuffer>,
 }
 
 impl PinnedHostBuffer {
@@ -544,7 +547,7 @@ impl PinnedHostBuffer {
         destination: Arc<CudaDeviceBuffer>,
         bytes: u64,
         transfers: &TransferCoordinator,
-        adapter: &dyn CudaTransferAdapter,
+        adapter: Arc<dyn CudaTransferAdapter>,
     ) -> Result<TrackedCudaTransfer, CudaTransferError> {
         if bytes == 0 || bytes > buffer.len() as u64 {
             return Err(CudaTransferError::InvalidByteCount);
@@ -563,8 +566,9 @@ impl PinnedHostBuffer {
         }
 
         let resources = Arc::new(CudaTransferResources {
-            _source: buffer.clone(),
+            _adapter: adapter.clone(),
             _destination: destination.clone(),
+            _source: buffer.clone(),
         });
         let lease = transfers.begin(TransferDirection::HostToDevice, bytes, resources)?;
         // Publish submitted ownership before entering the backend. This removes
