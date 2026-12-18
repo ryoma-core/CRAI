@@ -1654,3 +1654,6 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Main source commits on `master` include: `0c12a8ea`, `bfb5606c`, `83f6bba7`, `8b640f85`, `19569f0f`, `8399cc05`, `884e8105`, `2b53f91e`, `0526b06a`, `9f544c75`, `32ac4021`, `ef271300`, `c56d0c22`, `cd083b45`, and `e74c823a`.
 - Validation status: tests were updated to assert Item-only cataloging, absence of the legacy FTS table, and Chunk-number resolution from per-Item files. These tests have not yet run on the current source. Do not mark the change CI-verified until a workflow for the exact current `master` HEAD completes.
 - Disk note: dropping the FTS virtual table releases its derived SQLite pages for reuse but does not guarantee the physical Agent DB file shrinks. Do not run VACUUM automatically because it can require substantial temporary free disk space.
+
+
+- Startup migration follow-up: `navigation::initialize` now also best-effort deletes legacy `knowledge_chunk` rows from `navigation_source_catalog`. Those rows are derived per-Chunk references and are no longer used; Item metadata is the only Knowledge catalog entry point. The cleanup logs and continues if SQLite cannot perform the migration (for example, under disk pressure). Commit: `9abc8638`.
