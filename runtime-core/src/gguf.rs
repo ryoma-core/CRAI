@@ -47,6 +47,51 @@ pub struct GgufTensorInfo {
     pub byte_len: Option<u64>,
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct GgufModelDescriptor {
+    pub architecture: String,
+    pub model_name: Option<String>,
+    pub context_length: Option<u64>,
+    pub block_count: Option<u64>,
+    pub embedding_length: Option<u64>,
+    pub attention_head_count: Option<u64>,
+    pub kv_head_count: Option<u64>,
+    pub expert_count: Option<u64>,
+    pub experts_used_per_token: Option<u64>,
+    pub expert_feed_forward_length: Option<u64>,
+    pub mtp_predict_layers: Option<u64>,
+    pub file_type: Option<u64>,
+    pub quantization_version: Option<u64>,
+    pub tensor_count: usize,
+    pub known_tensor_bytes: u64,
+    pub unknown_tensor_types: Vec<u32>,
+}
+impl GgufModelDescriptor {
+    pub fn is_moe(&self) -> bool { self.expert_count.unwrap_or(0) > 0 }
+    pub fn has_mtp_metadata(&self) -> bool { self.mtp_predict_layers.unwrap_or(0) > 0 }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum GgufDescriptorError {
+    MissingArchitecture,
+    InvalidMetadataType(String),
+    InvalidMetadataValue(String),
+    InvalidExpertConfiguration,
+    ArithmeticOverflow,
+}
+impl std::fmt::Display for GgufDescriptorError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::MissingArchitecture => f.write_str("GGUF general.architecture metadata is missing"),
+            Self::InvalidMetadataType(key) => write!(f, "GGUF metadata has an unexpected type: {key}"),
+            Self::InvalidMetadataValue(key) => write!(f, "GGUF metadata has an invalid value: {key}"),
+            Self::InvalidExpertConfiguration => f.write_str("GGUF expert_count/expert_used_count configuration is inconsistent"),
+            Self::ArithmeticOverflow => f.write_str("GGUF descriptor arithmetic overflow"),
+        }
+    }
+}
+impl std::error::Error for GgufDescriptorError {}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct GgufFile {
     pub version: u32,
@@ -105,6 +150,63 @@ impl std::fmt::Display for GgufError {
 impl std::error::Error for GgufError {}
 
 impl GgufFile {
+    /// Extracts architecture-specific metadata without guessing missing fields from model names.
+    pub fn model_descriptor(&self) -> Result<GgufModelDescriptor, GgufDescriptorError> {
+        let architecture = metadata_string(&self.metadata, "general.architecture")?
+            .ok_or(GgufDescriptorError::MissingArchitecture)?;
+        let key = |suffix: &str| format!("{architecture}.{suffix}");
+        let context_length = metadata_u64(&self.metadata, &key("context_length"))?;
+        let block_count = metadata_u64(&self.metadata, &key("block_count"))?;
+        let embedding_length = metadata_u64(&self.metadata, &key("embedding_length"))?;
+        let attention_head_count = metadata_u64(&self.metadata, &key("attention.head_count"))?;
+        let kv_head_count = metadata_u64(&self.metadata, &key("attention.head_count_kv"))?;
+        let expert_count = metadata_u64(&self.metadata, &key("expert_count"))?;
+        let experts_used_per_token = metadata_u64(&self.metadata, &key("expert_used_count"))?;
+        let expert_feed_forward_length = metadata_u64(&self.metadata, &key("expert_feed_forward_length"))?;
+        let mtp_predict_layers = metadata_u64(&self.metadata, &key("nextn_predict_layers"))?;
+        if context_length == Some(0) || block_count == Some(0) || embedding_length == Some(0) {
+            return Err(GgufDescriptorError::InvalidMetadataValue(architecture));
+        }
+        if expert_count == Some(0)
+            || matches!((expert_count, experts_used_per_token), (Some(count), Some(used)) if used > count)
+            || matches!((expert_count, experts_used_per_token), (None, Some(_)))
+        {
+            return Err(GgufDescriptorError::InvalidExpertConfiguration);
+        }
+
+        let known_tensor_bytes = self.tensors.iter().try_fold(0u64, |total, tensor| {
+            match tensor.byte_len {
+                Some(bytes) => total.checked_add(bytes).ok_or(GgufDescriptorError::ArithmeticOverflow),
+                None => Ok(total),
+            }
+        })?;
+        let mut unknown_tensor_types: Vec<u32> = self.tensors.iter()
+            .filter(|tensor| tensor.byte_len.is_none())
+            .map(|tensor| tensor.ggml_type)
+            .collect();
+        unknown_tensor_types.sort_unstable();
+        unknown_tensor_types.dedup();
+
+        Ok(GgufModelDescriptor {
+            architecture,
+            model_name: metadata_string(&self.metadata, "general.name")?,
+            context_length,
+            block_count,
+            embedding_length,
+            attention_head_count,
+            kv_head_count,
+            expert_count,
+            experts_used_per_token,
+            expert_feed_forward_length,
+            mtp_predict_layers,
+            file_type: metadata_u64(&self.metadata, "general.file_type")?,
+            quantization_version: metadata_u64(&self.metadata, "general.quantization_version")?,
+            tensor_count: self.tensors.len(),
+            known_tensor_bytes,
+            unknown_tensor_types,
+        })
+    }
+
     /// Parses GGUF metadata and tensor descriptors without reading tensor payloads.
     /// This is a bounded metadata reader, not a weight loader or mmap implementation.
     pub fn parse<R: Read + Seek>(reader: &mut R, limits: GgufLimits) -> Result<Self, GgufError> {
@@ -271,6 +373,29 @@ fn ggml_tensor_byte_len(ggml_type: u32, dimensions: &[u64], name: &str) -> Resul
     Ok(Some(row_bytes.checked_mul(rows).ok_or(GgufError::ArithmeticOverflow)?))
 }
 
+fn metadata_string(
+    metadata: &HashMap<String, GgufValue>,
+    key: &str,
+) -> Result<Option<String>, GgufDescriptorError> {
+    match metadata.get(key) {
+        None => Ok(None),
+        Some(GgufValue::String(value)) => Ok(Some(value.clone())),
+        Some(_) => Err(GgufDescriptorError::InvalidMetadataType(key.to_owned())),
+    }
+}
+
+fn metadata_u64(
+    metadata: &HashMap<String, GgufValue>,
+    key: &str,
+) -> Result<Option<u64>, GgufDescriptorError> {
+    match metadata.get(key) {
+        None => Ok(None),
+        Some(value) => value_as_u64(value)
+            .map(Some)
+            .ok_or_else(|| GgufDescriptorError::InvalidMetadataType(key.to_owned())),
+    }
+}
+
 fn value_as_u64(value: &GgufValue) -> Option<u64> {
     match value {
         GgufValue::U64(value) => Some(*value),
@@ -419,6 +544,52 @@ mod tests {
         ));
     }
 
+
+    #[test]
+    fn extracts_moe_model_capabilities_from_architecture_metadata() {
+        let mut data = b"GGUF".to_vec();
+        push_u32(&mut data, 3);
+        push_u64(&mut data, 1);
+        push_u64(&mut data, 8);
+        push_string(&mut data, "general.alignment");
+        push_u32(&mut data, 4);
+        push_u32(&mut data, 32);
+        push_string(&mut data, "general.architecture");
+        push_u32(&mut data, 8);
+        push_string(&mut data, "qwen3");
+        push_string(&mut data, "general.name");
+        push_u32(&mut data, 8);
+        push_string(&mut data, "Qwen3-MoE");
+        for (key, value) in [
+            ("qwen3.context_length", 131072),
+            ("qwen3.block_count", 48),
+            ("qwen3.embedding_length", 4096),
+            ("qwen3.expert_count", 256),
+            ("qwen3.expert_used_count", 8),
+            ("qwen3.nextn_predict_layers", 1),
+        ] {
+            push_string(&mut data, key);
+            push_u32(&mut data, 4);
+            push_u32(&mut data, value);
+        }
+        push_string(&mut data, "weight");
+        push_u32(&mut data, 1);
+        push_u64(&mut data, 1);
+        push_u32(&mut data, 0);
+        push_u64(&mut data, 0);
+        while data.len() % 32 != 0 { data.push(0); }
+        data.extend_from_slice(&[0u8; 4]);
+
+        let file = GgufFile::parse(&mut Cursor::new(data), GgufLimits::default()).unwrap();
+        let descriptor = file.model_descriptor().unwrap();
+        assert_eq!(descriptor.architecture, "qwen3");
+        assert_eq!(descriptor.model_name.as_deref(), Some("Qwen3-MoE"));
+        assert_eq!(descriptor.context_length, Some(131072));
+        assert_eq!(descriptor.expert_count, Some(256));
+        assert_eq!(descriptor.experts_used_per_token, Some(8));
+        assert!(descriptor.is_moe());
+        assert!(descriptor.has_mtp_metadata());
+    }
 
     #[test]
     fn computes_quantized_tensor_byte_extent() {
