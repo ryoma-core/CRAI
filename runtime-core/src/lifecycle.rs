@@ -49,6 +49,7 @@ pub enum LifecycleError {
     UnknownModel(String),
     ModelAlreadyReady(String),
     ModelNotReady(String),
+    ReconciliationRequired(String),
     OperationInProgress(String),
     OperationIdExhausted,
     GenerationExhausted(String),
@@ -62,6 +63,7 @@ impl std::fmt::Display for LifecycleError {
             Self::UnknownModel(id) => write!(f, "unknown model: {id}"),
             Self::ModelAlreadyReady(id) => write!(f, "model is already ready: {id}"),
             Self::ModelNotReady(id) => write!(f, "model is not ready: {id}"),
+            Self::ReconciliationRequired(id) => write!(f, "model residency is uncertain; unload/reconcile it before loading: {id}"),
             Self::OperationInProgress(id) => {
                 write!(f, "model operation is already in progress: {id}")
             }
@@ -125,6 +127,9 @@ impl ModelLifecycle {
             }
             Some(ModelState::Loading { .. } | ModelState::Unloading { .. }) => {
                 return Err(LifecycleError::OperationInProgress(model_id))
+            }
+            Some(ModelState::Failed { .. }) => {
+                return Err(LifecycleError::ReconciliationRequired(model_id))
             }
             _ => {}
         }
@@ -195,7 +200,7 @@ impl ModelLifecycle {
             .get(model_id)
             .ok_or_else(|| LifecycleError::UnknownModel(model_id.to_owned()))?;
         match &record.state {
-            ModelState::Ready { .. } => {}
+            ModelState::Ready { .. } | ModelState::Failed { .. } => {}
             ModelState::Loading { .. } | ModelState::Unloading { .. } => {
                 return Err(LifecycleError::OperationInProgress(model_id.to_owned()))
             }
@@ -293,6 +298,12 @@ mod tests {
         lifecycle
             .complete_load(first.clone(), Err("failed".into()))
             .unwrap();
+        assert_eq!(
+            lifecycle.begin_load("qwen").unwrap_err(),
+            LifecycleError::ReconciliationRequired("qwen".into())
+        );
+        let recovery = lifecycle.begin_unload("qwen").unwrap();
+        lifecycle.complete_unload(recovery, Ok(())).unwrap();
         let second = lifecycle.begin_load("qwen").unwrap();
         assert!(matches!(
             lifecycle.complete_load(first, Ok(())),
@@ -316,10 +327,15 @@ mod tests {
                 message: "backend timeout".into()
             }
         );
-        assert!(matches!(
-            lifecycle.begin_unload("qwen"),
-            Err(LifecycleError::ModelNotReady(_))
-        ));
+        assert_eq!(
+            lifecycle.begin_load("qwen").unwrap_err(),
+            LifecycleError::ReconciliationRequired("qwen".into())
+        );
+        let recovery = lifecycle.begin_unload("qwen").unwrap();
+        assert_eq!(
+            lifecycle.complete_unload(recovery, Ok(())).unwrap().state,
+            ModelState::Unloaded
+        );
     }
     #[test]
     fn reload_increments_generation_monotonically() {

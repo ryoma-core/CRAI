@@ -148,6 +148,8 @@ pub trait InferenceBackend: Send + Sync {
     fn kind(&self) -> BackendKind;
     fn capabilities(&self) -> BackendCapabilities;
     fn load<'a>(&'a self, model: &'a ModelSpec) -> BackendFuture<'a, ()>;
+    /// Must be idempotent: success means the backend confirms the model is absent,
+    /// including when a previous load/unload operation left residency uncertain.
     fn unload<'a>(&'a self, model_id: &'a str) -> BackendFuture<'a, ()>;
     fn generate<'a>(
         &'a self,
