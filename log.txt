@@ -1540,3 +1540,9 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Corrected the `FunctionCallIndex` derive placement after introducing its type alias, restored the required `VectorSearchResult` comparison borrow, and removed the now-unused `io::Read` import from Agent Execution.
 - The exact correction source commit is `173b525943bd34dc030a1274126c6d26d7ea8435`. A new full Windows CI run is required against this source before considering the refactor batch validated.
 - No Item/Chunk/Generation/Embedding/ANN/BM25 persistent artifacts or Elasticsearch data were modified. No CRAI runtime startup or Knowledge Sync was performed.
+
+### CI #1002 compile failure and deterministic comparator correction (2026-12-19)
+
+- CI #1002 (`50333121607`, source SHA `5139323000c86aba31da62bfdc03ac673bedc2bb`) passed Backend formatting, Frontend, Asset Agent, and Game E2E SDK. Backend `cargo check` failed in `backend/src/vector_search.rs:237` after a comparator cleanup passed `right.document_id` by value where `Ord::cmp` requires a reference.
+- Restored the required borrow in the deterministic tie-break: `left.document_id.cmp(&right.document_id)`. Commit: `667b9b8ad65a9fb2ad039efe90678fdddf530b51`.
+- This is a compile-time borrow/type correction only; result ordering semantics remain unchanged. CI #1003 is running against the corrected code. No persistent Knowledge data or runtime state was touched.
