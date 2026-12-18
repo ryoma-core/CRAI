@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use crate::budget::{BudgetError, BudgetKind, BudgetLease, ResourceBudget};
+use crate::transfer::{TransferCoordinator, TransferDirection, TransferError, TransferLease};
 
 pub trait PinnedHostAllocation: Send + Sync {
     fn len(&self) -> usize;
@@ -82,12 +83,12 @@ impl PinnedHostBuffer {
         source: &[u8],
     ) -> Result<Arc<Self>, PinnedMemoryError> {
         if source.is_empty() { return Err(PinnedMemoryError::InvalidSize); }
+        let lease = budget.reserve(BudgetKind::PinnedHostRam, source.len() as u64)?;
         let mut allocation = provider.allocate(source.len())?;
         if allocation.len() != source.len() {
             return Err(PinnedMemoryError::AllocationSizeMismatch { expected: source.len(), actual: allocation.len() });
         }
         allocation.copy_from(source)?;
-        let lease = budget.reserve(BudgetKind::PinnedHostRam, source.len() as u64)?;
         Ok(Arc::new(Self { allocation, _budget: lease }))
     }
 
@@ -95,6 +96,16 @@ impl PinnedHostBuffer {
     pub fn is_empty(&self) -> bool { self.allocation.len() == 0 }
     /// Read-only pointer for a backend adapter. Valid only while this buffer is alive.
     pub fn as_ptr(&self) -> *const u8 { self.allocation.as_ptr() }
+
+    /// Reserves an H2D transfer and retains the pinned allocation until the
+    /// backend completion event is confirmed through the returned TransferLease.
+    /// This method does not submit a CUDA operation.
+    pub fn retain_for_host_to_device(
+        buffer: Arc<Self>,
+        transfers: &TransferCoordinator,
+    ) -> Result<TransferLease, TransferError> {
+        transfers.begin(TransferDirection::HostToDevice, buffer.len() as u64, buffer)
+    }
 }
 
 #[cfg(test)]
