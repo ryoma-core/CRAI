@@ -1707,3 +1707,7 @@ All ceilings above are implementation bounds, not measured performance claims. F
 
 - Launcher follow-up: `crai start` starts Elasticsearch directly from `bin/crai.ps1` and does not invoke the installer script. To ensure the heap cap also applies to the normal CRAI startup path, `bin/crai.ps1` now creates `config/jvm.options.d/crai.options` with the default 2 GiB heap before starting Elasticsearch, while preserving an existing file. `CRAI_ELASTICSEARCH_HEAP_SIZE` can select 1g/2g/4g/8g. Commit: `cf7ad874eaac3b7eafc2702d41a6ea625967e9cf`.
 - This launcher change is part of the next full CI validation. Existing running Elasticsearch processes are not forcibly restarted; the JVM heap option takes effect on the next Elasticsearch process start.
+
+
+- Startup scheduler follow-up: `spawn_knowledge_refresh_scheduler` previously used Tokio's immediate first interval tick. If due rows existed in `knowledge_refresh_schedules`, a full source refresh could begin while Backend startup was still completing, competing with Elasticsearch/model startup for RAM and disk I/O. The scheduler now waits one normal 60-second cadence before its first poll; subsequent scheduled refresh behavior and intervals are unchanged. Commit: `0a5fece2d1352d0eddeaea4052e63cb93c954553`.
+- This is a startup-staggering mitigation, not a disablement of scheduled refresh. If a due schedule exists, it can still run after the initial warm-up minute. Manual Knowledge Sync behavior is unchanged.
