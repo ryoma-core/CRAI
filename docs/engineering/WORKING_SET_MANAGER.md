@@ -4,12 +4,12 @@ Status: First bounded request-arena and spill-store implementation is present in
 
 ## Runtime model
 
-`WorkingSetManager` is a process-wide coordinator. Each `begin_request()` creates a `RequestWorkingSet` with an independent lifetime.
+`WorkingSetManager` is a shared coordinator instance. Each `begin_request()` creates a `RequestWorkingSet` with an independent lifetime.
 
 - Request-owned buffers are released when the request is dropped or explicitly finished.
 - Admission is bounded by active request count and buffer count.
 - Every buffer has a maximum size.
-- The manager enforces both per-request and process-wide RAM reservations.
+- The manager enforces both per-request and manager-wide RAM reservations.
 - RAM is preferred. If the RAM quota is exhausted, a configured spill directory may be used.
 - Spill bytes have both per-request and process-wide quotas.
 - `copy_to` streams a buffer to a caller-provided writer. It does not create a second full-size in-memory copy.
