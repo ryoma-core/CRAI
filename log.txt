@@ -1313,3 +1313,12 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - No SQLite, Knowledge, Item, Chunk, Generation, Embedding, BM25, ANN/HNSW, or Elasticsearch index/data files are reset, deleted, or rebuilt by this orchestration.
 - Important deployment caveat: the user's current PowerShell profile function handles `crai sync` directly and bypasses `$CRAI_HOME\\bin\\crai.ps1`. This GitHub update therefore becomes active for `crai sync` only after the profile dispatch is routed to the tracked launcher, or when invoking the tracked launcher directly. The previous launcher installer preserves the old launcher but does not currently rewrite the user's profile. Do not claim the user's bare profile command is fixed until that routing is deployed and verified.
 - CI and local Windows service integration have not yet been run for these commits. PowerShell syntax and actual service names/status behavior must be confirmed by the Windows CI run and local deployment. Do not claim verified runtime success yet.
+
+
+### Sync launcher profile dispatch and CI status follow-up
+
+- Updated `scripts/Install-CraiLauncher.ps1` in commit `b96d078cb8cb5610d313885f9ad59603875e6bef`.
+- On deployment, the installer now locates the current-user PowerShell profile containing the existing `crai` function (or uses CurrentUserAllHosts), preserves a one-time `.pre-crai-launcher.bak` backup, and appends an idempotent `global:crai` dispatcher to the tracked launcher. This routes bare `crai sync` through the same lifecycle implementation instead of the previously documented profile bypass. The current interactive shell must reload its profile (or be reopened) after installation.
+- The installer still preserves the old installed launcher as `crai-legacy.ps1` and verifies the deployed launcher hash.
+- CI runs associated with the first two orchestration commits (Runs 928 and 929) were cancelled as subsequent pushes superseded them. No completed CI run is currently established for the final profile-dispatch commit. Do not deploy until a fresh final-commit Windows CI run completes successfully.
+- Operational limitation remains explicit: CRAI-Embedding and CRAI-Backend are stopped after a terminal Sync only if this invocation started them. Elasticsearch remains running because the existing console-managed JVM has no verified graceful shutdown integration in the tracked launcher; it is not force-killed.
