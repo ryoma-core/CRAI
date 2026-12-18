@@ -11317,17 +11317,31 @@ pub(crate) struct FinalizeAgentRunCommand {
     pub dispatch_lease: Option<(String, String, i64)>,
 }
 
-async fn finalize_agent_run(
-    writer: &crate::sqlite_writer::SqliteWriteQueue,
+struct FinalizeAgentRunRequest<'a> {
     project_id: String,
     run_id: String,
     requested_status: String,
     actions_json: String,
-    results: &mut Vec<Value>,
-    error_text: &mut Option<String>,
-    final_answer: &mut String,
+    results: &'a mut Vec<Value>,
+    error_text: &'a mut Option<String>,
+    final_answer: &'a mut String,
     dispatch_lease: Option<(String, String, i64)>,
+}
+
+async fn finalize_agent_run(
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    request: FinalizeAgentRunRequest<'_>,
 ) -> Result<(String, bool), String> {
+    let FinalizeAgentRunRequest {
+        project_id,
+        run_id,
+        requested_status,
+        actions_json,
+        results,
+        error_text,
+        final_answer,
+        dispatch_lease,
+    } = request;
     let command = FinalizeAgentRunCommand {
         project_id,
         run_id,
@@ -13281,14 +13295,16 @@ pub async fn process_chat_response(
     };
     let (status, cancelled) = finalize_agent_run(
         &state.agent_writer,
-        project_id.clone(),
-        run_id.clone(),
-        status.to_owned(),
-        actions_json.clone(),
-        &mut results,
-        &mut error_text,
-        &mut final_answer,
-        dispatch_lease,
+        FinalizeAgentRunRequest {
+        project_id: project_id.clone(),
+        run_id: run_id.clone(),
+        requested_status: status.to_owned(),
+        actions_json: actions_json.clone(),
+        results: &mut results,
+        error_text: &mut error_text,
+        final_answer: &mut final_answer,
+        dispatch_lease: dispatch_lease,
+        },
     )
     .await
     .map_err(|error| {
@@ -15706,14 +15722,16 @@ pub(crate) async fn resume_run_impl(
     };
     let (status, cancelled) = finalize_agent_run(
         &state.agent_writer,
-        project_id.clone(),
-        run_id.clone(),
-        status.to_owned(),
-        actions_json.clone(),
-        &mut results,
-        &mut error_text,
-        &mut final_answer,
-        dispatch_lease,
+        FinalizeAgentRunRequest {
+        project_id: project_id.clone(),
+        run_id: run_id.clone(),
+        requested_status: status.to_owned(),
+        actions_json: actions_json.clone(),
+        results: &mut results,
+        error_text: &mut error_text,
+        final_answer: &mut final_answer,
+        dispatch_lease: dispatch_lease,
+        },
     )
     .await
     .map_err(|error| {
@@ -17109,14 +17127,16 @@ mod tests {
         .unwrap();
         assert!(finalize_agent_run(
             &writer,
-            "finalize-project".to_string(),
-            "finalize-run".to_string(),
-            "completed".to_string(),
-            "[]".to_string(),
-            &mut results,
-            &mut error,
-            &mut answer,
-            None
+            FinalizeAgentRunRequest {
+            project_id: "finalize-project".to_string(),
+            run_id: "finalize-run".to_string(),
+            requested_status: "completed".to_string(),
+            actions_json: "[]".to_string(),
+            results: &mut results,
+            error_text: &mut error,
+            final_answer: &mut answer,
+            dispatch_lease: None,
+            },
         )
         .await
         .is_err());
@@ -17132,14 +17152,16 @@ mod tests {
             .unwrap();
         let (status, cancelled) = finalize_agent_run(
             &writer,
-            "finalize-project".to_string(),
-            "finalize-run".to_string(),
-            "completed".to_string(),
-            "[]".to_string(),
-            &mut results,
-            &mut error,
-            &mut answer,
-            None,
+            FinalizeAgentRunRequest {
+            project_id: "finalize-project".to_string(),
+            run_id: "finalize-run".to_string(),
+            requested_status: "completed".to_string(),
+            actions_json: "[]".to_string(),
+            results: &mut results,
+            error_text: &mut error,
+            final_answer: &mut answer,
+            dispatch_lease: None,
+            },
         )
         .await
         .unwrap();
