@@ -179,13 +179,13 @@ mod capability_tests {
         assert!(!super::scope_matches("src/main.rs", "src/lib.rs"));
     }
 }
-pub fn record_event_in_transaction_owned<'a>(
-    conn: &'a mut SqliteConnection,
+pub async fn record_event_in_transaction_owned(
+    conn: &mut SqliteConnection,
     project_id: String,
     event_type: String,
     resource_id: Option<String>,
     details: Value,
-) -> impl std::future::Future<Output = Result<(), sqlx::Error>> + Send + 'a {
+) -> Result<(), sqlx::Error> {
     record_event_in_transaction_as_owned(
         conn,
         project_id,
@@ -194,17 +194,17 @@ pub fn record_event_in_transaction_owned<'a>(
         "local_user".to_owned(),
         details,
     )
+    .await
 }
 
-pub fn record_event_in_transaction_as_owned<'a>(
-    conn: &'a mut SqliteConnection,
+pub async fn record_event_in_transaction_as_owned(
+    conn: &mut SqliteConnection,
     project_id: String,
     event_type: String,
     resource_id: Option<String>,
     actor: String,
     details: Value,
-) -> impl std::future::Future<Output = Result<(), sqlx::Error>> + Send + 'a {
-    async move {
+) -> Result<(), sqlx::Error> {
         let actor = actor.trim().to_owned();
         if actor.is_empty() || actor.len() > 128 {
             return Err(sqlx::Error::Protocol(
@@ -245,7 +245,6 @@ pub fn record_event_in_transaction_as_owned<'a>(
         .execute(&mut *conn)
         .await?;
         Ok(())
-    }
 }
 
 pub fn record_event_in_transaction<'a>(
@@ -306,6 +305,7 @@ fn audit_event_hash_v2(
     hex::encode(Sha256::digest(canonical.as_bytes()))
 }
 
+#[cfg(test)]
 fn audit_event_hash_v1(
     project_id: &str,
     event_type: &str,
