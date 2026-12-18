@@ -608,6 +608,17 @@ mod tests {
     }
 
     #[test]
+    fn owned_payload_is_accepted_without_changing_its_contents() {
+        let manager = WorkingSetManager::new(test_config(None)).unwrap();
+        let mut request = manager.begin_request().unwrap();
+        let descriptor = request.store_vec(b"owned-buffer".to_vec()).unwrap();
+        assert_eq!(descriptor.storage, BufferStorage::Memory);
+        let mut output = Cursor::new(Vec::new());
+        assert_eq!(request.copy_to(descriptor.id, &mut output).unwrap(), 12);
+        assert_eq!(output.into_inner(), b"owned-buffer");
+    }
+
+    #[test]
     fn active_request_limit_is_enforced() {
         let manager = WorkingSetManager::new(test_config(None)).unwrap();
         let _first = manager.begin_request().unwrap();
