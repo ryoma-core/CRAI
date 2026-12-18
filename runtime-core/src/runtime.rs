@@ -395,6 +395,8 @@ mod tests {
         let (scheduled, stats) = block_on(runtime.run_next(&mut sink)).unwrap().unwrap();
         assert_eq!(scheduled.ticket, ticket);
         assert_eq!(stats.generated_tokens, 1);
+        assert_eq!(runtime.telemetry_snapshot().completed_requests, 1);
+        assert_eq!(runtime.telemetry_snapshot().generated_tokens_total, 1);
         assert_eq!(sink.0, vec![GenerationEvent::Token("generated".into()), GenerationEvent::Finished]);
         assert_eq!(runtime.snapshot().in_flight_requests, 0);
         block_on(runtime.unload_model("test-model")).unwrap();
