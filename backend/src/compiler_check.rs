@@ -388,7 +388,7 @@ pub(crate) async fn authorize_compiler_check_start_in_writer_transaction(
 
     let Some(project) = project else {
         append_audit_in_transaction(
-            &mut connection,
+            &mut *connection,
             project_id.clone(),
             "compiler_check.denied".to_owned(),
             Some(check_id.clone()),
@@ -404,7 +404,7 @@ pub(crate) async fn authorize_compiler_check_start_in_writer_transaction(
     let root_path: Option<String> = project.get("root_path");
     let Some(root_path) = root_path else {
         append_audit_in_transaction(
-            &mut connection,
+            &mut *connection,
             project_id.clone(),
             "compiler_check.denied".to_owned(),
             Some(check_id.clone()),
@@ -421,7 +421,7 @@ pub(crate) async fn authorize_compiler_check_start_in_writer_transaction(
         Ok(path) => path,
         Err(_) => {
             append_audit_in_transaction(
-                &mut connection,
+                &mut *connection,
                 project_id.clone(),
                 "compiler_check.denied".to_owned(),
                 Some(check_id.clone()),
@@ -437,7 +437,7 @@ pub(crate) async fn authorize_compiler_check_start_in_writer_transaction(
     let root_metadata = tokio::fs::metadata(&canonical_root).await;
     if !root_metadata.is_ok_and(|metadata| metadata.is_dir()) {
         append_audit_in_transaction(
-            &mut connection,
+            &mut *connection,
             project_id.clone(),
             "compiler_check.denied".to_owned(),
             Some(check_id.clone()),
@@ -478,7 +478,7 @@ pub(crate) async fn authorize_compiler_check_start_in_writer_transaction(
         Ok(grant) => grant.clone(),
         Err(reason) => {
             append_audit_in_transaction(
-                &mut connection,
+                &mut *connection,
                 project_id.clone(),
                 "compiler_check.denied".to_owned(),
                 Some(check_id.clone()),
@@ -517,7 +517,7 @@ pub(crate) async fn authorize_compiler_check_start_in_writer_transaction(
 
         if updated.rows_affected() != 1 {
             append_audit_in_transaction(
-                &mut connection,
+                &mut *connection,
                 project_id.clone(),
                 "compiler_check.denied".to_owned(),
                 Some(check_id.clone()),
@@ -534,7 +534,7 @@ pub(crate) async fn authorize_compiler_check_start_in_writer_transaction(
     }
 
     append_audit_in_transaction(
-        &mut connection,
+        &mut *connection,
         project_id.clone(),
         if command_display == CARGO_TEST_DISPLAY {
             "cargo_test.started".to_owned()
