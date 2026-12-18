@@ -1711,3 +1711,6 @@ All ceilings above are implementation bounds, not measured performance claims. F
 
 - Startup scheduler follow-up: `spawn_knowledge_refresh_scheduler` previously used Tokio's immediate first interval tick. If due rows existed in `knowledge_refresh_schedules`, a full source refresh could begin while Backend startup was still completing, competing with Elasticsearch/model startup for RAM and disk I/O. The scheduler now waits one normal 60-second cadence before its first poll; subsequent scheduled refresh behavior and intervals are unchanged. Commit: `0a5fece2d1352d0eddeaea4052e63cb93c954553`.
 - This is a startup-staggering mitigation, not a disablement of scheduled refresh. If a due schedule exists, it can still run after the initial warm-up minute. Manual Knowledge Sync behavior is unchanged.
+
+
+- Heap-option isolation correction: the installer and normal `crai start` launcher now use a dedicated `config/jvm.options.d/crai-heap.options` file instead of the generic `crai.options` name. This avoids treating an unrelated user-created CRAI JVM options file as the heap cap file and preserves other custom JVM options. Commits: `2166c6fd7d7b99260ad6c84d06723bc65c12a51b`, `83bc6da051131819427694f259fd82eca8a7c20f`.
