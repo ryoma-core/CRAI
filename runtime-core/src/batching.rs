@@ -5,11 +5,12 @@ pub enum WorkPhase { Decode, Prefill }
 pub struct BatchCandidate { pub request_id: String, pub phase: WorkPhase, pub remaining_tokens: usize, pub arrival_order: u64 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BatchPlannerConfig {
-    pub max_active_sequences: usize, pub max_decode_tokens_per_iteration: usize,
-    pub max_prefill_tokens_per_iteration: usize, pub max_prefill_chunk_tokens: usize,
+    pub max_active_sequences: usize, pub reserved_prefill_sequences: usize,
+    pub max_decode_tokens_per_iteration: usize, pub max_prefill_tokens_per_iteration: usize,
+    pub max_prefill_chunk_tokens: usize,
 }
 impl Default for BatchPlannerConfig {
-    fn default() -> Self { Self { max_active_sequences: 8, max_decode_tokens_per_iteration: 8, max_prefill_tokens_per_iteration: 2048, max_prefill_chunk_tokens: 512 } }
+    fn default() -> Self { Self { max_active_sequences: 8, reserved_prefill_sequences: 1, max_decode_tokens_per_iteration: 8, max_prefill_tokens_per_iteration: 2048, max_prefill_chunk_tokens: 512 } }
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BatchAssignment { pub request_id: String, pub phase: WorkPhase, pub token_budget: usize }
@@ -31,8 +32,9 @@ impl std::error::Error for BatchPlannerError {}
 pub struct BatchPlanner { config: BatchPlannerConfig }
 impl BatchPlanner {
     pub fn new(config: BatchPlannerConfig) -> Result<Self, BatchPlannerError> {
-        if config.max_active_sequences == 0 || config.max_decode_tokens_per_iteration == 0
-            || config.max_prefill_tokens_per_iteration == 0 || config.max_prefill_chunk_tokens == 0 {
+        if config.max_active_sequences == 0 || config.reserved_prefill_sequences > config.max_active_sequences
+            || config.max_decode_tokens_per_iteration == 0 || config.max_prefill_tokens_per_iteration == 0
+            || config.max_prefill_chunk_tokens == 0 {
             return Err(BatchPlannerError::InvalidConfiguration);
         }
         Ok(Self { config })
@@ -47,8 +49,14 @@ impl BatchPlanner {
         ordered.sort_by_key(|c| c.arrival_order);
         let mut plan = BatchPlan::default();
         let mut active = 0usize;
+        let has_prefill = ordered.iter().any(|c| c.phase == WorkPhase::Prefill);
+        let decode_sequence_limit = if has_prefill {
+            self.config.max_active_sequences - self.config.reserved_prefill_sequences
+        } else {
+            self.config.max_active_sequences
+        };
         for c in ordered.iter().filter(|c| c.phase == WorkPhase::Decode) {
-            if active >= self.config.max_active_sequences || plan.decode_tokens >= self.config.max_decode_tokens_per_iteration {
+            if active >= decode_sequence_limit || plan.decode_tokens >= self.config.max_decode_tokens_per_iteration {
                 plan.deferred_request_ids.push(c.request_id.clone()); continue;
             }
             plan.assignments.push(BatchAssignment { request_id: c.request_id.clone(), phase: WorkPhase::Decode, token_budget: 1 });
@@ -71,7 +79,7 @@ impl BatchPlanner {
 mod tests {
     use super::*;
     fn planner() -> BatchPlanner {
-        BatchPlanner::new(BatchPlannerConfig { max_active_sequences: 3, max_decode_tokens_per_iteration: 2, max_prefill_tokens_per_iteration: 1000, max_prefill_chunk_tokens: 256 }).unwrap()
+        BatchPlanner::new(BatchPlannerConfig { max_active_sequences: 3, reserved_prefill_sequences: 1, max_decode_tokens_per_iteration: 2, max_prefill_tokens_per_iteration: 1000, max_prefill_chunk_tokens: 256 }).unwrap()
     }
     #[test]
     fn decode_is_admitted_before_prefill() {
@@ -94,6 +102,20 @@ mod tests {
         let p = planner().plan(&c).unwrap(); assert_eq!(p.assignments.len(), 2);
         assert_eq!(p.deferred_request_ids, vec!["d2", "d3"]);
     }
+    #[test]
+    fn continuous_decode_does_not_consume_reserved_prefill_capacity() {
+        let mut candidates = (0..4).map(|i| BatchCandidate {
+            request_id: format!("d{i}"), phase: WorkPhase::Decode, remaining_tokens: 1, arrival_order: i,
+        }).collect::<Vec<_>>();
+        candidates.push(BatchCandidate {
+            request_id: "prefill".into(), phase: WorkPhase::Prefill, remaining_tokens: 600, arrival_order: 10,
+        });
+        let plan = planner().plan(&candidates).unwrap();
+        assert_eq!(plan.decode_tokens, 2);
+        assert_eq!(plan.prefill_tokens, 256);
+        assert_eq!(plan.assignments.len(), 3);
+    }
+
     #[test]
     fn duplicate_ids_are_rejected() {
         let c = BatchCandidate { request_id: "same".into(), phase: WorkPhase::Decode, remaining_tokens: 1, arrival_order: 0 };
