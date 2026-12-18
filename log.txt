@@ -397,3 +397,16 @@ Date: 2026-12-18
 - Final adapter binding correction: `TrackedCudaTransfer` now retains and polls/waits through the exact `Arc<dyn CudaTransferAdapter>` that created its event. This prevents accidentally querying an event through a different adapter that happens to report the same context ID. The coordinator's detached record independently retains the adapter if the tracked handle is dropped.
 
 - Documentation consistency pass: clarified that the backend-neutral pinned-memory contract exists while a concrete CUDA allocator/unregister implementation and measured pinning policy remain future work.
+
+## Ordered CUDA shutdown and drain lifecycle
+
+- Added a shutdown gate to `TransferCoordinator`. `begin_shutdown` atomically rejects new transfer reservations; a lease reserved before shutdown but not yet marked submitted is also rejected at promotion. Existing submitted records remain retained.
+- Added a Condvar-backed `wait_until_drained(timeout)` barrier. It waits for tracked and detached transfer records to be reconciled by their completion watcher. Timeouts report the remaining active count and never release uncertain resources.
+- Added a shared lifecycle state to `CudaContext`. Device-buffer creation registers a live allocation under the same lock that closes allocation admission, preventing allocation/shutdown races.
+- Added `CudaAllocationRegistration` to `CudaDeviceBuffer`. Field drop order releases the native device allocation first, decrements the live-allocation count second, and releases the retained context owner afterward.
+- Extended `CudaTransferAdapter` with `begin_shutdown` and `synchronize` contracts. The shutdown gate must serialize with in-progress submissions and be idempotent so a partial shutdown can be retried.
+- Added `CudaShutdownCoordinator`: close transfer admission, close device-allocation admission, stop backend submissions, wait for event reconciliation, wait for all device buffers to drop, then synchronize the native context. A successful report is a readiness barrier; the caller must drop all remaining context/adapter owners for final native destruction.
+- `finish(timeout)` is retryable after a timeout. Event watchers must remain active concurrently and reconcile detached transfer IDs. An abandoned transfer intentionally prevents shutdown completion rather than allowing unsafe release.
+- Added source-level tests for transfer admission closure, submission-vs-shutdown race rejection, context allocation rejection, live-allocation timeout/retry, event-watcher reconciliation, and explicit begin requirement. Tests remain unexecuted.
+- Exported `CudaContextSnapshot`, `CudaShutdownCoordinator`, and `CudaShutdownReport`.
+- No Cargo fmt/check/test, Clippy, CI, CUDA runtime start, model load, CRAI Runtime start, Knowledge Sync, database mutation, embedding rebuild, or master modification was performed.
