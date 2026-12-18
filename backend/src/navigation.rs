@@ -969,7 +969,7 @@ pub async fn search_knowledge_chunk_refs(
                     Ok(chunk) => chunk,
                     Err(_) => continue,
                 };
-                if chunk.get("document_id").and_then(Value::as_str) != Some(&document_id) {
+                if chunk.get("document_id").and_then(Value::as_str) != Some(document_id.as_str()) {
                     continue;
                 }
                 let chunk_id = chunk
@@ -999,7 +999,7 @@ pub async fn search_knowledge_chunk_refs(
                 }
                 let phrase_bonus = normalized_queries
                     .iter()
-                    .any(|query| !query.is_empty() && content.contains(query))
+                    .any(|query| !query.is_empty() && content.contains(query.as_str()))
                     as u8 as f64;
                 let score = matched_terms as f64 / terms.len() as f64 + phrase_bonus * 2.0;
                 ranked
@@ -1866,32 +1866,10 @@ fn load_generation_chunk_by_index(
         return Err("invalid document namespace".into());
     }
 
+    // The caller must resolve the Item through the SQLite catalog first; its
+    // generation and artifact fields are the authority for this bounded read.
+    // Avoid reopening/parsing the full Generation manifest for every Chunk.
     let generation_dir = knowledge_root.join("Generations").join(generation_id);
-    let manifest_path = generation_dir.join("manifest.json");
-    let manifest: Value = serde_json::from_slice(
-        &fs::read(&manifest_path)
-            .map_err(|error| format!("Knowledge manifest read failed: {error}"))?,
-    )
-    .map_err(|error| format!("Knowledge manifest parse failed: {error}"))?;
-    if manifest.get("generation_id").and_then(Value::as_str) != Some(generation_id) {
-        return Err("Knowledge generation reference mismatch".into());
-    }
-    let document = manifest
-        .get("documents")
-        .and_then(|documents| documents.get(document_id))
-        .ok_or_else(|| "Knowledge Item is not present in the requested Generation".to_string())?;
-    let expected_artifact = format!("documents/{document_id}.jsonl");
-    if document.get("artifact").and_then(Value::as_str) != Some(expected_artifact.as_str()) {
-        return Err("Knowledge Item artifact locator mismatch".into());
-    }
-    let chunk_count = document
-        .get("chunk_count")
-        .and_then(Value::as_u64)
-        .unwrap_or(0) as usize;
-    if chunk_index >= chunk_count {
-        return Ok(None);
-    }
-
     let artifact_path = generation_dir.join("documents").join(format!("{document_id}.jsonl"));
     let file = fs::File::open(&artifact_path)
         .map_err(|error| format!("Knowledge Item artifact open failed: {error}"))?;
