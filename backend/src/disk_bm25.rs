@@ -25,6 +25,9 @@ const QUERY_CONNECTION_COUNT: usize = 4;
 const DEFAULT_BM25_CACHE_MIB: usize = 64;
 const MIN_BM25_CACHE_MIB: usize = 8;
 const MAX_BM25_CACHE_MIB: usize = 256;
+const DEFAULT_BM25_BUILD_CACHE_MIB: usize = 512;
+const MIN_BM25_BUILD_CACHE_MIB: usize = 128;
+const MAX_BM25_BUILD_CACHE_MIB: usize = 2_048;
 
 fn configured_bm25_cache_kib() -> i64 {
     bm25_cache_kib_from(std::env::var("CRAI_BM25_CACHE_MIB").ok().as_deref())
@@ -36,6 +39,19 @@ fn bm25_cache_kib_from(value: Option<&str>) -> i64 {
         .filter(|value| *value > 0)
         .unwrap_or(DEFAULT_BM25_CACHE_MIB)
         .clamp(MIN_BM25_CACHE_MIB, MAX_BM25_CACHE_MIB);
+    (cache_mib.saturating_mul(1024)) as i64
+}
+
+fn configured_bm25_build_cache_kib() -> i64 {
+    bm25_build_cache_kib_from(std::env::var("CRAI_BM25_BUILD_CACHE_MIB").ok().as_deref())
+}
+
+fn bm25_build_cache_kib_from(value: Option<&str>) -> i64 {
+    let cache_mib = value
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(DEFAULT_BM25_BUILD_CACHE_MIB)
+        .clamp(MIN_BM25_BUILD_CACHE_MIB, MAX_BM25_BUILD_CACHE_MIB);
     (cache_mib.saturating_mul(1024)) as i64
 }
 
@@ -178,19 +194,28 @@ impl DiskBm25Index {
     }
 
     fn build_staging(chunks_path: &Path, staging: &Path) -> Result<(), String> {
+        let build_started = std::time::Instant::now();
+        let source_bytes = fs::metadata(chunks_path)
+            .map_err(|error| format!("BM25 Chunk source metadata failed: {error}"))?
+            .len();
         let mut connection = Connection::open(staging)
             .map_err(|e| format!("BM25 staging database open failed: {e}"))?;
+        // This database is a private, disposable staging artifact. It is never
+        // published until the complete transaction commits, the file is synced,
+        // and the published artifact passes metadata validation. Avoid rollback
+        // journal traffic on the source HDD; a crash can only abandon this
+        // uniquely named staging file, never damage the active Generation.
         connection
-            .pragma_update(None, "journal_mode", "DELETE")
+            .pragma_update(None, "journal_mode", "OFF")
             .map_err(|e| format!("BM25 journal mode failed: {e}"))?;
         connection
-            .pragma_update(None, "synchronous", "FULL")
+            .pragma_update(None, "synchronous", "OFF")
             .map_err(|e| format!("BM25 synchronous mode failed: {e}"))?;
         connection
-            .pragma_update(None, "temp_store", "FILE")
+            .pragma_update(None, "temp_store", "MEMORY")
             .map_err(|e| format!("BM25 temp store configuration failed: {e}"))?;
         connection
-            .pragma_update(None, "cache_size", -configured_bm25_cache_kib())
+            .pragma_update(None, "cache_size", -configured_bm25_build_cache_kib())
             .map_err(|e| format!("BM25 cache limit failed: {e}"))?;
         connection.execute_batch(
             "CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -201,7 +226,6 @@ impl DiskBm25Index {
                category TEXT NOT NULL DEFAULT 'General',
                subcategory TEXT NOT NULL DEFAULT 'Unclassified'
              );
-             CREATE INDEX chunks_category_subcategory_idx ON chunks(category,subcategory,chunk_id);
              CREATE TABLE documents(
                document_id TEXT PRIMARY KEY,
                document_order INTEGER NOT NULL,
@@ -212,7 +236,6 @@ impl DiskBm25Index {
                category TEXT NOT NULL DEFAULT 'General',
                subcategory TEXT NOT NULL DEFAULT 'Unclassified'
              );
-             CREATE INDEX documents_category_subcategory_idx ON documents(category,subcategory,document_order);
              CREATE TABLE postings(
                term TEXT NOT NULL,
                document_id TEXT NOT NULL,
@@ -220,7 +243,7 @@ impl DiskBm25Index {
                PRIMARY KEY(term, document_id)
              ) WITHOUT ROWID;
              CREATE TABLE term_stats(term TEXT PRIMARY KEY, document_frequency INTEGER NOT NULL);
-             CREATE INDEX postings_document_id_idx ON postings(document_id);"
+"
         ).map_err(|e| format!("BM25 schema creation failed: {e}"))?;
 
         let transaction = connection
@@ -243,12 +266,6 @@ impl DiskBm25Index {
         let mut insert_posting = transaction
             .prepare("INSERT INTO postings(term,document_id,term_frequency) VALUES(?1,?2,?3)")
             .map_err(|e| format!("BM25 posting statement failed: {e}"))?;
-        let mut insert_term = transaction
-            .prepare(
-                "INSERT INTO term_stats(term,document_frequency) VALUES(?1,1)
-             ON CONFLICT(term) DO UPDATE SET document_frequency=document_frequency+1",
-            )
-            .map_err(|e| format!("BM25 term-stat statement failed: {e}"))?;
 
         loop {
             let source_offset = reader
@@ -325,9 +342,6 @@ impl DiskBm25Index {
                     .map_err(|e| {
                         format!("BM25 posting insert failed at line {line_number}: {e}")
                     })?;
-                insert_term.execute(params![term]).map_err(|e| {
-                    format!("BM25 term-stat insert failed at line {line_number}: {e}")
-                })?;
             }
             total_documents += 1;
             total_length += length;
@@ -341,7 +355,17 @@ impl DiskBm25Index {
         drop(insert_chunk);
         drop(insert_document);
         drop(insert_posting);
-        drop(insert_term);
+        // Build secondary B-trees after the bulk load. Maintaining these indexes
+        // for every inserted row causes random write amplification on HDDs.
+        transaction
+            .execute_batch(
+                "CREATE INDEX chunks_category_subcategory_idx ON chunks(category,subcategory,chunk_id);
+                 CREATE INDEX documents_category_subcategory_idx ON documents(category,subcategory,document_order);
+                 CREATE INDEX postings_document_id_idx ON postings(document_id);
+                 INSERT INTO term_stats(term,document_frequency)
+                 SELECT term, COUNT(*) FROM postings GROUP BY term;",
+            )
+            .map_err(|e| format!("BM25 post-load index construction failed: {e}"))?;
         transaction
             .execute(
                 "INSERT INTO metadata(key,value) VALUES('schema_version',?1)",
@@ -380,6 +404,14 @@ impl DiskBm25Index {
             .map_err(|e| format!("BM25 staged artifact reopen failed: {e}"))?;
         file.sync_all()
             .map_err(|e| format!("BM25 staged artifact sync failed: {e}"))?;
+        eprintln!(
+            "Disk BM25 build completed: chunks={}, documents={}, source_mib={:.1}, elapsed_secs={:.1}, build_cache_mib={}",
+            total_chunks,
+            total_documents,
+            source_bytes as f64 / (1024.0 * 1024.0),
+            build_started.elapsed().as_secs_f64(),
+            configured_bm25_build_cache_kib() / 1024
+        );
         Ok(())
     }
 
@@ -1112,6 +1144,15 @@ mod tests {
         assert_eq!(super::bm25_cache_kib_from(Some("1")), 8 * 1024);
         assert_eq!(super::bm25_cache_kib_from(Some("1024")), 256 * 1024);
         assert_eq!(super::bm25_cache_kib_from(Some("invalid")), 64 * 1024);
+    }
+
+    #[test]
+    fn bm25_build_cache_budget_is_bounded_and_configurable() {
+        assert_eq!(super::bm25_build_cache_kib_from(None), 512 * 1024);
+        assert_eq!(super::bm25_build_cache_kib_from(Some("1")), 128 * 1024);
+        assert_eq!(super::bm25_build_cache_kib_from(Some("1024")), 1024 * 1024);
+        assert_eq!(super::bm25_build_cache_kib_from(Some("8192")), 2048 * 1024);
+        assert_eq!(super::bm25_build_cache_kib_from(Some("invalid")), 512 * 1024);
     }
     use super::*;
     use crate::bm25::{Bm25Document, Bm25Index};
