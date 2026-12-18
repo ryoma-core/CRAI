@@ -275,17 +275,17 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
         let byte_offset = reader.stream_position()
             .map_err(|error| format!("Knowledge chunks position read failed: {error}"))?;
         line_buffer.clear();
-        let bytes_read = reader.read_until(b'\\n', &mut line_buffer)
+        let bytes_read = reader.read_until(b'\n', &mut line_buffer)
             .map_err(|error| format!("Knowledge chunks read failed at line {}: {error}", line_number + 1))?;
         if bytes_read == 0 { break; }
         line_number += 1;
         let byte_length = line_buffer.iter().rev()
-            .skip_while(|byte| **byte == b'\\n' || **byte == b'\\r')
+            .skip_while(|byte| **byte == b'\n' || **byte == b'\r')
             .count() as u64;
         if line_buffer.iter().all(u8::is_ascii_whitespace) { continue; }
         let line = std::str::from_utf8(&line_buffer)
             .map_err(|error| format!("Knowledge chunks UTF-8 decode failed at line {line_number}: {error}"))?
-            .trim_end_matches(['\\r', '\\n']);
+            .trim_end_matches(['\r', '\n']);
         let chunk: Value = serde_json::from_str(line)
             .map_err(|error| format!("Knowledge chunk parse failed at line {line_number}: {error}"))?;
         let chunk_id = chunk.get("chunk_id").and_then(Value::as_str).unwrap_or("");
