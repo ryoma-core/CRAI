@@ -56,3 +56,13 @@ The KV allocator is metadata/ownership only. It does not allocate CUDA memory, m
 - Backend capability claims are explicit and tested.
 - Physical memory/KV metrics come from live backend telemetry.
 - Windows-native CI and target-hardware inference tests pass before production integration.
+
+## Primary upstream references
+
+- llama.cpp server and router API: https://github.com/ggml-org/llama.cpp/tree/master/tools/server
+- vLLM architecture and feature documentation: https://docs.vllm.ai/en/latest/
+- SGLang runtime architecture: https://github.com/sgl-project/sglang
+- TensorRT-LLM KV cache system: https://nvidia.github.io/TensorRT-LLM/latest/features/kvcache.html
+- TensorRT-LLM in-flight batching and scheduler: https://nvidia.github.io/TensorRT-LLM/1.3.0/features/paged-attention-ifb-scheduler.html
+- ExLlamaV3: https://github.com/turboderp-org/exllamav3
+- KTransformers: https://github.com/kvcache-ai/ktransformers

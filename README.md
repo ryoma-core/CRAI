@@ -195,7 +195,8 @@ A component is not complete because it compiles or because a benchmark looks imp
 
 | Path | Purpose |
 |---|---|
-| `runtime-core/` | New backend-neutral Rust inference runtime primitives |\n| `backend/` | Existing Rust CRAI backend and compatibility baseline |
+| `runtime-core/` | New backend-neutral Rust inference runtime primitives |
+| `backend/` | Existing Rust CRAI backend and compatibility baseline |
 | `asset-agent/` | Existing Asset Agent source and integration baseline |
 | `frontend/` | Existing CRAI web interface, retained while still required |
 | `game-e2e-sdk/` | Game integration and E2E contract baseline |
@@ -219,6 +220,6 @@ The upstream design choices and adoption boundaries are recorded in docs/enginee
 
 ## Current status
 
-This branch is being reset from the broad CRAI repository into a focused Windows-native CRazy AI engineering track. Repository cleanup is complete. The first isolated Runtime core contracts, resource-budget leases, and paged-KV ownership prototype have been added. Backend integration, native execution, Weight Manager, and Set Database implementation remain incomplete.
+This branch is the focused Windows-native CRazy AI engineering track. Repository cleanup is complete. The first isolated Runtime core contracts, resource-budget leases, and paged-KV ownership prototype have been added. Backend integration, native execution, Weight Manager, and Set Database implementation remain incomplete.
 
 See [log.txt](./log.txt) for the active work record.
