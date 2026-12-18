@@ -239,13 +239,16 @@ switch ($Action) {
             $job | ConvertTo-Json -Depth 16
         }
         finally {
-            # Never stop services while a backend job may still be active.
-            $activeJob = $null
+            # Fail closed: if Sync status cannot be read, never stop services that
+            # this invocation started because a backend job may still be active.
+            $safeToStop = $false
             try {
                 $latest = Invoke-RestMethod -Uri "$syncBase/api/knowledge/sync/status" -Method Get -TimeoutSec 5 -ErrorAction Stop
-                $activeJob = $latest.job
-            } catch {}
-            $safeToStop = (-not $activeJob) -or ($activeJob.status -in @("completed", "failed", "paused", "interrupted"))
+                $latestJob = $latest.job
+                $safeToStop = (-not $latestJob) -or ($latestJob.status -in @("completed", "failed", "paused", "interrupted"))
+            } catch {
+                Write-Warning "Could not verify Sync state; leaving services started by this command online. $($_.Exception.Message)"
+            }
             if ($safeToStop) {
                 for ($index = $startedServices.Count - 1; $index -ge 0; $index--) {
                     $serviceName = $startedServices[$index]
