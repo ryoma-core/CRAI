@@ -358,3 +358,5 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 - Added a fake-adapter source test proving that the pinned allocation and both memory-budget charges remain active until the completion event is observed. Tests were not executed.
 - Exported adapter/event types from `lib.rs` and updated README, Expert Weight Residency, and design review.
 - This remains a host-side contract only. No CUDA library is linked and no concrete cudaHostAlloc/cudaHostRegister, cudaMemcpyAsync, stream/event creation, device allocation, D2H path, or CUDA error recovery is implemented.
+
+- Added process-level `PinnedHostMemoryManager`, which owns the shared ResourceBudget and provider and creates independently reference-counted pinned buffers. Buffer ownership can safely extend beyond request scope while transfer records remain active.
