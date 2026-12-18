@@ -60,7 +60,7 @@ impl ExpertCachePlanner {
     /// Excludes expert IDs already owned by peer caches, preventing duplicate residency.
     pub fn plan_excluding(&self, peer_resident: &HashSet<u32>) -> ExpertCachePlan {
         let mut candidates: Vec<_> = self.experts.iter()
-            .filter(|(id, r)| r.observations >= self.config.minimum_observations && !peer_resident.contains(id))
+            .filter(|(id, r)| r.observations >= self.config.minimum_observations && !peer_resident.contains(*id))
             .map(|(&id, r)| (id, r)).collect();
         candidates.sort_by(|(id_a, a), (id_b, b)| {
             b.observations.cmp(&a.observations).then_with(|| b.last_seen.cmp(&a.last_seen)).then_with(|| id_a.cmp(id_b))
@@ -106,6 +106,18 @@ mod tests {
         c.record_access(1).unwrap(); c.record_access(1).unwrap(); c.record_access(2).unwrap();
         assert_eq!(c.plan().placements.iter().map(|x| x.expert_id).collect::<Vec<_>>(), vec![1]);
     }
+    #[test]
+    fn peer_resident_experts_are_not_promoted_twice() {
+        let mut c = planner();
+        c.register(1, 40).unwrap();
+        c.register(2, 40).unwrap();
+        c.record_access(1).unwrap();
+        c.record_access(2).unwrap();
+        let peer = HashSet::from([1]);
+        let plan = c.plan_excluding(&peer);
+        assert_eq!(plan.placements.iter().map(|x| x.expert_id).collect::<Vec<_>>(), vec![2]);
+    }
+
     #[test]
     fn unknown_expert_access_is_rejected() {
         assert_eq!(planner().record_access(99), Err(ExpertCacheError::UnknownExpert(99)));
