@@ -147,3 +147,10 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 - Refined conversation retention to protect only interactive sessions with at least 2,048 cached tokens during a configurable 10-minute keep-alive window. Short/empty chats remain evictable for side requests.
 - Added a separate backend capability flag for batched speculative decoding. Ordinary speculative decoding does not imply batch-MTP support.
 - Re-reviewed Strata's documented Qwen3.8-specific architecture: 24,576 experts, a small active expert subset, host-resident experts, hot VRAM cache, CPU/GPU overlap, SSD n-gram lookup, MTP, prompt lookup, 8,192-token chunked prefill, and long-context KV streaming. These constants remain model-specific and are not copied into generic defaults.
+
+
+## Host/pinned memory accounting correction
+
+- Corrected ResourceBudget so pinned-host reservations atomically consume both the pinned-host sub-budget and total host RAM budget.
+- BudgetLease releases both counters together on explicit release or Drop. This prevents pinned buffers from exceeding total host RAM while the host-RAM budget appears available.
+- Added tests for host-capacity and pinned-capacity limits and paired release. Tests remain unexecuted.

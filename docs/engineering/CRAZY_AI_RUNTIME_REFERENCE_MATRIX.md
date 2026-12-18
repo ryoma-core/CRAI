@@ -107,6 +107,7 @@ Normalized Telemetry + Quality / Parity Harness
 - A deterministic multi-tier placement planner respects OS/runtime reserves and charges pinned RAM against total host RAM.
 - Windows read-only mappings own their file/section/view lifetimes; mapped regions retain the mapping until the last owner releases it.
 - Asynchronous transfer staging leases retain their backing resource until a completion event is confirmed; dropping a submitted lease must not free the staging buffer.
+- Pinned host reservations consume both the pinned-memory sub-budget and total host RAM budget.
 - Reservations are budgets, not proof of physical allocation.
 - Expert placement considers route frequency, bytes, transfer latency, and headroom. Peer-resident IDs are refreshed for each promotion plan, not cached once at model load.
 - Prefetch is bounded, cancellable, and demand-aware.

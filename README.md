@@ -9,7 +9,7 @@ The goal is not to wrap a model server and call it a runtime. CRazy AI will own 
 ### Inference Runtime
 - Model discovery, capability negotiation, load/unload lifecycle, and request ownership.
 - GGUF metadata and tensor inventory, file-backed weight mappings, and bounded prefetch.
-- Host RAM / pinned RAM / VRAM residency planning and observed memory accounting.
+- Host RAM / pinned RAM / VRAM residency planning; pinned host allocations are charged against both pinned capacity and total host RAM.
 - MoE expert residency and heterogeneous CPU/GPU execution coordination.
 - Priority scheduling, continuous-batching policy, chunked prefill, decode fairness, and backpressure.
 - Paged KV ownership, prefix reuse, tiered KV, and explicit eviction.
