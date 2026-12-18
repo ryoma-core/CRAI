@@ -180,13 +180,16 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
                     "source_version":"chat-e2e-fixture-v1"
                 }
             }
-        }).to_string(),
-    ).unwrap();
+        })
+        .to_string(),
+    )
+    .unwrap();
     std::fs::create_dir_all(knowledge_root.join("State")).unwrap();
     std::fs::write(
         knowledge_root.join("State").join("active-generation.txt"),
         &generation_id,
-    ).unwrap();
+    )
+    .unwrap();
 
     let calls: RuntimeCalls = Arc::new(Mutex::new(Vec::new()));
     let mock_runtime = Router::new()
