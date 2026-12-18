@@ -14,6 +14,7 @@ use crate::{
         RequestClass, RequestScheduler, RequestTicket, ScheduledRequest, SchedulerConfig,
         SchedulerError, SchedulerSnapshot,
     },
+    telemetry::{BackendObservation, RequestObservation, RuntimeTelemetry, TelemetrySnapshot},
 };
 
 #[derive(Clone, Debug)]
@@ -43,6 +44,7 @@ pub struct RuntimeCore {
     lifecycle: ModelLifecycle,
     scheduler: RequestScheduler,
     budget: ResourceBudget,
+    telemetry: RuntimeTelemetry,
     gate: Arc<Mutex<RuntimeState>>,
 }
 
@@ -146,6 +148,7 @@ impl RuntimeCore {
             lifecycle: ModelLifecycle::new(),
             scheduler: RequestScheduler::new(scheduler_config)?,
             budget,
+            telemetry: RuntimeTelemetry::default(),
             gate: Arc::new(Mutex::new(RuntimeState::default())),
         })
     }
@@ -153,6 +156,10 @@ impl RuntimeCore {
     pub fn backend_kind(&self) -> BackendKind { self.backend.kind() }
     pub fn backend_capabilities(&self) -> BackendCapabilities { self.backend.capabilities() }
     pub fn resource_budget(&self) -> &ResourceBudget { &self.budget }
+    pub fn telemetry_snapshot(&self) -> TelemetrySnapshot { self.telemetry.snapshot() }
+    pub fn record_backend_observation(&self, observation: BackendObservation) {
+        self.telemetry.record_backend(observation);
+    }
 
     pub async fn load_model(&self, spec: ModelSpec) -> Result<ModelSnapshot, RuntimeError> {
         spec.validate()?;
@@ -271,6 +278,14 @@ impl RuntimeCore {
             cancellation: cancellation.clone(),
         };
         let stats = self.backend.generate(queued.request, cancellation, sink).await?;
+        self.telemetry.record_request(RequestObservation {
+            queue_wait: scheduled.waited,
+            time_to_first_token: stats.time_to_first_token,
+            prompt_tokens: stats.prompt_tokens,
+            prefill_duration: stats.prefill_duration,
+            generated_tokens: stats.generated_tokens,
+            decode_duration: stats.decode_duration,
+        });
         Ok(Some((scheduled, stats)))
     }
 

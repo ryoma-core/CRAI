@@ -101,6 +101,8 @@ pub struct ExecutionStats {
     pub prompt_tokens: u64,
     pub generated_tokens: u64,
     pub time_to_first_token: Option<Duration>,
+    pub prefill_duration: Duration,
+    pub decode_duration: Duration,
     pub total_duration: Duration,
 }
 
