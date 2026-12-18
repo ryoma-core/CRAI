@@ -169,3 +169,10 @@ The Expert dispatch contract now keeps the current Router batch's active Expert 
 Added a bounded `ExpertPrefetchScheduler` with priority/FIFO ordering, byte/item limits for queued and in-flight work, deduplication across queued and in-flight Experts, cancellation, RAII work leases, and protection against large-item head-of-line blocking. It remains a policy queue and does not spawn workers.
 
 Added Windows-only `HostStagingBuffer` backed by pageable `Vec<u8>` memory and `ResourceBudget`. The transfer-retention helper passes an `Arc` into `TransferCoordinator`, retaining the staging bytes and their budget lease until completion. This is not pinned allocation and does not submit DMA. Pinned memory and actual backend transfer remain blocked on backend-specific APIs and completion semantics.
+
+
+### Pinned Host memory and asynchronous transfer boundary
+
+- Added a backend-owned pinned-memory provider interface and RAII buffer. Budget is charged against both Host RAM and Pinned Host RAM before allocation; provider allocation failure rolls back the reservation.
+- Pinned source memory can be retained by the existing transfer coordinator until an adapter confirms completion. Dropping a submitted transfer lease detaches it but does not release its retained resource.
+- No claim of real CUDA page locking or DMA is made. A concrete backend adapter still must implement allocation/registration, stream submission, completion events, error recovery/drain, and D2H behavior. Windows VirtualLock is not an interchangeable CUDA pinning implementation.
