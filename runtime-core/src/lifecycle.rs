@@ -261,6 +261,33 @@ impl ModelLifecycle {
         })
     }
 
+    /// Marks a previously ready model as residency-uncertain when an execution
+    /// future is abandoned before the backend confirms that native work stopped.
+    /// Recovery must pass through unload/reconciliation before another load.
+    pub fn mark_residency_uncertain(
+        &self,
+        model_id: &str,
+        message: impl Into<String>,
+    ) -> Result<ModelSnapshot, LifecycleError> {
+        let mut registry = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let record = registry
+            .models
+            .get_mut(model_id)
+            .ok_or_else(|| LifecycleError::UnknownModel(model_id.to_owned()))?;
+        match record.state {
+            ModelState::Ready { .. } => {
+                record.state = ModelState::Failed { message: message.into() };
+            }
+            ModelState::Failed { .. } => {}
+            _ => return Err(LifecycleError::OperationInProgress(model_id.to_owned())),
+        }
+        Ok(ModelSnapshot {
+            model_id: model_id.to_owned(),
+            state: record.state.clone(),
+            generation: record.generation,
+        })
+    }
+
     pub fn snapshot(&self, model_id: &str) -> Result<ModelSnapshot, LifecycleError> {
         let registry = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let record = registry
@@ -341,6 +368,28 @@ mod tests {
             ModelState::Unloaded
         );
     }
+    #[test]
+    fn abandoned_execution_marks_ready_residency_uncertain_until_unload() {
+        let lifecycle = ModelLifecycle::new();
+        let load = lifecycle.begin_load("qwen").unwrap();
+        lifecycle.complete_load(load, Ok(())).unwrap();
+
+        let uncertain = lifecycle
+            .mark_residency_uncertain("qwen", "execution future was dropped")
+            .unwrap();
+        assert!(matches!(uncertain.state, ModelState::Failed { .. }));
+        assert_eq!(
+            lifecycle.begin_load("qwen").unwrap_err(),
+            LifecycleError::ReconciliationRequired("qwen".into())
+        );
+
+        let unload = lifecycle.begin_unload("qwen").unwrap();
+        assert_eq!(
+            lifecycle.complete_unload(unload, Ok(())).unwrap().state,
+            ModelState::Unloaded
+        );
+    }
+
     #[test]
     fn reload_increments_generation_monotonically() {
         let lifecycle = ModelLifecycle::new();
