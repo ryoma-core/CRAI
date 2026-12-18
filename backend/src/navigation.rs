@@ -1822,13 +1822,12 @@ pub async fn search(
     })))
 }
 
-fn load_generation_chunk(
+fn load_generation_chunk_by_index(
     knowledge_root: &std::path::Path,
     generation_id: &str,
     document_id: &str,
-    chunk_id: &str,
-    byte_offset: u64,
-    byte_length: u64,
+    chunk_index: usize,
+    max_source_bytes: usize,
 ) -> Result<Option<Value>, String> {
     let generation_suffix = generation_id
         .strip_prefix("generation-")
@@ -1843,6 +1842,7 @@ fn load_generation_chunk(
     if document_id.len() != 64 || !document_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("invalid document namespace".into());
     }
+
     let generation_dir = knowledge_root.join("Generations").join(generation_id);
     let manifest_path = generation_dir.join("manifest.json");
     let manifest: Value = serde_json::from_slice(
@@ -1853,40 +1853,55 @@ fn load_generation_chunk(
     if manifest.get("generation_id").and_then(Value::as_str) != Some(generation_id) {
         return Err("Knowledge generation reference mismatch".into());
     }
-    let artifact_path = generation_dir.join("chunks.jsonl");
-    let mut file = fs::File::open(&artifact_path)
-        .map_err(|error| format!("Knowledge chunks artifact open failed: {error}"))?;
-    let file_length = file
-        .metadata()
-        .map_err(|error| format!("Knowledge chunks artifact metadata failed: {error}"))?
-        .len();
-    let end = byte_offset
-        .checked_add(byte_length)
-        .ok_or_else(|| "Knowledge Chunk locator range overflow".to_string())?;
-    if byte_length == 0 || byte_length > MAX_CHUNK_LOCATOR_BYTES || end > file_length {
-        return Err(
-            "Knowledge Chunk locator is outside the Generation artifact or exceeds the read budget"
-                .into(),
-        );
+    let document = manifest
+        .get("documents")
+        .and_then(|documents| documents.get(document_id))
+        .ok_or_else(|| "Knowledge Item is not present in the requested Generation".to_string())?;
+    let expected_artifact = format!("documents/{document_id}.jsonl");
+    if document.get("artifact").and_then(Value::as_str) != Some(expected_artifact.as_str()) {
+        return Err("Knowledge Item artifact locator mismatch".into());
     }
-    file.seek(SeekFrom::Start(byte_offset))
-        .map_err(|error| format!("Knowledge Chunk seek failed: {error}"))?;
-    let mut bytes = vec![
-        0u8;
-        usize::try_from(byte_length).map_err(|_| {
-            "Knowledge Chunk locator length exceeds addressable memory".to_string()
-        })?
-    ];
-    file.read_exact(&mut bytes)
-        .map_err(|error| format!("Knowledge Chunk read failed: {error}"))?;
-    let chunk: Value = serde_json::from_slice(&bytes)
-        .map_err(|error| format!("Knowledge Chunk JSON parse failed: {error}"))?;
-    if chunk.get("chunk_id").and_then(Value::as_str) != Some(chunk_id)
-        || chunk.get("document_id").and_then(Value::as_str) != Some(document_id)
-    {
-        return Err("Knowledge Chunk locator identity mismatch".into());
+    let chunk_count = document
+        .get("chunk_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(0) as usize;
+    if chunk_index >= chunk_count {
+        return Ok(None);
     }
-    Ok(Some(chunk))
+
+    let artifact_path = generation_dir.join("documents").join(format!("{document_id}.jsonl"));
+    let file = fs::File::open(&artifact_path)
+        .map_err(|error| format!("Knowledge Item artifact open failed: {error}"))?;
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::with_capacity(8192);
+    for current_index in 0..=chunk_index {
+        line.clear();
+        let bytes_read = reader
+            .read_until(b'\n', &mut line)
+            .map_err(|error| format!("Knowledge Item Chunk read failed: {error}"))?;
+        if bytes_read == 0 {
+            return Err(format!(
+                "Knowledge Item artifact ended before Chunk index {chunk_index}"
+            ));
+        }
+        if bytes_read > max_source_bytes.min(MAX_CHUNK_LOCATOR_BYTES as usize) {
+            return Err("Knowledge Chunk exceeds the bounded read budget".into());
+        }
+        if current_index != chunk_index {
+            continue;
+        }
+        let chunk: Value = serde_json::from_slice(&line)
+            .map_err(|error| format!("Knowledge Chunk JSON parse failed: {error}"))?;
+        let expected_chunk_id = format!("{document_id}:{chunk_index}");
+        if chunk.get("chunk_id").and_then(Value::as_str) != Some(expected_chunk_id.as_str())
+            || chunk.get("document_id").and_then(Value::as_str) != Some(document_id)
+            || chunk.get("chunk_index").and_then(Value::as_u64) != Some(chunk_index as u64)
+        {
+            return Err("Knowledge Chunk Item/index identity mismatch".into());
+        }
+        return Ok(Some(chunk));
+    }
+    Ok(None)
 }
 
 pub async fn resolve(
