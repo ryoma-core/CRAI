@@ -239,3 +239,16 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 - Follow-up hardening: spill-file IDs are process-wide atomic values so multiple WorkingSetManager instances sharing one spill root do not reuse the same generated filename. Added source-level regression cases for file removal and shared-root multi-manager uniqueness; still not executed.
 - Additional spill failure-path hardening: cleanup only removes a file created by the current request. A create-new collision never deletes a pre-existing file; failed cleanup retains the quota charge and increments orphaned-spill accounting.
 - Added an owned-buffer path (`store_vec`) so already-owned Rust payloads can move into the RAM arena without a second full payload copy; borrowed `store_bytes` allocates only after quota reservation. Added a source-level regression case, not executed.
+
+
+## Cognitive Workspace retrieval contracts
+
+- Added runtime-core/src/cognitive.rs with model-independent contracts for Set Database and existing CRAI Knowledge Base evidence providers, EvidenceRecord provenance, bounded RetrievalRequest, and request-scoped CognitiveWorkspace fusion.
+- Added CognitiveRetrievalCoordinator to retrieve from both sources, validate source identity and finite scores, enforce per-source candidate count and content-byte limits, deduplicate stable source identities, invoke workspace fusion/selection, and validate selected results and accounting.
+- Exported the new module and public contracts from runtime-core/src/lib.rs.
+- Added docs/engineering/COGNITIVE_WORKSPACE_RETRIEVAL.md and documented the request flow in README.
+- Clarified the model-knowledge boundary: Nemotron's pretrained latent knowledge remains in its weights; it is not practically or losslessly exported into Set DB. Set stores explicit curated knowledge and verified experience that supplements the model.
+- Defined Elasticsearch as a request-isolated Cognitive Workspace for evidence fusion/ranking, not a replacement for Set/KB source-of-truth. Existing CRAI KB indices must not be mutated; temporary request namespaces require cleanup plus TTL/crash scavenging.
+- Existing Qwen3-Embedding-0.6B vectors and the current KB retrieval contract remain unchanged.
+- This is an orchestration-contract slice only. Concrete Set/KB readers, Elasticsearch adapter, tokenizer-backed ContextAssembler, WorkingSetManager lifetime integration, Nemotron backend integration, and Validator/Writer flow remain incomplete.
+- No Cargo fmt/check/test, Clippy, CI, CRAI runtime, Elasticsearch request, Knowledge sync, database mutation, model load, embedding rebuild, or master modification was performed. Code and source-level tests remain unverified.
