@@ -1268,3 +1268,16 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Verified from backend/src/knowledge_sync_job.rs that the persisted SyncJobRecord currently stores status and stage but has no completed/total item counters. Therefore the displayed percentage is explicitly a phase-boundary estimate (starting 0, inventory/extraction 20, embedding 55, retriever preparation 78, generation activation 90, navigation catalog 96, completed 100), not an exact file/chunk percentage.
 - The monitor is read-only: it only GETs status, does not start/resume/pause Sync, and Ctrl+C stops monitoring only. It does not modify Knowledge, SQLite, Generation, Chunk, Embedding, BM25, ANN/HNSW, or Elasticsearch data.
 - To run after pulling master: .\scripts\Watch-CRAIKnowledgeSync.ps1. The exact item-level percentage requires adding durable progress counters to the backend pipeline; that is not claimed by this monitor.
+
+
+## Knowledge Sync disk-pressure and resume tuning (2026-12-18)
+
+- Reviewed the actual incremental pipeline and confirmed it already reuses per-document durable checkpoints: a checkpoint is accepted only when its source version, document identity, artifact path, artifact existence, and journal entry match. A retry therefore does not re-extract valid checkpointed documents.
+- Identified excessive storage concurrency and frequent journal durability barriers as avoidable pressure during the remaining work.
+- Updated `backend/src/pipeline.rs`:
+  - Default extraction workers reduced from 4 to 2.
+  - Operator override capped at 4 workers (previous cap 8).
+  - Checkpoint journal group-commit batch increased from 32 to 256 records. The journal remains append-only and fsync-backed; after an abrupt stop, records not yet committed may be safely reprocessed from their per-document checkpoint/artifact validation rather than treated as durable.
+- Existing active Generation, staging Generation, per-document checkpoints, journal, embeddings, BM25, HNSW and Navigation data are not deleted or reset.
+- This is a conservative I/O-pressure reduction, not a claim that the full pipeline has become Navigation-only. Source inventory and one-time aggregate/index preparation remain in the current architecture and require a separate architectural change to eliminate.
+- CI verification is required before local deployment. Do not launch another Sync until the current process is known to have stopped and the new build is installed.
