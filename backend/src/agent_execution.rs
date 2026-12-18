@@ -4522,7 +4522,7 @@ async fn inspect_project_file(
     }))
 }
 
-fn dispatch_action(
+struct DispatchActionRequest {
     state: Arc<AppState>,
     project_id: String,
     run_id: String,
@@ -4532,8 +4532,23 @@ fn dispatch_action(
     action_index: usize,
     action: AgentAction,
     idempotency_key: Option<String>,
+}
+
+fn dispatch_action(
+    request: DispatchActionRequest,
 ) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
     async move {
+        let DispatchActionRequest {
+            state,
+            project_id,
+            run_id,
+            query_execution_id,
+            parent_execution_id,
+            action_round,
+            action_index,
+            action,
+            idempotency_key,
+        } = request;
         if action_round == 1
             && matches!(
                 &action,
@@ -14641,17 +14656,17 @@ async fn execute_resumable_round(
         )
         .await?;
         let action_key = format!("{run_id}:{action_round}:{index}");
-        let result = match dispatch_action(
-            state.clone(),
-            project_id.clone(),
-            run_id.clone(),
-            query_execution_id.clone(),
-            parent_execution_id.clone(),
+        let result = match dispatch_action(DispatchActionRequest {
+            state: state.clone(),
+            project_id: project_id.clone(),
+            run_id: run_id.clone(),
+            query_execution_id: query_execution_id.clone(),
+            parent_execution_id: parent_execution_id.clone(),
             action_round,
-            index,
-            action.clone(),
-            Some(action_key.clone()),
-        )
+            action_index: index,
+            action: action.clone(),
+            idempotency_key: Some(action_key.clone()),
+        })
         .await
         {
             Ok(value) => json!({"index":global_index,"status":"completed","result":value}),
