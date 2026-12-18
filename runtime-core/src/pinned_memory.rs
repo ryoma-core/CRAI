@@ -667,7 +667,7 @@ impl CudaContext {
         }
         let mut state = self.lifecycle.state.lock().unwrap_or_else(|p| p.into_inner());
         if !state.accepting_allocations { return Err(CudaTransferError::ContextShuttingDown); }
-        if let Some(existing) = state.adapter.as_ref().and_then(std::sync::Weak::upgrade) {
+        if let Some(existing) = state.adapter.as_ref().and_then(|weak| weak.upgrade()) {
             if !Arc::ptr_eq(&existing, adapter) { return Err(CudaTransferError::AdapterMismatch); }
         } else {
             state.adapter = Some(Arc::downgrade(adapter));
@@ -942,6 +942,9 @@ impl CudaShutdownCoordinator {
         let _finish_guard = self.finish_lock.lock().unwrap_or_else(|p| p.into_inner());
         let started_at = Instant::now();
         for (id, resource) in self.transfers.submitted_resources::<CudaTransferResources>() {
+            if !Arc::ptr_eq(&resource._adapter, &self.adapter) {
+                return Err(CudaTransferError::AdapterMismatch);
+            }
             let remaining = timeout.saturating_sub(started_at.elapsed());
             let event = resource.wait_for_event(remaining)?;
             let remaining = timeout.saturating_sub(started_at.elapsed());
