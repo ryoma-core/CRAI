@@ -1312,19 +1312,21 @@ async fn auto_attach_acceptance_evidence(
             attached += 1;
             crate::engineering_intelligence::record_internal_engineering_event_in_transaction(
                 tx,
-                project_id.clone(),
-                None,
-                Some(task_id.clone()),
-                "acceptance".to_owned(),
-                "evidence_auto_attached".to_owned(),
-                if evidence_status == "passed" {
+                crate::engineering_intelligence::InternalEngineeringEventInput {
+                    project_id: project_id.clone(),
+                    run_id: None,
+                    task_id: Some(task_id.clone()),
+                    component: "acceptance".to_owned(),
+                    event_type: "evidence_auto_attached".to_owned(),
+                    severity: if evidence_status == "passed" {
                     "info".to_owned()
                 } else {
                     "warning".to_owned()
                 },
-                None,
-                json!({"link_id":link_id.clone(),"check_id":check_id,"test_kind":test_kind.clone(),
+                    duration_ms: None,
+                    details: json!({"link_id":link_id.clone(),"check_id":check_id,"test_kind":test_kind.clone(),
                     "status":evidence_status,"fresh_after_latest_patch":fresh}),
+                },
             )
             .await?;
             agent_control::record_event_in_transaction(

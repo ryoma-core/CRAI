@@ -335,17 +335,31 @@ fn now_unix_ms() -> i64 {
         .min(i64::MAX as u128) as i64
 }
 
+pub(crate) struct AgentExecutionSpanStart {
+    pub(crate) project_id: String,
+    pub(crate) task_id: String,
+    pub(crate) dispatch_id: String,
+    pub(crate) agent_run_id: Option<String>,
+    pub(crate) span_kind: String,
+    pub(crate) agent_role: String,
+    pub(crate) lease_owner: String,
+    pub(crate) lease_epoch: i64,
+}
+
 pub async fn start_agent_execution_span_queued(
     writer: crate::sqlite_writer::SqliteWriteQueue,
-    project_id: String,
-    task_id: String,
-    dispatch_id: String,
-    agent_run_id: Option<String>,
-    span_kind: String,
-    agent_role: String,
-    lease_owner: String,
-    lease_epoch: i64,
+    request: AgentExecutionSpanStart,
 ) -> Result<String, String> {
+    let AgentExecutionSpanStart {
+        project_id,
+        task_id,
+        dispatch_id,
+        agent_run_id,
+        span_kind,
+        agent_role,
+        lease_owner,
+        lease_epoch,
+    } = request;
     if !bounded_text(&project_id, 128)
         || !bounded_text(&task_id, 128)
         || !bounded_text(&dispatch_id, 128)
@@ -604,14 +618,17 @@ pub async fn evaluate_pending_experiences_in_transaction(
             &verification_status,
         );
         let outcome_class = crate::cognitive_memory::experience_outcome_class_with_provenance(
-            &outcome,
-            source_run.as_deref(),
-            verification_run.as_deref(),
-            artifact_path.as_deref(),
-            &artifact_hash,
-            &verifier,
-            verified_at,
-            &verification_status,
+
+            crate::cognitive_memory::ExperienceOutcomeProvenance {
+                outcome: &outcome,
+                source_run_id: source_run.as_deref(),
+                verification_run_id: verification_run.as_deref(),
+                artifact_path: artifact_path.as_deref(),
+                artifact_sha256: &artifact_hash,
+                verifier_identity: &verifier,
+                verified_at_unix: verified_at,
+                verification_status: &verification_status,
+            },
         );
         let age_days: f64 = row.try_get("age_days").unwrap_or(0.0);
         let (next_state, reason) = classify_memory_lifecycle(outcome_class, confidence, age_days);
@@ -1830,20 +1847,37 @@ pub async fn get_resource_samples(
     })))
 }
 
+pub(crate) struct LlmRuntimeMetricsInput {
+    pub(crate) project_id: String,
+    pub(crate) model_id: Option<String>,
+    pub(crate) request_latency_ms: Option<f64>,
+    pub(crate) inference_latency_ms: Option<f64>,
+    pub(crate) ttft_ms: Option<f64>,
+    pub(crate) tokens_per_second: Option<f64>,
+    pub(crate) completion_tokens: Option<i64>,
+    pub(crate) queue_wait_ms: Option<f64>,
+    pub(crate) agent_role: Option<String>,
+    pub(crate) task_id: Option<String>,
+    pub(crate) dispatch_id: Option<String>,
+}
+
 pub async fn record_llm_runtime_metrics_queued(
     writer: crate::sqlite_writer::SqliteWriteQueue,
-    project_id: String,
-    model_id: Option<String>,
-    request_latency_ms: Option<f64>,
-    inference_latency_ms: Option<f64>,
-    ttft_ms: Option<f64>,
-    tokens_per_second: Option<f64>,
-    completion_tokens: Option<i64>,
-    queue_wait_ms: Option<f64>,
-    agent_role: Option<String>,
-    task_id: Option<String>,
-    dispatch_id: Option<String>,
+    input: LlmRuntimeMetricsInput,
 ) -> Result<(), String> {
+    let LlmRuntimeMetricsInput {
+        project_id,
+        model_id,
+        request_latency_ms,
+        inference_latency_ms,
+        ttft_ms,
+        tokens_per_second,
+        completion_tokens,
+        queue_wait_ms,
+        agent_role,
+        task_id,
+        dispatch_id,
+    } = input;
     let metrics = [
         request_latency_ms,
         inference_latency_ms,
@@ -3241,14 +3275,17 @@ pub async fn evaluate_memory_lifecycle_in_transaction(
         &verification_status,
     );
     let outcome_class = crate::cognitive_memory::experience_outcome_class_with_provenance(
-        &outcome,
-        source_run.as_deref(),
-        verification_run.as_deref(),
-        artifact_path.as_deref(),
-        &artifact_hash,
-        &verifier,
-        verified_at,
-        &verification_status,
+
+        crate::cognitive_memory::ExperienceOutcomeProvenance {
+            outcome: &outcome,
+            source_run_id: source_run.as_deref(),
+            verification_run_id: verification_run.as_deref(),
+            artifact_path: artifact_path.as_deref(),
+            artifact_sha256: &artifact_hash,
+            verifier_identity: &verifier,
+            verified_at_unix: verified_at,
+            verification_status: &verification_status,
+        },
     );
     let age_days: f64 = sqlx::query_scalar("SELECT MAX(0.0,julianday('now')-julianday(?))")
         .bind(row.get::<String, _>("created_at"))

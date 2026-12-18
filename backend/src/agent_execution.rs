@@ -15,7 +15,6 @@ use sqlx::Row;
 use std::{
     cmp::Reverse,
     collections::{BTreeMap, BTreeSet},
-    io::Read,
     path::{Component, Path as FsPath, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -2023,20 +2022,22 @@ async fn publish_terminal_role_message(
         }
         crate::engineering_intelligence::record_internal_engineering_event_in_transaction(
             tx,
-            project_id.clone(),
-            Some(run_id.clone()),
-            Some(task_id.clone()),
-            "multi_agent".to_owned(),
-            "handoff_published".to_owned(),
-            if status == "failed" {
+            crate::engineering_intelligence::InternalEngineeringEventInput {
+                project_id: project_id.clone(),
+                run_id: Some(run_id.clone()),
+                task_id: Some(task_id.clone()),
+                component: "multi_agent".to_owned(),
+                event_type: "handoff_published".to_owned(),
+                severity: if status == "failed" {
                 "warning".to_owned()
             } else {
                 "info".to_owned()
             },
-            None,
-            json!({"message_id":id,"sender_role":role.as_str(),"recipient_role":recipient,
+                duration_ms: None,
+                details: json!({"message_id":id,"sender_role":role.as_str(),"recipient_role":recipient,
                 "stage":stage,"cycle":cycle,"status":status,"delivery_id":delivery_id,
                 "fanout_count":fanout_count,"evidence_ref_count":refs.len()}),
+            },
         )
         .await
         .map_err(|e| e.to_string())?;
@@ -7719,14 +7720,16 @@ async fn run_tool_followup_inner(
     if let Err(error) = crate::engineering_intelligence::record_agent_runtime_event(
         state.agent_db.clone(),
         &state.agent_writer,
-        project_id.to_owned(),
-        run_id.to_owned(),
-        observability_task_id.map(str::to_owned),
-        role.as_str().to_owned(),
-        "request_started".to_owned(),
-        "info".to_owned(),
-        None,
-        json!({"runtime_identity":runtime_identity.clone(),"stage":stage}),
+        crate::engineering_intelligence::AgentRuntimeEventInput {
+            project_id: project_id.to_owned(),
+            run_id: run_id.to_owned(),
+            task_id: observability_task_id.map(str::to_owned),
+            role: role.as_str().to_owned(),
+            event_type: "request_started".to_owned(),
+            severity: "info".to_owned(),
+            duration_ms: None,
+            details: json!({"runtime_identity":runtime_identity.clone(),"stage":stage}),
+        },
     )
     .await
     {
@@ -7754,14 +7757,18 @@ async fn run_tool_followup_inner(
         )
         .await?;
         if let Err(record_error)=crate::engineering_intelligence::record_agent_runtime_event(
-        state.agent_db.clone(),
-        &state.agent_writer,
-        project_id.to_owned(),
-        run_id.to_owned(),
-        observability_task_id.map(str::to_owned),
-        role.as_str().to_owned(),
-        "request_failed".to_owned(),
-        "error".to_owned(),Some(0),json!({"error":error,"reason":"runtime_identity_unverified","runtime_identity":runtime_identity.clone()})
+            state.agent_db.clone(),
+            &state.agent_writer,
+            crate::engineering_intelligence::AgentRuntimeEventInput {
+                project_id: project_id.to_owned(),
+                run_id: run_id.to_owned(),
+                task_id: observability_task_id.map(str::to_owned),
+                role: role.as_str().to_owned(),
+                event_type: "request_failed".to_owned(),
+                severity: "error".to_owned(),
+                duration_ms: Some(0),
+                details: json!({"error":error,"reason":"runtime_identity_unverified","runtime_identity":runtime_identity.clone()}),
+            },
         ).await{eprintln!("Agent runtime identity failure event failed: {record_error}");}
         return Err(error);
     }
@@ -7771,14 +7778,16 @@ async fn run_tool_followup_inner(
         if let Err(record_error) = crate::engineering_intelligence::record_agent_runtime_event(
             state.agent_db.clone(),
             &state.agent_writer,
-            project_id.to_owned(),
-            run_id.to_owned(),
-            observability_task_id.map(str::to_owned),
-            role.as_str().to_owned(),
-            "request_failed".to_owned(),
-            "warning".to_owned(),
-            Some(0),
-            json!({"error":truncate_text(&error,1200),"reason":"context_budget_exceeded"}),
+            crate::engineering_intelligence::AgentRuntimeEventInput {
+                project_id: project_id.to_owned(),
+                run_id: run_id.to_owned(),
+                task_id: observability_task_id.map(str::to_owned),
+                role: role.as_str().to_owned(),
+                event_type: "request_failed".to_owned(),
+                severity: "warning".to_owned(),
+                duration_ms: Some(0),
+                details: json!({"error":truncate_text(&error,1200),"reason":"context_budget_exceeded"}),
+            },
         )
         .await
         {
@@ -7858,14 +7867,16 @@ async fn run_tool_followup_inner(
             if let Err(record_error) = crate::engineering_intelligence::record_agent_runtime_event(
                 state.agent_db.clone(),
                 &state.agent_writer,
-                project_id.to_owned(),
-                run_id.to_owned(),
-                observability_task_id.map(str::to_owned),
-                role.as_str().to_owned(),
-                "request_failed".to_owned(),
-                "error".to_owned(),
-                Some(elapsed),
-                json!({"error":truncate_text(&error,1200),"stage":stage}),
+                crate::engineering_intelligence::AgentRuntimeEventInput {
+                    project_id: project_id.to_owned(),
+                    run_id: run_id.to_owned(),
+                    task_id: observability_task_id.map(str::to_owned),
+                    role: role.as_str().to_owned(),
+                    event_type: "request_failed".to_owned(),
+                    severity: "error".to_owned(),
+                    duration_ms: Some(elapsed),
+                    details: json!({"error":truncate_text(&error,1200),"stage":stage}),
+                },
             )
             .await
             {
@@ -7897,14 +7908,18 @@ async fn run_tool_followup_inner(
             .as_millis()
             .min(i64::MAX as u128) as i64;
         if let Err(record_error)=crate::engineering_intelligence::record_agent_runtime_event(
-        state.agent_db.clone(),
-        &state.agent_writer,
-        project_id.to_owned(),
-        run_id.to_owned(),
-        observability_task_id.map(str::to_owned),
-        role.as_str().to_owned(),
-        "request_failed".to_owned(),
-        "error".to_owned(),Some(elapsed),json!({"error":error,"http_status":status.as_u16(),"runtime_identity":runtime_identity.clone()})
+            state.agent_db.clone(),
+            &state.agent_writer,
+            crate::engineering_intelligence::AgentRuntimeEventInput {
+                project_id: project_id.to_owned(),
+                run_id: run_id.to_owned(),
+                task_id: observability_task_id.map(str::to_owned),
+                role: role.as_str().to_owned(),
+                event_type: "request_failed".to_owned(),
+                severity: "error".to_owned(),
+                duration_ms: Some(elapsed),
+                details: json!({"error":error,"http_status":status.as_u16(),"runtime_identity":runtime_identity.clone()}),
+            },
         ).await{eprintln!("Agent runtime observability HTTP failure event failed: {record_error}");}
         return Err(error);
     }
@@ -7915,14 +7930,16 @@ async fn run_tool_followup_inner(
     if let Err(error) = crate::engineering_intelligence::record_agent_runtime_event(
         state.agent_db.clone(),
         &state.agent_writer,
-        project_id.to_owned(),
-        run_id.to_owned(),
-        observability_task_id.map(str::to_owned),
-        role.as_str().to_owned(),
-        "request_completed".to_owned(),
-        "info".to_owned(),
-        Some(elapsed),
-        json!({"http_status":status.as_u16(),"runtime_identity":runtime_identity.clone()}),
+        crate::engineering_intelligence::AgentRuntimeEventInput {
+            project_id: project_id.to_owned(),
+            run_id: run_id.to_owned(),
+            task_id: observability_task_id.map(str::to_owned),
+            role: role.as_str().to_owned(),
+            event_type: "request_completed".to_owned(),
+            severity: "info".to_owned(),
+            duration_ms: Some(elapsed),
+            details: json!({"http_status":status.as_u16(),"runtime_identity":runtime_identity.clone()}),
+        },
     )
     .await
     {
