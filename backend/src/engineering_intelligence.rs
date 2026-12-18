@@ -335,31 +335,17 @@ fn now_unix_ms() -> i64 {
         .min(i64::MAX as u128) as i64
 }
 
-pub(crate) struct AgentExecutionSpanStart {
-    pub(crate) project_id: String,
-    pub(crate) task_id: String,
-    pub(crate) dispatch_id: String,
-    pub(crate) agent_run_id: Option<String>,
-    pub(crate) span_kind: String,
-    pub(crate) agent_role: String,
-    pub(crate) lease_owner: String,
-    pub(crate) lease_epoch: i64,
-}
-
 pub async fn start_agent_execution_span_queued(
     writer: crate::sqlite_writer::SqliteWriteQueue,
-    request: AgentExecutionSpanStart,
+    project_id: String,
+    task_id: String,
+    dispatch_id: String,
+    agent_run_id: Option<String>,
+    span_kind: String,
+    agent_role: String,
+    lease_owner: String,
+    lease_epoch: i64,
 ) -> Result<String, String> {
-    let AgentExecutionSpanStart {
-        project_id,
-        task_id,
-        dispatch_id,
-        agent_run_id,
-        span_kind,
-        agent_role,
-        lease_owner,
-        lease_epoch,
-    } = request;
     if !bounded_text(&project_id, 128)
         || !bounded_text(&task_id, 128)
         || !bounded_text(&dispatch_id, 128)
@@ -1844,37 +1830,20 @@ pub async fn get_resource_samples(
     })))
 }
 
-pub(crate) struct LlmRuntimeMetricsInput {
-    pub(crate) project_id: String,
-    pub(crate) model_id: Option<String>,
-    pub(crate) request_latency_ms: Option<f64>,
-    pub(crate) inference_latency_ms: Option<f64>,
-    pub(crate) ttft_ms: Option<f64>,
-    pub(crate) tokens_per_second: Option<f64>,
-    pub(crate) completion_tokens: Option<i64>,
-    pub(crate) queue_wait_ms: Option<f64>,
-    pub(crate) agent_role: Option<String>,
-    pub(crate) task_id: Option<String>,
-    pub(crate) dispatch_id: Option<String>,
-}
-
 pub async fn record_llm_runtime_metrics_queued(
     writer: crate::sqlite_writer::SqliteWriteQueue,
-    input: LlmRuntimeMetricsInput,
+    project_id: String,
+    model_id: Option<String>,
+    request_latency_ms: Option<f64>,
+    inference_latency_ms: Option<f64>,
+    ttft_ms: Option<f64>,
+    tokens_per_second: Option<f64>,
+    completion_tokens: Option<i64>,
+    queue_wait_ms: Option<f64>,
+    agent_role: Option<String>,
+    task_id: Option<String>,
+    dispatch_id: Option<String>,
 ) -> Result<(), String> {
-    let LlmRuntimeMetricsInput {
-        project_id,
-        model_id,
-        request_latency_ms,
-        inference_latency_ms,
-        ttft_ms,
-        tokens_per_second,
-        completion_tokens,
-        queue_wait_ms,
-        agent_role,
-        task_id,
-        dispatch_id,
-    } = input;
     let metrics = [
         request_latency_ms,
         inference_latency_ms,
@@ -2969,20 +2938,22 @@ pub async fn record_completion_judgement_in_transaction(
         .await?;
     record_internal_engineering_event_in_transaction(
         tx,
-        project_id.clone(),
-        Some(run_id.clone()),
-        None,
-        "completion_judge".to_owned(),
-        "judgement_recorded".to_owned(),
-        if verdict == "reject" {
+        InternalEngineeringEventInput {
+            project_id: project_id.clone(),
+            run_id: Some(run_id.clone()),
+            task_id: None,
+            component: "completion_judge".to_owned(),
+            event_type: "judgement_recorded".to_owned(),
+            severity: if verdict == "reject" {
             "warning".to_owned()
         } else {
             "info".to_owned()
         },
-        None,
-        json!({"verdict":verdict,"acceptance_link_count":links.len(),
+            duration_ms: None,
+            details: json!({"verdict":verdict,"acceptance_link_count":links.len(),
             "dispatched_task_count":task_ids.len(),"review_acceptable":review_ok,
-            "review_after_latest_patch":review_after_latest_patch,"controlled_verification_passed":verification_ok})
+            "review_after_latest_patch":review_after_latest_patch,"controlled_verification_passed":verification_ok}),
+        },
     ).await?;
     Ok(
         json!({"run_id":run_id.clone(),"verdict":verdict,"rationale":rationale,"evidence":evidence,
@@ -3442,17 +3413,31 @@ async fn validate_observability_context(
     Ok(())
 }
 
+pub(crate) struct InternalEngineeringEventInput {
+    pub(crate) project_id: String,
+    pub(crate) run_id: Option<String>,
+    pub(crate) task_id: Option<String>,
+    pub(crate) component: String,
+    pub(crate) event_type: String,
+    pub(crate) severity: String,
+    pub(crate) duration_ms: Option<i64>,
+    pub(crate) details: Value,
+}
+
 pub async fn record_internal_engineering_event_in_transaction(
     tx: &mut SqliteConnection,
-    project_id: String,
-    run_id: Option<String>,
-    task_id: Option<String>,
-    component: String,
-    event_type: String,
-    severity: String,
-    duration_ms: Option<i64>,
-    details: Value,
+    input: InternalEngineeringEventInput,
 ) -> Result<(), sqlx::Error> {
+    let InternalEngineeringEventInput {
+        project_id,
+        run_id,
+        task_id,
+        component,
+        event_type,
+        severity,
+        duration_ms,
+        details,
+    } = input;
     if !bounded_text(&component, 64)
         || !bounded_text(&event_type, 128)
         || !matches!(
@@ -3475,18 +3460,32 @@ pub async fn record_internal_engineering_event_in_transaction(
     Ok(())
 }
 
+pub(crate) struct AgentRuntimeEventInput {
+    pub(crate) project_id: String,
+    pub(crate) run_id: String,
+    pub(crate) task_id: Option<String>,
+    pub(crate) role: String,
+    pub(crate) event_type: String,
+    pub(crate) severity: String,
+    pub(crate) duration_ms: Option<i64>,
+    pub(crate) details: Value,
+}
+
 pub async fn record_agent_runtime_event(
     pool: SqlitePool,
     writer: &crate::sqlite_writer::SqliteWriteQueue,
-    project_id: String,
-    run_id: String,
-    task_id: Option<String>,
-    role: String,
-    event_type: String,
-    severity: String,
-    duration_ms: Option<i64>,
-    details: Value,
+    input: AgentRuntimeEventInput,
 ) -> Result<(), String> {
+    let AgentRuntimeEventInput {
+        project_id,
+        run_id,
+        task_id,
+        role,
+        event_type,
+        severity,
+        duration_ms,
+        details,
+    } = input;
     validate_observability_context(
         pool,
         project_id.clone(),
@@ -4727,28 +4726,32 @@ mod agent_runtime_observability_tests {
         record_agent_runtime_event(
             pool.clone(),
             &writer,
-            "p1".to_owned(),
-            "run-1".to_owned(),
-            Some("task-1".to_owned()),
-            "Reviewer".to_owned(),
-            "request_started".to_owned(),
-            "info".to_owned(),
-            None,
-            json!({"model":"reviewer-model"}),
+            AgentRuntimeEventInput {
+                project_id: "p1".to_owned(),
+                run_id: "run-1".to_owned(),
+                task_id: Some("task-1".to_owned()),
+                role: "Reviewer".to_owned(),
+                event_type: "request_started".to_owned(),
+                severity: "info".to_owned(),
+                duration_ms: None,
+                details: json!({"model":"reviewer-model"}),
+            },
         )
         .await
         .unwrap();
         record_agent_runtime_event(
             pool.clone(),
             &writer,
-            "p1".to_owned(),
-            "run-1".to_owned(),
-            Some("task-1".to_owned()),
-            "Reviewer".to_owned(),
-            "request_completed".to_owned(),
-            "info".to_owned(),
-            Some(1250),
-            json!({"http_status":200}),
+            AgentRuntimeEventInput {
+                project_id: "p1".to_owned(),
+                run_id: "run-1".to_owned(),
+                task_id: Some("task-1".to_owned()),
+                role: "Reviewer".to_owned(),
+                event_type: "request_completed".to_owned(),
+                severity: "info".to_owned(),
+                duration_ms: Some(1250),
+                details: json!({"http_status":200}),
+            },
         )
         .await
         .unwrap();
@@ -4767,14 +4770,16 @@ mod agent_runtime_observability_tests {
         assert!(record_agent_runtime_event(
             pool.clone(),
             &writer,
-            "p1".to_owned(),
-            "run-1".to_owned(),
-            Some("task-foreign".to_owned()),
-            "Reviewer".to_owned(),
-            "request_completed".to_owned(),
-            "info".to_owned(),
-            Some(1),
-            json!({})
+            AgentRuntimeEventInput {
+                project_id: "p1".to_owned(),
+                run_id: "run-1".to_owned(),
+                task_id: Some("task-foreign".to_owned()),
+                role: "Reviewer".to_owned(),
+                event_type: "request_completed".to_owned(),
+                severity: "info".to_owned(),
+                duration_ms: Some(1),
+                details: json!({}),
+            },
         )
         .await
         .is_err());
