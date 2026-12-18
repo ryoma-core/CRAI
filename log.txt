@@ -90,3 +90,11 @@ Some removed PowerShell helpers may still be referenced by legacy Asset Agent, A
 - CI audit note: the retained backend-ci workflow is Windows-based but its current triggers target master, and it still references scripts/Install-CraiElasticsearch.ps1, which was removed during the branch cleanup. Do not treat that workflow as validation for this branch until its full dependency and trigger audit is complete.
 
 - Added .github/workflows/crazy-ai-runtime-core.yml. It runs on changes to runtime-core on the Crazy branch and checks rustfmt, unit tests, and Clippy on Windows. This workflow is intentionally isolated from the legacy CRAI backend/Elasticsearch workflow.
+
+### 2026-12-18 - Runtime Core CI pass 1: formatting correction
+
+- The new Windows-only Runtime Core workflow started on the Crazy branch.
+- First run failed at rustfmt check because the initial runtime-core files had not yet been normalized by rustfmt. Unit tests and Clippy were correctly skipped by the fail-fast workflow; this was not a Rust compile/test failure.
+- Applied the exact rustfmt diff reported by the Windows runner to backend.rs, budget.rs, kv_cache.rs, lib.rs, lifecycle.rs, and scheduler.rs.
+- No behavior changes were intended in this formatting-only correction.
+- CI rerun is expected from the formatting commit; test and Clippy results remain pending.

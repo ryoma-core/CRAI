@@ -41,13 +41,20 @@ impl RequestClass {
             return Err(SchedulerError::InvalidRequestId);
         }
 
-        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if state.requests.len() >= self.config.max_queued_requests {
             return Err(SchedulerError::QueueFull {
                 capacity: self.config.max_queued_requests,
             });
         }
-        if state.requests.iter().any(|request| request.request_id == request_id) {
+        if state
+            .requests
+            .iter()
+            .any(|request| request.request_id == request_id)
+        {
             return Err(SchedulerError::DuplicateRequestId(request_id));
         }
 
@@ -73,7 +80,10 @@ impl RequestClass {
     }
 
     pub fn dequeue_next_at(&self, now: Instant) -> Option<ScheduledRequest> {
-        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let selected = state
             .requests
             .iter()
@@ -97,8 +107,15 @@ impl RequestClass {
     }
 
     pub fn cancel(&self, ticket: RequestTicket) -> bool {
-        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(index) = state.requests.iter().position(|request| request.ticket == ticket) else {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(index) = state
+            .requests
+            .iter()
+            .position(|request| request.ticket == ticket)
+        else {
             return false;
         };
         state.requests.swap_remove(index);
@@ -106,8 +123,15 @@ impl RequestClass {
     }
 
     pub fn cancel_request(&self, request_id: &str) -> bool {
-        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some(index) = state.requests.iter().position(|request| request.request_id == request_id) else {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(index) = state
+            .requests
+            .iter()
+            .position(|request| request.request_id == request_id)
+        else {
             return false;
         };
         state.requests.swap_remove(index);
@@ -115,7 +139,10 @@ impl RequestClass {
     }
 
     pub fn snapshot(&self, now: Instant) -> SchedulerSnapshot {
-        let state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut snapshot = SchedulerSnapshot {
             capacity: self.config.max_queued_requests,
             queued: state.requests.len(),
@@ -153,9 +180,13 @@ mod tests {
     #[test]
     fn queue_capacity_is_hard_bounded() {
         let scheduler = scheduler(1);
-        scheduler.enqueue("first", RequestClass::InteractiveChat).unwrap();
+        scheduler
+            .enqueue("first", RequestClass::InteractiveChat)
+            .unwrap();
         assert_eq!(
-            scheduler.enqueue("second", RequestClass::InteractiveChat).unwrap_err(),
+            scheduler
+                .enqueue("second", RequestClass::InteractiveChat)
+                .unwrap_err(),
             SchedulerError::QueueFull { capacity: 1 }
         );
     }
@@ -163,9 +194,13 @@ mod tests {
     #[test]
     fn duplicate_request_ids_are_rejected_while_queued() {
         let scheduler = scheduler(4);
-        scheduler.enqueue("same", RequestClass::AgentExecution).unwrap();
+        scheduler
+            .enqueue("same", RequestClass::AgentExecution)
+            .unwrap();
         assert_eq!(
-            scheduler.enqueue("same", RequestClass::KnowledgeProcessing).unwrap_err(),
+            scheduler
+                .enqueue("same", RequestClass::KnowledgeProcessing)
+                .unwrap_err(),
             SchedulerError::DuplicateRequestId("same".into())
         );
     }
@@ -174,19 +209,36 @@ mod tests {
     fn interactive_requests_precede_background_work() {
         let scheduler = scheduler(4);
         let now = Instant::now();
-        scheduler.enqueue_at("knowledge", RequestClass::KnowledgeProcessing, now).unwrap();
-        scheduler.enqueue_at("chat", RequestClass::InteractiveChat, now).unwrap();
+        scheduler
+            .enqueue_at("knowledge", RequestClass::KnowledgeProcessing, now)
+            .unwrap();
+        scheduler
+            .enqueue_at("chat", RequestClass::InteractiveChat, now)
+            .unwrap();
         assert_eq!(scheduler.dequeue_next_at(now).unwrap().request_id, "chat");
-        assert_eq!(scheduler.dequeue_next_at(now).unwrap().request_id, "knowledge");
+        assert_eq!(
+            scheduler.dequeue_next_at(now).unwrap().request_id,
+            "knowledge"
+        );
     }
 
     #[test]
     fn aging_promotes_old_background_requests() {
         let scheduler = scheduler(4);
         let start = Instant::now();
-        scheduler.enqueue_at("old-knowledge", RequestClass::KnowledgeProcessing, start).unwrap();
-        scheduler.enqueue_at("new-chat", RequestClass::InteractiveChat, start + Duration::from_secs(31)).unwrap();
-        let selected = scheduler.dequeue_next_at(start + Duration::from_secs(31)).unwrap();
+        scheduler
+            .enqueue_at("old-knowledge", RequestClass::KnowledgeProcessing, start)
+            .unwrap();
+        scheduler
+            .enqueue_at(
+                "new-chat",
+                RequestClass::InteractiveChat,
+                start + Duration::from_secs(31),
+            )
+            .unwrap();
+        let selected = scheduler
+            .dequeue_next_at(start + Duration::from_secs(31))
+            .unwrap();
         assert_eq!(selected.request_id, "old-knowledge");
     }
 
@@ -194,26 +246,42 @@ mod tests {
     fn fifo_is_preserved_when_effective_priorities_match() {
         let scheduler = scheduler(4);
         let now = Instant::now();
-        scheduler.enqueue_at("first", RequestClass::AgentExecution, now).unwrap();
-        scheduler.enqueue_at("second", RequestClass::AgentExecution, now).unwrap();
+        scheduler
+            .enqueue_at("first", RequestClass::AgentExecution, now)
+            .unwrap();
+        scheduler
+            .enqueue_at("second", RequestClass::AgentExecution, now)
+            .unwrap();
         assert_eq!(scheduler.dequeue_next_at(now).unwrap().request_id, "first");
     }
 
     #[test]
     fn cancellation_releases_queue_capacity() {
         let scheduler = scheduler(1);
-        let ticket = scheduler.enqueue("cancel-me", RequestClass::AssetAnalysis).unwrap();
+        let ticket = scheduler
+            .enqueue("cancel-me", RequestClass::AssetAnalysis)
+            .unwrap();
         assert!(scheduler.cancel(ticket));
         assert!(!scheduler.cancel(ticket));
-        assert!(scheduler.enqueue("replacement", RequestClass::InteractiveChat).is_ok());
+        assert!(scheduler
+            .enqueue("replacement", RequestClass::InteractiveChat)
+            .is_ok());
     }
 
     #[test]
     fn snapshot_reports_per_class_counts_and_oldest_wait() {
         let scheduler = scheduler(4);
         let start = Instant::now();
-        scheduler.enqueue_at("chat", RequestClass::InteractiveChat, start).unwrap();
-        scheduler.enqueue_at("knowledge", RequestClass::KnowledgeProcessing, start + Duration::from_secs(4)).unwrap();
+        scheduler
+            .enqueue_at("chat", RequestClass::InteractiveChat, start)
+            .unwrap();
+        scheduler
+            .enqueue_at(
+                "knowledge",
+                RequestClass::KnowledgeProcessing,
+                start + Duration::from_secs(4),
+            )
+            .unwrap();
         let snapshot = scheduler.snapshot(start + Duration::from_secs(9));
         assert_eq!(snapshot.queued, 2);
         assert_eq!(snapshot.interactive_chat, 1);
