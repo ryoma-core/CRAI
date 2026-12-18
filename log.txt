@@ -1657,3 +1657,6 @@ All ceilings above are implementation bounds, not measured performance claims. F
 
 
 - Startup migration follow-up: `navigation::initialize` now also best-effort deletes legacy `knowledge_chunk` rows from `navigation_source_catalog`. Those rows are derived per-Chunk references and are no longer used; Item metadata is the only Knowledge catalog entry point. The cleanup logs and continues if SQLite cannot perform the migration (for example, under disk pressure). Commit: `9abc8638`.
+
+
+- Validation trigger: this log-only master commit intentionally omits `[skip ci]` so the Windows Backend, Frontend, Asset Agent, and Game E2E workflows validate the complete Item-first Navigation implementation at the resulting exact HEAD. No runtime startup or Knowledge Sync is part of this validation.
