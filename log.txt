@@ -393,3 +393,5 @@ Date: 2026-12-18
 - Follow-up source-test coverage: added a rejecting fake adapter case proving that an adapter error under the no-DMA-enqueued contract aborts the submitted reservation and releases pinned Host memory, device allocation, and context ownership. Test remains unexecuted.
 
 - Additional adapter-lifetime hardening: `CudaTransferResources` now retains an `Arc<dyn CudaTransferAdapter>` alongside both transfer endpoints. Its field order releases adapter-owned event/stream resources before the destination allocation/context. A regression case verifies the adapter remains alive after the tracked handle is dropped and is released only when the detached transfer ID is reconciled. Test remains unexecuted.
+
+- Final adapter binding correction: `TrackedCudaTransfer` now retains and polls/waits through the exact `Arc<dyn CudaTransferAdapter>` that created its event. This prevents accidentally querying an event through a different adapter that happens to report the same context ID. The coordinator's detached record independently retains the adapter if the tracked handle is dropped.
