@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 /// Deterministic MoE expert hot-set planner. This recommends residency; it does not allocate or pin memory.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -54,8 +54,13 @@ impl ExpertCachePlanner {
         values
     }
     pub fn plan(&self) -> ExpertCachePlan {
+        self.plan_excluding(&HashSet::new())
+    }
+
+    /// Excludes expert IDs already owned by peer caches, preventing duplicate residency.
+    pub fn plan_excluding(&self, peer_resident: &HashSet<u32>) -> ExpertCachePlan {
         let mut candidates: Vec<_> = self.experts.iter()
-            .filter(|(_, r)| r.observations >= self.config.minimum_observations)
+            .filter(|(id, r)| r.observations >= self.config.minimum_observations && !peer_resident.contains(id))
             .map(|(&id, r)| (id, r)).collect();
         candidates.sort_by(|(id_a, a), (id_b, b)| {
             b.observations.cmp(&a.observations).then_with(|| b.last_seen.cmp(&a.last_seen)).then_with(|| id_a.cmp(id_b))

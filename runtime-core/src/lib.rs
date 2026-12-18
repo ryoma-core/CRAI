@@ -10,6 +10,7 @@ pub mod kv_cache;
 pub mod lifecycle;
 pub mod runtime;
 pub mod scheduler;
+pub mod slots;
 
 pub use backend::{BackendCapabilities, BackendError, BackendFuture, BackendKind, CancellationFlag, ExecutionStats, GenerationEvent, GenerationRequest, InferenceBackend, ModelSpec, TokenSink};
 pub use batching::{BatchAssignment, BatchCandidate, BatchPlan, BatchPlanner, BatchPlannerConfig, BatchPlannerError, WorkPhase};
@@ -19,4 +20,5 @@ pub use expert_cache::{ExpertAccessSnapshot, ExpertCacheConfig, ExpertCacheError
 pub use kv_cache::{KvCacheError, KvCachePool, KvCacheSnapshot, KvSequenceLease};
 pub use lifecycle::{LifecycleError, ModelLifecycle, ModelOperation, ModelOperationKind, ModelSnapshot, ModelState};
 pub use runtime::{RuntimeCore, RuntimeError, RuntimeSnapshot};
+pub use slots::{ConversationClass, ConversationSlotConfig, ConversationSlotError, ConversationSlotLease, ConversationSlotManager, ConversationSlotSnapshot};
 pub use scheduler::{RequestClass, RequestScheduler, RequestTicket, ScheduledRequest, SchedulerConfig, SchedulerError, SchedulerSnapshot};
