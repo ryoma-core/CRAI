@@ -422,7 +422,7 @@ async fn append_audit_owned(
 
 #[cfg(test)]
 mod audit_hash_tests {
-    use super::{audit_event_hash_v1, audit_event_hash_v2};
+    use super::{audit_event_hash_v1, audit_event_hash_v2, AuditEventHashInput};
 
     #[test]
     fn v2_hash_binds_event_identity_actor_and_structured_fields() {
