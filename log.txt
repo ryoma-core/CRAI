@@ -263,3 +263,13 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 - Updated README and design review. The provisional cold-tier direction is read-only Windows mmap with OS demand paging; do not add a duplicate pageable Host RAM expert cache unless measured results justify it.
 - This is a metadata/control-plane foundation, not a functioning Nemotron offload engine. Model-specific tensor-name mapping, Router integration, prefetch, windowed mapping, actual pinned allocation, CUDA DMA/events, host expert execution, and GPU cache lease-aware eviction remain incomplete.
 - No Nemotron model file was inspected or loaded. No CRAI runtime, Knowledge sync, database mutation, embedding rebuild, CI, Cargo fmt/check/test, or Clippy was run. Source-level tests are authored but unexecuted; master remains untouched.
+
+
+## Local Nemotron model artifact layout and downloader
+
+- Set the default local model location to the checkout-relative `models/Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF/`, beside the runtime source in the same working tree. This keeps model I/O on the runtime checkout's volume without treating a Git branch as binary storage.
+- Added `scripts/Download-Nemotron.ps1` as an explicit opt-in Windows PowerShell download utility. It uses the official NVIDIA Hugging Face repository `nvidia/NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF` and downloads the 24GB IQ2 GGUF plus its vision projector by default.
+- The downloader checks for the Hugging Face CLI, creates the destination directory, applies a 28 GiB free-space safety threshold, checks the expected artifacts after download, and leaves partial-download recovery to the Hugging Face CLI on rerun. `-SkipVisionProjector` is available for text-only use; `-ModelDirectory` overrides the checkout-relative destination.
+- Root `models/` and model binary extensions are already Git-ignored. Model weights remain local and are never committed to Git.
+- README documents installation and invocation. This is a download-script addition only: the model was not downloaded, inspected, loaded, or executed. No runtime, database, Knowledge sync, embedding rebuild, Cargo validation, tests, Clippy, CI, or master modification was performed.
+- Hardware note: the official 24GB quantized artifact is larger than the RTX 4070 SUPER's 12 GiB VRAM. Local execution therefore still depends on backend offload/host-memory behavior and must be measured; the downloader does not imply inference compatibility or acceptable performance.
