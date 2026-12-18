@@ -70,13 +70,41 @@ This document separates implementation defects from architectural choices. The r
 - Can Writer create new Categories automatically, or must taxonomy expansion be approved?
 - Should routine Experience records be private to the local workspace by default, with promotion to shared Knowledge requiring approval?
 
-### 8. Evidence, retention, and privacy boundary
+### 8. Taxonomy depth and Navigation Catalog
+
+**Owner direction:** Keep the taxonomy deliberately shallow, normally one top-level category plus one subcategory (for example, `Rust -> Memory`). Do not represent every implementation detail as another nested category.
+
+**Proposed rule:** maintain a compact, generated Navigation Catalog that maps category/subcategory names to stable Element ID ranges. The LLM reads this small file, chooses a likely range, and asks Set DB to resolve bounded candidates. The catalog is a routing hint tied to a manifest generation, not the authoritative identity store. IDs never move merely to keep ranges contiguous; categories may own multiple ranges.
+
+### 9. Conflict scoring and monthly maintenance
+
+**Owner direction:** When experiences conflict, run additional reasoning/review passes and rank candidates by a verification score. Run a self-maintenance process at least monthly.
+
+**Required guardrails:** repeated outputs from the same model are correlated, not independent proof. Score evidence strength, reproducibility, review-pass consistency, environment applicability, and provenance separately. Preserve lower-ranked or scope-specific experiences. Monthly maintenance may rebuild derived indexes and generate duplicate/merge/staleness proposals, but must not silently delete or rewrite canonical records.
+
+### 10. Exact approval payload
+
+**Owner direction:** The Agent requesting a write must explain the request and show the exact content to be stored in an approval UI.
+
+**Proposed rule:** freeze the payload, compute a digest, display that exact payload and its destination/evidence/diff, and commit only the same frozen bytes after approval. Any edit invalidates approval and requires a new review.
+
+### 11. Ephemeral Working Set versus Elasticsearch
+
+**Problem:** Prompt context is temporary and must not become durable knowledge. Elasticsearch is a search/indexed workspace, not an efficient per-request scratch buffer.
+
+**Proposed direction:** keep current Elasticsearch data intact during migration, but implement a separate bounded Rust WorkingSetManager: request-owned arena, optional LRU/TTL context cache, and quota-limited temporary spill files for oversized evidence. Use leases so active requests cannot lose buffers during eviction. Delete request-owned data on completion and scavenge only stale files in a dedicated temp root after restart. Do not claim secure erasure from ordinary file deletion.
+
+### 12. Evidence, retention, and privacy boundary
 
 **Problem:** Logs and task artifacts can contain credentials, tokens, personal data, proprietary source, or data the agent was only permitted to read temporarily. Persisting raw evidence without controls creates a data-leak and retention risk.
 
 **Proposed rule:** store redacted evidence references, not unrestricted raw transcripts by default. Attach source, access label, retention policy, and content digest. Separate permission to read a source from permission to persist its content. Support tombstones and audit history for authorized removal.
 
 **Owner decision required:** define default retention for raw evidence, candidate Experiences, and accepted Experiences, plus the approval boundary for external-source persistence.
+
+### 13. Experience capture, approval, and maintenance are not implemented
+
+The shallow taxonomy, Navigation Catalog, conflict scoring, monthly maintenance, exact-payload approval UI, and ephemeral Working Set are design requirements only. No production implementation is claimed.
 
 ## B. Implementation risks found during source review
 
@@ -99,7 +127,7 @@ This document separates implementation defects from architectural choices. The r
 - Implement bounded/windowed Windows mapping with explicit alignment and view-lifetime rules.
 - Define backend conformance tests using a fake backend before integrating a real engine.
 - Specify Set Database invariants and crash-state diagrams, but defer on-disk format and transaction semantics until section A decisions are confirmed.
-- Implement Experience candidate schemas, validation policy contracts, and taxonomy-linking logic without selecting the physical persistence format.
+- Implement Experience candidate schemas, validation policy contracts, shallow taxonomy and Navigation Catalog generation, conflict scoring, approval-payload contracts, and bounded WorkingSetManager without selecting the physical persistence format.
 
 ## D. Explicit non-goals during this review
 
@@ -110,6 +138,6 @@ This document separates implementation defects from architectural choices. The r
 
 ## E. Experience Learning specification
 
-See [SET_DATABASE_EXPERIENCE_LEARNING.md](./SET_DATABASE_EXPERIENCE_LEARNING.md) for the complete lifecycle, logical record, Writer rules, retrieval ranking, taxonomy invariants, safety boundaries, failure modes, and implementation sequence.
+See [SET_DATABASE_EXPERIENCE_LEARNING.md](./SET_DATABASE_EXPERIENCE_LEARNING.md) for the shallow taxonomy, ID-range Navigation Catalog, conflict scoring, monthly maintenance, exact-payload approval, ephemeral Working Set, safety boundaries, and implementation sequence.
 
 The design intentionally describes accumulated verified problem-solving experience. It does not propose bulk document training or automatic modification of LLM weights.

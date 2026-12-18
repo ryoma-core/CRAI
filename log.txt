@@ -206,3 +206,16 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 - Updated README and design review to reflect the Experience Learning subsystem and its unresolved owner decisions.
 - No CI, Cargo fmt/check/test, Clippy, CRAI runtime, Knowledge sync, database mutation, model loading, or master modification was performed.
 - Remaining architecture decisions include WAL versus Copy-on-Write commit model, writer concurrency/durability, Set/Element identity, embedding fidelity/ANN acceptance, backend boundary, layer-scoped expert identity, and evidence retention/approval policy.
+
+
+## Owner feedback incorporated: shallow taxonomy, ID navigation, conflict scoring, monthly curation, exact approval, ephemeral buffer
+
+- Updated the Experience Learning design to cap normal taxonomy depth at a top-level category plus one subcategory (for example, `Rust -> Memory`). Fine-grained distinctions belong in Element metadata, tags, relationships, and Experience content rather than deeper category nesting.
+- Added a compact Navigation Catalog proposal. The LLM reads category/subcategory-to-Element-ID-range mappings, chooses a likely range, and asks Set DB for bounded records. The catalog is generated from and versioned against the authoritative database manifest. IDs never move to preserve pretty ranges; a category may own multiple ranges.
+- Adopted repeated reasoning/review passes for conflict ranking, but explicitly made the score evidence-aware and explainable. Model agreement is correlated and cannot replace tests, reproducibility, environment matching, or provenance. Lower-ranked and scope-specific experiences remain preserved.
+- Added a monthly low-priority maintenance cycle for duplicate/conflict/staleness/link checks, taxonomy review, derived index/catalog refresh, and temporary-data cleanup. It produces dry-run reports and proposals; it does not silently delete or rewrite canonical records.
+- Specified the Approval UI flow: requesting Agent states intent, Writer freezes the exact payload and computes a digest, UI displays the exact content/destination/evidence/diff, and persistence commits only the same approved payload. Any payload change invalidates approval.
+- Proposed a separate Windows-native Rust WorkingSetManager for temporary LLM context: request-owned buffers, bounded LRU/TTL cache, optional quota-limited spill files, and lease-based lifetime. Elasticsearch remains intact as the existing indexed workspace during migration, but is not used as a per-request prompt scratch buffer.
+- Added explicit crash cleanup, Windows ACL, bounded quota, redaction, and no-secure-erasure guarantee for temporary spill files.
+- Added `docs/engineering/SET_DATABASE_NAVIGATION_CATALOG.md`; updated README and design review.
+- These are design changes only. No Rust implementation, UI, DB mutation, Elasticsearch cleanup, runtime launch, test, Cargo validation, or CI was performed. master remains untouched.

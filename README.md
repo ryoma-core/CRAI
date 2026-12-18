@@ -30,11 +30,11 @@ CRazy AI accumulates verified outcomes from its own problem-solving work. This i
 - Reader retrieves existing Knowledge and Experience before an Agent acts.
 - Solver performs the task and captures observations, actions, and outcome.
 - Validator distinguishes attempted, observed, reproduced, and regression-verified results.
-- Writer links accepted Experience to existing Categories and Knowledge Elements, preferring reuse over taxonomy growth.
-- Conflicts, environment scope, provenance, supersession, and sensitive-data controls are explicit.
-- Future requests retrieve bounded, applicable experience instead of loading the full database into model context.
+- Writer links accepted Experience to a deliberately shallow taxonomy (for example, `Rust -> Memory`) using a compact ID-range Navigation Catalog.
+- Conflicts are ranked through repeated review plus evidence/reproducibility scoring; lower-ranked history is preserved. A monthly maintenance pass reviews duplicates, stale records, links, and derived indexes.
+- Exact write payloads are frozen and shown in an approval UI before persistence. Per-request LLM context lives in a bounded, ephemeral Rust Working Set, not in durable Set DB records or Elasticsearch scratch indexes.
 
-See [the Experience Learning architecture](docs/engineering/SET_DATABASE_EXPERIENCE_LEARNING.md) and [the Runtime reference matrix](docs/engineering/CRAZY_AI_RUNTIME_REFERENCE_MATRIX.md).
+See [the Experience Learning architecture](docs/engineering/SET_DATABASE_EXPERIENCE_LEARNING.md), [the Navigation Catalog proposal](docs/engineering/SET_DATABASE_NAVIGATION_CATALOG.md), and [the Runtime reference matrix](docs/engineering/CRAZY_AI_RUNTIME_REFERENCE_MATRIX.md).
 
 ### CRAI compatibility and migration
 The Set Database will ultimately replace SQLite and Elasticsearch responsibilities only after read/write parity, recovery, performance, and rollback acceptance. Existing Item, Chunk, Generation IDs, embeddings, BM25, HNSW, Navigation, and provenance semantics are compatibility requirements. No re-embedding and no destructive cutover.
@@ -77,6 +77,6 @@ We adopt architecture and algorithms, not unreviewed source dumps. Any source re
 
 The isolated runtime-core crate now contains backend-neutral contracts, RAII resource reservations, paged-KV metadata ownership, model lifecycle, a bounded priority scheduler, a RuntimeCore coordinator, a bounded GGUF metadata/tensor-directory reader with architecture/MoE/MTP descriptor extraction, a Windows read-only mmap WeightManager that allows concurrent readers while denying write/delete opens, with region lifetime ownership, an event-owned transfer staging coordinator, an expert hot-set planner with peer-residency exclusion, a prefill/decode iteration planner with reserved prefill capacity, an LRU conversation-slot manager, a multi-tier placement planner, and normalized runtime telemetry. RuntimeCore coordinates admission, backend lifecycle, cancellation, in-flight ownership, and request telemetry. These are control-plane and memory-lifetime primitives, not tensor kernels or a production inference engine. GGUF tensor byte extents are computed for a pinned subset of GGML types; known payload ranges are checked for overlap, while unknown/newer formats remain explicitly unknown rather than guessed. Tensor payloads are not yet connected to GPU execution.
 
-The next runtime work is partial/windowed mapping, verified tensor-size/layout interpretation, llama.cpp adapter parity, backend-backed KV allocation, and real CUDA event/transfer integration. The Experience Learning document is an architecture specification only; Writer, Validator, Experience persistence, and Set Database storage are not implemented yet.
+The next runtime work is partial/windowed mapping, verified tensor-size/layout interpretation, llama.cpp adapter parity, backend-backed KV allocation, and real CUDA event/transfer integration. The Experience Learning, Navigation Catalog, approval UI, monthly maintenance, and ephemeral Working Set are architecture specifications only; their production implementations are not present yet.
 
 See [log.txt](./log.txt) for the current implementation and verification record.
