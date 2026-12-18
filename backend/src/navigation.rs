@@ -2228,8 +2228,7 @@ mod tests {
         let generation_id = format!("generation-{}", "b".repeat(64));
         let document_id = "a".repeat(64);
         let generation_dir = root.join("Generations").join(&generation_id);
-        let documents_dir = generation_dir.join("documents");
-        fs::create_dir_all(&documents_dir).unwrap();
+        fs::create_dir_all(&generation_dir).unwrap();
         let manifest_json = format!(
             r#"{{"generation_id":"{generation_id}","documents":{{"{document_id}":{{"artifact":"documents/{document_id}.jsonl"}}}}}}"#
         );
@@ -2241,22 +2240,21 @@ mod tests {
             "source_path":"src/lib.rs",
             "content":"fn main() {}"
         });
-        fs::write(
-            documents_dir.join(format!("{document_id}.jsonl")),
-            format!("{}\n", chunk),
-        )
-        .unwrap();
+        let chunk_line = chunk.to_string();
+        fs::write(generation_dir.join("chunks.jsonl"), &chunk_line).unwrap();
 
-        let resolved = load_generation_chunk(&root, &generation_id, &document_id, &chunk_id)
-            .unwrap()
-            .unwrap();
+        let resolved = load_generation_chunk(
+            &root, &generation_id, &document_id, &chunk_id, 0, chunk_line.len() as u64,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(resolved["content"], "fn main() {}");
         assert!(
-            load_generation_chunk(&root, &generation_id, &"c".repeat(64), &chunk_id)
-                .unwrap()
-                .is_none()
+            load_generation_chunk(&root, &generation_id, &"c".repeat(64), &chunk_id, 0, chunk_line.len() as u64)
+                .is_err()
         );
-        assert!(load_generation_chunk(&root, "../outside", &document_id, &chunk_id).is_err());
+        assert!(load_generation_chunk(&root, "../outside", &document_id, &chunk_id, 0, chunk_line.len() as u64).is_err());
+        assert!(load_generation_chunk(&root, &generation_id, &document_id, &chunk_id, u64::MAX, 8).is_err());
         let _ = fs::remove_dir_all(root);
     }
 
