@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use sqlx::{Row, SqlitePool};
 use std::{
     fs,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     sync::Arc,
 };
 use uuid::Uuid;
@@ -67,7 +67,7 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 
 async fn flush_navigation_chunk_batch(
     tx: &mut sqlx::SqliteConnection,
-    rows: &mut Vec<(String, String, String, String)>,
+    rows: &mut Vec<(String, String, String, String, u64, u64)>,
 ) -> Result<(), String> {
     if rows.is_empty() {
         return Ok(());
@@ -88,7 +88,7 @@ async fn flush_navigation_chunk_batch(
           updated_at=CURRENT_TIMESTAMP",
     );
     let mut statement = sqlx::query(&query);
-    for (document_id, chunk_id, source_path, generation) in rows.iter() {
+    for (document_id, chunk_id, source_path, generation, byte_offset, byte_length) in rows.iter() {
         statement = statement
             .bind(document_id)
             .bind(chunk_id)
@@ -98,7 +98,7 @@ async fn flush_navigation_chunk_batch(
                     "document_id": document_id,
                     "source_path": source_path,
                     "generation_id": generation,
-                    "locator": {"namespace": document_id, "generation_id": generation}
+                    "locator": {"artifact":"chunks.jsonl","namespace":document_id,"generation_id":generation,"byte_offset":byte_offset,"byte_length":byte_length}
                 })
                 .to_string(),
             );
@@ -118,7 +118,7 @@ async fn flush_navigation_chunk_batch(
         seen_query.push_str("(?,?)");
     }
     let mut seen_statement = sqlx::query(&seen_query);
-    for (document_id, chunk_id, _, _) in rows.iter() {
+    for (document_id, chunk_id, _, _, _, _) in rows.iter() {
         seen_statement = seen_statement.bind(document_id).bind(chunk_id);
     }
     seen_statement
@@ -253,7 +253,7 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
 
     let file = fs::File::open(&chunks_path)
         .map_err(|error| format!("Knowledge chunks artifact open failed: {error}"))?;
-    let reader = BufReader::new(file);
+    let mut reader = BufReader::new(file);
     sqlx::query(
         "CREATE TEMP TABLE IF NOT EXISTS navigation_sync_seen_chunks (
             document_id TEXT NOT NULL,
@@ -268,23 +268,26 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
         .execute(&mut *connection)
         .await
         .map_err(|error| error.to_string())?;
-    let mut batch: Vec<(String, String, String, String)> = Vec::with_capacity(100);
-    for (line_number, line) in reader.lines().enumerate() {
-        let line = line.map_err(|error| {
-            format!(
-                "Knowledge chunks read failed at line {}: {error}",
-                line_number + 1
-            )
-        })?;
-        if line.trim().is_empty() {
-            continue;
-        }
-        let chunk: Value = serde_json::from_str(&line).map_err(|error| {
-            format!(
-                "Knowledge chunk parse failed at line {}: {error}",
-                line_number + 1
-            )
-        })?;
+    let mut batch: Vec<(String, String, String, String, u64, u64)> = Vec::with_capacity(100);
+    let mut line_buffer = Vec::new();
+    let mut line_number = 0usize;
+    loop {
+        let byte_offset = reader.stream_position()
+            .map_err(|error| format!("Knowledge chunks position read failed: {error}"))?;
+        line_buffer.clear();
+        let bytes_read = reader.read_until(b'\\n', &mut line_buffer)
+            .map_err(|error| format!("Knowledge chunks read failed at line {}: {error}", line_number + 1))?;
+        if bytes_read == 0 { break; }
+        line_number += 1;
+        let byte_length = line_buffer.iter().rev()
+            .skip_while(|byte| **byte == b'\\n' || **byte == b'\\r')
+            .count() as u64;
+        if line_buffer.iter().all(u8::is_ascii_whitespace) { continue; }
+        let line = std::str::from_utf8(&line_buffer)
+            .map_err(|error| format!("Knowledge chunks UTF-8 decode failed at line {line_number}: {error}"))?
+            .trim_end_matches(['\\r', '\\n']);
+        let chunk: Value = serde_json::from_str(line)
+            .map_err(|error| format!("Knowledge chunk parse failed at line {line_number}: {error}"))?;
         let chunk_id = chunk.get("chunk_id").and_then(Value::as_str).unwrap_or("");
         let document_id = chunk
             .get("document_id")
@@ -305,6 +308,8 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
             chunk_id.to_string(),
             source_path.to_string(),
             generation_id.clone(),
+            byte_offset,
+            byte_length,
         ));
         if batch.len() == 100 {
             flush_navigation_chunk_batch(connection, &mut batch).await?;
@@ -1593,6 +1598,8 @@ fn load_generation_chunk(
     generation_id: &str,
     document_id: &str,
     chunk_id: &str,
+    byte_offset: u64,
+    byte_length: u64,
 ) -> Result<Option<Value>, String> {
     let generation_suffix = generation_id
         .strip_prefix("generation-")
@@ -1617,28 +1624,30 @@ fn load_generation_chunk(
     if manifest.get("generation_id").and_then(Value::as_str) != Some(generation_id) {
         return Err("Knowledge generation reference mismatch".into());
     }
-    // document_id is validated as a fixed-length hexadecimal identifier,
-    // so constructing the artifact path here cannot escape this generation.
-    let artifact_path = generation_dir
-        .join("documents")
-        .join(format!("{document_id}.jsonl"));
-    if !artifact_path.is_file() {
-        return Ok(None);
+    let artifact_path = generation_dir.join("chunks.jsonl");
+    let mut file = fs::File::open(&artifact_path)
+        .map_err(|error| format!("Knowledge chunks artifact open failed: {error}"))?;
+    let file_length = file.metadata()
+        .map_err(|error| format!("Knowledge chunks artifact metadata failed: {error}"))?.len();
+    let end = byte_offset.checked_add(byte_length)
+        .ok_or_else(|| "Knowledge Chunk locator range overflow".to_string())?;
+    if byte_length == 0 || end > file_length {
+        return Err("Knowledge Chunk locator is outside the Generation artifact".into());
     }
-    let file = fs::File::open(&artifact_path)
-        .map_err(|error| format!("Knowledge document artifact open failed: {error}"))?;
-    for line in BufReader::new(file).lines() {
-        let line =
-            line.map_err(|error| format!("Knowledge document artifact read failed: {error}"))?;
-        let chunk: Value = serde_json::from_str(&line)
-            .map_err(|error| format!("Knowledge chunk parse failed: {error}"))?;
-        if chunk.get("chunk_id").and_then(Value::as_str) == Some(chunk_id)
-            && chunk.get("document_id").and_then(Value::as_str) == Some(document_id)
-        {
-            return Ok(Some(chunk));
-        }
+    file.seek(SeekFrom::Start(byte_offset))
+        .map_err(|error| format!("Knowledge Chunk seek failed: {error}"))?;
+    let mut bytes = vec![0u8; usize::try_from(byte_length)
+        .map_err(|_| "Knowledge Chunk locator length exceeds addressable memory".to_string())?];
+    file.read_exact(&mut bytes)
+        .map_err(|error| format!("Knowledge Chunk read failed: {error}"))?;
+    let chunk: Value = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Knowledge Chunk JSON parse failed: {error}"))?;
+    if chunk.get("chunk_id").and_then(Value::as_str) != Some(chunk_id)
+        || chunk.get("document_id").and_then(Value::as_str) != Some(document_id)
+    {
+        return Err("Knowledge Chunk locator identity mismatch".into());
     }
-    Ok(None)
+    Ok(Some(chunk))
 }
 
 pub async fn resolve(
@@ -1819,11 +1828,34 @@ pub async fn resolve(
                     "knowledge_chunk resolution requires namespace=document_id and generation_id",
                 ));
             };
+            let catalog_row = sqlx::query(
+                "SELECT metadata_json FROM navigation_source_catalog
+                 WHERE source_kind='knowledge_chunk' AND namespace=? AND native_id=?",
+            )
+            .bind(document_id)
+            .bind(&request.source_id)
+            .fetch_optional(&state.agent_db)
+            .await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?
+            .ok_or_else(|| error(StatusCode::NOT_FOUND, "Knowledge Chunk is not in the Navigation catalog"))?;
+            let metadata_json: String = catalog_row.try_get("metadata_json")
+                .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            let metadata: Value = serde_json::from_str(&metadata_json)
+                .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            let locator = metadata.get("locator")
+                .ok_or_else(|| error(StatusCode::CONFLICT, "Knowledge Chunk locator is missing"))?;
+            if locator.get("generation_id").and_then(Value::as_str) != Some(generation_id)
+                || locator.get("artifact").and_then(Value::as_str) != Some("chunks.jsonl")
+            {
+                return Err(error(StatusCode::CONFLICT, "Knowledge Chunk locator generation mismatch"));
+            }
+            let byte_offset = locator.get("byte_offset").and_then(Value::as_u64)
+                .ok_or_else(|| error(StatusCode::CONFLICT, "Knowledge Chunk byte offset is missing"))?;
+            let byte_length = locator.get("byte_length").and_then(Value::as_u64)
+                .ok_or_else(|| error(StatusCode::CONFLICT, "Knowledge Chunk byte length is missing"))?;
             load_generation_chunk(
-                &state.knowledge_root,
-                generation_id,
-                document_id,
-                &request.source_id,
+                &state.knowledge_root, generation_id, document_id, &request.source_id,
+                byte_offset, byte_length,
             )
             .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?
             .map(|chunk| {
