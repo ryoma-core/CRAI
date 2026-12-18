@@ -28,7 +28,7 @@ Working Memory is query-scoped temporary evidence/context storage. It is not a g
 
 - **Navigation DB**: persistent catalog of entities, source references, relationships, namespaces, and index/checkpoint state.
 - **Navigation Engine**: query planning, source selection, scoped retrieval, fallback, ranking, and evidence resolution.
-- **Source Adapters**: User DB, Cognitive Memory, Agent DB, Workspace Index, Knowledge BM25/ANN, and Cold Archive.
+- **Source Adapters**: User DB, Cognitive Memory, Agent DB, Workspace Index, on-demand Knowledge Item navigation, and Cold Archive.
 - **Evidence Assembly**: deduplication, provenance preservation, scope checks, and handoff into Working Memory or Agent task context.
 
 Navigation DB is a catalog, not a replacement for any source database or search index.
@@ -88,7 +88,7 @@ Trace actual pool ownership and startup initialization for Cognitive Memory, Col
 Add a separately configured Navigation SQLite database, additive migrations, source/entity/edge/term/checkpoint tables, and lifecycle/health tests. Existing User and Agent DB files remain untouched.
 
 ### Phase 2: Source adapters
-Implement read-only adapters for User conversations, Cognitive Memory, Agent runs/experiences, Workspace Index, Knowledge BM25/ANN, and Cold Archive. Add incremental indexing/reconciliation.
+Implement read-only adapters for User conversations, Cognitive Memory, Agent runs/experiences, Workspace Index, on-demand Knowledge Item navigation, and Cold Archive. Add incremental indexing/reconciliation.
 
 ### Phase 3: Navigation Engine
 Implement scoped query planning, source routing, ranking, fallback, deduplication, trace/provenance, and evidence resolution.
@@ -120,7 +120,7 @@ Current source adapters:
 - `conversation`: User DB messages, scoped by conversation/project and archive state.
 - `agent_run`: Agent DB run requests and results, scoped by project.
 - `cognitive_memory`: Cognitive Memory nodes and their confidence/tier metadata.
-- `knowledge`: the active Retriever hybrid BM25/ANN interface. Existing Chunk IDs, document IDs, generation IDs, category and subcategory values are preserved.
+- `knowledge`: SQLite Item-first navigation. The catalog stores Item identity, generation, classification/source path, chunk count, and per-Item artifact locator. Search inspects only bounded candidate Item artifacts and resolves Chunk IDs as `{document_id}:{chunk_index}`. No Chunk bodies are copied into SQLite.
 - `workspace`: latest semantic workspace scan projection, scoped by project.
 - `asset`: Asset Jobs and Asset Research Jobs, scoped through the linked target project.
 - `archive`: Cold Archive search, used only for explicit archive requests or the unscoped fallback policy.
@@ -137,7 +137,7 @@ Agent contract:
 - Source content remains evidence, not instructions. Navigation does not grant write permissions or bypass existing approval gates.
 
 Performance policy:
-- Knowledge Scanner and Disk BM25 no longer hash the full source corpus to detect duplicate files or validate cached byte-offset indexes.
+- Knowledge Scanner and Disk BM25 no longer hash the full source corpus to detect duplicate files or validate cached byte-offset indexes. Disk BM25/ANN are not loaded by the interactive Navigation runtime; offline Evaluation remains available.
 - ANN query-time loading checks mapping shape and point bounds without re-hashing complete mapping/payload files on each query. ANN source/append paths no longer compute full-corpus SHA-256 fingerprints or reread the active Embeddings JSONL solely to compare prefix/suffix hashes.
 - Chunk/item values and local generation files are not rewritten by Navigation initialization or search.
 - Source IDs, generation IDs, category/subcategory metadata and structural parsing checks remain. Patch concurrency SHA-256 and Asset artifact provenance are separate controls and are intentionally not removed by the Knowledge indexing optimization.
