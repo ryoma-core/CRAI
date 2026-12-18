@@ -8,7 +8,10 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+
+static NEXT_SPILL_FILE_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WorkingSetTier {
@@ -131,7 +134,6 @@ struct ManagerState {
     spill_reserved_bytes: u64,
     orphaned_spill_bytes: u64,
     next_request_id: u64,
-    next_spill_id: u64,
 }
 
 #[derive(Debug)]
@@ -178,7 +180,6 @@ impl WorkingSetManager {
                     spill_reserved_bytes: 0,
                     orphaned_spill_bytes: 0,
                     next_request_id: 1,
-                    next_spill_id: 1,
                 }),
             }),
         })
@@ -393,7 +394,7 @@ impl RequestWorkingSet {
             });
         }
 
-        let spill_id = {
+        {
             let mut state = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
             let available = self
                 .inner
@@ -411,17 +412,14 @@ impl RequestWorkingSet {
                 .spill_reserved_bytes
                 .checked_add(len)
                 .ok_or(WorkingSetError::ArithmeticOverflow)?;
-            let id = state.next_spill_id;
-            state.next_spill_id = match state.next_spill_id.checked_add(1) {
-                Some(next) => next,
-                None => {
-                    state.spill_reserved_bytes =
-                        state.spill_reserved_bytes.saturating_sub(len);
-                    return Err(WorkingSetError::ArithmeticOverflow);
-                }
-            };
-            id
-        };
+        }
+        let spill_id = NEXT_SPILL_FILE_ID
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .map_err(|_| {
+                let mut state = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
+                state.spill_reserved_bytes = state.spill_reserved_bytes.saturating_sub(len);
+                WorkingSetError::ArithmeticOverflow
+            })?;
 
         let path = root.join(format!(
             "request-{}-buffer-{}-spill-{}.tmp",
