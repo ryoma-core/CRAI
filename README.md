@@ -116,3 +116,11 @@ See [log.txt](./log.txt) for the current implementation and verification record.
 - Pinned allocations reserve both total Host RAM and Pinned Host RAM before allocation. Provider allocation lifetime and both budget charges remain held while any Arc owner or submitted transfer retains the buffer.
 - The H2D retention helper reserves transfer capacity and keeps the pinned source alive. It does not submit CUDA DMA or fabricate completion events. A concrete CUDA adapter must mark submission and release the transfer lease only after its event confirms completion.
 - A fake provider exercises ownership and accounting contracts only; actual CUDA pinning, DMA, event polling, and D2H support remain unimplemented.
+
+
+### CUDA H2D adapter contract
+
+- Added `CudaTransferAdapter`, opaque device/event tokens, and `TrackedCudaTransfer`. The adapter boundary describes asynchronous Host-to-Device submission plus event query/wait without linking a CUDA runtime into the core.
+- Submission first reserves bounded transfer capacity and retains the pinned source. The transfer is marked submitted only after the adapter returns a completion event. Polling or waiting releases the retained source only after completion is confirmed.
+- Dropping a tracked submitted transfer intentionally leaves its coordinator record detached and its memory retained. An owner that abandons tracking must retain the transfer ID and explicitly reconcile completion through the coordinator; never free the source based only on host-side scope exit.
+- This is a contract and fake-adapter test only. No concrete CUDA API calls, device allocation, stream, DMA, or CUDA event implementation exists yet.
