@@ -9761,7 +9761,7 @@ async fn chat(
                                                         .clone()
                                                         .or_else(|| lease.model_id().map(str::to_owned))
                                                         .unwrap_or_else(|| "default".to_string());
-                                                    let mut updated_selection = evidence_reasoning::select_evidence(
+                                                    let updated_selection = evidence_reasoning::select_evidence(
                                                         &state.client,
                                                         &reasoning_runtime_url,
                                                         &reasoning_model,
