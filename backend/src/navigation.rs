@@ -159,7 +159,6 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
 
     let mut projects_indexed = 0usize;
     let mut items_indexed = 0usize;
-    let mut chunks_indexed = 0usize;
     let mut workspace_files_indexed = 0usize;
     let mut workspace_symbols_indexed = 0usize;
     let mut asset_projects_indexed = 0usize;
@@ -920,16 +919,11 @@ pub async fn search_knowledge_chunk_refs(
             {
                 continue;
             }
-            let generation_suffix = match generation_id.strip_prefix("generation-") {
-                Some(suffix)
-                    if suffix.len() == 64
-                        && suffix.bytes().all(|byte| byte.is_ascii_hexdigit()) =>
-                {
-                    suffix
-                }
-                _ => continue,
-            };
-            let _ = generation_suffix;
+            if !generation_id.strip_prefix("generation-").is_some_and(|suffix| {
+                suffix.len() == 64 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+            }) {
+                continue;
+            }
             let artifact_path = root
                 .join("Generations")
                 .join(&generation_id)
@@ -2608,6 +2602,13 @@ mod tests {
             .await
             .unwrap();
         initialize(&pool).await.unwrap();
+        let legacy_fts_tables: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='navigation_knowledge_fts'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(legacy_fts_tables, 0);
         sqlx::raw_sql(
             r#"
             CREATE TABLE projects (
@@ -2742,6 +2743,7 @@ mod tests {
         let chunk = json!({
             "chunk_id":format!("{document_id}:0"),
             "document_id":document_id,
+            "chunk_index":0,
             "source_path":"docs/readme.md",
             "content":"Navigation fixture content"
         });
