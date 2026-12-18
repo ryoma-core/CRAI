@@ -291,7 +291,7 @@ fn ideal_binary_dcg(relevant_count: usize, k: usize) -> f64 {
         .sum()
 }
 
-fn unique_prefix<'a>(ids: &'a [String], k: usize) -> Vec<&'a str> {
+fn unique_prefix(ids: &[String], k: usize) -> Vec<&str> {
     let mut seen = HashSet::new();
     ids.iter()
         .map(String::as_str)
