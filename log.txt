@@ -162,3 +162,12 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 - Descriptor captures model name, context length, block count, embedding width, attention/KV head counts, expert count, experts used per token, expert FFN width, MTP prediction layers, file type, quantization version, known tensor bytes, and unknown GGML types.
 - MoE/MTP capability flags are derived only from explicit metadata. The parser does not infer architecture features from model filenames or marketing names.
 - Added a Qwen3-style synthetic metadata fixture for descriptor extraction. Tests remain unexecuted.
+
+
+## GGUF tensor range hardening
+
+- Added a second-pass interval validation after tensor offsets and known payload lengths have been validated against the GGUF data section.
+- Known tensor payload ranges are sorted by relative data-section offset and rejected if adjacent ranges overlap. This prevents two parsed tensor descriptors from silently aliasing the same or intersecting bytes.
+- Added a synthetic regression test for two known Q4_0 tensor payloads with the same offset.
+- Unknown GGML tensor types still have no trusted byte extent, so overlap with those payloads cannot be proven or rejected. Such models must not be treated as fully range-validated until every encountered type has a reviewed layout.
+- Validation remains source-level only: no Cargo fmt, check, test, Clippy, or CI was run, per user direction.
