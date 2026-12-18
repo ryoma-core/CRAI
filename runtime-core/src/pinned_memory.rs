@@ -221,7 +221,7 @@ pub trait CudaTransferAdapter: Send + Sync {
 /// submitted record detached in TransferCoordinator, preserving memory safety.
 pub struct TrackedCudaTransfer {
     event: CudaTransferEvent,
-    lease: TransferLease,
+    lease: Option<TransferLease>,
 }
 impl std::fmt::Debug for TrackedCudaTransfer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -230,16 +230,15 @@ impl std::fmt::Debug for TrackedCudaTransfer {
 }
 impl TrackedCudaTransfer {
     pub fn event(&self) -> CudaTransferEvent { self.event }
+    pub fn transfer_id(&self) -> Option<crate::transfer::TransferId> { self.lease.as_ref().map(TransferLease::id) }
 
     pub fn poll_complete(
-        self,
+        &mut self,
         adapter: &dyn CudaTransferAdapter,
-    ) -> Result<(), CudaTransferError> {
-        if !adapter.is_complete(self.event)? {
-            return Err(CudaTransferError::NotComplete);
-        }
-        self.lease.complete()?;
-        Ok(())
+    ) -> Result<bool, CudaTransferError> {
+        if !adapter.is_complete(self.event)? { return Ok(false); }
+        if let Some(lease) = self.lease.take() { lease.complete()?; }
+        Ok(true)
     }
 
     pub fn wait_complete(
@@ -247,7 +246,7 @@ impl TrackedCudaTransfer {
         adapter: &dyn CudaTransferAdapter,
     ) -> Result<(), CudaTransferError> {
         adapter.wait(self.event)?;
-        self.lease.complete()?;
+        if let Some(lease) = self.lease.take() { lease.complete()?; }
         Ok(())
     }
 }
@@ -268,6 +267,6 @@ impl PinnedHostBuffer {
         let lease = transfers.begin(TransferDirection::HostToDevice, bytes, buffer.clone())?;
         let event = adapter.submit_host_to_device(buffer.as_ptr(), destination, bytes)?;
         lease.mark_submitted()?;
-        Ok(TrackedCudaTransfer { event, lease })
+        Ok(TrackedCudaTransfer { event, lease: Some(lease) })
     }
 }
