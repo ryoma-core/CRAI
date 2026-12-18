@@ -1487,11 +1487,22 @@ impl WorkspaceManager {
             "{}/_doc/{metadata_id}",
             self.index_name(WorkspaceIndex::Metadata)
         ))?;
-        let metadata: Value = self
+        let metadata_response = self
             .authenticated(self.client.get(&metadata_url))
             .send()
             .await
-            .map_err(|error| format!("Workspace cleanup metadata lookup failed: {error}"))?
+            .map_err(|error| format!("Workspace cleanup metadata lookup failed: {error}"))?;
+
+        // Deferred cleanup can be finalized concurrently by the delivery-ACK
+        // path, the TTL reclaimer, or the periodic maintenance sweep. A stale
+        // search hit may therefore point at metadata another worker already
+        // deleted. Treat that 404 as an idempotent cleanup race and continue
+        // deleting any residual records for this workspace.
+        if metadata_response.status() == StatusCode::NOT_FOUND {
+            return self.delete_workspace(workspace_id).await;
+        }
+
+        let metadata: Value = metadata_response
             .error_for_status()
             .map_err(|error| format!("Workspace cleanup metadata lookup failed: {error}"))?
             .json()
