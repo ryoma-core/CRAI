@@ -191,7 +191,7 @@ mod tests {
     fn kv_cache_estimate_accounts_for_key_and_value_tensors() {
         let actual = estimate_kv_cache_mib(4096, 32, 8, 128, 2).unwrap();
         let expected_bytes = 2u128 * 4096 * 32 * 8 * 128 * 2;
-        let expected_mib = ((expected_bytes + 1024 * 1024 - 1) / (1024 * 1024)) as u64;
+        let expected_mib = expected_bytes.div_ceil(1024 * 1024);
         assert_eq!(actual, expected_mib);
     }
 
