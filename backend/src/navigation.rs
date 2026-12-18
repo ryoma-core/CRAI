@@ -73,6 +73,14 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     {
         eprintln!("Legacy Navigation FTS cleanup deferred: {error}");
     }
+    if let Err(error) = sqlx::query(
+        "DELETE FROM navigation_source_catalog WHERE source_kind='knowledge_chunk'",
+    )
+    .execute(pool)
+    .await
+    {
+        eprintln!("Legacy per-Chunk Navigation catalog cleanup deferred: {error}");
+    }
     Ok(())
 }
 
