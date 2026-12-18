@@ -421,3 +421,6 @@ Date: 2026-12-18
 
 - Context isolation note: each independently managed CUDA context must receive its own `TransferCoordinator`; the shutdown coordinator rejects mismatched adapter/context identities and treats the transfer coordinator as that context's drain domain.
 - Timeout accounting uses one total deadline across event waits, remaining transfer reconciliation, live-allocation drain, and native context synchronization. An already-drained barrier succeeds even when the remaining timeout reaches zero.
+
+- Adapter identity invariant: each live `CudaContext` now binds to one live `CudaTransferAdapter` instance via a weak identity registration. A second adapter instance for the same live context is rejected before transfer reservation. This ensures the adapter closed at shutdown is the same adapter that owns every context transfer event.
+- The shutdown coordinator serializes concurrent `finish` calls, validates each retained event's adapter identity, and uses one total timeout budget across event waits, residual transfer drain, device-allocation release, and native synchronization.
