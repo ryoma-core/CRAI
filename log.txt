@@ -64,3 +64,33 @@ Per user instruction, the Runtime workflow has been changed to workflow_dispatch
 7. Add model-capability-gated MTP/speculative decoding and CPU/GPU overlap.
 8. Design and implement Set Database core: page format, stable IDs, WAL, transactions, recovery, indexes, bounded I/O, and CRAI compatibility mapping.
 9. Keep existing stores untouched until shadow-read parity and rollback acceptance pass.
+
+
+## Additional Strata findings and adoption
+
+Reviewed the Strata batching, disjoint expert cache, and KV prefetch design notes:
+- Conversation slots preserve the main chat while short side requests use a separate or evictable slot. Slot count is opt-in because each slot has a memory cost.
+- The slot policy needs session identity, active ownership, idle LRU, and a keep-alive window for recently used interactive conversations.
+- Helper and primary GPUs should not cache duplicate expert IDs. Peer ownership must be consulted live because an adaptive cache changes over time.
+- Asynchronous KV prefetch requires a separate copy stream, ready/release events, staging-buffer lifetime rules, and draining pending transfers on early return, cancellation, relayout, and destruction.
+- Batched MTP is not universally composable with every multi-GPU pipeline. It needs per-slot draft state and model/backend capability negotiation.
+- Historical benchmark numbers in these notes are specific to their machines and versions; none are adopted as expected CRazy AI performance.
+
+## Runtime implementation additions
+
+- Added RuntimeCore to coordinate backend load/unload, lifecycle transitions, request admission, queue dispatch, cancellation, and in-flight ownership.
+- Unload is rejected while requests for that model are queued or running. The model lifecycle transitions to Unloading before the backend await so new submissions are rejected.
+- Added an RAII in-flight guard so dropping the run_next future releases the runtime's in-flight bookkeeping.
+- Fixed cancellation/admission locking so queued cancellation and dispatch cannot race across the runtime gate.
+- Added a bounded GGUF v2/v3 metadata and tensor-directory reader. It validates magic/version, bounded counts/strings/arrays/header bytes, dimensions, metadata alignment, duplicate names, and tensor data-section starting offsets. It does not read tensor payloads, infer exact tensor byte sizes, or map model files.
+- Added ConversationSlotManager with active-slot ownership, session reuse, LRU eviction, and a keep-alive window protecting recent interactive chats from side requests.
+- Extended ExpertCachePlanner to exclude expert IDs already resident in peer caches, reducing multi-GPU duplication risk.
+- Added tests for GGUF header parsing, conversation slot retention, peer expert exclusion, scheduler, and batch planning. Tests remain unexecuted.
+- Runtime workflow is manual-only; no CI was run.
+
+## Current verification truth
+
+- The last observed CI run remains failed at compile time before these repairs. No new CI run has been triggered.
+- No local Cargo compilation, formatting, tests, or Clippy has been run in this batch.
+- The code changes are committed to the feature branch but remain unverified until the user authorizes validation.
+- No CRAI services or databases were started or modified.

@@ -63,8 +63,8 @@ See [the Runtime reference matrix](docs/engineering/CRAZY_AI_RUNTIME_REFERENCE_M
 
 ## Current implementation
 
-The isolated runtime-core crate contains backend-neutral contracts, RAII resource reservations, paged-KV metadata ownership, model lifecycle, a bounded priority scheduler, an expert hot-set planner, and a prefill/decode iteration planner. These are control-plane primitives, not tensor kernels or a production inference engine.
+The isolated runtime-core crate now contains backend-neutral contracts, RAII resource reservations, paged-KV metadata ownership, model lifecycle, a bounded priority scheduler, a RuntimeCore coordinator, a bounded GGUF metadata/tensor-directory reader, an expert hot-set planner with peer-residency exclusion, a prefill/decode iteration planner, and an LRU conversation-slot manager. These are control-plane and metadata primitives, not tensor kernels or a production inference engine. GGUF tensor payloads are not mmap-loaded yet, and tensor byte extents are not inferred from the quantization type table yet.
 
-The next runtime work is RuntimeCore integration, GGUF metadata parsing, Windows file mapping, actual backend telemetry, and llama.cpp adapter parity. Set Database design and implementation proceed alongside, without touching existing Knowledge data.
+The next runtime work is Windows file mapping, verified tensor-size/layout interpretation, actual backend telemetry, llama.cpp adapter parity, backend-backed KV allocation, and safe CPU/GPU transfer coordination. Set Database design and implementation proceed alongside, without touching existing Knowledge data.
 
 See [log.txt](./log.txt) for the current implementation and verification record.

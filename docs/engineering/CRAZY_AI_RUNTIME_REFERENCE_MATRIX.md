@@ -27,10 +27,12 @@ Reviewed public documentation and repository structure on 2026-12-18:
 4. **Long-context KV.** Quantized KV, host/device tiers, streaming, bounded windows, and residency-aware prefetch are valuable directions. Preserve attention semantics and compare against a reference implementation.
 5. **Model-native speculative decoding.** MTP/draft-verify and prompt/suffix lookup can reduce serial decode steps. Gate them by exact architecture and draft-weight support; measure acceptance rate and output parity.
 6. **Chunked prefill.** Process long prompts in bounded chunks so prefill yields to decode work.
-7. **Conversation and prefix reuse.** Reuse immutable prompt/KV prefixes with explicit ownership, lifetime, invalidation, and copy-on-write.
-8. **Memory-pressure modes.** Treat full host residency, hybrid host/device residency, and file-backed low-RAM fallback as distinct plans. Never label file-backed weights as resident RAM.
-9. **Hardware-specific dispatch.** Keep CPU ISA, GPU architecture, driver, backend, and model capability checks explicit.
-10. **Parity-first kernels.** Strata's engine tree contains extensive kernel parity tests and microbenchmarks. CRazy AI must require correctness fixtures before accepting optimized kernels.
+7. **Conversation slot retention.** Keep multiple conversation slots so short side requests do not evict the main chat and force full prompt reprocessing. Reuse the slot for a continuing session and evict only idle, eligible slots using an explicit LRU/keep-alive policy.
+8. **Safe asynchronous KV prefetch.** Overlap host-to-device KV transfers with compute only when stream/event dependencies protect staging-buffer ownership. Drain pending copies on early returns, cancellation, relayout, and destruction.
+9. **Disjoint multi-GPU expert residency.** Prevent helper and primary GPU caches from promoting the same expert. Query live peer ownership rather than relying on a stale mask copied at model load.
+10. **Memory-pressure modes.** Treat full host residency, hybrid host/device residency, and file-backed low-RAM fallback as distinct plans. Never label file-backed weights as resident RAM.
+11. **Hardware-specific dispatch.** Keep CPU ISA, GPU architecture, driver, backend, and model capability checks explicit.
+12. **Parity-first kernels.** Strata's engine tree contains extensive kernel parity tests and microbenchmarks. CRazy AI must require correctness fixtures before accepting optimized kernels.
 
 ### Boundaries and cautions
 
@@ -39,7 +41,10 @@ Reviewed public documentation and repository structure on 2026-12-18:
 - CPU/GPU overlap can regress performance when it saturates memory bandwidth or PCIe.
 - Pinning all host experts is unsafe without strict budgets and OS headroom on a 64 GB machine already running Windows and other services.
 - Expert-cache frequency alone is insufficient. Cache admission needs byte-aware scoring, transfer cost, and churn controls.
-- MTP requires the correct draft head/weights and exact architecture support. A model family label is not proof.
+- MTP requires the correct draft head/weights and exact architecture support. A model family label is not proof. Batched MTP can require per-slot draft state and VRAM; some pipelined multi-GPU layouts disable it or select a different scheduling mode.
+- Parallel conversation slots consume memory and can change throughput. Strata's default is one slot; more slots are workload- and backend-dependent.
+- Asynchronous KV prefetch is not free: it needs explicit event ordering and buffer-lifetime protection, and the published example is opt-in because short contexts may not benefit.
+- A disjoint expert cache must coordinate ownership across devices. A local hot-set planner without peer-cache information can duplicate weights and waste VRAM.
 - Strata's custom quantization packs are not interchangeable with arbitrary GGUF quantizations.
 - A Rust policy layer does not reproduce native kernels, CUDA memory management, or asynchronous DMA.
 
@@ -47,7 +52,7 @@ Reviewed public documentation and repository structure on 2026-12-18:
 
 | Reference | Valuable design | CRazy AI adoption | Boundary |
 |---|---|---|---|
-| Strata | MoE host/GPU split, expert cache, CPU/GPU overlap, MTP, long-context KV, chunked prefill, parity tests | Expert residency policy, heterogeneous placement, transfer/compute coordinator, capability manifest, parity harness | Specialized engine; no blind kernel or quantization copy |
+| Strata | MoE host/GPU split, expert cache, CPU/GPU overlap, MTP, long-context KV, chunked prefill, conversation slots, disjoint peer caches, parity tests | Expert residency policy, heterogeneous placement, transfer/compute coordinator, slot retention, safe prefetch contracts, peer-aware cache planning, capability manifest, parity harness | Specialized engine; no blind kernel or quantization copy |
 | llama.cpp | GGUF, mmap, quantized kernels, CPU/GPU placement, server API | First execution adapter and compatibility baseline | Do not reimplement mature kernels before profiling |
 | vLLM | PagedAttention, continuous batching, chunked prefill, prefix caching | Paged KV ownership, iteration batch planner, later backend-backed KV allocation | Python/PyTorch/CUDA serving stack is not a Windows-native Rust dependency |
 | SGLang | RadixAttention and prefix reuse for agentic patterns | Prefix identity, immutable prefix graph, copy-on-write contract | Metadata alone cannot share backend KV tensors |
@@ -94,10 +99,14 @@ Normalized Telemetry + Quality / Parity Harness
 - Reservations are budgets, not proof of physical allocation.
 - Expert placement considers route frequency, bytes, transfer latency, and headroom.
 - Prefetch is bounded, cancellable, and demand-aware.
+- Peer GPU expert ownership is consulted live to avoid duplicate cache residency.
+- Async transfer staging buffers are not reused until their completion events have fired; cancellation and teardown drain outstanding work.
 
 ### Execution plane
 - Separate prefill and decode queues. Chunked prefill yields to decode under pressure.
+- Conversation slots preserve session state; side requests must not evict a recently active main chat unnecessarily.
 - Continuous batching only when the backend exposes safe dynamic batch operations.
+- Batched MTP is negotiated per model/backend and per batch topology; never assume it composes with every multi-GPU pipeline.
 - CPU/GPU overlap uses explicit completion events and bounded in-flight buffers.
 - MTP and prompt lookup are opt-in per model/backend capability.
 - Kernel specialization is capability-gated and parity-tested.
@@ -118,11 +127,11 @@ Normalized Telemetry + Quality / Parity Harness
 ## Implementation order
 
 1. Repair and complete runtime-core contracts. The last Windows CI run exposed missing scheduler declarations and methods attached to the wrong impl.
-2. Integrate scheduler, lifecycle, budgets, KV ownership, and execution adapter into RuntimeCore.
-3. Add GGUF metadata parsing and tensor inventory with adversarial-input limits.
+2. Integrate scheduler, lifecycle, budgets, KV ownership, conversation slots, and execution adapter into RuntimeCore.
+3. Complete GGUF metadata parsing and tensor inventory with adversarial-input limits.
 4. Add Windows file mapping and observed residency telemetry.
-5. Add byte-aware expert-cache and host/VRAM placement policies.
-6. Add prefill/decode iteration planning and backpressure.
+5. Add byte-aware, peer-aware expert-cache and host/VRAM placement policies.
+6. Add prefill/decode iteration planning, session-slot admission, and backpressure.
 7. Add llama.cpp adapter parity for lifecycle, generation, streaming, cancellation, and actual memory telemetry.
 8. Add backend-confirmed KV allocation, prefix reuse, eviction, and spill.
 9. Add model-gated MTP/speculative decoding.
