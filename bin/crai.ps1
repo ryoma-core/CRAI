@@ -164,16 +164,106 @@ switch ($Action) {
         return
     }
     "sync" {
-        Start-CraiElasticsearch
+        # Sync owns only the services it starts. Existing user sessions are never stopped.
+        $startedServices = [Collections.Generic.List[string]]::new()
+        $syncBase = "http://127.0.0.1:8080"
         try {
-            $null = Invoke-RestMethod -Uri "http://127.0.0.1:8080/health" -Method Get -TimeoutSec 5 -ErrorAction Stop
-        } catch {
-            throw "Backend unavailable. Run 'crai start' first."
+            Start-CraiElasticsearch
+
+            foreach ($serviceName in @("CRAI-Embedding", "CRAI-Backend")) {
+                $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+                if (-not $service) {
+                    throw "Required Windows service '$serviceName' is not installed. Install CRAI services before running Sync."
+                }
+                if ($service.Status -ne "Running") {
+                    Write-Host "[CRAI] Starting $serviceName..." -ForegroundColor Cyan
+                    Start-Service -Name $serviceName -ErrorAction Stop
+                    $startedServices.Add($serviceName)
+                } else {
+                    Write-Host "[CRAI] Adopting already-running $serviceName." -ForegroundColor DarkGray
+                }
+            }
+
+            $deadline = [DateTime]::UtcNow.AddMinutes(3)
+            $backendReady = $false
+            while ([DateTime]::UtcNow -lt $deadline) {
+                try {
+                    $null = Invoke-RestMethod -Uri "$syncBase/health" -Method Get -TimeoutSec 3 -ErrorAction Stop
+                    $backendReady = $true
+                    break
+                } catch {
+                    Start-Sleep -Seconds 2
+                }
+            }
+            if (-not $backendReady) { throw "Backend did not become healthy within 3 minutes." }
+
+            $embedding = Invoke-RestMethod -Uri "$syncBase/api/embedding/status" -Method Get -TimeoutSec 15 -ErrorAction Stop
+            if ($embedding.provider_configured -ne $true) {
+                throw "Embedding provider is not configured. Sync will not start."
+            }
+            $probe = Invoke-RestMethod -Uri "$syncBase/api/embedding/test" -Method Post -ContentType "application/json" -Body (@{ text = "CRAI sync preflight" } | ConvertTo-Json -Compress) -TimeoutSec 70 -ErrorAction Stop
+            if ($probe.success -ne $true) { throw "Embedding endpoint preflight failed." }
+
+            $current = Invoke-RestMethod -Uri "$syncBase/api/knowledge/sync/status" -Method Get -TimeoutSec 15 -ErrorAction Stop
+            if ($current.job -and $current.job.status -eq "running") {
+                $jobId = [string]$current.job.job_id
+                Write-Host "[CRAI] Attaching to existing Sync job $jobId." -ForegroundColor Yellow
+            } else {
+                $result = Invoke-RestMethod -Uri "$syncBase/api/knowledge/sync/start" -Method Post -TimeoutSec 30 -ErrorAction Stop
+                if ($result.success -ne $true -or -not $result.job_id) {
+                    throw "Backend did not accept the Incremental Knowledge Sync request."
+                }
+                $jobId = [string]$result.job_id
+            }
+
+            Write-Host "[CRAI] Incremental Knowledge Sync running. Job=$jobId" -ForegroundColor Green
+            $syncDeadline = [DateTime]::UtcNow.AddSeconds(86400)
+            do {
+                Start-Sleep -Seconds 10
+                $state = Invoke-RestMethod -Uri "$syncBase/api/knowledge/sync/status" -Method Get -TimeoutSec 15 -ErrorAction Stop
+                $job = $state.job
+                if (-not $job -or [string]$job.job_id -ne $jobId) {
+                    throw "Sync job identity changed while waiting. Expected=$jobId"
+                }
+                Write-Host ("[CRAI] Sync {0}: {1}" -f $job.status, $job.stage)
+                if ($job.status -eq "failed") { throw "Knowledge Sync failed: $($job.last_error)" }
+                if ($job.status -in @("paused", "interrupted")) {
+                    throw "Knowledge Sync ended in state '$($job.status)' at stage '$($job.stage)'. Services will be stopped only if this command started them."
+                }
+                if ([DateTime]::UtcNow -ge $syncDeadline) {
+                    throw "Timed out waiting for Sync job $jobId. The backend job may still be running; owned services will be left running to avoid interrupting it."
+                }
+            } while ($job.status -ne "completed")
+
+            Write-Host "[CRAI] Knowledge Sync completed successfully." -ForegroundColor Green
+            $job | ConvertTo-Json -Depth 16
         }
-        Write-Host "[OK] Backend and Elasticsearch are ready." -ForegroundColor Green
-        Write-Host "[INFO] Starting explicit Incremental Sync..." -ForegroundColor Cyan
-        $result = Invoke-RestMethod -Uri "http://127.0.0.1:8080/api/knowledge/sync" -Method Post -TimeoutSec 0 -ErrorAction Stop
-        $result | ConvertTo-Json -Depth 12
+        finally {
+            # Never stop services while a backend job may still be active.
+            $activeJob = $null
+            try {
+                $latest = Invoke-RestMethod -Uri "$syncBase/api/knowledge/sync/status" -Method Get -TimeoutSec 5 -ErrorAction Stop
+                $activeJob = $latest.job
+            } catch {}
+            $safeToStop = (-not $activeJob) -or ($activeJob.status -in @("completed", "failed", "paused", "interrupted"))
+            if ($safeToStop) {
+                foreach ($serviceName in @($startedServices.ToArray())[-1..-($startedServices.Count)]) {
+                    if ($serviceName) {
+                        try {
+                            Stop-Service -Name $serviceName -ErrorAction Stop
+                            Write-Host "[CRAI] Stopped owned service $serviceName." -ForegroundColor DarkGray
+                        } catch {
+                            Write-Warning "Could not stop owned service $serviceName: $($_.Exception.Message)"
+                        }
+                    }
+                }
+            } elseif ($startedServices.Count -gt 0) {
+                Write-Warning "Sync may still be running; leaving services started by this command online to avoid interrupting it."
+            }
+            # Elasticsearch is deliberately retained as the local durable search datastore.
+            # The current installation is a console-launched JVM, not a managed Windows
+            # service; force-killing java.exe is unsafe and can interrupt shard recovery.
+        }
         return
     }
     default {
