@@ -1475,7 +1475,7 @@ async fn persist_agent_role_state_in_transaction(
                 })?;
             let planned_recipients = terminal_role_recipients(role, details.as_ref())?;
             persist_shared_agent_workspace(
-                &mut tx,
+                tx,
                 project_id.clone(),
                 task_id.clone(),
                 role,
