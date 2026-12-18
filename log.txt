@@ -1480,3 +1480,10 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Latest code changes include `b5c7e6b`, `0520425`, `70f60dd`, and the preceding Clippy cleanup commits. These are source edits only; no Knowledge/Generation/Chunk/Embedding data was touched.
 - Important verification boundary: CI #981 ran against the earlier code SHA `6207fec` and failed Backend cargo check due the reborrow regression. The correction and later cleanup commits have not yet produced a matching GitHub Actions run in the connector's commit-run lookup. Therefore current master has NOT been verified by CI after these edits, and the local Windows fmt/check/Clippy/tests/Release build still must be rerun. Do not deploy or start Knowledge Sync based on this partial cleanup.
 - Remaining Clippy work is not just cosmetic: the original local diagnostic set includes several too-many-arguments APIs, unused legacy Retriever/runtime/task APIs, and additional lint findings. Refactor APIs into explicit command/config structs and audit each unused API's live callers before removing anything. Do not blanket-allow lints or delete legacy evaluation functionality without proving it is obsolete.
+
+### Checkpoint journal OpenOptions syntax fix (2026-12-19)
+
+- CI #997 (run `50324843624`, code SHA `70f60dd7b0bf3ca9e3b1dfb50350858a9ba5da9e`) caught a syntax error in the new checkpoint journal `OpenOptions` chain: the `.write(true)` call lost its closing parenthesis during the `.truncate(false)` lint fix.
+- Restored the valid chain as `.create(true).truncate(false).read(true).write(true).open(path)` in commit `24ee22d8db16f3c6a042a9d1abc96b70a77e1dde`. The explicit `.truncate(false)` preserves existing append-only journal contents and prevents accidental truncation.
+- CI #998 (`50325141040`) has been queued/running against the corrected code SHA. Its final Windows format/check/Clippy/tests/Release results are still pending.
+- The Clippy cleanup is not complete until Backend Clippy diagnostics and the complete Windows suite pass. Continue using CI #998 as the next validation gate before making additional code pushes, so active runs are not needlessly cancelled.
