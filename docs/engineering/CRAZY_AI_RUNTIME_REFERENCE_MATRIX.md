@@ -146,6 +146,7 @@ Normalized Telemetry + Quality / Parity Harness
 
 ## Primary references
 
+- GGML tensor type registry baseline: https://github.com/ggml-org/llama.cpp/tree/f76d439510885e6a3eff9a8cb58a05a58db589c4/ggml
 - Strata: https://github.com/Niko1221/Strata
 - Strata architecture: https://github.com/Niko1221/Strata/blob/main/docs/HOW_IT_WORKS.md
 - Strata engine details: https://github.com/Niko1221/Strata/blob/main/docs/DETAILS.md

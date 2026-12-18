@@ -112,7 +112,7 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 
 - Added a Windows-native read-only memory-mapped file primitive using CreateFileMappingW/MapViewOfFile, RAII unmapping/handle cleanup, and a WeightManager that caches mappings and exposes bounded zero-copy regions.
 - MappedRegion retains an Arc to its backing mapping, so removing a manager entry does not invalidate outstanding regions.
-- Mapping uses an exclusive read-only file handle and file lock to protect the mapped view from concurrent mutation/truncation. This path is intended for the future native execution backend; it is not yet integrated with the llama.cpp server adapter, which opens model paths independently.
+- Mapping uses an exclusive read-only file handle and exclusive file sharing to protect the mapped view from concurrent mutation/truncation. This path is intended for the future native execution backend; it is not yet integrated with the llama.cpp server adapter, which opens model paths independently.
 - Added TransferCoordinator with bounded in-flight transfer count/bytes, retained staging-resource ownership, explicit submitted/completed state, and detached-submission accounting. Dropping an unsubmitted lease releases immediately; dropping a submitted lease deliberately retains its resource and budget until the event watcher completes the transfer by ID.
 - Added Windows mapping tests and transfer ownership tests. They are authored but not executed.
 - No GPU DMA, CUDA stream, or kernel work is claimed. TransferCoordinator is the lifetime/accounting contract that a future CUDA adapter must connect to real completion events.
@@ -130,3 +130,12 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 - Added RuntimeTelemetry with EWMA queue wait, TTFT, prefill throughput, decode throughput, latest physical memory/KV gauges, cumulative transfer bytes, and expert-cache hit/miss counters.
 - Wired RuntimeCore request completion to record backend-provided prompt/generated token counts, queue wait, TTFT, and phase durations. Added a backend-observation entry point for hardware telemetry.
 - Added tests for tier capacity/reserve behavior and telemetry aggregation. Tests remain unexecuted.
+
+
+## GGML tensor extent support
+
+- Pinned the initial GGML type-layout table to ggml-org/llama.cpp commit f76d439510885e6a3eff9a8cb58a05a58db589c4.
+- Added block-size/type-size handling for common F32/F16/BF16, integer, Q4/Q5/Q8, K-quant, IQ, TQ, and F8_E4M3 formats from that revision.
+- GGUF tensor metadata now includes optional exact byte length. Row block divisibility, offset alignment, arithmetic overflow, and known payload extents are validated against the data section.
+- Unknown/newer GGML types, including types not represented in the pinned table, retain byte_len=None. The parser does not guess their size and cannot create a bounded tensor region for them until a reviewed layout is added.
+- Updated mapping safety: the Windows mapping opens the model file read-only with exclusive sharing, preventing concurrent file handles from changing or truncating the mapped view. It intentionally cannot coexist with another process reopening the same file while mapped; this is a native WeightManager path, not the current llama.cpp server path.
