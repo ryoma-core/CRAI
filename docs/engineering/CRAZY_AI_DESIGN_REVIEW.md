@@ -157,3 +157,8 @@ Added Windows-only `runtime-core/src/expert_store.rs`. The reader binds one veri
 ## H. Router-to-Expert dispatch contract update
 
 Added `runtime-core/src/expert_dispatch.rs`. The coordinator registers manifest Experts with the hot-set planner using aggregate validated tensor bytes, accepts layer-scoped Expert IDs from a future backend Router adapter, validates complete route batches before mutation, deduplicates repeated IDs per route batch, and atomically publishes updated planner state. It returns an opaque plan and only allows tensor mapping for Experts in that plan. This is the integration seam, not an implementation of model Router logic or a physical offload path. Tests are authored but unexecuted.
+
+
+## I. Active route availability versus hot-cache residency
+
+The Expert dispatch contract now keeps the current Router batch's active Expert IDs separate from the cache planner's selected hot set. A valid active Expert must always be readable from the file-backed weight tier, even on its first observation or when it does not fit in the cache budget. `map_routed_tensor` is gated by the current route batch; `map_cached_tensor` is gated by the residency plan. Cache admission must never become an execution-availability gate.
