@@ -1463,3 +1463,10 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Latest code commit at the time of this entry: `6207fec1fd019306460e0e1a640ee882c9d68bce`.
 - GitHub Actions run #981 (`50323676506`) is running against the updated master. Backend format/check and component CI are in progress; Backend Clippy step has not completed yet. Do not mark Clippy cleanup complete until the workflow and a fresh local Windows Clippy run are both verified.
 - Remaining work: inspect the current CI Clippy result, continue addressing real diagnostics (especially argument-count/API-shape and remaining borrow/dead-code findings) without suppressing lints or removing active functionality, then rerun tests and Release build. No Knowledge Sync, Generation rebuild, or persistent data mutation was performed.
+
+### Mutable connection reborrow correction (2026-12-18)
+
+- CI #981 exposed a compile regression from the broad redundant-auto-deref cleanup: seven calls in `compiler_check.rs` passed `&mut connection` where `connection` was already an `&mut SqliteConnection` parameter. Those calls require an explicit reborrow (`&mut *connection`) to avoid moving the mutable reference on the first call.
+- Restored the explicit reborrow at those seven sites in commit `0ff16e5d5a19c32f0c50fe6265e878d470be7d17`. Owned `Transaction` bindings in other files retain `&mut transaction`.
+- CI #981 Backend failed at cargo check before Clippy could run. Frontend and Game E2E SDK passed; Asset Agent release build was still running at the time of inspection.
+- Revalidation against the corrected master is required before any claim of success. Continue with Clippy only after Backend cargo check is green.
