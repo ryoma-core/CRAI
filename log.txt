@@ -94,3 +94,15 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 - No local Cargo compilation, formatting, tests, or Clippy has been run in this batch.
 - The code changes are committed to the feature branch but remain unverified until the user authorizes validation.
 - No CRAI services or databases were started or modified.
+
+
+## Runtime hardening and integration tests authored
+
+- Made backend load/unload operation bookkeeping cancellation-safe. Dropping an async lifecycle future marks residency Failed rather than leaving the model stuck in Loading/Unloading.
+- Made dropping run_next signal its cancellation flag and release in-flight bookkeeping through RAII.
+- A Failed model is no longer loadable directly. The backend unload contract is idempotent, and unload is permitted from Failed so the runtime can reconcile uncertain residency before a new load.
+- Fixed the successful-unload race by completing the lifecycle transition and removing the registered model while holding the runtime gate.
+- Added RuntimeCore tests with a fake backend for load/submit/run/unload coordination, busy-unload rejection, queued cancellation, and duplicate request IDs.
+- Added a reserved prefill sequence budget so a steady stream of decode requests cannot consume every active slot when prefill work is waiting.
+- Tightened GGUF validation for alignment metadata, non-empty tensor data offsets, and per-item array header limits.
+- All tests remain authored but unexecuted. CI remains manual-only and was not run.

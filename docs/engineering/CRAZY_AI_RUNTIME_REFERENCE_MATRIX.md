@@ -105,6 +105,7 @@ Normalized Telemetry + Quality / Parity Harness
 ### Execution plane
 - Separate prefill and decode queues. Chunked prefill yields to decode under pressure.
 - Conversation slots preserve session state; side requests must not evict a recently active main chat unnecessarily.
+- Reserve bounded prefill capacity while decode streams are active so decode-first policy cannot starve new prompts indefinitely.
 - Continuous batching only when the backend exposes safe dynamic batch operations.
 - Batched MTP is negotiated per model/backend and per batch topology; never assume it composes with every multi-GPU pipeline.
 - CPU/GPU overlap uses explicit completion events and bounded in-flight buffers.
