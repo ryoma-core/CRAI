@@ -19,7 +19,7 @@ pub mod telemetry;
 pub use backend::{BackendCapabilities, BackendError, BackendFuture, BackendKind, CancellationFlag, ExecutionStats, GenerationEvent, GenerationRequest, InferenceBackend, ModelSpec, TokenSink};
 pub use batching::{BatchAssignment, BatchCandidate, BatchPlan, BatchPlanner, BatchPlannerConfig, BatchPlannerError, WorkPhase};
 pub use budget::{BudgetError, BudgetKind, BudgetLease, BudgetSnapshot, ResourceBudget};
-pub use gguf::{GgufError, GgufFile, GgufLimits, GgufTensorInfo, GgufValue};
+pub use gguf::{ggml_type_layout, GgufError, GgufFile, GgufLimits, GgufTensorInfo, GgufValue};
 pub use expert_cache::{ExpertAccessSnapshot, ExpertCacheConfig, ExpertCacheError, ExpertCachePlan, ExpertCachePlanner, ExpertPlacement};
 pub use kv_cache::{KvCacheError, KvCachePool, KvCacheSnapshot, KvSequenceLease};
 pub use placement::{MemoryPlacementPlan, MemoryPlacementPlanner, MemoryPlacementUsage, MemoryPlacementConfig, MemoryTier, PlacementEntry, PlacementError, PlacementRequest};

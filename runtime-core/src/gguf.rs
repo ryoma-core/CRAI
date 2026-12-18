@@ -44,6 +44,7 @@ pub struct GgufTensorInfo {
     pub ggml_type: u32,
     pub relative_offset: u64,
     pub absolute_offset: u64,
+    pub byte_len: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -73,6 +74,8 @@ pub enum GgufError {
     ArithmeticOverflow,
     HeaderOutOfBounds,
     TensorOffsetOutOfBounds { name: String, offset: u64 },
+    TensorExtentOutOfBounds { name: String, offset: u64, length: u64 },
+    InvalidTensorShape { name: String, first_dimension: u64, block_size: u64 },
 }
 impl std::fmt::Display for GgufError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -92,6 +95,8 @@ impl std::fmt::Display for GgufError {
             Self::ArithmeticOverflow => f.write_str("GGUF offset arithmetic overflow"),
             Self::HeaderOutOfBounds => f.write_str("GGUF header or tensor directory exceeds file bounds"),
             Self::TensorOffsetOutOfBounds { name, offset } => write!(f, "tensor {name} offset {offset} is outside GGUF data section"),
+            Self::TensorExtentOutOfBounds { name, offset, length } => write!(f, "tensor {name} range [{offset}, {}) exceeds GGUF data section", offset.saturating_add(*length)),
+            Self::InvalidTensorShape { name, first_dimension, block_size } => write!(f, "tensor {name} first dimension {first_dimension} is not divisible by quantization block size {block_size}"),
         }
     }
 }
@@ -159,12 +164,14 @@ impl GgufFile {
             }
             let ggml_type = read_u32(reader)?;
             let relative_offset = read_u64(reader)?;
+            let byte_len = ggml_tensor_byte_len(ggml_type, &dimensions, &name)?;
             tensors.push(GgufTensorInfo {
                 name,
                 dimensions,
                 ggml_type,
                 relative_offset,
                 absolute_offset: 0,
+                byte_len,
             });
             check_header_limit(reader, header_start, limits.max_header_bytes)?;
         }
@@ -195,6 +202,16 @@ impl GgufFile {
                     offset: tensor.relative_offset,
                 });
             }
+            if let Some(byte_len) = tensor.byte_len {
+                let tensor_end = tensor.relative_offset.checked_add(byte_len).ok_or(GgufError::ArithmeticOverflow)?;
+                if tensor_end > data_len {
+                    return Err(GgufError::TensorExtentOutOfBounds {
+                        name: tensor.name.clone(),
+                        offset: tensor.relative_offset,
+                        length: byte_len,
+                    });
+                }
+            }
             tensor.absolute_offset = data_offset
                 .checked_add(tensor.relative_offset)
                 .ok_or(GgufError::ArithmeticOverflow)?;
@@ -208,6 +225,40 @@ impl GgufFile {
 
         Ok(Self { version, metadata, tensors, alignment: alignment_u32, data_offset, file_size })
     }
+}
+
+
+/// GGML block size and encoded byte size for formats whose layout is known here.
+/// Unknown/newer formats deliberately return None instead of guessing.
+pub fn ggml_type_layout(ggml_type: u32) -> Option<(u64, u64)> {
+    Some(match ggml_type {
+        0 => (1, 4), 1 => (1, 2),
+        2 => (32, 18), 3 => (32, 20),
+        6 => (32, 22), 7 => (32, 24),
+        8 => (32, 34), 9 => (32, 40),
+        10 => (256, 84), 11 => (256, 110), 12 => (256, 144),
+        13 => (256, 176), 14 => (256, 210), 15 => (256, 292),
+        16 => (256, 66), 17 => (256, 74), 18 => (256, 98),
+        19 => (256, 50), 20 => (32, 18), 21 => (256, 110),
+        22 => (256, 82), 23 => (256, 136),
+        24 => (1, 1), 25 => (1, 2), 26 => (1, 4), 27 => (1, 8),
+        28 => (1, 8), 29 => (256, 56), 30 => (1, 2),
+        34 => (256, 54), 35 => (256, 66), 43 => (1, 1),
+        _ => return None,
+    })
+}
+
+fn ggml_tensor_byte_len(ggml_type: u32, dimensions: &[u64], name: &str) -> Result<Option<u64>, GgufError> {
+    let Some((block_size, type_size)) = ggml_type_layout(ggml_type) else { return Ok(None); };
+    let first_dimension = *dimensions.first().ok_or(GgufError::InvalidDimensionCount(0))?;
+    if first_dimension % block_size != 0 {
+        return Err(GgufError::InvalidTensorShape { name: name.to_owned(), first_dimension, block_size });
+    }
+    let row_bytes = (first_dimension / block_size).checked_mul(type_size).ok_or(GgufError::ArithmeticOverflow)?;
+    let rows = dimensions.iter().skip(1).try_fold(1u64, |total, dimension| {
+        total.checked_mul(*dimension).ok_or(GgufError::ArithmeticOverflow)
+    })?;
+    Ok(Some(row_bytes.checked_mul(rows).ok_or(GgufError::ArithmeticOverflow)?))
 }
 
 fn value_as_u64(value: &GgufValue) -> Option<u64> {
@@ -356,6 +407,29 @@ mod tests {
             GgufFile::parse(&mut Cursor::new(bytes), GgufLimits::default()),
             Err(GgufError::TensorOffsetOutOfBounds { .. })
         ));
+    }
+
+
+    #[test]
+    fn computes_quantized_tensor_byte_extent() {
+        let mut data = b"GGUF".to_vec();
+        push_u32(&mut data, 3);
+        push_u64(&mut data, 1);
+        push_u64(&mut data, 0);
+        push_string(&mut data, "blk.0.weight");
+        push_u32(&mut data, 1);
+        push_u64(&mut data, 32);
+        push_u32(&mut data, 2);
+        push_u64(&mut data, 0);
+        while data.len() % 32 != 0 { data.push(0); }
+        data.extend_from_slice(&[0u8; 18]);
+        let parsed = GgufFile::parse(&mut Cursor::new(data), GgufLimits::default()).unwrap();
+        assert_eq!(parsed.tensors[0].byte_len, Some(18));
+    }
+
+    #[test]
+    fn unknown_quantization_layout_is_not_guessed() {
+        assert_eq!(ggml_type_layout(143), None);
     }
 
     #[test]
