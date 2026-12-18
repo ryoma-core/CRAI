@@ -19,7 +19,8 @@ const MAX_EMBEDDING_BATCH_SIZE: usize = 512;
 const DEFAULT_EMBEDDING_REQUEST_TIMEOUT_SECS: u64 = 300;
 const DEFAULT_EMBEDDING_MAX_ATTEMPTS: u32 = 8;
 const DEFAULT_EMBEDDING_JOB_TIMEOUT_SECS: u64 = 86_400;
-const DEFAULT_EMBEDDING_BATCH_MEMORY_MIB: u64 = 64;
+const DEFAULT_EMBEDDING_BATCH_MEMORY_MIB: u64 = 1024;
+const MAX_EMBEDDING_BATCH_MEMORY_MIB: u64 = 2048;
 
 fn configured_embedding_job_timeout() -> Duration {
     let seconds = std::env::var("CRAI_EMBEDDING_JOB_TIMEOUT_SECS")
@@ -34,7 +35,7 @@ fn configured_embedding_batch_memory_bytes() -> usize {
     let configured_mib = std::env::var("CRAI_EMBEDDING_BATCH_MEMORY_MIB")
         .ok()
         .and_then(|value| value.parse::<u64>().ok())
-        .filter(|value| (8..=512).contains(value))
+        .filter(|value| (8..=MAX_EMBEDDING_BATCH_MEMORY_MIB).contains(value))
         .unwrap_or(DEFAULT_EMBEDDING_BATCH_MEMORY_MIB);
 
     let selected_mib = match query_available_ram_mib() {
@@ -64,7 +65,7 @@ fn configured_embedding_batch_memory_bytes() -> usize {
 
 fn ram_batch_budget_mib(available_mib: u64, reserve_mib: u64, configured_mib: u64) -> u64 {
     let headroom_mib = available_mib.saturating_sub(reserve_mib);
-    let safe_budget_mib = (headroom_mib / 64).clamp(8, 512);
+    let safe_budget_mib = (headroom_mib / 16).clamp(32, MAX_EMBEDDING_BATCH_MEMORY_MIB);
     configured_mib.min(safe_budget_mib)
 }
 
