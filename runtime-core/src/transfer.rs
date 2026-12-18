@@ -1,0 +1,242 @@
+use std::{
+    any::Any,
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TransferDirection { HostToDevice, DeviceToHost }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct TransferId(u64);
+impl TransferId { pub const fn value(self) -> u64 { self.0 } }
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TransferConfig {
+    pub max_in_flight_transfers: usize,
+    pub max_in_flight_bytes: u64,
+}
+impl Default for TransferConfig {
+    fn default() -> Self { Self { max_in_flight_transfers: 8, max_in_flight_bytes: 512 * 1024 * 1024 } }
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct TransferSnapshot {
+    pub active_transfers: usize,
+    pub submitted_transfers: usize,
+    pub detached_submitted_transfers: usize,
+    pub in_flight_bytes: u64,
+    pub host_to_device_bytes: u64,
+    pub device_to_host_bytes: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TransferError {
+    InvalidConfiguration,
+    ZeroBytes,
+    CapacityExceeded { requested_bytes: u64, available_bytes: u64 },
+    TransferLimitReached { capacity: usize },
+    IdExhausted,
+    UnknownTransfer(TransferId),
+    AlreadySubmitted(TransferId),
+    NotSubmitted(TransferId),
+}
+impl std::fmt::Display for TransferError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidConfiguration => f.write_str("invalid transfer coordinator configuration"),
+            Self::ZeroBytes => f.write_str("transfer size must be non-zero"),
+            Self::CapacityExceeded { requested_bytes, available_bytes } => write!(f, "transfer buffer budget exceeded: requested {requested_bytes}, {available_bytes} available"),
+            Self::TransferLimitReached { capacity } => write!(f, "in-flight transfer limit reached ({capacity})"),
+            Self::IdExhausted => f.write_str("transfer ID counter exhausted"),
+            Self::UnknownTransfer(id) => write!(f, "unknown transfer {}", id.0),
+            Self::AlreadySubmitted(id) => write!(f, "transfer {} was already submitted", id.0),
+            Self::NotSubmitted(id) => write!(f, "transfer {} has not been submitted", id.0),
+        }
+    }
+}
+impl std::error::Error for TransferError {}
+
+struct TransferRecord {
+    direction: TransferDirection,
+    bytes: u64,
+    submitted: bool,
+    // Retains staging/pinned-buffer ownership until completion is confirmed.
+    _resource: Arc<dyn Any + Send + Sync>,
+}
+#[derive(Default)]
+struct State {
+    next_id: u64,
+    in_flight_bytes: u64,
+    records: HashMap<TransferId, TransferRecord>,
+}
+#[derive(Clone)]
+pub struct TransferCoordinator {
+    config: TransferConfig,
+    state: Arc<Mutex<State>>,
+}
+impl std::fmt::Debug for TransferCoordinator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TransferCoordinator").field("snapshot", &self.snapshot()).finish()
+    }
+}
+
+impl TransferCoordinator {
+    pub fn new(config: TransferConfig) -> Result<Self, TransferError> {
+        if config.max_in_flight_transfers == 0 || config.max_in_flight_bytes == 0 {
+            return Err(TransferError::InvalidConfiguration);
+        }
+        Ok(Self { config, state: Arc::new(Mutex::new(State { next_id: 1, ..State::default() })) })
+    }
+
+    /// Reserves bounded transfer capacity and retains the resource until the GPU/IO event completes.
+    pub fn begin<T: Any + Send + Sync>(
+        &self,
+        direction: TransferDirection,
+        bytes: u64,
+        resource: Arc<T>,
+    ) -> Result<TransferLease, TransferError> {
+        if bytes == 0 { return Err(TransferError::ZeroBytes); }
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if state.records.len() >= self.config.max_in_flight_transfers {
+            return Err(TransferError::TransferLimitReached { capacity: self.config.max_in_flight_transfers });
+        }
+        let next_bytes = state.in_flight_bytes.checked_add(bytes).ok_or(TransferError::CapacityExceeded {
+            requested_bytes: bytes,
+            available_bytes: self.config.max_in_flight_bytes.saturating_sub(state.in_flight_bytes),
+        })?;
+        if next_bytes > self.config.max_in_flight_bytes {
+            return Err(TransferError::CapacityExceeded {
+                requested_bytes: bytes,
+                available_bytes: self.config.max_in_flight_bytes.saturating_sub(state.in_flight_bytes),
+            });
+        }
+        if state.next_id == 0 { return Err(TransferError::IdExhausted); }
+        let raw_id = state.next_id;
+        state.next_id = raw_id.checked_add(1).unwrap_or(0);
+        let id = TransferId(raw_id);
+        let resource: Arc<dyn Any + Send + Sync> = resource;
+        state.records.insert(id, TransferRecord { direction, bytes, submitted: false, _resource: resource });
+        state.in_flight_bytes = next_bytes;
+        Ok(TransferLease { coordinator: self.clone(), id, active: true })
+    }
+
+    pub fn complete(&self, id: TransferId) -> Result<(), TransferError> {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let record = state.records.get(&id).ok_or(TransferError::UnknownTransfer(id))?;
+        if !record.submitted { return Err(TransferError::NotSubmitted(id)); }
+        let record = state.records.remove(&id).expect("record checked above");
+        state.in_flight_bytes = state.in_flight_bytes.saturating_sub(record.bytes);
+        Ok(())
+    }
+
+    pub fn snapshot(&self) -> TransferSnapshot {
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut snapshot = TransferSnapshot {
+            active_transfers: state.records.len(),
+            in_flight_bytes: state.in_flight_bytes,
+            ..TransferSnapshot::default()
+        };
+        for record in state.records.values() {
+            if record.submitted { snapshot.submitted_transfers += 1; }
+            match record.direction {
+                TransferDirection::HostToDevice => snapshot.host_to_device_bytes = snapshot.host_to_device_bytes.saturating_add(record.bytes),
+                TransferDirection::DeviceToHost => snapshot.device_to_host_bytes = snapshot.device_to_host_bytes.saturating_add(record.bytes),
+            }
+        }
+        snapshot
+    }
+}
+
+pub struct TransferLease {
+    coordinator: TransferCoordinator,
+    id: TransferId,
+    active: bool,
+}
+impl std::fmt::Debug for TransferLease {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TransferLease").field("id", &self.id).field("active", &self.active).finish()
+    }
+}
+impl TransferLease {
+    pub fn id(&self) -> TransferId { self.id }
+
+    pub fn mark_submitted(&self) -> Result<(), TransferError> {
+        let mut state = self.coordinator.state.lock().unwrap_or_else(|p| p.into_inner());
+        let record = state.records.get_mut(&self.id).ok_or(TransferError::UnknownTransfer(self.id))?;
+        if record.submitted { return Err(TransferError::AlreadySubmitted(self.id)); }
+        record.submitted = true;
+        Ok(())
+    }
+
+    /// Call only after the backend completion event confirms the transfer has stopped reading the resource.
+    pub fn complete(mut self) -> Result<(), TransferError> {
+        self.coordinator.complete(self.id)?;
+        self.active = false;
+        Ok(())
+    }
+
+    /// Call only after the backend confirms a submitted transfer was cancelled or drained.
+    pub fn abort_after_drain(mut self) -> Result<(), TransferError> {
+        self.coordinator.complete(self.id)?;
+        self.active = false;
+        Ok(())
+    }
+}
+impl Drop for TransferLease {
+    fn drop(&mut self) {
+        if !self.active { return; }
+        let mut state = self.coordinator.state.lock().unwrap_or_else(|p| p.into_inner());
+        let release = state.records.get(&self.id).map(|record| !record.submitted).unwrap_or(false);
+        if release {
+            if let Some(record) = state.records.remove(&self.id) {
+                state.in_flight_bytes = state.in_flight_bytes.saturating_sub(record.bytes);
+            }
+        }
+        // Submitted records deliberately remain owned by the coordinator until complete(id).
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capacity_is_bounded() {
+        let c = TransferCoordinator::new(TransferConfig { max_in_flight_transfers: 1, max_in_flight_bytes: 64 }).unwrap();
+        let _lease = c.begin(TransferDirection::HostToDevice, 48, Arc::new(vec![0u8; 48])).unwrap();
+        assert_eq!(
+            c.begin(TransferDirection::HostToDevice, 32, Arc::new(vec![0u8; 32])).unwrap_err(),
+            TransferError::TransferLimitReached { capacity: 1 }
+        );
+    }
+
+    #[test]
+    fn dropping_unsubmitted_transfer_releases_reservation() {
+        let c = TransferCoordinator::new(TransferConfig { max_in_flight_transfers: 2, max_in_flight_bytes: 64 }).unwrap();
+        {
+            let _lease = c.begin(TransferDirection::DeviceToHost, 32, Arc::new(vec![0u8; 32])).unwrap();
+        }
+        assert_eq!(c.snapshot().in_flight_bytes, 0);
+    }
+
+    #[test]
+    fn submitted_resource_stays_owned_until_completion() {
+        let c = TransferCoordinator::new(TransferConfig { max_in_flight_transfers: 2, max_in_flight_bytes: 64 }).unwrap();
+        let lease = c.begin(TransferDirection::HostToDevice, 48, Arc::new(vec![7u8; 48])).unwrap();
+        let id = lease.id();
+        lease.mark_submitted().unwrap();
+        drop(lease);
+        assert_eq!(c.snapshot().in_flight_bytes, 48);
+        assert_eq!(c.snapshot().submitted_transfers, 1);
+        c.complete(id).unwrap();
+        assert_eq!(c.snapshot().in_flight_bytes, 0);
+    }
+
+    #[test]
+    fn completion_before_submission_is_rejected() {
+        let c = TransferCoordinator::new(TransferConfig::default()).unwrap();
+        let lease = c.begin(TransferDirection::HostToDevice, 8, Arc::new(vec![0u8; 8])).unwrap();
+        assert_eq!(c.complete(lease.id()), Err(TransferError::NotSubmitted(lease.id())));
+    }
+}
