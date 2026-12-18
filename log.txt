@@ -347,3 +347,14 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 - Exported the pinned memory API and updated README, Expert Weight Residency, and design review.
 - Remaining work: concrete CUDA/backend allocator and unregister semantics, actual H2D submission, event query/wait and drain/cancel behavior, D2H support, and integration with ExpertDispatch/Prefetch. The fake provider does not prove physical pinning.
 - No Cargo fmt/check/test, Clippy, CI, model download/load, CRAI runtime, Knowledge sync, database mutation, embedding rebuild, or master modification was performed.
+
+
+## CUDA H2D transfer adapter contract
+
+- Extended `runtime-core/src/pinned_memory.rs` with opaque `CudaDeviceBuffer` and `CudaTransferEvent`, the `CudaTransferAdapter` contract, and `TrackedCudaTransfer`.
+- `PinnedHostBuffer::submit_host_to_device` validates the requested byte range, reserves transfer capacity while retaining an Arc to the pinned source, calls the adapter submission boundary, and marks the transfer submitted only after receiving an event.
+- `poll_complete` and `wait_complete` release the transfer lease only after the adapter confirms completion. A dropped in-flight tracked transfer is detached by TransferCoordinator and remains retained; its transfer ID is exposed for explicit reconciliation.
+- Contract requirement: adapter submission failure must mean no DMA was queued. If the backend cannot establish that, it must drain/reconcile before returning the error.
+- Added a fake-adapter source test proving that the pinned allocation and both memory-budget charges remain active until the completion event is observed. Tests were not executed.
+- Exported adapter/event types from `lib.rs` and updated README, Expert Weight Residency, and design review.
+- This remains a host-side contract only. No CUDA library is linked and no concrete cudaHostAlloc/cudaHostRegister, cudaMemcpyAsync, stream/event creation, device allocation, D2H path, or CUDA error recovery is implemented.
