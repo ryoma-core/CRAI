@@ -7,6 +7,7 @@ Status: First bounded request-arena and spill-store implementation is present in
 `WorkingSetManager` is a shared coordinator instance. Each `begin_request()` creates a `RequestWorkingSet` with an independent lifetime.
 
 - Request-owned buffers are released when the request is dropped or explicitly finished.
+- `store_vec` transfers an owned `Vec<u8>` into the RAM tier without another payload copy; borrowed `store_bytes` copies only after a RAM reservation succeeds.
 - Admission is bounded by active request count and buffer count.
 - Every buffer has a maximum size.
 - The manager enforces both per-request and manager-wide RAM reservations.
