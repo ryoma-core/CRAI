@@ -158,7 +158,7 @@ impl TransferCoordinator {
     /// completed. This barrier does not itself synchronize a GPU or backend.
     pub fn wait_until_drained(&self, timeout: Duration) -> Result<(), TransferError> {
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let (state, wait) = self.drained.wait_timeout_while(state, timeout, |s| !s.records.is_empty())
+        let (state, _wait) = self.drained.wait_timeout_while(state, timeout, |s| !s.records.is_empty())
             .unwrap_or_else(|p| p.into_inner());
         if !state.records.is_empty() {
             return Err(TransferError::ShutdownTimeout { active_transfers: state.records.len() });
