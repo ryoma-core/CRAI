@@ -368,86 +368,33 @@ mod tests {
         assert_eq!(device_drops.load(Ordering::SeqCst), 1);
     }
 
-    struct CountingCudaAdapter {
-        context: u64,
-        begin_calls: Arc<AtomicUsize>,
-        sync_calls: Arc<AtomicUsize>,
-    }
-    impl CudaTransferAdapter for CountingCudaAdapter {
-        fn context_id(&self) -> u64 { self.context }
-        fn begin_shutdown(&self) -> Result<(), CudaTransferError> {
-            self.begin_calls.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
-        fn synchronize(&self, _timeout: Duration) -> Result<(), CudaTransferError> {
-            self.sync_calls.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
-        fn submit_host_to_device(
-            &self,
-            _source: *const u8,
-            _destination: &CudaDeviceBuffer,
-            _bytes: u64,
-        ) -> Result<CudaTransferEvent, CudaTransferError> {
-            Ok(CudaTransferEvent(101))
-        }
-        fn is_complete(&self, _event: CudaTransferEvent) -> Result<bool, CudaTransferError> { Ok(true) }
-        fn wait(&self, _event: CudaTransferEvent, _timeout: Duration) -> Result<bool, CudaTransferError> { Ok(true) }
-    }
-
     #[test]
-    fn cuda_shutdown_stops_and_synchronizes_every_adapter_for_context() {
-        use std::time::Duration;
-
+    fn one_live_adapter_instance_is_bound_to_each_cuda_context() {
         let context = CudaContext::new(Arc::new(FakeContextOwner {
             id: 65, device: 0, drops: Arc::new(AtomicUsize::new(0)),
         }));
         let transfers = TransferCoordinator::default();
-        let budget = ResourceBudget::new(256, 128, 192);
-        let host_drops = Arc::new(AtomicUsize::new(0));
-        let provider = FakeProvider { drops: host_drops.clone() };
-        let begin_a = Arc::new(AtomicUsize::new(0));
-        let sync_a = Arc::new(AtomicUsize::new(0));
-        let begin_b = Arc::new(AtomicUsize::new(0));
-        let sync_b = Arc::new(AtomicUsize::new(0));
-        let adapter_a: Arc<dyn CudaTransferAdapter> = Arc::new(CountingCudaAdapter {
-            context: 65, begin_calls: begin_a.clone(), sync_calls: sync_a.clone(),
+        let adapter_a: Arc<dyn CudaTransferAdapter> = Arc::new(FakeCudaAdapter {
+            complete: AtomicBool::new(true), context: 65,
         });
-        let adapter_b: Arc<dyn CudaTransferAdapter> = Arc::new(CountingCudaAdapter {
-            context: 65, begin_calls: begin_b.clone(), sync_calls: sync_b.clone(),
+        let adapter_b: Arc<dyn CudaTransferAdapter> = Arc::new(FakeCudaAdapter {
+            complete: AtomicBool::new(true), context: 65,
         });
-
-        let mut buffers = Vec::new();
-        let mut tracked = Vec::new();
-        for (index, adapter) in vec![adapter_a.clone(), adapter_b.clone()].into_iter().enumerate() {
-            let destination = Arc::new(CudaDeviceBuffer::new(
-                context.clone(),
-                Box::new(FakeDeviceAllocationOwner {
-                    context_id: 65, bytes: 16, handle: 30 + index as u64,
-                    drops: Arc::new(AtomicUsize::new(0)),
-                }),
-            ).unwrap());
-            let source = PinnedHostBuffer::allocate(&budget, &provider, 16).unwrap();
-            tracked.push(PinnedHostBuffer::submit_host_to_device(
-                source.clone(), destination.clone(), 16, &transfers, adapter,
-            ).unwrap());
-            buffers.push((source, destination));
-        }
-        drop(tracked);
-        drop(buffers);
-
-        let mut shutdown = CudaShutdownCoordinator::new(
-            context.clone(), transfers, adapter_a,
-        ).unwrap();
-        shutdown.begin_shutdown().unwrap();
-        let report = shutdown.finish(Duration::from_millis(20)).unwrap();
-        assert_eq!(report.transfers.active_transfers, 0);
-        assert_eq!(report.context.live_allocations, 0);
-        assert_eq!(begin_a.load(Ordering::SeqCst), 1);
-        assert_eq!(begin_b.load(Ordering::SeqCst), 1);
-        assert_eq!(sync_a.load(Ordering::SeqCst), 1);
-        assert_eq!(sync_b.load(Ordering::SeqCst), 1);
-        assert_eq!(host_drops.load(Ordering::SeqCst), 2);
+        let _shutdown = CudaShutdownCoordinator::new(context.clone(), transfers.clone(), adapter_a).unwrap();
+        let destination = Arc::new(CudaDeviceBuffer::new(
+            context,
+            Box::new(FakeDeviceAllocationOwner {
+                context_id: 65, bytes: 16, handle: 30,
+                drops: Arc::new(AtomicUsize::new(0)),
+            }),
+        ).unwrap());
+        let provider = FakeProvider { drops: Arc::new(AtomicUsize::new(0)) };
+        let source = PinnedHostBuffer::allocate(&ResourceBudget::new(64, 32, 48), &provider, 16).unwrap();
+        assert!(matches!(
+            PinnedHostBuffer::submit_host_to_device(source, destination, 16, &transfers, adapter_b),
+            Err(CudaTransferError::AdapterMismatch)
+        ));
+        assert_eq!(transfers.snapshot().active_transfers, 0);
     }
 
     #[test]
@@ -661,12 +608,11 @@ pub trait CudaContextOwner: Send + Sync {
     fn device_ordinal(&self) -> u32;
 }
 
-#[derive(Debug)]
 struct ContextLifecycleState {
     accepting_allocations: bool,
     live_allocations: usize,
+    adapter: Option<std::sync::Weak<dyn CudaTransferAdapter>>,
 }
-#[derive(Debug)]
 struct ContextLifecycle {
     state: Mutex<ContextLifecycleState>,
     allocations_drained: Condvar,
@@ -705,13 +651,29 @@ impl CudaContext {
         Self {
             owner,
             lifecycle: Arc::new(ContextLifecycle {
-                state: Mutex::new(ContextLifecycleState { accepting_allocations: true, live_allocations: 0 }),
+                state: Mutex::new(ContextLifecycleState { accepting_allocations: true, live_allocations: 0, adapter: None }),
                 allocations_drained: Condvar::new(),
             }),
         }
     }
     pub fn context_id(&self) -> u64 { self.owner.context_id() }
     pub fn device_ordinal(&self) -> u32 { self.owner.device_ordinal() }
+
+    fn register_adapter(&self, adapter: &Arc<dyn CudaTransferAdapter>) -> Result<(), CudaTransferError> {
+        if adapter.context_id() != self.context_id() {
+            return Err(CudaTransferError::DeviceContextMismatch {
+                expected: self.context_id(), actual: adapter.context_id(),
+            });
+        }
+        let mut state = self.lifecycle.state.lock().unwrap_or_else(|p| p.into_inner());
+        if !state.accepting_allocations { return Err(CudaTransferError::ContextShuttingDown); }
+        if let Some(existing) = state.adapter.as_ref().and_then(std::sync::Weak::upgrade) {
+            if !Arc::ptr_eq(&existing, adapter) { return Err(CudaTransferError::AdapterMismatch); }
+        } else {
+            state.adapter = Some(Arc::downgrade(adapter));
+        }
+        Ok(())
+    }
 
     /// Closes device-allocation admission. Existing allocations remain valid
     /// and must be released before native context teardown.
@@ -806,6 +768,7 @@ pub enum CudaTransferError {
     InvalidDeviceAllocation,
     DestinationTooSmall { requested_bytes: u64, available_bytes: u64 },
     DeviceContextMismatch { expected: u64, actual: u64 },
+    AdapterMismatch,
     ContextShuttingDown,
     ContextShutdownTimeout { live_allocations: usize },
     EventWaitTimeout,
@@ -821,6 +784,7 @@ impl std::fmt::Display for CudaTransferError {
             Self::InvalidDeviceAllocation => f.write_str("CUDA device allocation must be non-empty"),
             Self::DestinationTooSmall { requested_bytes, available_bytes } => write!(f, "CUDA destination has {available_bytes} bytes, but {requested_bytes} were requested"),
             Self::DeviceContextMismatch { expected, actual } => write!(f, "CUDA context mismatch: expected context {expected}, got context {actual}"),
+            Self::AdapterMismatch => f.write_str("a CUDA context can be managed by only one live transfer adapter instance"),
             Self::ContextShuttingDown => f.write_str("CUDA context is shutting down and rejects new device allocations"),
             Self::ContextShutdownTimeout { live_allocations } => write!(f, "CUDA context shutdown timed out with {live_allocations} live device allocations"),
             Self::EventWaitTimeout => f.write_str("CUDA completion event did not finish before the shutdown deadline"),
@@ -929,8 +893,8 @@ pub struct CudaShutdownReport {
 /// including detached transfers. Other transfer-resource types still require
 /// their own completion watcher to reconcile them while finish() waits.
 pub struct CudaShutdownCoordinator {
-    // Drop order: all backend adapters/event resources, coordinator clone, context.
-    adapters: Mutex<Vec<Arc<dyn CudaTransferAdapter>>>,
+    // Drop order: backend adapter/event resources, coordinator clone, context.
+    adapter: Arc<dyn CudaTransferAdapter>,
     transfers: TransferCoordinator,
     context: CudaContext,
     finish_lock: Mutex<()>,
@@ -940,7 +904,6 @@ impl std::fmt::Debug for CudaShutdownCoordinator {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CudaShutdownCoordinator")
             .field("context_id", &self.context.context_id())
-            .field("adapter_count", &self.adapters.lock().unwrap_or_else(|p| p.into_inner()).len())
             .field("started", &self.started)
             .field("transfers", &self.transfers.snapshot())
             .field("context", &self.context.snapshot())
@@ -955,19 +918,8 @@ impl CudaShutdownCoordinator {
         transfers: TransferCoordinator,
         adapter: Arc<dyn CudaTransferAdapter>,
     ) -> Result<Self, CudaTransferError> {
-        if context.context_id() != adapter.context_id() {
-            return Err(CudaTransferError::DeviceContextMismatch {
-                expected: context.context_id(),
-                actual: adapter.context_id(),
-            });
-        }
-        Ok(Self {
-            adapters: Mutex::new(vec![adapter]),
-            transfers,
-            context,
-            finish_lock: Mutex::new(()),
-            started: false,
-        })
+        context.register_adapter(&adapter)?;
+        Ok(Self { adapter, transfers, context, finish_lock: Mutex::new(()), started: false })
     }
 
     /// Closes transfer admission, device-allocation admission, and backend work.
@@ -977,22 +929,7 @@ impl CudaShutdownCoordinator {
         self.transfers.begin_shutdown();
         self.context.begin_shutdown();
 
-        // A context may have more than one backend adapter instance. Capture
-        // every adapter retained by an already-submitted transfer before closing
-        // them, so each event owner is stopped and synchronized during shutdown.
-        let resources = self.transfers.submitted_resources::<CudaTransferResources>();
-        {
-            let mut adapters = self.adapters.lock().unwrap_or_else(|p| p.into_inner());
-            for (_, resource) in &resources {
-                if !adapters.iter().any(|adapter| Arc::ptr_eq(adapter, &resource._adapter)) {
-                    adapters.push(resource._adapter.clone());
-                }
-            }
-        }
-        let adapters = self.adapters.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        for adapter in adapters {
-            adapter.begin_shutdown()?;
-        }
+        self.adapter.begin_shutdown()?;
         self.started = true;
         Ok(self.transfers.snapshot())
     }
@@ -1018,11 +955,8 @@ impl CudaShutdownCoordinator {
         let remaining = timeout.saturating_sub(started_at.elapsed());
         self.context.wait_for_allocations(remaining)?;
         let remaining = timeout.saturating_sub(started_at.elapsed());
-        let adapters = self.adapters.lock().unwrap_or_else(|p| p.into_inner()).clone();
-        for adapter in adapters {
-            let remaining = timeout.saturating_sub(started_at.elapsed());
-            adapter.synchronize(remaining)?;
-        }
+        let remaining = timeout.saturating_sub(started_at.elapsed());
+        self.adapter.synchronize(remaining)?;
         Ok(CudaShutdownReport {
             transfers: self.transfers.snapshot(),
             context: self.context.snapshot(),
@@ -1074,12 +1008,7 @@ impl PinnedHostBuffer {
                 available_bytes: destination.len(),
             });
         }
-        if adapter.context_id() != destination.context_id() {
-            return Err(CudaTransferError::DeviceContextMismatch {
-                expected: destination.context_id(),
-                actual: adapter.context_id(),
-            });
-        }
+        destination.context.register_adapter(&adapter)?;
 
         let resources = Arc::new(CudaTransferResources {
             _adapter: adapter.clone(),
