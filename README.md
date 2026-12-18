@@ -124,6 +124,6 @@ See [log.txt](./log.txt) for the current implementation and verification record.
 - `CudaTransferAdapter` validates that it is operating on the destination's context. The transfer coordinator retains both the pinned Host source and the destination allocation/context until the completion event confirms that DMA no longer accesses either endpoint.
 - Submission ownership is marked before entering the backend. An adapter error must guarantee that no DMA was queued; otherwise it must drain/reconcile before returning. If bookkeeping reconciliation fails, the submitted record remains detached and retains both endpoints rather than risking early release.
 - Dropping a tracked submitted transfer leaves its coordinator record and both endpoints retained. The owner must preserve the transfer ID and explicitly reconcile completion.
-- This is still an ownership contract plus fake-adapter tests only. No concrete CUDA API calls, allocation, stream, DMA, event, device reset, or backend integration exists yet.
+- Fake-adapter source tests cover context mismatch, endpoint/context retention through completion, and cleanup when submission is rejected before enqueue. Tests remain unexecuted. No concrete CUDA API calls, allocation, stream, DMA, event, device reset, or backend integration exists yet.
 
 The process-level `PinnedHostMemoryManager` owns the shared `ResourceBudget` and provider. Each pinned allocation remains independently reference-counted and can outlive its originating request while an asynchronous transfer owns it.
