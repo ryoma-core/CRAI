@@ -1377,3 +1377,15 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - CI and local Windows runtime verification are pending. Do not start a new Knowledge Sync until CI passes and the updated Backend binary is deployed. The current running Backend is not changed by this source commit.
 
 - 2026-12-18 follow-up: Trigger the full GitHub Actions push workflow for commit 1c11ec78ae8257f605888661dd0cdb23daa18a4c and inspect Windows Backend format/check/Clippy/tests/Release build before deployment. This commit is intentionally not marked skip-ci.
+
+
+## Navigation direct Chunk byte-range locator (2026-12-18)
+
+- Updated `backend/src/navigation.rs` so Navigation catalog synchronization records a direct byte-range locator for every indexed Chunk: immutable Generation artifact (`chunks.jsonl`), byte offset, byte length, document ID, and Generation ID.
+- The sync reader now uses a bounded line buffer with `BufReader::read_until` and tracks the stream position. It does not retain the full Chunk corpus in memory.
+- Knowledge Chunk resolution now requires a matching SQLite catalog locator, seeks directly to the recorded byte offset, reads only the selected byte range, and validates the decoded Chunk ID and document ID before returning content. It no longer scans the per-document JSONL file line by line.
+- Locator validation rejects missing/stale Generation metadata, out-of-range offsets, integer overflow, and identity mismatches. Existing Generation and Chunk artifacts are read-only; no existing Knowledge data is rewritten.
+- Added/updated the direct-read unit fixture to exercise exact locator reads and invalid-range rejection.
+- This is the first isolated migration slice. It does not yet remove the Retriever from Navigation search, Chat retrieval, Backend startup, or the Sync activation pipeline. Those paths remain explicitly outstanding and must not be described as migrated.
+- Commit sequence: `5fc048f602913cc0502995e614d22858cc9b309d` (locator implementation), `74e5066f88812d2896bc0797f8da8d1a62d3f897` (unit fixture update).
+- Verification status: source-level changes committed; Windows `cargo fmt`, `cargo check`, and backend tests have not yet been run. CI was intentionally skipped on these intermediate commits; run the Windows validation suite after the next cohesive migration slice.
