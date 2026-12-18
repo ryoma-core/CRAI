@@ -3518,29 +3518,8 @@ pub(crate) async fn create_agent_run_asset_job_in_writer_transaction(
 
 async fn create_agent_run_asset_job_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
-    project_id: String,
-    run_id: String,
-    action_key: String,
-    asset_project_id: String,
-    job_type: String,
-    title: String,
-    brief: String,
-    parameters_json: String,
-    event_type: String,
+    command: CreateAgentRunAssetJobCommand,
 ) -> Result<Value, String> {
-    let command = CreateAgentRunAssetJobCommand {
-        project_id,
-        run_id,
-        action_key,
-        asset_project_id,
-        job_id: Uuid::new_v4().to_string(),
-        job_type,
-        title,
-        brief,
-        parameters_json,
-        event_type,
-        created_at_unix: now_unix(),
-    };
     let task = crate::workspace::workspace_writer_task("agent.run.asset_job.create");
     let ticket = writer
         .submit_create_agent_run_asset_job_task(&task, command)
@@ -4817,15 +4796,19 @@ async fn dispatch_action(
                 )?;
                 create_agent_run_asset_job_queued(
                     &state.agent_writer,
-                    project_id.clone(),
-                    run_id.clone(),
-                    action_key,
-                    asset_project_id,
-                    job_type,
-                    title,
-                    brief,
-                    json!({}).to_string(),
-                    "agent.toolchain_job.requested".to_owned(),
+                    CreateAgentRunAssetJobCommand {
+                        project_id: project_id.clone(),
+                        run_id: run_id.clone(),
+                        action_key: action_key,
+                        asset_project_id: asset_project_id,
+                        job_type: job_type,
+                        title: title,
+                        brief: brief,
+                        parameters_json: json!({}).to_string(),
+                        event_type: "agent.toolchain_job.requested".to_owned(),
+                        job_id: Uuid::new_v4().to_string(),
+                        created_at_unix: now_unix(),
+                    },
                 )
                 .await
             }
@@ -4966,15 +4949,19 @@ async fn dispatch_action(
                 )?;
                 create_agent_run_asset_job_queued(
                     &state.agent_writer,
-                    project_id.clone(),
-                    run_id.clone(),
-                    action_key,
-                    asset_project_id,
-                    job_type,
-                    title,
-                    brief,
-                    serde_json::to_string(&parameters).map_err(|error| error.to_string())?,
-                    "agent.asset_job.requested".to_owned(),
+                    CreateAgentRunAssetJobCommand {
+                        project_id: project_id.clone(),
+                        run_id: run_id.clone(),
+                        action_key: action_key,
+                        asset_project_id: asset_project_id,
+                        job_type: job_type,
+                        title: title,
+                        brief: brief,
+                        parameters_json: serde_json::to_string(&parameters).map_err(|error| error.to_string())?,
+                        event_type: "agent.asset_job.requested".to_owned(),
+                        job_id: Uuid::new_v4().to_string(),
+                        created_at_unix: now_unix(),
+                    },
                 )
                 .await
             }
