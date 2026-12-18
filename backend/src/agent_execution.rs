@@ -1721,7 +1721,7 @@ fn best_fit_specialist_recipients(
             (*candidate, lexical.saturating_add(historical))
         })
         .collect::<Vec<_>>();
-    ranked.sort_by(|left, right| right.1.cmp(&left.1));
+    ranked.sort_by_key(|item| std::cmp::Reverse(item.1));
 
     let Some((best_role, best_score)) = ranked.first().copied() else {
         return Vec::new();
