@@ -847,8 +847,8 @@ pub struct CudaShutdownReport {
 /// including detached transfers. Other transfer-resource types still require
 /// their own completion watcher to reconcile them while finish() waits.
 pub struct CudaShutdownCoordinator {
-    // Drop order: backend adapter/event resources, coordinator clone, then context.
-    adapter: Arc<dyn CudaTransferAdapter>,
+    // Drop order: all backend adapters/event resources, coordinator clone, context.
+    adapters: Mutex<Vec<Arc<dyn CudaTransferAdapter>>>,
     transfers: TransferCoordinator,
     context: CudaContext,
     finish_lock: Mutex<()>,
@@ -858,6 +858,7 @@ impl std::fmt::Debug for CudaShutdownCoordinator {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CudaShutdownCoordinator")
             .field("context_id", &self.context.context_id())
+            .field("adapter_count", &self.adapters.lock().unwrap_or_else(|p| p.into_inner()).len())
             .field("started", &self.started)
             .field("transfers", &self.transfers.snapshot())
             .field("context", &self.context.snapshot())
@@ -878,7 +879,13 @@ impl CudaShutdownCoordinator {
                 actual: adapter.context_id(),
             });
         }
-        Ok(Self { adapter, transfers, context, finish_lock: Mutex::new(()), started: false })
+        Ok(Self {
+            adapters: Mutex::new(vec![adapter]),
+            transfers,
+            context,
+            finish_lock: Mutex::new(()),
+            started: false,
+        })
     }
 
     /// Closes transfer admission, device-allocation admission, and backend work.
@@ -887,7 +894,23 @@ impl CudaShutdownCoordinator {
         if self.started { return Err(CudaTransferError::ShutdownAlreadyStarted); }
         self.transfers.begin_shutdown();
         self.context.begin_shutdown();
-        self.adapter.begin_shutdown()?;
+
+        // A context may have more than one backend adapter instance. Capture
+        // every adapter retained by an already-submitted transfer before closing
+        // them, so each event owner is stopped and synchronized during shutdown.
+        let resources = self.transfers.submitted_resources::<CudaTransferResources>();
+        {
+            let mut adapters = self.adapters.lock().unwrap_or_else(|p| p.into_inner());
+            for (_, resource) in &resources {
+                if !adapters.iter().any(|adapter| Arc::ptr_eq(adapter, &resource._adapter)) {
+                    adapters.push(resource._adapter.clone());
+                }
+            }
+        }
+        let adapters = self.adapters.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        for adapter in adapters {
+            adapter.begin_shutdown()?;
+        }
         self.started = true;
         Ok(self.transfers.snapshot())
     }
@@ -913,7 +936,11 @@ impl CudaShutdownCoordinator {
         let remaining = timeout.saturating_sub(started_at.elapsed());
         self.context.wait_for_allocations(remaining)?;
         let remaining = timeout.saturating_sub(started_at.elapsed());
-        self.adapter.synchronize(remaining)?;
+        let adapters = self.adapters.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        for adapter in adapters {
+            let remaining = timeout.saturating_sub(started_at.elapsed());
+            adapter.synchronize(remaining)?;
+        }
         Ok(CudaShutdownReport {
             transfers: self.transfers.snapshot(),
             context: self.context.snapshot(),
