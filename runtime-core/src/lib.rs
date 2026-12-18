@@ -8,6 +8,7 @@ pub mod expert_cache;
 pub mod gguf;
 pub mod kv_cache;
 pub mod lifecycle;
+pub mod mapping;
 pub mod runtime;
 pub mod scheduler;
 pub mod slots;
@@ -18,6 +19,8 @@ pub use budget::{BudgetError, BudgetKind, BudgetLease, BudgetSnapshot, ResourceB
 pub use gguf::{GgufError, GgufFile, GgufLimits, GgufTensorInfo, GgufValue};
 pub use expert_cache::{ExpertAccessSnapshot, ExpertCacheConfig, ExpertCacheError, ExpertCachePlan, ExpertCachePlanner, ExpertPlacement};
 pub use kv_cache::{KvCacheError, KvCachePool, KvCacheSnapshot, KvSequenceLease};
+#[cfg(windows)]
+pub use mapping::{MappedFile, MappedRegion, MappingError, WeightManager, WeightManagerSnapshot};
 pub use lifecycle::{LifecycleError, ModelLifecycle, ModelOperation, ModelOperationKind, ModelSnapshot, ModelState};
 pub use runtime::{RuntimeCore, RuntimeError, RuntimeSnapshot};
 pub use slots::{ConversationClass, ConversationSlotConfig, ConversationSlotError, ConversationSlotLease, ConversationSlotManager, ConversationSlotSnapshot};
