@@ -235,3 +235,5 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 - Known incomplete items: lease-aware LRU/TTL ContextCache, ContextAssembler/token budgeting, Windows ACL enforcement for spill roots, startup crash scavenging, Windows process memory/page-fault telemetry, and RuntimeCore/Agent integration.
 - Spill is disabled unless an explicit directory is configured. Do not store sensitive evidence until redaction/encryption and private-directory ACL enforcement are in place.
 - No Cargo fmt/check/test, Clippy, CI, CRAI runtime, Knowledge sync, database mutation, Elasticsearch cleanup, model loading, or master modification was performed.
+
+- Follow-up hardening: spill-file IDs are process-wide atomic values so multiple WorkingSetManager instances sharing one spill root do not reuse the same generated filename. Added source-level regression cases for file removal and shared-root multi-manager uniqueness; still not executed.
