@@ -1523,13 +1523,15 @@ async fn persist_check_result(
     // mapping whose Patch Batch was applied later.
     let auto_attached_count = auto_attach_acceptance_evidence(
         &mut tx,
-        project_id.clone(),
-        check_id.clone(),
-        command_display.clone(),
-        is_test,
-        output,
-        started_at_unix,
-        finished_at_unix,
+        AcceptanceEvidenceAttachment {
+            project_id: project_id.clone(),
+            check_id: check_id.clone(),
+            command_display: command_display.clone(),
+            is_test,
+            output,
+            started_at_unix,
+            finished_at_unix,
+        },
     )
     .await?;
 
@@ -2525,13 +2527,15 @@ mod acceptance_auto_link_tests {
         let mut tx = pool.begin().await.unwrap();
         let attached = auto_attach_acceptance_evidence(
             &mut tx,
-            "p".to_owned(),
-            "check-1".to_owned(),
-            "cargo test --locked --all-targets --no-fail-fast".to_owned(),
-            true,
-            &output,
-            300,
-            400,
+            AcceptanceEvidenceAttachment {
+                project_id: "p".to_owned(),
+                check_id: "check-1".to_owned(),
+                command_display: "cargo test --locked --all-targets --no-fail-fast".to_owned(),
+                is_test: true,
+                output: &output,
+                started_at_unix: 300,
+                finished_at_unix: 400,
+            },
         )
         .await
         .unwrap();
