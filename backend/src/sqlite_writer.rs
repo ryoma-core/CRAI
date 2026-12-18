@@ -4279,7 +4279,7 @@ mod tests {
             .unwrap_or(600)
             .clamp(60, 86_400);
         let path = std::env::temp_dir().join(format!("crai-writer-soak-{}.db", Uuid::new_v4()));
-        let phase_duration = std::time::Duration::from_secs((duration_secs + 1) / 2);
+        let phase_duration = std::time::Duration::from_secs(duration_secs.div_ceil(2));
         let mut expected_rows = 0i64;
         let mut total_failures = 0usize;
 
@@ -4317,7 +4317,7 @@ mod tests {
                     let mut inserted = 0usize;
                     let mut failures = 0usize;
                     while tokio::time::Instant::now() < deadline {
-                        let inject_failure = sequence % 31 == 0;
+                        let inject_failure = sequence.is_multiple_of(31);
                         let (sql, value) = if inject_failure {
                             (
                                 "INSERT INTO missing_soak_table(value) VALUES(?)",
