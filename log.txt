@@ -1531,3 +1531,12 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Removed the orphaned documentation and empty impl block. No runtime lease/drop behavior changed; the `Drop` implementation remains intact.
 - Frontend and Game E2E SDK jobs passed. Asset Agent was still completing its Release build when the Backend failure was inspected; the full workflow will be rerun against the corrected source.
 - No Knowledge Sync or persistent Knowledge data changes.
+
+### CI #1001 compile failure follow-up (2026-12-19)
+
+- CI #1001 (`50331804820`, source SHA `62122b58c66dd38b78df1387ea08298950bd461e`) passed Backend formatting, Frontend, Asset Agent, and Game E2E SDK. Backend `cargo check` failed on incomplete call-site migration and two over-aggressive dead-code removals.
+- Corrected the request-struct migration end-to-end: restored `AgentExecutionSpanStart` and `LlmRuntimeMetricsInput` definitions/signatures; migrated Agent runtime-event and internal engineering-event callers in Agent Execution and Compiler Check; migrated cross-module experience-provenance callers; exposed the provenance request fields at crate visibility.
+- Restored `read_json_response_limited`, which is still required by Cognitive Workspace relationship traversal, and `DiskBm25Index::search_in_category`, which is still required by the on-demand Retriever used for offline evaluation. These were not dead code and must remain.
+- Corrected the `FunctionCallIndex` derive placement after introducing its type alias, restored the required `VectorSearchResult` comparison borrow, and removed the now-unused `io::Read` import from Agent Execution.
+- The exact correction source commit is `173b525943bd34dc030a1274126c6d26d7ea8435`. A new full Windows CI run is required against this source before considering the refactor batch validated.
+- No Item/Chunk/Generation/Embedding/ANN/BM25 persistent artifacts or Elasticsearch data were modified. No CRAI runtime startup or Knowledge Sync was performed.
