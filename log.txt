@@ -1441,3 +1441,15 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - This change does not alter workspace writes, record IDs, TTL/cleanup, Knowledge Generation, Chunk, Embedding, Navigation Catalog, or Elasticsearch persisted data. It changes only the cross-index retrieval field set and its E2E assertions.
 - Commit: `06b8f40c2aa06a59c24e115a5e644f3a2d6758b2`.
 - Verification remains pending for the final master HEAD: Windows backend tests, Release build, and full CI. Do not deploy or run a production Knowledge Sync until the final CI passes. The user will perform the final local real-world validation after receiving the verified commit.
+
+
+### Final Windows CI verification (2026-12-18)
+
+- Final code HEAD under validation: `c947c9a77e24b81a0505ed9ee1678e5c6c4fc33d` (`fix(test): use workspace lease identity in retrieval checks`).
+- GitHub Actions run #956 completed successfully: `50318901819`.
+- Backend Windows: Rust format PASS, cargo check PASS, Clippy PASS, Elasticsearch 9.6.0 startup/health PASS (GREEN, one node), Backend tests PASS (`1152 passed; 0 failed; 4 ignored`), Release build PASS.
+- Frontend lint/contracts/production build/Vercel path contracts: PASS.
+- Asset Agent Windows syntax/format/check/Clippy/tests/Release build: PASS.
+- Game E2E SDK format/check/tests/Release build: PASS.
+- The prior cross-index Cognitive Workspace E2E failure is resolved by restricting the shared multi-index query to stable `title`/`content` fields; per-index fixture checks and the cross-index retrieval test now pass.
+- This verifies the committed code in GitHub Actions. It does not execute a full local `crai sync` against the user's Knowledge root. No local Sync, Generation rebuild, or data reset was initiated; preserve that final operational validation for the user after updating/deploying the verified Backend binary.
