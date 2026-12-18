@@ -154,19 +154,39 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
     navigation::initialize(&pools.agent).await.unwrap();
     memory_lifecycle::initialize(&pools.user).await.unwrap();
 
-    let chunks_path = root.join("chunks.jsonl");
+    let knowledge_root = root.join("Knowledge");
+    let generation_id = format!("generation-{}", "c".repeat(64));
+    let document_id = "d".repeat(64);
+    let generation_dir = knowledge_root.join("Generations").join(&generation_id);
+    std::fs::create_dir_all(&generation_dir).unwrap();
     let chunk = json!({
         "chunk_id": "chat-e2e-kerberos-001",
-        "document_id": "chat-e2e-document-kerberos",
+        "document_id": document_id,
         "source_path": "ActiveDirectory/Kerberos-Troubleshooting.md",
         "extension": "md",
         "source_size_bytes": 512,
         "chunk_index": 0,
         "content": "Kerberos authentication troubleshooting: verify client and domain controller time synchronization, inspect Service Principal Name (SPN) uniqueness, validate DNS resolution, and confirm domain controller connectivity."
     });
-    std::fs::write(&chunks_path, format!("{}\n", chunk)).unwrap();
-    let mut test_retriever = retriever::Retriever::new();
-    assert_eq!(test_retriever.load(&chunks_path).unwrap(), 1);
+    std::fs::write(generation_dir.join("chunks.jsonl"), format!("{}\\n", chunk)).unwrap();
+    std::fs::write(
+        generation_dir.join("manifest.json"),
+        json!({
+            "generation_id":generation_id,
+            "documents":{
+                (document_id.clone()):{
+                    "source_path":"ActiveDirectory/Kerberos-Troubleshooting.md",
+                    "chunk_count":1,
+                    "source_version":"chat-e2e-fixture-v1"
+                }
+            }
+        }).to_string(),
+    ).unwrap();
+    std::fs::create_dir_all(knowledge_root.join("State")).unwrap();
+    std::fs::write(
+        knowledge_root.join("State").join("active-generation.txt"),
+        &generation_id,
+    ).unwrap();
 
     let calls: RuntimeCalls = Arc::new(Mutex::new(Vec::new()));
     let mock_runtime = Router::new()
@@ -187,6 +207,9 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
         sqlite_writer::SqliteWriteQueue::start(pools.agent.clone(), "chat-e2e-agent")
             .await
             .unwrap();
+    navigation::synchronize_catalog_queued(&agent_writer, &knowledge_root)
+        .await
+        .unwrap();
     cold_archive::initialize_queued(
         &pools.user,
         &user_writer,
@@ -198,7 +221,7 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
     workspace_manager.initialize().await.unwrap();
     let state = Arc::new(AppState {
         backend_instance_id: Uuid::new_v4().to_string(),
-        knowledge_root: root.join("Knowledge"),
+        knowledge_root: knowledge_root.clone(),
         archive_root: root.join("Archives").join("Cold"),
         runtime_manager: Arc::new(runtime_manager::RuntimeManager::new(
             Client::new(),
