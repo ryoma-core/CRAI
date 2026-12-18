@@ -1547,7 +1547,7 @@ pub async fn list_experiences(
                 outcome: &outcome,
                 tags: &tags,
                 confidence,
-                age_days: age_days,
+                age_days,
             })
         };
         let tier = memory_tier(&category, &tags, confidence, outcome_class, age_days);
@@ -3061,8 +3061,8 @@ pub async fn build_context(pool: sqlx::SqlitePool, question: String) -> String {
                     rationale: &rationale,
                     outcome: &outcome,
                     tags: &tags,
-                    confidence: confidence,
-                    age_days: age_days,
+                    confidence,
+                    age_days,
                 });
                 let tier = memory_tier(&category, &tags, confidence, outcome_class, age_days);
                 let retention_score =
@@ -3514,7 +3514,7 @@ mod context_tests {
                 rationale: "avoid clones",
                 outcome: "passed",
                 tags: "rust ownership",
-                confidence: confidence,
+                confidence,
                 age_days: 2.0,
             });
             assert!(score.is_finite());
