@@ -2854,15 +2854,12 @@ fn record_agent_role_step(
 const MAX_RESUME_PAYLOAD_BYTES: usize = 2 * 1024 * 1024;
 const MAX_FOLLOWUP_HISTORY_BYTES: usize = 96 * 1024;
 const MAX_FOLLOWUP_HISTORY_MESSAGES: usize = 30;
-const MAX_SEARCH_FILES: usize = 500;
 const MAX_SEARCH_RESULTS: usize = 20;
 const MAX_READ_BYTES: u64 = 1024 * 1024;
 const MAX_INSPECT_CHUNK_BYTES: usize = 8 * 1024;
 const MAX_TOOL_CONTENT_BUDGET_BYTES: usize = 16 * 1024;
 const MAX_TOOL_CONTENT_PER_RESULT_BYTES: usize = 8 * 1024;
 const MAX_TOOL_RESULT_JSON_BYTES: usize = 40 * 1024;
-const MAX_SEARCH_FILE_BYTES: u64 = 128 * 1024;
-const MAX_SEARCH_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_SEMANTIC_SCAN_ROWS: usize = 2048;
 const MAX_ANALYSIS_JSON_BYTES: usize = 32 * 1024;
 const ACTION_OPEN: &str = "<crai_actions>";
@@ -4523,92 +4520,6 @@ async fn inspect_project_file(
         "offset":start,"next_offset":end,"eof":end >= total_bytes,
         "content_bytes":chunk.len(),"content":chunk
     }))
-}
-
-fn search_project_blocking(root: PathBuf, query: String, limit: usize) -> Result<Value, String> {
-    let needle = query.to_lowercase();
-    let mut scanned = 0usize;
-    let mut scanned_bytes = 0u64;
-    let mut truncated = false;
-    let mut matches = Vec::new();
-    let walker = walkdir::WalkDir::new(&root)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|entry| {
-            let name = entry.file_name().to_string_lossy();
-            !entry.file_type().is_dir()
-                || !matches!(
-                    name.as_ref(),
-                    ".git" | ".crai" | "target" | "node_modules" | ".venv" | "dist" | "build"
-                )
-        });
-    for entry in walker {
-        let entry = entry.map_err(|error| error.to_string())?;
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        // Re-resolve every candidate to defend against a symlink swap after
-        // WalkDir enumerated it. Never read a target outside the canonical root.
-        let Ok(canonical) = std::fs::canonicalize(entry.path()) else {
-            continue;
-        };
-        if !canonical.starts_with(&root) {
-            continue;
-        }
-        let Ok(resolved_relative) = canonical.strip_prefix(&root) else {
-            continue;
-        };
-        let relative = resolved_relative.to_string_lossy().replace('\\', "/");
-        if sensitive_project_path(&relative) {
-            continue;
-        }
-        scanned += 1;
-        if scanned > MAX_SEARCH_FILES {
-            truncated = true;
-            break;
-        }
-        let metadata = std::fs::metadata(&canonical).map_err(|error| error.to_string())?;
-        if metadata.len() > MAX_SEARCH_FILE_BYTES {
-            continue;
-        }
-        if scanned_bytes.saturating_add(metadata.len()) > MAX_SEARCH_TOTAL_BYTES {
-            truncated = true;
-            break;
-        }
-        let Ok(file) = std::fs::File::open(&canonical) else {
-            continue;
-        };
-        let mut bytes = Vec::new();
-        if file
-            .take(MAX_SEARCH_FILE_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .is_err()
-            || bytes.len() as u64 > MAX_SEARCH_FILE_BYTES
-        {
-            continue;
-        }
-        scanned_bytes = scanned_bytes.saturating_add(bytes.len() as u64);
-        let Ok(content) = String::from_utf8(bytes) else {
-            continue;
-        };
-        // Lowercase one line at a time. Keeping a second full-file String
-        // doubled the peak text memory for every scanned source file.
-        for (line_index, line) in content.lines().enumerate() {
-            if line.to_lowercase().contains(&needle) {
-                matches.push(json!({ "path": relative, "line": line_index + 1, "text": line.chars().take(500).collect::<String>() }));
-                if matches.len() >= limit {
-                    truncated = true;
-                    break;
-                }
-            }
-        }
-        if matches.len() >= limit {
-            break;
-        }
-    }
-    Ok(
-        json!({ "query": query, "scanned_files": scanned.min(MAX_SEARCH_FILES), "scanned_bytes": scanned_bytes, "truncated": truncated, "matches": matches }),
-    )
 }
 
 fn dispatch_action(
