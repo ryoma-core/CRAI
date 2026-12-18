@@ -177,9 +177,13 @@ impl ModelLifecycle {
         }
         match result {
             Ok(()) => {
-                record.generation = record.generation.checked_add(1).ok_or_else(|| {
-                    LifecycleError::GenerationExhausted(operation.model_id.clone())
-                })?;
+                let Some(next_generation) = record.generation.checked_add(1) else {
+                    record.state = ModelState::Failed {
+                        message: "model generation counter exhausted; backend residency requires reconciliation".into(),
+                    };
+                    return Err(LifecycleError::GenerationExhausted(operation.model_id));
+                };
+                record.generation = next_generation;
                 record.state = ModelState::Ready {
                     generation: record.generation,
                 };

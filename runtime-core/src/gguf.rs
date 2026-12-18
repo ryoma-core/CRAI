@@ -174,10 +174,10 @@ impl GgufFile {
             return Err(GgufError::HeaderOutOfBounds);
         }
 
-        let alignment = metadata
-            .get("general.alignment")
-            .and_then(value_as_u64)
-            .unwrap_or(32);
+        let alignment = match metadata.get("general.alignment") {
+            Some(value) => value_as_u64(value).ok_or(GgufError::InvalidAlignment(0))?,
+            None => 32,
+        };
         if alignment == 0 || alignment > u32::MAX as u64 || !alignment.is_power_of_two() {
             return Err(GgufError::InvalidAlignment(alignment));
         }
