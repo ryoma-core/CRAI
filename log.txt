@@ -418,3 +418,6 @@ Date: 2026-12-18
 - Updated the integration test so the request-side `TrackedCudaTransfer` is dropped before shutdown. The shutdown coordinator must still locate, wait, and release that detached event without an external CUDA event watcher.
 - Non-CUDA transfer resource types still require their own completion watchers. The shutdown coordinator does not infer completion from host-side scope exit.
 - Tests remain unexecuted. No CUDA runtime, native stream/event implementation, model execution, or device reset was added.
+
+- Context isolation note: each independently managed CUDA context must receive its own `TransferCoordinator`; the shutdown coordinator rejects mismatched adapter/context identities and treats the transfer coordinator as that context's drain domain.
+- Timeout accounting uses one total deadline across event waits, remaining transfer reconciliation, live-allocation drain, and native context synchronization. An already-drained barrier succeeds even when the remaining timeout reaches zero.
