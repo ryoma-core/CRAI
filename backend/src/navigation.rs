@@ -50,14 +50,6 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_navigation_catalog_project
             ON navigation_source_catalog(project_id, source_kind, updated_at DESC);
-        CREATE VIRTUAL TABLE IF NOT EXISTS navigation_knowledge_fts USING fts5(
-            generation_id UNINDEXED,
-            document_id UNINDEXED,
-            chunk_id UNINDEXED,
-            source_path,
-            content,
-            tokenize='unicode61'
-        );
         CREATE TABLE IF NOT EXISTS navigation_query_links (
             trace_id TEXT PRIMARY KEY REFERENCES navigation_traces(id) ON DELETE CASCADE,
             query_execution_id TEXT NOT NULL,
@@ -71,95 +63,16 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     )
     .execute(pool)
     .await?;
-    Ok(())
-}
 
-async fn flush_navigation_chunk_batch(
-    tx: &mut sqlx::SqliteConnection,
-    rows: &mut Vec<(String, String, String, String, u64, u64, String)>,
-) -> Result<(), String> {
-    if rows.is_empty() {
-        return Ok(());
-    }
-    let mut query = String::from(
-        "INSERT INTO navigation_source_catalog
-         (source_kind,namespace,native_id,project_id,display_label,metadata_json) VALUES ",
-    );
-    for index in 0..rows.len() {
-        if index > 0 {
-            query.push(',');
-        }
-        query.push_str("( 'knowledge_chunk', ?, ?, NULL, ?, ? )");
-    }
-    query.push_str(
-        " ON CONFLICT(source_kind,namespace,native_id) DO UPDATE SET
-          display_label=excluded.display_label,metadata_json=excluded.metadata_json,
-          updated_at=CURRENT_TIMESTAMP",
-    );
-    let mut statement = sqlx::query(&query);
-    for (document_id, chunk_id, source_path, generation, byte_offset, byte_length, _) in rows.iter()
+    // The former FTS5 table duplicated every Knowledge Chunk body in the Agent
+    // DB. It is derived data, not a source of truth. Drop it best-effort; the
+    // on-demand Item/Chunk locator path does not depend on it.
+    if let Err(error) = sqlx::query("DROP TABLE IF EXISTS navigation_knowledge_fts")
+        .execute(pool)
+        .await
     {
-        statement = statement
-            .bind(document_id)
-            .bind(chunk_id)
-            .bind(source_path)
-            .bind(
-                json!({
-                    "document_id": document_id,
-                    "source_path": source_path,
-                    "generation_id": generation,
-                    "locator": {"artifact":"chunks.jsonl","namespace":document_id,"generation_id":generation,"byte_offset":byte_offset,"byte_length":byte_length}
-                })
-                .to_string(),
-            );
+        eprintln!("Legacy Navigation FTS cleanup deferred: {error}");
     }
-    statement
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| format!("Knowledge Chunk catalog batch failed: {error}"))?;
-
-    let mut seen_query = String::from(
-        "INSERT OR IGNORE INTO navigation_sync_seen_chunks (document_id,native_id) VALUES ",
-    );
-    for index in 0..rows.len() {
-        if index > 0 {
-            seen_query.push(',');
-        }
-        seen_query.push_str("(?,?)");
-    }
-    let mut seen_statement = sqlx::query(&seen_query);
-    for (document_id, chunk_id, _, _, _, _, _) in rows.iter() {
-        seen_statement = seen_statement.bind(document_id).bind(chunk_id);
-    }
-    seen_statement
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| format!("Navigation Chunk reconciliation staging failed: {error}"))?;
-
-    let mut fts_query = String::from(
-        "INSERT INTO navigation_knowledge_fts
-         (generation_id,document_id,chunk_id,source_path,content) VALUES ",
-    );
-    for index in 0..rows.len() {
-        if index > 0 {
-            fts_query.push(',');
-        }
-        fts_query.push_str("(?,?,?,?,?)");
-    }
-    let mut fts_statement = sqlx::query(&fts_query);
-    for (document_id, chunk_id, source_path, generation, _, _, content) in rows.iter() {
-        fts_statement = fts_statement
-            .bind(generation)
-            .bind(document_id)
-            .bind(chunk_id)
-            .bind(source_path)
-            .bind(content);
-    }
-    fts_statement
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| format!("Navigation Knowledge FTS batch failed: {error}"))?;
-    rows.clear();
     Ok(())
 }
 
