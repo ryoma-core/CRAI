@@ -4320,7 +4320,7 @@ async fn load_retriever_for_offline_evaluation(
     let generation_id = generation_id.trim().to_string();
     if generation_id.is_empty()
         || generation_id.contains('/')
-        || generation_id.contains('\\\\')
+        || generation_id.contains('\\')
         || generation_id == "."
         || generation_id == ".."
     {
