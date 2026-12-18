@@ -34,7 +34,7 @@ pub use budget::{BudgetError, BudgetKind, BudgetLease, BudgetSnapshot, ResourceB
 pub use gguf::{ggml_type_layout, GgufDescriptorError, GgufError, GgufFile, GgufLimits, GgufModelDescriptor, GgufTensorInfo, GgufValue};
 pub use expert_weights::{ExpertTensorRange, ExpertWeightDescriptor, ExpertWeightError, ExpertWeightManifest};
 pub use expert_prefetch::{ExpertPrefetchScheduler, PrefetchConfig, PrefetchError, PrefetchId, PrefetchLease, PrefetchPriority, PrefetchRequest, PrefetchSnapshot};
-pub use pinned_memory::{CudaDeviceBuffer, CudaTransferAdapter, CudaTransferError, CudaTransferEvent, PinnedHostAllocation, PinnedHostBuffer, PinnedHostMemoryManager, PinnedHostMemoryProvider, PinnedMemoryError, TrackedCudaTransfer};
+pub use pinned_memory::{CudaContext, CudaContextOwner, CudaDeviceAllocationOwner, CudaDeviceBuffer, CudaTransferAdapter, CudaTransferError, CudaTransferEvent, PinnedHostAllocation, PinnedHostBuffer, PinnedHostMemoryManager, PinnedHostMemoryProvider, PinnedMemoryError, TrackedCudaTransfer};
 #[cfg(windows)]
 pub use host_staging::{HostStagingBuffer, StagingError};
 #[cfg(windows)]
