@@ -1088,16 +1088,18 @@ async fn run_research_job(
             if left_source == right_source {
                 continue;
             }
-            let Some((relation_type, confidence, rationale)) = classify_claim_relation(ClaimRelationInput {
-                left_subject: left.get::<Option<String>, _>("subject").as_deref(),
-                left_predicate: left.get::<Option<String>, _>("predicate").as_deref(),
-                left_object: left.get::<Option<String>, _>("object").as_deref(),
-                left_polarity: left.get::<i64, _>("polarity"),
-                right_subject: right.get::<Option<String>, _>("subject").as_deref(),
-                right_predicate: right.get::<Option<String>, _>("predicate").as_deref(),
-                right_object: right.get::<Option<String>, _>("object").as_deref(),
-                right_polarity: right.get::<i64, _>("polarity"),
-            }) else {
+            let Some((relation_type, confidence, rationale)) =
+                classify_claim_relation(ClaimRelationInput {
+                    left_subject: left.get::<Option<String>, _>("subject").as_deref(),
+                    left_predicate: left.get::<Option<String>, _>("predicate").as_deref(),
+                    left_object: left.get::<Option<String>, _>("object").as_deref(),
+                    left_polarity: left.get::<i64, _>("polarity"),
+                    right_subject: right.get::<Option<String>, _>("subject").as_deref(),
+                    right_predicate: right.get::<Option<String>, _>("predicate").as_deref(),
+                    right_object: right.get::<Option<String>, _>("object").as_deref(),
+                    right_polarity: right.get::<i64, _>("polarity"),
+                })
+            else {
                 continue;
             };
             relation_writes.push(S::new(

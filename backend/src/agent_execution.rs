@@ -4501,297 +4501,279 @@ struct DispatchActionRequest {
     idempotency_key: Option<String>,
 }
 
-async fn dispatch_action(
-    request: DispatchActionRequest,
-) -> Result<Value, String> {
-
-        let DispatchActionRequest {
-            state,
-            project_id,
-            run_id,
-            query_execution_id,
-            parent_execution_id,
-            action_round,
-            action_index,
-            action,
-            idempotency_key,
-        } = request;
-        if action_round == 1
-            && matches!(
-                &action,
-                AgentAction::RunCompilerCheck {}
-                    | AgentAction::RequestToolchainJob { .. }
-                    | AgentAction::RequestAssetJob { .. }
-            )
-        {
-            return Err("Compiler execution and Toolchain Job requests are only allowed after the initial read-only evidence round".into());
+async fn dispatch_action(request: DispatchActionRequest) -> Result<Value, String> {
+    let DispatchActionRequest {
+        state,
+        project_id,
+        run_id,
+        query_execution_id,
+        parent_execution_id,
+        action_round,
+        action_index,
+        action,
+        idempotency_key,
+    } = request;
+    if action_round == 1
+        && matches!(
+            &action,
+            AgentAction::RunCompilerCheck {}
+                | AgentAction::RequestToolchainJob { .. }
+                | AgentAction::RequestAssetJob { .. }
+        )
+    {
+        return Err("Compiler execution and Toolchain Job requests are only allowed after the initial read-only evidence round".into());
+    }
+    validate_action(&action)?;
+    let action_result = match action.clone() {
+        AgentAction::InspectProjectFile {
+            path,
+            offset,
+            max_bytes,
+        } => {
+            let path = path.clone();
+            inspect_project_file(state.clone(), project_id.clone(), path, offset, max_bytes).await
         }
-        validate_action(&action)?;
-        let action_result = match action.clone() {
-            AgentAction::InspectProjectFile {
-                path,
-                offset,
-                max_bytes,
-            } => {
-                let path = path.clone();
-                inspect_project_file(state.clone(), project_id.clone(), path, offset, max_bytes)
+        AgentAction::SearchProject { query, limit } => {
+            crate::navigation::search_workspace(
+                state.clone(),
+                &project_id,
+                &query,
+                limit.unwrap_or(10),
+                query_execution_id.clone(),
+                parent_execution_id.clone(),
+            )
+            .await
+        }
+        AgentAction::Navigate {
+            query,
+            sources,
+            limit,
+            include_archived,
+        } => {
+            let workspace_query = query.clone();
+            let mut result = crate::navigation::search_for_agent(
+                state.clone(),
+                crate::navigation::SearchRequest {
+                    query,
+                    project_id: Some(project_id.clone()),
+                    sources,
+                    limit,
+                    include_archived,
+                    query_execution_id: query_execution_id.clone(),
+                    parent_execution_id: parent_execution_id.clone(),
+                },
+            )
+            .await?;
+            if let Some(execution_id) = query_execution_id.as_deref() {
+                // Navigation is an on-demand read, not a reason to preload the
+                // whole workspace into every subsequent Agent prompt.
+                let context_limit = limit
+                    .unwrap_or(6)
+                    .saturating_add(workspace_query.chars().count() / 240)
+                    .clamp(3, 12);
+                match state
+                    .workspace_manager
+                    .search_context_for_execution(execution_id, &workspace_query, context_limit)
                     .await
-            }
-            AgentAction::SearchProject { query, limit } => {
-                crate::navigation::search_workspace(
-                    state.clone(),
-                    &project_id,
-                    &query,
-                    limit.unwrap_or(10),
-                    query_execution_id.clone(),
-                    parent_execution_id.clone(),
-                )
-                .await
-            }
-            AgentAction::Navigate {
-                query,
-                sources,
-                limit,
-                include_archived,
-            } => {
-                let workspace_query = query.clone();
-                let mut result = crate::navigation::search_for_agent(
-                    state.clone(),
-                    crate::navigation::SearchRequest {
-                        query,
-                        project_id: Some(project_id.clone()),
-                        sources,
-                        limit,
-                        include_archived,
-                        query_execution_id: query_execution_id.clone(),
-                        parent_execution_id: parent_execution_id.clone(),
-                    },
-                )
-                .await?;
-                if let Some(execution_id) = query_execution_id.as_deref() {
-                    // Navigation is an on-demand read, not a reason to preload the
-                    // whole workspace into every subsequent Agent prompt.
-                    let context_limit = limit
-                        .unwrap_or(6)
-                        .saturating_add(workspace_query.chars().count() / 240)
-                        .clamp(3, 12);
-                    match state
-                        .workspace_manager
-                        .search_context_for_execution(execution_id, &workspace_query, context_limit)
-                        .await
-                    {
-                        Ok(records) if !records.is_empty() => {
-                            let context_budget = 4_000usize
-                                .saturating_add(workspace_query.chars().count().saturating_mul(16))
-                                .clamp(4_000, 8_000);
-                            let records = bound_workspace_context(records, context_budget);
-                            let evidence_refs = records
-                                .iter()
-                                .filter(|record| {
-                                    record
-                                        .get("_workspace_index")
-                                        .and_then(Value::as_str)
-                                        .is_some_and(|index| index.ends_with("-evidence"))
-                                })
-                                .filter_map(|record| record.get("source_id").cloned())
-                                .collect::<Vec<_>>();
-                            let prior_result_refs = records
-                                .iter()
-                                .filter(|record| {
-                                    record
-                                        .get("_workspace_index")
-                                        .and_then(Value::as_str)
-                                        .is_some_and(|index| index.ends_with("-agent-results"))
-                                })
-                                .filter_map(|record| record.get("source_id").cloned())
-                                .collect::<Vec<_>>();
-                            if let Some(object) = result.as_object_mut() {
-                                // Bodies are included once, in the bounded context list.
-                                // Specialized collections carry IDs only, avoiding copies.
-                                object.insert("workspace_context".into(), json!(records));
-                                if !evidence_refs.is_empty() {
-                                    object.insert(
-                                        "workspace_evidence_refs".into(),
-                                        json!(evidence_refs),
-                                    );
-                                }
-                                if !prior_result_refs.is_empty() {
-                                    object.insert(
-                                        "prior_agent_result_refs".into(),
-                                        json!(prior_result_refs),
-                                    );
-                                }
+                {
+                    Ok(records) if !records.is_empty() => {
+                        let context_budget = 4_000usize
+                            .saturating_add(workspace_query.chars().count().saturating_mul(16))
+                            .clamp(4_000, 8_000);
+                        let records = bound_workspace_context(records, context_budget);
+                        let evidence_refs = records
+                            .iter()
+                            .filter(|record| {
+                                record
+                                    .get("_workspace_index")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|index| index.ends_with("-evidence"))
+                            })
+                            .filter_map(|record| record.get("source_id").cloned())
+                            .collect::<Vec<_>>();
+                        let prior_result_refs = records
+                            .iter()
+                            .filter(|record| {
+                                record
+                                    .get("_workspace_index")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|index| index.ends_with("-agent-results"))
+                            })
+                            .filter_map(|record| record.get("source_id").cloned())
+                            .collect::<Vec<_>>();
+                        if let Some(object) = result.as_object_mut() {
+                            // Bodies are included once, in the bounded context list.
+                            // Specialized collections carry IDs only, avoiding copies.
+                            object.insert("workspace_context".into(), json!(records));
+                            if !evidence_refs.is_empty() {
+                                object
+                                    .insert("workspace_evidence_refs".into(), json!(evidence_refs));
+                            }
+                            if !prior_result_refs.is_empty() {
+                                object.insert(
+                                    "prior_agent_result_refs".into(),
+                                    json!(prior_result_refs),
+                                );
                             }
                         }
-                        Ok(_) => {}
-                        Err(error) => {
-                            eprintln!("Agent Navigation workspace context lookup skipped: {error}");
-                        }
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        eprintln!("Agent Navigation workspace context lookup skipped: {error}");
                     }
                 }
-                Ok(result)
             }
-            AgentAction::SearchProjectSymbols { query, limit } => {
-                crate::navigation::search_workspace(
-                    state.clone(),
-                    &project_id,
-                    &query,
-                    limit.unwrap_or(20),
-                    query_execution_id.clone(),
-                    parent_execution_id.clone(),
-                )
-                .await
-            }
-            AgentAction::AnalyzeSymbolImpact { symbol, limit } => {
-                let symbol = symbol.clone();
-                analyze_symbol_impact(
-                    state.clone(),
-                    project_id.clone(),
-                    symbol,
-                    limit.unwrap_or(100),
-                )
-                .await
-            }
-            AgentAction::InspectProjectArchitecture {} => {
-                inspect_project_architecture(state.clone(), project_id.clone()).await
-            }
-            AgentAction::RunCompilerCheck {} => {
-                let Json(value) = crate::compiler_check::create_check_for_agent(
-                    state.clone(),
-                    project_id.clone(),
-                )
-                .await
-                .map_err(|(_, Json(error))| {
-                    error
-                        .get("error")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Compiler check execution was rejected")
-                        .to_string()
-                })?;
-                Ok(value)
-            }
-            AgentAction::RequestToolchainJob {
-                job_type,
-                title,
-                brief,
-            } => {
-                let action_key = idempotency_key
-                    .as_deref()
-                    .ok_or_else(|| {
-                        "Toolchain Job requests require a stable Agent Action idempotency key"
-                            .to_string()
-                    })?
-                    .to_string();
-                let mut existing_connection = state
-                    .agent_db
-                    .acquire()
+            Ok(result)
+        }
+        AgentAction::SearchProjectSymbols { query, limit } => {
+            crate::navigation::search_workspace(
+                state.clone(),
+                &project_id,
+                &query,
+                limit.unwrap_or(20),
+                query_execution_id.clone(),
+                parent_execution_id.clone(),
+            )
+            .await
+        }
+        AgentAction::AnalyzeSymbolImpact { symbol, limit } => {
+            let symbol = symbol.clone();
+            analyze_symbol_impact(
+                state.clone(),
+                project_id.clone(),
+                symbol,
+                limit.unwrap_or(100),
+            )
+            .await
+        }
+        AgentAction::InspectProjectArchitecture {} => {
+            inspect_project_architecture(state.clone(), project_id.clone()).await
+        }
+        AgentAction::RunCompilerCheck {} => {
+            let Json(value) =
+                crate::compiler_check::create_check_for_agent(state.clone(), project_id.clone())
                     .await
-                    .map_err(|error| error.to_string())?;
-                let existing = sqlx::query(
-                    "SELECT job_id,asset_project_id FROM agent_run_asset_jobs
-                 WHERE project_id=? AND run_id=? AND action_key=?",
-                )
-                .bind(project_id.clone())
-                .bind(run_id.clone())
-                .bind(action_key.clone())
-                .fetch_optional(&mut *existing_connection)
+                    .map_err(|(_, Json(error))| {
+                        error
+                            .get("error")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Compiler check execution was rejected")
+                            .to_string()
+                    })?;
+            Ok(value)
+        }
+        AgentAction::RequestToolchainJob {
+            job_type,
+            title,
+            brief,
+        } => {
+            let action_key = idempotency_key
+                .as_deref()
+                .ok_or_else(|| {
+                    "Toolchain Job requests require a stable Agent Action idempotency key"
+                        .to_string()
+                })?
+                .to_string();
+            let mut existing_connection = state
+                .agent_db
+                .acquire()
                 .await
                 .map_err(|error| error.to_string())?;
-                drop(existing_connection);
-                if let Some(existing) = existing {
-                    let job_id: String = existing.get("job_id");
-                    let asset_project_id: String = existing.get("asset_project_id");
-                    let mut existing_job_connection = state
-                        .agent_db
-                        .acquire()
-                        .await
-                        .map_err(|error| error.to_string())?;
-                    let row = sqlx::query(
-                        "SELECT status,job_type,result_json FROM asset_jobs
-                     WHERE id=? AND asset_project_id=?",
-                    )
-                    .bind(job_id.clone())
-                    .bind(asset_project_id.clone())
-                    .fetch_optional(&mut *existing_job_connection)
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .ok_or_else(|| {
-                        "Previously requested Toolchain Job no longer exists".to_string()
-                    })?;
-                    drop(existing_job_connection);
-                    let status: String = row.get("status");
-                    let job_type: String = row.get("job_type");
-                    let raw_result: Option<String> = row.get("result_json");
-                    let job_result = raw_result
-                        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                        .unwrap_or(Value::Null);
-                    let terminal = matches!(status.as_str(), "succeeded" | "failed" | "cancelled");
-                    let mut output = json!({
-                        "job_id":job_id,"asset_project_id":asset_project_id,"job_type":job_type.clone(),
-                        "status":status.clone(),"approval_required":!terminal,
-                        "message":if terminal {"The previously requested Toolchain Job has completed."} else {"The previously requested Toolchain Job is still awaiting approval or execution."}
-                    });
-                    if terminal {
-                        output["toolchain_execution"] = json!({
-                            "status":status.clone(),"job_type":job_type.clone(),
-                            "success":status=="succeeded",
-                            "exit_code":job_result.get("exit_code"),
-                            "log_tail":job_result.get("log_tail").and_then(Value::as_str).map(|value|truncate_text(value,6000)),
-                            "error":job_result.get("error").and_then(Value::as_str).map(|value|truncate_text(value,2000)),
-                            "output_files":job_result.get("output_files")
-                        });
-                    }
-                    return Ok(output);
-                }
-
-                let (_, pending_patch, _, _) = agent_run_patch_state(
-                    state.agent_db.clone(),
-                    project_id.clone(),
-                    run_id.clone(),
-                )
-                .await?;
-                if pending_patch {
-                    return Err("A Patch Batch for this Agent Run is still awaiting approval/application. Apply it first, then resume and request verification.".into());
-                }
-                let mut linked_projects_connection = state
+            let existing = sqlx::query(
+                "SELECT job_id,asset_project_id FROM agent_run_asset_jobs
+                 WHERE project_id=? AND run_id=? AND action_key=?",
+            )
+            .bind(project_id.clone())
+            .bind(run_id.clone())
+            .bind(action_key.clone())
+            .fetch_optional(&mut *existing_connection)
+            .await
+            .map_err(|error| error.to_string())?;
+            drop(existing_connection);
+            if let Some(existing) = existing {
+                let job_id: String = existing.get("job_id");
+                let asset_project_id: String = existing.get("asset_project_id");
+                let mut existing_job_connection = state
                     .agent_db
                     .acquire()
                     .await
                     .map_err(|error| error.to_string())?;
-                let linked_projects: Vec<String> = sqlx::query_scalar(
+                let row = sqlx::query(
+                    "SELECT status,job_type,result_json FROM asset_jobs
+                     WHERE id=? AND asset_project_id=?",
+                )
+                .bind(job_id.clone())
+                .bind(asset_project_id.clone())
+                .fetch_optional(&mut *existing_job_connection)
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "Previously requested Toolchain Job no longer exists".to_string())?;
+                drop(existing_job_connection);
+                let status: String = row.get("status");
+                let job_type: String = row.get("job_type");
+                let raw_result: Option<String> = row.get("result_json");
+                let job_result = raw_result
+                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                    .unwrap_or(Value::Null);
+                let terminal = matches!(status.as_str(), "succeeded" | "failed" | "cancelled");
+                let mut output = json!({
+                    "job_id":job_id,"asset_project_id":asset_project_id,"job_type":job_type.clone(),
+                    "status":status.clone(),"approval_required":!terminal,
+                    "message":if terminal {"The previously requested Toolchain Job has completed."} else {"The previously requested Toolchain Job is still awaiting approval or execution."}
+                });
+                if terminal {
+                    output["toolchain_execution"] = json!({
+                        "status":status.clone(),"job_type":job_type.clone(),
+                        "success":status=="succeeded",
+                        "exit_code":job_result.get("exit_code"),
+                        "log_tail":job_result.get("log_tail").and_then(Value::as_str).map(|value|truncate_text(value,6000)),
+                        "error":job_result.get("error").and_then(Value::as_str).map(|value|truncate_text(value,2000)),
+                        "output_files":job_result.get("output_files")
+                    });
+                }
+                return Ok(output);
+            }
+
+            let (_, pending_patch, _, _) =
+                agent_run_patch_state(state.agent_db.clone(), project_id.clone(), run_id.clone())
+                    .await?;
+            if pending_patch {
+                return Err("A Patch Batch for this Agent Run is still awaiting approval/application. Apply it first, then resume and request verification.".into());
+            }
+            let mut linked_projects_connection = state
+                .agent_db
+                .acquire()
+                .await
+                .map_err(|error| error.to_string())?;
+            let linked_projects: Vec<String> = sqlx::query_scalar(
                 "SELECT id FROM asset_projects WHERE target_project_id=? ORDER BY updated_at DESC,id LIMIT 2"
             ).bind(project_id.clone()).fetch_all(&mut *linked_projects_connection).await.map_err(|error|error.to_string())?;
-                drop(linked_projects_connection);
-                let asset_project_id = match linked_projects.as_slice() {
+            drop(linked_projects_connection);
+            let asset_project_id = match linked_projects.as_slice() {
                 [id] => id.clone(),
                 [] => return Err("No linked Asset Project exists. Create an Asset Project linked to this code project and register its local directory first.".into()),
                 _ => return Err("Multiple Asset Projects are linked to this code project. Keep one active link before requesting a Toolchain Job.".into()),
             };
-                let mut directory_connection = state
-                    .agent_db
-                    .acquire()
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let directory_count: i64 = sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM asset_directories WHERE asset_project_id=?",
-                )
-                .bind(asset_project_id.clone())
-                .fetch_one(&mut *directory_connection)
+            let mut directory_connection = state
+                .agent_db
+                .acquire()
                 .await
                 .map_err(|error| error.to_string())?;
-                drop(directory_connection);
-                if directory_count == 0 {
-                    return Err(
+            let directory_count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM asset_directories WHERE asset_project_id=?",
+            )
+            .bind(asset_project_id.clone())
+            .fetch_one(&mut *directory_connection)
+            .await
+            .map_err(|error| error.to_string())?;
+            drop(directory_connection);
+            if directory_count == 0 {
+                return Err(
                     "Register a local Asset Project directory before requesting a Toolchain Job"
                         .into(),
                 );
-                }
-                agent_control::require_permission(
-                    &state,
-                    &project_id,
-                    "workspace.write",
-                    "project",
-                )
+            }
+            agent_control::require_permission(&state, &project_id, "workspace.write", "project")
                 .await
                 .map_err(|(_, Json(error))| {
                     error
@@ -4802,151 +4784,141 @@ async fn dispatch_action(
                         )
                         .to_string()
                 })?;
-                crate::cross_system_ledger::global_policy::evaluate_job_creation(
-                    "toolchain",
-                    &job_type,
-                    true,
-                    brief.len(),
-                )?;
-                create_agent_run_asset_job_queued(
-                    &state.agent_writer,
-                    CreateAgentRunAssetJobCommand {
-                        project_id: project_id.clone(),
-                        run_id: run_id.clone(),
-                        action_key: action_key,
-                        asset_project_id: asset_project_id,
-                        job_type: job_type,
-                        title: title,
-                        brief: brief,
-                        parameters_json: json!({}).to_string(),
-                        event_type: "agent.toolchain_job.requested".to_owned(),
-                        job_id: Uuid::new_v4().to_string(),
-                        created_at_unix: now_unix(),
-                    },
-                )
-                .await
-            }
-            AgentAction::RequestAssetJob {
-                job_type,
-                title,
-                brief,
-                parameters,
-            } => {
-                let action_key = idempotency_key
-                    .as_deref()
-                    .ok_or_else(|| {
-                        "Asset Job requests require a stable Agent Action idempotency key"
-                            .to_string()
-                    })?
-                    .to_string();
-                let mut existing_connection = state
-                    .agent_db
-                    .acquire()
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let existing = sqlx::query(
-                    "SELECT job_id,asset_project_id FROM agent_run_asset_jobs
-                 WHERE project_id=? AND run_id=? AND action_key=?",
-                )
-                .bind(project_id.clone())
-                .bind(run_id.clone())
-                .bind(action_key.clone())
-                .fetch_optional(&mut *existing_connection)
+            crate::cross_system_ledger::global_policy::evaluate_job_creation(
+                "toolchain",
+                &job_type,
+                true,
+                brief.len(),
+            )?;
+            create_agent_run_asset_job_queued(
+                &state.agent_writer,
+                CreateAgentRunAssetJobCommand {
+                    project_id: project_id.clone(),
+                    run_id: run_id.clone(),
+                    action_key: action_key,
+                    asset_project_id: asset_project_id,
+                    job_type: job_type,
+                    title: title,
+                    brief: brief,
+                    parameters_json: json!({}).to_string(),
+                    event_type: "agent.toolchain_job.requested".to_owned(),
+                    job_id: Uuid::new_v4().to_string(),
+                    created_at_unix: now_unix(),
+                },
+            )
+            .await
+        }
+        AgentAction::RequestAssetJob {
+            job_type,
+            title,
+            brief,
+            parameters,
+        } => {
+            let action_key = idempotency_key
+                .as_deref()
+                .ok_or_else(|| {
+                    "Asset Job requests require a stable Agent Action idempotency key".to_string()
+                })?
+                .to_string();
+            let mut existing_connection = state
+                .agent_db
+                .acquire()
                 .await
                 .map_err(|error| error.to_string())?;
-                drop(existing_connection);
-                if let Some(existing) = existing {
-                    let job_id: String = existing.get("job_id");
-                    let asset_project_id: String = existing.get("asset_project_id");
-                    let mut existing_job_connection = state
-                        .agent_db
-                        .acquire()
-                        .await
-                        .map_err(|error| error.to_string())?;
-                    let row = sqlx::query(
-                        "SELECT status,job_type,result_json FROM asset_jobs
-                     WHERE id=? AND asset_project_id=?",
-                    )
-                    .bind(job_id.clone())
-                    .bind(asset_project_id.clone())
-                    .fetch_optional(&mut *existing_job_connection)
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .ok_or_else(|| "Previously requested Asset Job no longer exists".to_string())?;
-                    drop(existing_job_connection);
-                    let status: String = row.get("status");
-                    let job_type: String = row.get("job_type");
-                    let raw_result: Option<String> = row.get("result_json");
-                    let job_result = raw_result
-                        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-                        .unwrap_or(Value::Null);
-                    let terminal = matches!(status.as_str(), "succeeded" | "failed" | "cancelled");
-                    let mut output = json!({
-                        "job_id":job_id,"asset_project_id":asset_project_id,"job_type":job_type.clone(),
-                        "status":status.clone(),"approval_required":!terminal,
-                        "message":if terminal {"The previously requested Asset Job has completed."} else {"The previously requested Asset Job is still awaiting approval or execution."}
-                    });
-                    if terminal {
-                        output["asset_execution"] = json!({
-                            "status":status.clone(),"job_type":job_type.clone(),
-                            "success":status=="succeeded",
-                            "exit_code":job_result.get("exit_code"),
-                            "log_tail":job_result.get("log_tail").and_then(Value::as_str).map(|value|truncate_text(value,6000)),
-                            "error":job_result.get("error").and_then(Value::as_str).map(|value|truncate_text(value,2000)),
-                            "output_files":job_result.get("output_files")
-                        });
-                    }
-                    return Ok(output);
-                }
-
-                let (_, pending_patch, _, _) = agent_run_patch_state(
-                    state.agent_db.clone(),
-                    project_id.clone(),
-                    run_id.clone(),
-                )
-                .await?;
-                if pending_patch {
-                    return Err("A Patch Batch for this Agent Run is still awaiting approval/application. Apply it first, then resume and request verification.".into());
-                }
-                let mut linked_projects_connection = state
+            let existing = sqlx::query(
+                "SELECT job_id,asset_project_id FROM agent_run_asset_jobs
+                 WHERE project_id=? AND run_id=? AND action_key=?",
+            )
+            .bind(project_id.clone())
+            .bind(run_id.clone())
+            .bind(action_key.clone())
+            .fetch_optional(&mut *existing_connection)
+            .await
+            .map_err(|error| error.to_string())?;
+            drop(existing_connection);
+            if let Some(existing) = existing {
+                let job_id: String = existing.get("job_id");
+                let asset_project_id: String = existing.get("asset_project_id");
+                let mut existing_job_connection = state
                     .agent_db
                     .acquire()
                     .await
                     .map_err(|error| error.to_string())?;
-                let linked_projects: Vec<String> = sqlx::query_scalar(
+                let row = sqlx::query(
+                    "SELECT status,job_type,result_json FROM asset_jobs
+                     WHERE id=? AND asset_project_id=?",
+                )
+                .bind(job_id.clone())
+                .bind(asset_project_id.clone())
+                .fetch_optional(&mut *existing_job_connection)
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "Previously requested Asset Job no longer exists".to_string())?;
+                drop(existing_job_connection);
+                let status: String = row.get("status");
+                let job_type: String = row.get("job_type");
+                let raw_result: Option<String> = row.get("result_json");
+                let job_result = raw_result
+                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+                    .unwrap_or(Value::Null);
+                let terminal = matches!(status.as_str(), "succeeded" | "failed" | "cancelled");
+                let mut output = json!({
+                    "job_id":job_id,"asset_project_id":asset_project_id,"job_type":job_type.clone(),
+                    "status":status.clone(),"approval_required":!terminal,
+                    "message":if terminal {"The previously requested Asset Job has completed."} else {"The previously requested Asset Job is still awaiting approval or execution."}
+                });
+                if terminal {
+                    output["asset_execution"] = json!({
+                        "status":status.clone(),"job_type":job_type.clone(),
+                        "success":status=="succeeded",
+                        "exit_code":job_result.get("exit_code"),
+                        "log_tail":job_result.get("log_tail").and_then(Value::as_str).map(|value|truncate_text(value,6000)),
+                        "error":job_result.get("error").and_then(Value::as_str).map(|value|truncate_text(value,2000)),
+                        "output_files":job_result.get("output_files")
+                    });
+                }
+                return Ok(output);
+            }
+
+            let (_, pending_patch, _, _) =
+                agent_run_patch_state(state.agent_db.clone(), project_id.clone(), run_id.clone())
+                    .await?;
+            if pending_patch {
+                return Err("A Patch Batch for this Agent Run is still awaiting approval/application. Apply it first, then resume and request verification.".into());
+            }
+            let mut linked_projects_connection = state
+                .agent_db
+                .acquire()
+                .await
+                .map_err(|error| error.to_string())?;
+            let linked_projects: Vec<String> = sqlx::query_scalar(
                 "SELECT id FROM asset_projects WHERE target_project_id=? ORDER BY updated_at DESC,id LIMIT 2"
             ).bind(project_id.clone()).fetch_all(&mut *linked_projects_connection).await.map_err(|error|error.to_string())?;
-                drop(linked_projects_connection);
-                let asset_project_id = match linked_projects.as_slice() {
+            drop(linked_projects_connection);
+            let asset_project_id = match linked_projects.as_slice() {
                 [id] => id.clone(),
                 [] => return Err("No linked Asset Project exists. Create an Asset Project linked to this code project and register its local directory first.".into()),
                 _ => return Err("Multiple Asset Projects are linked to this code project. Keep one active link before requesting a Asset Job.".into()),
             };
-                let mut directory_connection = state
-                    .agent_db
-                    .acquire()
-                    .await
-                    .map_err(|error| error.to_string())?;
-                let directory_count: i64 = sqlx::query_scalar(
-                    "SELECT COUNT(*) FROM asset_directories WHERE asset_project_id=?",
-                )
-                .bind(asset_project_id.clone())
-                .fetch_one(&mut *directory_connection)
+            let mut directory_connection = state
+                .agent_db
+                .acquire()
                 .await
                 .map_err(|error| error.to_string())?;
-                drop(directory_connection);
-                if directory_count == 0 {
-                    return Err(
-                        "Register a local Asset Project directory before requesting a Asset Job"
-                            .into(),
-                    );
-                }
-                agent_control::require_permission(
-                    &state,
-                    &project_id,
-                    "workspace.write",
-                    "project",
-                )
+            let directory_count: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM asset_directories WHERE asset_project_id=?",
+            )
+            .bind(asset_project_id.clone())
+            .fetch_one(&mut *directory_connection)
+            .await
+            .map_err(|error| error.to_string())?;
+            drop(directory_connection);
+            if directory_count == 0 {
+                return Err(
+                    "Register a local Asset Project directory before requesting a Asset Job".into(),
+                );
+            }
+            agent_control::require_permission(&state, &project_id, "workspace.write", "project")
                 .await
                 .map_err(|(_, Json(error))| {
                     error
@@ -4955,97 +4927,96 @@ async fn dispatch_action(
                         .unwrap_or("workspace.write permission is required to create a Asset Job")
                         .to_string()
                 })?;
-                crate::cross_system_ledger::global_policy::evaluate_job_creation(
-                    "asset",
-                    &job_type,
-                    true,
-                    parameters.to_string().len(),
-                )?;
-                create_agent_run_asset_job_queued(
-                    &state.agent_writer,
-                    CreateAgentRunAssetJobCommand {
-                        project_id: project_id.clone(),
-                        run_id: run_id.clone(),
-                        action_key: action_key,
-                        asset_project_id: asset_project_id,
-                        job_type: job_type,
-                        title: title,
-                        brief: brief,
-                        parameters_json: serde_json::to_string(&parameters).map_err(|error| error.to_string())?,
-                        event_type: "agent.asset_job.requested".to_owned(),
-                        job_id: Uuid::new_v4().to_string(),
-                        created_at_unix: now_unix(),
-                    },
-                )
-                .await
-            }
-            AgentAction::ProposePatchBatch {
-                title,
-                task_id,
-                files,
-            } => {
-                let payload = workspace::CreatePatchBatch {
-                    title: title.clone(),
-                    task_id: task_id.clone(),
-                    files: files
-                        .iter()
-                        .map(|file| workspace::CreatePatchBatchItem {
-                            path: file.path.clone(),
-                            expected_sha256: Some(file.expected_sha256.clone()),
-                            proposed_content: file.proposed_content.clone(),
-                            edits: file.edits.clone(),
-                        })
-                        .collect(),
-                    agent_action_key: idempotency_key.clone(),
-                };
-                let Json(value) = workspace::create_patch_batch(
-                    State(state.clone()),
-                    Path(project_id.clone()),
-                    Json(payload),
-                )
-                .await
-                .map_err(|(_, Json(error))| {
-                    error
-                        .get("error")
-                        .and_then(Value::as_str)
-                        .unwrap_or("Patch proposal failed")
-                        .to_string()
-                })?;
-                let batch_id = value
-                    .get("batch_id")
+            crate::cross_system_ledger::global_policy::evaluate_job_creation(
+                "asset",
+                &job_type,
+                true,
+                parameters.to_string().len(),
+            )?;
+            create_agent_run_asset_job_queued(
+                &state.agent_writer,
+                CreateAgentRunAssetJobCommand {
+                    project_id: project_id.clone(),
+                    run_id: run_id.clone(),
+                    action_key: action_key,
+                    asset_project_id: asset_project_id,
+                    job_type: job_type,
+                    title: title,
+                    brief: brief,
+                    parameters_json: serde_json::to_string(&parameters)
+                        .map_err(|error| error.to_string())?,
+                    event_type: "agent.asset_job.requested".to_owned(),
+                    job_id: Uuid::new_v4().to_string(),
+                    created_at_unix: now_unix(),
+                },
+            )
+            .await
+        }
+        AgentAction::ProposePatchBatch {
+            title,
+            task_id,
+            files,
+        } => {
+            let payload = workspace::CreatePatchBatch {
+                title: title.clone(),
+                task_id: task_id.clone(),
+                files: files
+                    .iter()
+                    .map(|file| workspace::CreatePatchBatchItem {
+                        path: file.path.clone(),
+                        expected_sha256: Some(file.expected_sha256.clone()),
+                        proposed_content: file.proposed_content.clone(),
+                        edits: file.edits.clone(),
+                    })
+                    .collect(),
+                agent_action_key: idempotency_key.clone(),
+            };
+            let Json(value) = workspace::create_patch_batch(
+                State(state.clone()),
+                Path(project_id.clone()),
+                Json(payload),
+            )
+            .await
+            .map_err(|(_, Json(error))| {
+                error
+                    .get("error")
                     .and_then(Value::as_str)
-                    .ok_or_else(|| "Patch Batch response did not contain batch_id".to_string())?;
-                let mut linked_connection = state
+                    .unwrap_or("Patch proposal failed")
+                    .to_string()
+            })?;
+            let batch_id = value
+                .get("batch_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "Patch Batch response did not contain batch_id".to_string())?;
+            let mut linked_connection = state
+                .agent_db
+                .acquire()
+                .await
+                .map_err(|error| error.to_string())?;
+            let linked = sqlx::query(
+                "INSERT OR IGNORE INTO agent_run_patch_batches
+                 (run_id,project_id,batch_id,action_round,action_index,created_at_unix)
+                 VALUES(?,?,?,?,?,?)",
+            )
+            .bind(run_id.clone())
+            .bind(project_id.clone())
+            .bind(batch_id.to_owned())
+            .bind(action_round as i64)
+            .bind(action_index as i64)
+            .bind(now_unix())
+            .execute(&mut *linked_connection)
+            .await
+            .map_err(|error| {
+                format!("Patch Batch exists but Agent Run linkage could not be persisted: {error}")
+            })?;
+            drop(linked_connection);
+            if linked.rows_affected() == 0 {
+                let mut existing_run_connection = state
                     .agent_db
                     .acquire()
                     .await
                     .map_err(|error| error.to_string())?;
-                let linked = sqlx::query(
-                    "INSERT OR IGNORE INTO agent_run_patch_batches
-                 (run_id,project_id,batch_id,action_round,action_index,created_at_unix)
-                 VALUES(?,?,?,?,?,?)",
-                )
-                .bind(run_id.clone())
-                .bind(project_id.clone())
-                .bind(batch_id.to_owned())
-                .bind(action_round as i64)
-                .bind(action_index as i64)
-                .bind(now_unix())
-                .execute(&mut *linked_connection)
-                .await
-                .map_err(|error| {
-                    format!(
-                        "Patch Batch exists but Agent Run linkage could not be persisted: {error}"
-                    )
-                })?;
-                drop(linked_connection);
-                if linked.rows_affected() == 0 {
-                    let mut existing_run_connection = state
-                        .agent_db
-                        .acquire()
-                        .await
-                        .map_err(|error| error.to_string())?;
-                    let existing_run: Option<String> = sqlx::query_scalar(
+                let existing_run: Option<String> = sqlx::query_scalar(
                     "SELECT run_id FROM agent_run_patch_batches WHERE batch_id=? AND project_id=?",
                 )
                 .bind(batch_id.to_owned())
@@ -5053,56 +5024,55 @@ async fn dispatch_action(
                 .fetch_optional(&mut *existing_run_connection)
                 .await
                 .map_err(|error| error.to_string())?;
-                    drop(existing_run_connection);
-                    if existing_run.as_deref() != Some(run_id.as_str()) {
-                        return Err("Patch Batch is already linked to a different Agent Run".into());
-                    }
+                drop(existing_run_connection);
+                if existing_run.as_deref() != Some(run_id.as_str()) {
+                    return Err("Patch Batch is already linked to a different Agent Run".into());
                 }
-                Ok(value)
             }
-            AgentAction::RequestVerification { reason } => Ok(json!({
-                "status": "awaiting_user_verification",
-                "reason": reason,
-                "execution_started": false,
-                "note": "Verification is a user-controlled action. No command was executed."
-            })),
-        };
-
-        if let Some(execution_id) = query_execution_id.as_deref() {
-            let result_content = match &action_result {
-                Ok(value) => value.to_string(),
-                Err(error) => error.clone(),
-            };
-            let record = json!({
-                "record_kind": if action_result.is_ok() { "agent_action_result" } else { "agent_action_problem" },
-                "title": action_name(&action),
-                "content": result_content,
-                "source_id": format!("{run_id}:{action_round}:{action_index}"),
-                "project_id": project_id,
-                "metadata": {
-                    "run_id": run_id,
-                    "action_round": action_round,
-                    "action_index": action_index,
-                    "action_name": action_name(&action),
-                    "status": if action_result.is_ok() { "succeeded" } else { "failed" }
-                }
-            });
-            let index = if action_result.is_ok() {
-                crate::cognitive_workspace::WorkspaceIndex::AgentResults
-            } else {
-                crate::cognitive_workspace::WorkspaceIndex::Problems
-            };
-            if let Err(error) = state
-                .workspace_manager
-                .index_for_execution(index, execution_id, vec![record])
-                .await
-            {
-                eprintln!("Agent result workspace staging skipped: {error}");
-            }
+            Ok(value)
         }
+        AgentAction::RequestVerification { reason } => Ok(json!({
+            "status": "awaiting_user_verification",
+            "reason": reason,
+            "execution_started": false,
+            "note": "Verification is a user-controlled action. No command was executed."
+        })),
+    };
 
-        action_result
-    
+    if let Some(execution_id) = query_execution_id.as_deref() {
+        let result_content = match &action_result {
+            Ok(value) => value.to_string(),
+            Err(error) => error.clone(),
+        };
+        let record = json!({
+            "record_kind": if action_result.is_ok() { "agent_action_result" } else { "agent_action_problem" },
+            "title": action_name(&action),
+            "content": result_content,
+            "source_id": format!("{run_id}:{action_round}:{action_index}"),
+            "project_id": project_id,
+            "metadata": {
+                "run_id": run_id,
+                "action_round": action_round,
+                "action_index": action_index,
+                "action_name": action_name(&action),
+                "status": if action_result.is_ok() { "succeeded" } else { "failed" }
+            }
+        });
+        let index = if action_result.is_ok() {
+            crate::cognitive_workspace::WorkspaceIndex::AgentResults
+        } else {
+            crate::cognitive_workspace::WorkspaceIndex::Problems
+        };
+        if let Err(error) = state
+            .workspace_manager
+            .index_for_execution(index, execution_id, vec![record])
+            .await
+        {
+            eprintln!("Agent result workspace staging skipped: {error}");
+        }
+    }
+
+    action_result
 }
 
 fn bound_workspace_context(records: Vec<Value>, max_chars: usize) -> Vec<Value> {
@@ -6676,12 +6646,7 @@ async fn runtime_probe_candidates_queued(
         let open_until = open_until_unix
             .filter(|until| *until > now_unix)
             .map(|until| now + Duration::from_secs((until - now_unix) as u64));
-        health.insert(
-            runtime_url,
-            RuntimeProbeHealth {
-                open_until,
-            },
-        );
+        health.insert(runtime_url, RuntimeProbeHealth { open_until });
     }
     let all_open = !candidates.is_empty()
         && candidates.iter().all(|candidate| {
@@ -7306,10 +7271,10 @@ async fn run_tool_followup_inner(
             cycle: current_action_count,
             status: "running".to_owned(),
             output: json!({
-            "dispatch":"model_request",
-            "action_count":current_action_count,
-            "task_id":request_payload.get("crai_active_task_id")
-        }),
+                "dispatch":"model_request",
+                "action_count":current_action_count,
+                "task_id":request_payload.get("crai_active_task_id")
+            }),
             request_payload: request_payload.clone(),
         },
     )
@@ -7738,11 +7703,11 @@ async fn run_tool_followup_inner(
             cycle: current_action_count,
             status: "running".to_owned(),
             output: json!({
-            "dispatch":"model_request",
-            "task_id":request_payload.get("crai_active_task_id"),
-            "runtime_identity":runtime_identity.clone(),
-            "prompt_policy":prompt_policy_metadata.clone()
-        }),
+                "dispatch":"model_request",
+                "task_id":request_payload.get("crai_active_task_id"),
+                "runtime_identity":runtime_identity.clone(),
+                "prompt_policy":prompt_policy_metadata.clone()
+            }),
             request_payload: request_payload.clone(),
         },
     )
@@ -8059,15 +8024,15 @@ async fn run_tool_followup_inner(
             cycle: current_action_count,
             status: "completed".to_owned(),
             output: json!({
-            "summary":truncate_text(&content,1200),
-            "task_id":request_payload.get("crai_active_task_id"),
-            "next_action_count":next_actions.len(),
-            "actions_deferred":deferred,
-            "context_budget":budget,
-            "runtime_execution":runtime_identity.clone(),
-            "arbitration":arbitration,
-            "specialist_findings":specialist_findings
-        }),
+                "summary":truncate_text(&content,1200),
+                "task_id":request_payload.get("crai_active_task_id"),
+                "next_action_count":next_actions.len(),
+                "actions_deferred":deferred,
+                "context_budget":budget,
+                "runtime_execution":runtime_identity.clone(),
+                "arbitration":arbitration,
+                "specialist_findings":specialist_findings
+            }),
             request_payload: request_payload.clone(),
         },
     )
@@ -12654,13 +12619,13 @@ pub async fn process_chat_response(
             if let Err(error) = persist_round_plan_queued(
                 &state.agent_writer,
                 PersistAgentRoundPlanCommand {
-                project_id: project_id.clone(),
-                run_id: run_id.clone(),
-                action_round: 1,
-                round_actions: actions.clone(),
-                all_actions: actions.clone(),
-                tool_feedback: None,
-                request_payload: request_payload.clone(),
+                    project_id: project_id.clone(),
+                    run_id: run_id.clone(),
+                    action_round: 1,
+                    round_actions: actions.clone(),
+                    all_actions: actions.clone(),
+                    tool_feedback: None,
+                    request_payload: request_payload.clone(),
                 },
             )
             .await
@@ -12787,13 +12752,13 @@ pub async fn process_chat_response(
                     match persist_round_plan_queued(
                         &state.agent_writer,
                         PersistAgentRoundPlanCommand {
-                        project_id: project_id.clone(),
-                        run_id: run_id.clone(),
-                        action_round: 2,
-                        round_actions: round_two_actions.clone(),
-                        all_actions: combined_actions.clone(),
-                        tool_feedback: Some(analysis.clone()),
-                        request_payload: request_payload.clone(),
+                            project_id: project_id.clone(),
+                            run_id: run_id.clone(),
+                            action_round: 2,
+                            round_actions: round_two_actions.clone(),
+                            all_actions: combined_actions.clone(),
+                            tool_feedback: Some(analysis.clone()),
+                            request_payload: request_payload.clone(),
                         },
                     )
                     .await
@@ -12858,19 +12823,21 @@ pub async fn process_chat_response(
                                     } else {
                                         let mut cycle_feedback = analysis.clone();
                                         let mut cycle_budgets = Vec::new();
-                                        match run_additional_action_cycles(AdditionalActionCyclesRequest {
-                                            state: state.clone(),
-                                            project_id: project_id.clone(),
-                                            run_id: run_id.clone(),
-                                            request_payload: request_payload.clone(),
-                                            feedback: &mut cycle_feedback,
-                                            round_one_action_count: offset,
-                                            all_actions: &mut actions,
-                                            round_two_actions: &mut round_two_actions,
-                                            results: &mut results,
-                                            deferred_actions: &mut deferred_actions,
-                                            context_budgets: &mut cycle_budgets,
-                                        })
+                                        match run_additional_action_cycles(
+                                            AdditionalActionCyclesRequest {
+                                                state: state.clone(),
+                                                project_id: project_id.clone(),
+                                                run_id: run_id.clone(),
+                                                request_payload: request_payload.clone(),
+                                                feedback: &mut cycle_feedback,
+                                                round_one_action_count: offset,
+                                                all_actions: &mut actions,
+                                                round_two_actions: &mut round_two_actions,
+                                                results: &mut results,
+                                                deferred_actions: &mut deferred_actions,
+                                                context_budgets: &mut cycle_budgets,
+                                            },
+                                        )
                                         .await
                                         {
                                             Err(error) => {
@@ -13152,14 +13119,14 @@ pub async fn process_chat_response(
     let (status, cancelled) = finalize_agent_run(
         &state.agent_writer,
         FinalizeAgentRunRequest {
-        project_id: project_id.clone(),
-        run_id: run_id.clone(),
-        requested_status: status.to_owned(),
-        actions_json: actions_json.clone(),
-        results: &mut results,
-        error_text: &mut error_text,
-        final_answer: &mut final_answer,
-        dispatch_lease: dispatch_lease,
+            project_id: project_id.clone(),
+            run_id: run_id.clone(),
+            requested_status: status.to_owned(),
+            actions_json: actions_json.clone(),
+            results: &mut results,
+            error_text: &mut error_text,
+            final_answer: &mut final_answer,
+            dispatch_lease: dispatch_lease,
         },
     )
     .await
@@ -13792,10 +13759,7 @@ async fn hydrate_approved_job_results(
     let mut found_jobs = false;
     let mut all_terminal = true;
     for item in results.iter_mut() {
-        let item_type = item
-            .get("type")
-            .and_then(Value::as_str)
-            .map(str::to_owned);
+        let item_type = item.get("type").and_then(Value::as_str).map(str::to_owned);
         if !matches!(
             item_type.as_deref(),
             Some("request_toolchain_job" | "request_asset_job")
@@ -13816,10 +13780,13 @@ async fn hydrate_approved_job_results(
             if let Some(details) = item.get_mut("result").and_then(Value::as_object_mut) {
                 details.insert("status".into(), json!("failed"));
                 details.insert("approval_required".into(), json!(false));
-                details.insert(execution_key.into(), json!({
-                    "status":"failed",
-                    "error":"The persisted Asset/Toolchain Job reference is missing"
-                }));
+                details.insert(
+                    execution_key.into(),
+                    json!({
+                        "status":"failed",
+                        "error":"The persisted Asset/Toolchain Job reference is missing"
+                    }),
+                );
             }
             continue;
         };
@@ -14405,9 +14372,7 @@ struct ExecuteResumableRoundRequest<'a> {
     request_payload: Value,
 }
 
-async fn execute_resumable_round(
-    request: ExecuteResumableRoundRequest<'_>,
-) -> Result<(), String> {
+async fn execute_resumable_round(request: ExecuteResumableRoundRequest<'_>) -> Result<(), String> {
     let ExecuteResumableRoundRequest {
         state,
         project_id,
@@ -14512,15 +14477,15 @@ async fn execute_resumable_round(
         persist_action_checkpoint_queued(
             &state.agent_writer,
             PersistAgentActionCheckpointCommand {
-            project_id: project_id.clone(),
-            run_id: run_id.clone(),
-            action_round: action_round,
-            action_index: index,
-            action_count: round_actions.len(),
-            action: action.clone(),
-            actions: all_actions.clone(),
-            results: results.clone(),
-            request_payload: request_payload.clone(),
+                project_id: project_id.clone(),
+                run_id: run_id.clone(),
+                action_round: action_round,
+                action_index: index,
+                action_count: round_actions.len(),
+                action: action.clone(),
+                actions: all_actions.clone(),
+                results: results.clone(),
+                request_payload: request_payload.clone(),
             },
         )
         .await?;
@@ -15023,13 +14988,13 @@ pub(crate) async fn resume_run_impl(
         if let Err(error) = persist_round_plan_queued(
             &state.agent_writer,
             PersistAgentRoundPlanCommand {
-            project_id: project_id.clone(),
-            run_id: run_id.clone(),
-            action_round: 1,
-            round_actions: planned.clone(),
-            all_actions: all_actions.clone(),
-            tool_feedback: None,
-            request_payload: request_payload.clone(),
+                project_id: project_id.clone(),
+                run_id: run_id.clone(),
+                action_round: 1,
+                round_actions: planned.clone(),
+                all_actions: all_actions.clone(),
+                tool_feedback: None,
+                request_payload: request_payload.clone(),
             },
         )
         .await
@@ -15118,13 +15083,13 @@ pub(crate) async fn resume_run_impl(
                     match persist_round_plan_queued(
                         &state.agent_writer,
                         PersistAgentRoundPlanCommand {
-                        project_id: project_id.clone(),
-                        run_id: run_id.clone(),
-                        action_round: 2,
-                        round_actions: next_actions.clone(),
-                        all_actions: combined_actions.clone(),
-                        tool_feedback: Some(analysis.clone()),
-                        request_payload: request_payload.clone(),
+                            project_id: project_id.clone(),
+                            run_id: run_id.clone(),
+                            action_round: 2,
+                            round_actions: next_actions.clone(),
+                            all_actions: combined_actions.clone(),
+                            tool_feedback: Some(analysis.clone()),
+                            request_payload: request_payload.clone(),
                         },
                     )
                     .await
@@ -15133,18 +15098,19 @@ pub(crate) async fn resume_run_impl(
                             all_actions = combined_actions;
                             round2 = Some(next_actions);
                             action_rounds = 2;
-                            if let Err(error) = execute_resumable_round(ExecuteResumableRoundRequest {
-                                state: state.clone(),
-                                project_id: project_id.clone(),
-                                run_id: run_id.clone(),
-                                action_round: 2,
-                                offset: offset,
-                                round_actions: round2.as_ref().unwrap().clone(),
-                                all_actions: all_actions.clone(),
-                                results: &mut results,
-                                request_payload: request_payload.clone(),
-                            })
-                            .await
+                            if let Err(error) =
+                                execute_resumable_round(ExecuteResumableRoundRequest {
+                                    state: state.clone(),
+                                    project_id: project_id.clone(),
+                                    run_id: run_id.clone(),
+                                    action_round: 2,
+                                    offset: offset,
+                                    round_actions: round2.as_ref().unwrap().clone(),
+                                    all_actions: all_actions.clone(),
+                                    results: &mut results,
+                                    request_payload: request_payload.clone(),
+                                })
+                                .await
                             {
                                 execution_error = Some(error);
                             }
@@ -15326,13 +15292,13 @@ pub(crate) async fn resume_run_impl(
                                 match persist_round_plan_queued(
                                     &state.agent_writer,
                                     PersistAgentRoundPlanCommand {
-                                    project_id: project_id.clone(),
-                                    run_id: run_id.clone(),
-                                    action_round: 2,
-                                    round_actions: next_actions.clone(),
-                                    all_actions: combined_actions.clone(),
-                                    tool_feedback: Some(analysis.clone()),
-                                    request_payload: request_payload.clone(),
+                                        project_id: project_id.clone(),
+                                        run_id: run_id.clone(),
+                                        action_round: 2,
+                                        round_actions: next_actions.clone(),
+                                        all_actions: combined_actions.clone(),
+                                        tool_feedback: Some(analysis.clone()),
+                                        request_payload: request_payload.clone(),
                                     },
                                 )
                                 .await
@@ -15347,18 +15313,19 @@ pub(crate) async fn resume_run_impl(
                             if execution_error.is_none() {
                                 action_rounds = 2;
                                 if let Some(actions) = round2.as_ref() {
-                                    if let Err(error) = execute_resumable_round(ExecuteResumableRoundRequest {
-                                        state: state.clone(),
-                                        project_id: project_id.clone(),
-                                        run_id: run_id.clone(),
-                                        action_round: 2,
-                                        offset: offset,
-                                        round_actions: actions.to_vec(),
-                                        all_actions: all_actions.clone(),
-                                        results: &mut results,
-                                        request_payload: request_payload.clone(),
-                                    })
-                                    .await
+                                    if let Err(error) =
+                                        execute_resumable_round(ExecuteResumableRoundRequest {
+                                            state: state.clone(),
+                                            project_id: project_id.clone(),
+                                            run_id: run_id.clone(),
+                                            action_round: 2,
+                                            offset: offset,
+                                            round_actions: actions.to_vec(),
+                                            all_actions: all_actions.clone(),
+                                            results: &mut results,
+                                            request_payload: request_payload.clone(),
+                                        })
+                                        .await
                                     {
                                         execution_error = Some(error);
                                     }
@@ -15596,14 +15563,14 @@ pub(crate) async fn resume_run_impl(
     let (status, cancelled) = finalize_agent_run(
         &state.agent_writer,
         FinalizeAgentRunRequest {
-        project_id: project_id.clone(),
-        run_id: run_id.clone(),
-        requested_status: status.to_owned(),
-        actions_json: actions_json.clone(),
-        results: &mut results,
-        error_text: &mut error_text,
-        final_answer: &mut final_answer,
-        dispatch_lease: dispatch_lease,
+            project_id: project_id.clone(),
+            run_id: run_id.clone(),
+            requested_status: status.to_owned(),
+            actions_json: actions_json.clone(),
+            results: &mut results,
+            error_text: &mut error_text,
+            final_answer: &mut final_answer,
+            dispatch_lease: dispatch_lease,
         },
     )
     .await
@@ -16090,7 +16057,6 @@ mod tests {
             vec!["http://runtime-a", "http://runtime-b", "http://runtime-c"]
         );
     }
-
 
     #[test]
     fn isolated_runtime_candidates_reject_the_shared_endpoint() {
@@ -17001,14 +16967,14 @@ mod tests {
         assert!(finalize_agent_run(
             &writer,
             FinalizeAgentRunRequest {
-            project_id: "finalize-project".to_string(),
-            run_id: "finalize-run".to_string(),
-            requested_status: "completed".to_string(),
-            actions_json: "[]".to_string(),
-            results: &mut results,
-            error_text: &mut error,
-            final_answer: &mut answer,
-            dispatch_lease: None,
+                project_id: "finalize-project".to_string(),
+                run_id: "finalize-run".to_string(),
+                requested_status: "completed".to_string(),
+                actions_json: "[]".to_string(),
+                results: &mut results,
+                error_text: &mut error,
+                final_answer: &mut answer,
+                dispatch_lease: None,
             },
         )
         .await
@@ -17026,14 +16992,14 @@ mod tests {
         let (status, cancelled) = finalize_agent_run(
             &writer,
             FinalizeAgentRunRequest {
-            project_id: "finalize-project".to_string(),
-            run_id: "finalize-run".to_string(),
-            requested_status: "completed".to_string(),
-            actions_json: "[]".to_string(),
-            results: &mut results,
-            error_text: &mut error,
-            final_answer: &mut answer,
-            dispatch_lease: None,
+                project_id: "finalize-project".to_string(),
+                run_id: "finalize-run".to_string(),
+                requested_status: "completed".to_string(),
+                actions_json: "[]".to_string(),
+                results: &mut results,
+                error_text: &mut error,
+                final_answer: &mut answer,
+                dispatch_lease: None,
             },
         )
         .await

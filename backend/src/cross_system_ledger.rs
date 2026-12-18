@@ -195,24 +195,24 @@ async fn validate_causation_parent(
     project_id: String,
     payload_json: String,
 ) -> Result<Option<String>, String> {
-        let payload: Value = serde_json::from_str(&payload_json)
-            .map_err(|error| format!("Causation payload parsing failed: {error}"))?;
-        let Some(causation_id) = causation_id_from_payload(&payload)? else {
-            return Ok(None);
-        };
-        let parent: Option<i64> =
-            sqlx::query_scalar("SELECT 1 FROM cross_system_events WHERE project_id=? AND id=?")
-                .bind(project_id)
-                .bind(causation_id.clone())
-                .fetch_optional(&mut *connection)
-                .await
-                .map_err(|error| format!("Causation parent lookup failed: {error}"))?;
-        if parent.is_none() {
-            return Err(
-                "payload.causation_id must reference an existing event in the same project".into(),
-            );
-        }
-        Ok(Some(causation_id))
+    let payload: Value = serde_json::from_str(&payload_json)
+        .map_err(|error| format!("Causation payload parsing failed: {error}"))?;
+    let Some(causation_id) = causation_id_from_payload(&payload)? else {
+        return Ok(None);
+    };
+    let parent: Option<i64> =
+        sqlx::query_scalar("SELECT 1 FROM cross_system_events WHERE project_id=? AND id=?")
+            .bind(project_id)
+            .bind(causation_id.clone())
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(|error| format!("Causation parent lookup failed: {error}"))?;
+    if parent.is_none() {
+        return Err(
+            "payload.causation_id must reference an existing event in the same project".into(),
+        );
+    }
+    Ok(Some(causation_id))
 }
 
 fn event_hash(
@@ -1432,10 +1432,9 @@ mod tests {
     async fn producer_external_id_reuse_with_changed_payload_is_a_conflict() {
         let (first_pool, second_pool, path) = concurrent_ledger_pools().await;
         let mut first_tx = first_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-        let first =
-            append_trusted_event_in_transaction(&mut first_tx, "project-1", request(), 101)
-                .await
-                .unwrap();
+        let first = append_trusted_event_in_transaction(&mut first_tx, "project-1", request(), 101)
+            .await
+            .unwrap();
         first_tx.commit().await.unwrap();
 
         let mut changed = request();

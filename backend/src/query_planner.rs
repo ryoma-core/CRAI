@@ -479,7 +479,8 @@ fn extract_list_item(line: &str) -> Option<String> {
         }
 
         let rest = &trimmed[digit_count..];
-        rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") "))?
+        rest.strip_prefix(". ")
+            .or_else(|| rest.strip_prefix(") "))?
     };
 
     let item = without_marker.trim();

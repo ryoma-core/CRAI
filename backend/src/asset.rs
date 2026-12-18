@@ -124,7 +124,9 @@ fn visible_issue_count(analysis: &Value) -> Option<usize> {
         }
         Some(count)
     } else {
-        issues.as_str().map(|value| usize::from(!value.trim().is_empty()))
+        issues
+            .as_str()
+            .map(|value| usize::from(!value.trim().is_empty()))
     }
 }
 
