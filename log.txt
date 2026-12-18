@@ -426,3 +426,5 @@ Date: 2026-12-18
 - The shutdown coordinator serializes concurrent `finish` calls, validates each retained event's adapter identity, and uses one total timeout budget across event waits, residual transfer drain, device-allocation release, and native synchronization.
 
 - Shutdown race correction: CUDA transfer resources now distinguish a published completion event from a submission rejected before enqueue. A rejected submission signals the event-state Condvar before aborting its transfer lease, so a concurrent shutdown drainer wakes immediately instead of waiting until timeout for an event that can never exist.
+
+- Final ownership fail-safe: each submitted `TransferRecord` now self-retains the coordinator state until its record is completed or reconciled. If all external coordinator owners disappear while DMA may still be active, the unresolved state/resources remain intentionally leaked rather than being freed by the last Arc drop. A completion watcher must retain a coordinator clone to release the record. Added a source-level regression test that drops the original owner and verifies the remaining watcher can safely complete the transfer.
