@@ -238,3 +238,4 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 
 - Follow-up hardening: spill-file IDs are process-wide atomic values so multiple WorkingSetManager instances sharing one spill root do not reuse the same generated filename. Added source-level regression cases for file removal and shared-root multi-manager uniqueness; still not executed.
 - Additional spill failure-path hardening: cleanup only removes a file created by the current request. A create-new collision never deletes a pre-existing file; failed cleanup retains the quota charge and increments orphaned-spill accounting.
+- Added an owned-buffer path (`store_vec`) so already-owned Rust payloads can move into the RAM arena without a second full payload copy; borrowed `store_bytes` allocates only after quota reservation. Added a source-level regression case, not executed.
