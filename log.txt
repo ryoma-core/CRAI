@@ -1564,3 +1564,14 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Remaining Clippy warnings in the same run include one 11-argument Agent Execution function, redundant field names, unused imports, unnecessary borrows, collapsible conditionals, and iterator idioms. These are warnings, not the reason the job failed.
 - Corrective policy: restore test-required compatibility helpers behind `#[cfg(test)]` where they are not production APIs; retain production APIs where live callers/tests prove they are required; migrate stale call sites to the typed request structs rather than weakening the new API. Preserve Retriever offline Evaluation, Task Protocol semantics, Cognitive Workspace execution-scoped APIs, and existing persistent Knowledge data.
 - No Elasticsearch E2E, full Backend tests, or Backend Release Build result is claimed from this run. Corrective implementation and a fresh full Windows CI run remain pending.
+
+
+### CI #1003 compile-error corrections (2026-12-19)
+
+- Restored test-only bounded-query and scoring compatibility helpers in Project Evidence and Knowledge Search. Restored deterministic Cognitive Workspace metadata ID helper for its unit tests and BM25 document-frequency lookup for its statistical tests.
+- Fixed test-module imports for the existing typed `AuditEventHashInput`, `ExperienceRelevanceInput`, `ExperienceOutcomeProvenance`, and `AgentRuntimeEventInput` definitions. The production request-struct APIs remain intact.
+- Migrated the test-only Agent Execution span and LLM telemetry wrappers to `AgentExecutionSpanStart` and `LlmRuntimeMetricsInput` rather than restoring the obsolete positional APIs.
+- Migrated both Compiler Check acceptance-evidence call sites to `AcceptanceEvidenceAttachment`, preserving project/check/command/test/output/timestamp values and the existing freshness checks.
+- Restored test-only `RuntimeManager::lease` compatibility by delegating to the current priority-aware lease path. Restored explicit test-only distributed lease release using the same SQLite lease row deletion and stop signal; production lease ownership/drop behavior is unchanged.
+- Code corrections committed directly to master with intermediate commits marked `[skip ci]` to avoid cancelling an in-flight validation run: `6ea6ede8`, `f378ff2f`, `adf4934b`, `c473c43f`, `c4474fa3`, `8c0dd70d`, `575d3062`, `68a2e495`, `423ec0f2`, `dd49c9bd`.
+- These are source-level corrections based on the #1003 compiler diagnostics. They are not yet considered verified until the next full Windows CI run passes. The Backend test suite, Elasticsearch E2E, and Release Build must all execute on that run.
