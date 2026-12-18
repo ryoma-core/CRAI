@@ -5,6 +5,7 @@
 //! When the configured RAM budget is unavailable, payloads may be streamed to an
 //! explicitly configured spill directory instead of being retained in the heap.
 
+use std::borrow::Cow;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -256,9 +257,22 @@ impl RequestWorkingSet {
         self.buffers.iter().map(|buffer| &buffer.descriptor)
     }
 
-    /// Stores a copy of the payload in bounded RAM, falling back to a spill file when
-    /// RAM quotas are exhausted. The returned ID is valid only for this request.
+    /// Stores a borrowed payload, copying it only after a RAM reservation succeeds.
+    /// If RAM quotas are exhausted, the bytes are streamed to the configured spill tier.
     pub fn store_bytes(&mut self, bytes: &[u8]) -> Result<BufferDescriptor, WorkingSetError> {
+        self.store_payload(Cow::Borrowed(bytes))
+    }
+
+    /// Stores an owned payload without copying it when it fits in RAM.
+    /// If it must spill, the owned allocation is released after the file write.
+    pub fn store_vec(&mut self, bytes: Vec<u8>) -> Result<BufferDescriptor, WorkingSetError> {
+        self.store_payload(Cow::Owned(bytes))
+    }
+
+    fn store_payload(
+        &mut self,
+        bytes: Cow<'_, [u8]>,
+    ) -> Result<BufferDescriptor, WorkingSetError> {
         let len = u64::try_from(bytes.len()).map_err(|_| WorkingSetError::ArithmeticOverflow)?;
         if len > self.inner.config.max_buffer_bytes {
             return Err(WorkingSetError::CapacityExceeded {
@@ -285,7 +299,7 @@ impl RequestWorkingSet {
                 let descriptor = BufferDescriptor { id, len_bytes: len, storage: BufferStorage::Memory };
                 self.buffers.push(StoredBuffer {
                     descriptor,
-                    data: BufferData::Memory(bytes.to_vec()),
+                    data: BufferData::Memory(bytes.into_owned()),
                 });
                 return Ok(descriptor);
             }
@@ -293,7 +307,7 @@ impl RequestWorkingSet {
             Err(error) => return Err(error),
         }
 
-        self.store_spill(id, bytes, len)
+        self.store_spill(id, bytes.as_ref(), len)
     }
 
     /// Streams a stored payload to the caller without materializing a second full copy.
