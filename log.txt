@@ -1633,3 +1633,5 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Commits on `master`: `63d79408` (`ann_evaluation.rs`), `df319533` (`compiler_check.rs`), and `9be560de` (`pipeline.rs`).
 - Deliberately did not apply stale Clippy suggestions that conflict with later compiler fixes or require ownership/API changes. In particular, the deterministic vector-search tie-break keeps its required borrow; process-tree attachment retains its fail-closed Windows behavior.
 - These changes are not yet verified by a workflow on the current HEAD. No runtime startup, Knowledge Sync, or persistent Knowledge data mutation was performed.
+
+- Validation trigger for the idiomatic Rust cleanup: non-`[skip ci]` commit requests a fresh push workflow on the current complete `master` tree; this log-only change does not modify source or runtime data.
