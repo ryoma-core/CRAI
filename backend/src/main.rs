@@ -12793,9 +12793,6 @@ mod execution_trace_http_contract_tests {
             client: Client::new(),
             runtime_url: "http://127.0.0.1:1".to_string(),
             system_prompt: String::new(),
-            retriever: Arc::new(tokio::sync::RwLock::new(Arc::new(
-                retriever::Retriever::new(),
-            ))),
             knowledge_status: Arc::new(tokio::sync::RwLock::new("ready".to_string())),
             embedding_provider: None,
             user_db: pools.user.clone(),
