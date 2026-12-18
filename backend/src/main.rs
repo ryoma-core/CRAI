@@ -11291,87 +11291,9 @@ async fn run_knowledge_pipeline(
         json!({"skipped":true,"reason":"secondary ANN build requires CRAI_ANN_BUILD_AFTER_KNOWLEDGE_PIPELINE=1 and CRAI_KNOWLEDGE_ANN_ENABLED=1"})
     };
 
-    if track_sync_job {
-        let _ = state.sync_jobs.set_stage("retriever_preparation");
-        if state.sync_jobs.pause_requested() {
-            state.sync_jobs.mark_paused().map_err(|error| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error":"Could not persist Sync pause", "details":error})),
-                )
-            })?;
-            return Ok(Json(
-                json!({"success":false,"paused":true,"resumable":true,"stage":"retriever_preparation","generation_id":stats.generation_id,"message":"Sync paused after Embedding publication and before Retriever activation."}),
-            ));
-        }
-    }
-
-    // Load the new Retriever before changing the active generation.
-    let chunk_path = knowledge_root
-        .join("Generations")
-        .join(&stats.generation_id)
-        .join("chunks.jsonl");
-
-    let embedding_provider = if embedding_stats.enabled {
-        configured_embedding_provider()
-    } else {
-        None
-    };
-    let secondary_provider = configured_secondary_embedding_provider();
-    let ann_enabled = env::var("CRAI_KNOWLEDGE_ANN_ENABLED")
-        .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"));
-    let embeddings_path = chunk_path.with_file_name("embeddings.jsonl");
-    let new_retriever = tokio::task::spawn_blocking(move || {
-        let retriever = retriever::Retriever::load_generation_with_providers(
-            &chunk_path,
-            &embeddings_path,
-            embedding_provider,
-            secondary_provider,
-            ann_enabled,
-        )?;
-        let count = retriever.document_count();
-        Ok::<_, String>((retriever, count))
-    })
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "error": "Retriever task failed",
-                "details": error.to_string()
-            })),
-        )
-    })?
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "error": "Retriever loading failed",
-                "details": error
-            })),
-        )
-    })?;
-
-    let (new_retriever, loaded_count) = new_retriever;
-
-    if embedding_stats.enabled && !new_retriever.has_vector_index() {
-        eprintln!(
-            "Knowledge Generation {} will activate with BM25-only retrieval: state={}, error={}",
-            stats.generation_id,
-            new_retriever.vector_index_state(),
-            new_retriever
-                .vector_index_error()
-                .unwrap_or("ANN is unavailable")
-        );
-    } else if new_retriever.has_vector_index() {
-        eprintln!(
-            "Knowledge ANN mapping: vectors={}, matched={}, unmatched={}, chunks={}",
-            new_retriever.vector_document_count(),
-            new_retriever.matched_embedding_record_count(),
-            new_retriever.unmatched_embedding_record_count(),
-            loaded_count
-        );
-    }
+    // Runtime retrieval is catalog/locator based; Sync does not construct a
+    // process-wide Retriever or build a BM25 index.
+    let loaded_count = stats.total_chunks;
 
     // Acquire the write lock before activating the new generation.
     if track_sync_job {
@@ -11388,9 +11310,8 @@ async fn run_knowledge_pipeline(
             ));
         }
     }
-    let mut active = state.retriever.write().await;
-
-    // Activate only after the new Retriever has loaded successfully.
+    // Publish the immutable Generation, then reconcile SQLite Navigation
+    // locators. No Retriever/BM25 initialization is part of activation.
     pipeline::activate_generation(&knowledge_root, &stats.generation_id).map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -11400,10 +11321,6 @@ async fn run_knowledge_pipeline(
             })),
         )
     })?;
-
-    // Replace the in-memory Retriever after successful activation.
-    *active = Arc::new(new_retriever);
-    drop(active);
 
     if track_sync_job {
         let _ = state.sync_jobs.set_stage("navigation_catalog");
