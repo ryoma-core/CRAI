@@ -11781,176 +11781,67 @@ async fn search_knowledge(
     Json(request): Json<SearchRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let query = request.query.trim().to_string();
-
-    if query.is_empty() {
+    if query.is_empty() || request.top_k == 0 || request.top_k > 20 {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({
-                "error": "Search query cannot be empty"
-            })),
+            Json(json!({"error":"query must be non-empty and top_k must be between 1 and 20"})),
         ));
     }
-
-    if request.top_k == 0 || request.top_k > 20 {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "error": "top_k must be between 1 and 20"
-            })),
-        ));
-    }
-
-    let top_k = request.top_k;
-
-    // Use the same active hybrid Retriever as Chat and Evaluation.
-    let retriever = state.retriever.read().await.clone();
-    let indexed_chunks = retriever.document_count();
-    let chunks_file = retriever
-        .source_path()
-        .map(|path| path.to_string_lossy().to_string());
-    let results = retriever.search_hybrid(&query, top_k).await;
-
-    let total_results = results.len();
-
-    let response_results: Vec<Value> = results
-        .into_iter()
-        .map(|result| {
-            json!({
-                "chunk_id": result.chunk_id,
-                "document_id": result.document_id,
-                "source_path": result.source_path,
-                "extension": result.extension,
-                "source_size_bytes": result.source_size_bytes,
-                "chunk_index": result.chunk_index,
-                "score": result.score,
-                "content": result.content
-            })
-        })
-        .collect();
-
+    let indexed_chunks: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM navigation_source_catalog WHERE source_kind='knowledge_chunk'",
+    )
+    .fetch_one(&state.agent_db).await.map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"Navigation catalog count failed","details":error.to_string()})),
+    ))?;
+    let ranked = navigation::search_knowledge_chunk_refs(
+        &state.agent_db, vec![query.clone()], request.top_k,
+    ).await.map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"Navigation FTS search failed","details":error})),
+    ))?;
+    let results = navigation::load_knowledge_chunk_batch_bounded(
+        &state.agent_db, &state.knowledge_root, &ranked,
+        retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
+    ).await.map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"Navigation Chunk read failed","details":error})),
+    ))?;
+    let response_results: Vec<Value> = results.into_iter().map(|result| json!({
+        "chunk_id":result.chunk_id,"document_id":result.document_id,
+        "source_path":result.source_path,"extension":result.extension,
+        "source_size_bytes":result.source_size_bytes,"chunk_index":result.chunk_index,
+        "score":result.score,"content":result.content
+    })).collect();
     Ok(Json(json!({
-        "query": query,
-        "indexed_chunks": indexed_chunks,
-        "total_results": total_results,
-        "chunks_file": chunks_file,
-        "results": response_results
+        "query":query,"retrieval_mode":"sqlite_fts5_navigation_catalog",
+        "indexed_chunks":indexed_chunks,"total_results":response_results.len(),
+        "chunks_file":"Generation/chunks.jsonl (direct byte-range reads)",
+        "results":response_results
     })))
 }
 
-// Vector-only Knowledge Search. Unlike the hybrid route, this endpoint never
-// falls back to BM25 and is intended for diagnostics and retrieval evaluation.
+
 async fn search_knowledge_vector_only(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Json(request): Json<SearchRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let query = request.query.trim().to_string();
-    if query.is_empty() {
+    if request.query.trim().is_empty() || request.top_k == 0 || request.top_k > 20 {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({
-                "error": "Search query cannot be empty"
-            })),
+            Json(json!({"error":"query must be non-empty and top_k must be between 1 and 20"})),
         ));
     }
-    if request.top_k == 0 || request.top_k > 20 {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "error": "top_k must be between 1 and 20"
-            })),
-        ));
-    }
-
-    let retriever = state.retriever.read().await.clone();
-    if !retriever.vector_index_usable() {
-        return Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "error": "Vector-only retrieval is unavailable",
-                "vector_index_state": retriever.vector_index_state(),
-                "vector_index_error": retriever.vector_index_error(),
-                "retriever_model": retriever.embedding_model_id(),
-                "ann_model": retriever.ann_model_id(),
-                "vector_documents": retriever.vector_document_count()
-            })),
-        ));
-    }
-
-    let timeout_secs = env::var("CRAI_EMBEDDING_QUERY_TIMEOUT_SECS")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|value| (1..=300).contains(value))
-        .unwrap_or(60);
-    let retrieval = retriever
-        .search_vector_only_typed(&query, request.top_k, Duration::from_secs(timeout_secs))
-        .await;
-    let partial_retrieval_details = match &retrieval.outcome {
-        retriever::TypedRetrievalOutcome::Partial(details) => Some(details.clone()),
-        _ => None,
-    };
-    let results = match retrieval.outcome {
-        retriever::TypedRetrievalOutcome::Success | retriever::TypedRetrievalOutcome::Empty => {
-            retrieval.results
-        }
-        retriever::TypedRetrievalOutcome::Partial(_) => retrieval.results,
-        retriever::TypedRetrievalOutcome::Timeout => {
-            return Err((
-                StatusCode::GATEWAY_TIMEOUT,
-                Json(json!({
-                    "error": "Vector-only retrieval timed out",
-                    "timeout_seconds": timeout_secs,
-                    "vector_index_state": retriever.vector_index_state()
-                })),
-            ));
-        }
-        retriever::TypedRetrievalOutcome::Failure(details) => {
-            return Err((
-                StatusCode::BAD_GATEWAY,
-                Json(json!({
-                    "error": "Vector-only retrieval failed",
-                    "details": details,
-                    "vector_index_state": retriever.vector_index_state()
-                })),
-            ));
-        }
-    };
-    let retrieval_outcome = if partial_retrieval_details.is_some() {
-        "partial"
-    } else if results.is_empty() {
-        "empty"
-    } else {
-        "success"
-    };
-    let response_results: Vec<Value> = results
-        .into_iter()
-        .map(|result| {
-            json!({
-                "chunk_id": result.chunk_id,
-                "document_id": result.document_id,
-                "source_path": result.source_path,
-                "extension": result.extension,
-                "source_size_bytes": result.source_size_bytes,
-                "chunk_index": result.chunk_index,
-                "score": result.score,
-                "content": result.content
-            })
-        })
-        .collect();
-
-    Ok(Json(json!({
-        "query": query,
-        "retrieval_mode": "vector_only",
-        "retrieval_outcome": retrieval_outcome,
-                "retrieval_warnings": partial_retrieval_details,
-        "vector_index_state": retriever.vector_index_state(),
-        "retriever_model": retriever.embedding_model_id(),
-        "ann_model": retriever.ann_model_id(),
-        "vector_documents": retriever.vector_document_count(),
-        "indexed_chunks": retriever.document_count(),
-        "total_results": response_results.len(),
-        "results": response_results
-    })))
+    Err((
+        StatusCode::GONE,
+        Json(json!({
+            "error":"Vector-only Retriever search is retired from the runtime path",
+            "retrieval_mode":"sqlite_fts5_navigation_catalog",
+            "message":"Use /api/knowledge/search for Navigation Catalog retrieval. ANN artifacts remain offline artifacts and are not loaded into Backend memory."
+        })),
+    ))
 }
+
 
 #[cfg(test)]
 mod refresh_schedule_tests {
