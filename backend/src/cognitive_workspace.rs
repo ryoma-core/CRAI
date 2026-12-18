@@ -2762,8 +2762,7 @@ mod elasticsearch_workspace_e2e_tests {
                 .unwrap();
             assert!(
                 indexed.iter().any(|record| {
-                    record.get("source_id").and_then(Value::as_str)
-                        == Some(expected_source_id)
+                    record.get("source_id").and_then(Value::as_str) == Some(expected_source_id)
                 }),
                 "fixture {expected_source_id} must be searchable in its own workspace index"
             );
