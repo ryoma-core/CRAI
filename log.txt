@@ -1597,3 +1597,13 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - The original CI #1005 log also showed 104 Clippy warnings in the production backend target and 67 warnings in the test target. These warnings were not the immediate job failure; the test-target compile errors were. The most notable remaining lint is `publish_terminal_role_message` with 11 arguments. Other warnings include unused APIs/imports, redundant field names, collapsible conditions, and borrow/iterator idioms. Continue auditing live callers before removing any API; preserve offline Retriever Evaluation and Task Protocol/Cognitive Workspace contracts.
 - The GitHub Actions lookup currently returns no push workflow run for the new correction commits. Therefore the fixes are committed but not yet validated by a new CI run. Do not claim Clippy, Backend tests, Elasticsearch E2E, or Release Build pass until a workflow runs against the corrected HEAD.
 - No existing Item, Chunk, Generation, Embedding, BM25, ANN/HNSW, SQLite, or Elasticsearch persistent data was changed. No CRAI runtime startup or Knowledge Sync was performed.
+
+
+### Master Clippy follow-up: terminal role message request (2026-12-19)
+
+- Refactored `publish_terminal_role_message` from an 11-argument helper to a typed `TerminalRoleMessage` request structure.
+- Migrated all four call sites: the queued role-state persistence path, the fenced role-state persistence path, and both terminal handoff unit-test invocations.
+- The SQL transaction handle remains a separate parameter; all message fields are moved into the request and destructured at function entry. Status filtering, recipient routing/failover, idempotent delivery insertion, shared-workspace persistence, and audit/observability behavior remain unchanged.
+- Direct-to-master source commit: `615fcd1b1834b70d3fafb23468e29cd90662cdcb`.
+- Validation status: source-level migration and call-site count were checked during the edit. Rust formatting, Clippy, Backend tests, Elasticsearch E2E, and Release Build have not yet been run against this commit. Do not treat this as CI-verified.
+- Existing Knowledge/Item/Chunk/Generation/Embedding/ANN/BM25/SQLite/Elasticsearch data was not touched. No CRAI runtime startup or Knowledge Sync was performed.
