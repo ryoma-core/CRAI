@@ -119,7 +119,7 @@ See [log.txt](./log.txt) for the current implementation and verification record.
 
 ### CUDA context, transfer, and shutdown lifecycle
 
-- `CudaContextOwner` / `CudaContext` and `CudaDeviceAllocationOwner` / `CudaDeviceBuffer` bind each device allocation to one context identity. The context tracks live device-buffer owners and atomically rejects new allocations after shutdown begins.
+- `CudaContextOwner` / `CudaContext` and `CudaDeviceAllocationOwner` / `CudaDeviceBuffer` bind each device allocation to one context identity. Each live context is bound to one transfer-adapter instance; the context tracks live device-buffer owners and atomically rejects new allocations after shutdown begins.
 - Device-buffer field drop order releases the native allocation before decrementing the live-allocation count and before releasing the retained context owner.
 - H2D validates adapter/context identity and destination capacity. The transfer coordinator retains the adapter/event-stream owner, pinned Host source, and destination allocation/context until event completion is reconciled.
 - `TransferCoordinator::begin_shutdown` closes transfer admission. A racing unsubmitted lease cannot be promoted to a submitted transfer after the shutdown gate closes. `CudaShutdownCoordinator` enumerates retained CUDA transfer records and waits each event itself, including detached transfers, then waits for any remaining non-CUDA transfer records to be reconciled by their own watchers. Timeout never frees uncertain resources.
