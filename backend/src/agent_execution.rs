@@ -2582,7 +2582,6 @@ async fn build_agent_message_bus_context(
 }
 
 #[cfg(test)]
-#[cfg(test)]
 async fn persist_agent_role_state_fenced(
     pool: sqlx::SqlitePool,
     project_id: String,
@@ -18347,7 +18346,7 @@ mod tests {
             .map(|index| {
                 json!({
                     "index":index,"status":"completed",
-                    "result":{"content":format!("{}","x".repeat(MAX_TOOL_CONTENT_PER_RESULT_BYTES))}
+                    "result":{"content":"x".repeat(MAX_TOOL_CONTENT_PER_RESULT_BYTES)}
                 })
             })
             .collect::<Vec<_>>();
