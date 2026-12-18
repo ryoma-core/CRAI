@@ -675,7 +675,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let knowledge_root = knowledge_root_dir();
 
     let embedding_provider = configured_embedding_provider();
-    let startup_embedding_provider = embedding_provider.clone();
     if let Some(provider) = embedding_provider.as_ref() {
         println!(
             "Embedding provider configured: model={}",
@@ -687,7 +686,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Knowledge loading is intentionally deferred until after the HTTP listener
     // is bound. The API can report liveness while the index initializes.
     let initial_retriever = retriever::Retriever::new();
-    let knowledge_status = Arc::new(tokio::sync::RwLock::new("loading".to_string()));
+    let knowledge_status = Arc::new(tokio::sync::RwLock::new("ready".to_string()));
     // Stable identity for this Backend process; each process gets an independent owner ID.
     let backend_instance_id = Uuid::new_v4().to_string();
     println!("CRAI Backend Instance: {backend_instance_id}");
@@ -1549,78 +1548,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let listener = tokio::net::TcpListener::bind(&address).await?;
 
-    let knowledge_root_for_load = knowledge_root.clone();
-    let retriever_slot = state.retriever.clone();
-    let knowledge_status_slot = state.knowledge_status.clone();
-    tokio::spawn(async move {
-        let load_result = tokio::task::spawn_blocking(move || {
-            let generations_root = knowledge_root_for_load.join("Generations");
-            let recovery_horizon = std::time::Duration::from_secs(7 * 24 * 60 * 60);
-            let recovered = pipeline::recover_stale_generation_staging(&generations_root, recovery_horizon)?;
-            let recovered_pointer_temps = pipeline::recover_stale_generation_pointer_temps(
-                &knowledge_root_for_load.join("State"), recovery_horizon
-            )?;
-            if recovered > 0 || recovered_pointer_temps > 0 {
-                eprintln!("Recovered abandoned Knowledge staging artifacts: generations={recovered}, pointer_temps={recovered_pointer_temps}");
+    // Knowledge is not loaded into an in-memory Retriever at Backend startup.
+    // Navigation Catalog lookups and direct Chunk locators are the runtime read path.
+    *state.knowledge_status.write().await = "ready".to_string();
+    let generations_root = knowledge_root.join("Generations");
+    let state_root = knowledge_root.join("State");
+    tokio::task::spawn_blocking(move || {
+        let recovery_horizon = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+        match pipeline::recover_stale_generation_staging(&generations_root, recovery_horizon) {
+            Ok(recovered) if recovered > 0 => {
+                eprintln!("Recovered abandoned Knowledge staging generations: {recovered}");
             }
-            let pointer = knowledge_root_for_load.join("State").join("active-generation.txt");
-            let pointer_exists = pointer.try_exists()
-                .map_err(|error| format!("Active generation pointer check failed: {error}"))?;
-
-            if pointer_exists {
-                let generation_id = std::fs::read_to_string(&pointer)
-                    .map_err(|error| format!("Active generation pointer read failed: {error}"))?;
-                let generation_id = generation_id.trim();
-                if generation_id.is_empty()
-                    || generation_id.contains('/')
-                    || generation_id.contains('\\')
-                    || generation_id.contains("..")
-                {
-                    return Err("Invalid active generation ID".to_string());
-                }
-                let chunk_path = knowledge_root_for_load
-                    .join("Generations")
-                    .join(generation_id)
-                    .join("chunks.jsonl");
-                let embeddings_path = chunk_path.with_file_name("embeddings.jsonl");
-                let secondary_provider = configured_secondary_embedding_provider();
-                let ann_enabled = env::var("CRAI_KNOWLEDGE_ANN_ENABLED")
-                    .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"));
-                let retriever = retriever::Retriever::load_generation_with_providers(
-                    &chunk_path,
-                    &embeddings_path,
-                    startup_embedding_provider,
-                    secondary_provider,
-                    ann_enabled,
-                )?;
-                println!("Active Knowledge Generation: {}", generation_id);
-                Ok::<_, String>(retriever)
-            } else {
-                println!("No active generation found. Loading legacy index.");
-                let secondary_provider = configured_secondary_embedding_provider();
-                let ann_enabled = env::var("CRAI_KNOWLEDGE_ANN_ENABLED")
-                    .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"));
-                retriever::Retriever::load_latest_with_providers(
-                    &knowledge_root_for_load.join("Chunks"),
-                    startup_embedding_provider,
-                    secondary_provider,
-                    ann_enabled,
-                )
+            Ok(_) => {}
+            Err(error) => eprintln!("Knowledge staging recovery deferred: {error}"),
+        }
+        match pipeline::recover_stale_generation_pointer_temps(&state_root, recovery_horizon) {
+            Ok(recovered) if recovered > 0 => {
+                eprintln!("Recovered abandoned Knowledge pointer temp files: {recovered}");
             }
-        }).await.map_err(|error| format!("Retriever initialization task failed: {error}"))
-          .and_then(|result| result);
-
-        match load_result {
-            Ok(loaded) => {
-                let count = loaded.document_count();
-                *retriever_slot.write().await = Arc::new(loaded);
-                *knowledge_status_slot.write().await = "ready".to_string();
-                println!("CRAI Knowledge Index initialized: {count} chunks");
-            }
-            Err(error) => {
-                *knowledge_status_slot.write().await = "failed".to_string();
-                eprintln!("CRAI Knowledge Retriever initialization failed: {error}");
-            }
+            Ok(_) => {}
+            Err(error) => eprintln!("Knowledge pointer recovery deferred: {error}"),
         }
     });
 
