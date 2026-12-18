@@ -1546,3 +1546,21 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - CI #1002 (`50333121607`, source SHA `5139323000c86aba31da62bfdc03ac673bedc2bb`) passed Backend formatting, Frontend, Asset Agent, and Game E2E SDK. Backend `cargo check` failed in `backend/src/vector_search.rs:237` after a comparator cleanup passed `right.document_id` by value where `Ord::cmp` requires a reference.
 - Restored the required borrow in the deterministic tie-break: `left.document_id.cmp(&right.document_id)`. Commit: `667b9b8ad65a9fb2ad039efe90678fdddf530b51`.
 - This is a compile-time borrow/type correction only; result ordering semantics remain unchanged. CI #1003 is running against the corrected code. No persistent Knowledge data or runtime state was touched.
+
+## CI #1003 Backend Clippy failure and corrective work (2026-12-19)
+
+- Workflow: https://github.com/ryoma-core/CRAI/actions/runs/50366819857 (source SHA `667b9b8ad65a9fb2ad039efe90678fdddf530b51`).
+- Results: Backend Rust formatting PASS; Backend `cargo check` PASS; Backend Clippy diagnostics FAIL. Because the Backend job stops at Clippy, Elasticsearch E2E and Backend Release Build were SKIPPED. Frontend (lint/contracts/production build/Vercel path checks), Asset Agent (format/check/Clippy/tests/Release), and Game E2E SDK (format/check/Clippy/tests/Release) all PASS.
+- Backend Clippy test-target compilation reports 57 errors. The log identifies missing test/helper symbols and incomplete API migrations:
+  - `agent_control.rs`: `AuditEventHashInput` missing at production/test call sites.
+  - `cognitive_memory.rs`: `ExperienceRelevanceInput` and `ExperienceOutcomeProvenance` missing from experience scoring/provenance tests.
+  - `engineering_intelligence.rs`: `AgentRuntimeEventInput` missing; two test-only compatibility wrappers still call migrated queued APIs with positional arguments.
+  - `project_evidence.rs`: `query_terms` helper missing although tests still exercise its bounded tokenization behavior.
+  - `compiler_check.rs`: two callers still pass eight positional arguments to the new two-argument `auto_attach_acceptance_evidence` API.
+  - `bm25.rs`: `document_frequency` removed while unit tests still verify case-insensitive document-frequency behavior.
+  - `cognitive_workspace.rs`: `workspace_metadata_record_id` removed while deterministic execution-scoped ID tests still require it.
+  - `knowledge_search.rs`: `candidate_score` removed while ranking tests still exercise the compatibility helper.
+  - `runtime_manager.rs`: `DistributedAdmissionLease::release` and `RuntimeManager::lease` removed while concurrency/failover tests still exercise explicit release and request lease behavior.
+- Remaining Clippy warnings in the same run include one 11-argument Agent Execution function, redundant field names, unused imports, unnecessary borrows, collapsible conditionals, and iterator idioms. These are warnings, not the reason the job failed.
+- Corrective policy: restore test-required compatibility helpers behind `#[cfg(test)]` where they are not production APIs; retain production APIs where live callers/tests prove they are required; migrate stale call sites to the typed request structs rather than weakening the new API. Preserve Retriever offline Evaluation, Task Protocol semantics, Cognitive Workspace execution-scoped APIs, and existing persistent Knowledge data.
+- No Elasticsearch E2E, full Backend tests, or Backend Release Build result is claimed from this run. Corrective implementation and a fresh full Windows CI run remain pending.
