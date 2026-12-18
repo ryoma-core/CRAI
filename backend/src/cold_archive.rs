@@ -750,8 +750,7 @@ async fn archive_one_conversation(
         })
         .collect::<Result<Vec<_>, _>>()?;
     if !message_ids.is_empty() {
-        let marks = std::iter::repeat("?")
-            .take(message_ids.len())
+        let marks = std::iter::repeat_n("?", message_ids.len())
             .collect::<Vec<_>>()
             .join(",");
         let attachment_sql =
@@ -806,8 +805,7 @@ async fn archive_one_conversation(
         });
     }
     if !message_ids.is_empty() {
-        let marks = std::iter::repeat("?")
-            .take(message_ids.len())
+        let marks = std::iter::repeat_n("?", message_ids.len())
             .collect::<Vec<_>>()
             .join(",");
         let link_sql = format!(
@@ -900,7 +898,7 @@ async fn archive_one_conversation(
             "INSERT INTO cold_archives(id,format_version,codec,relative_path,archive_sha256,payload_sha256,compressed_size_bytes,uncompressed_size_bytes,record_count,status) VALUES (?,?,'zstd',?,?,?,?,?,?,'ready')",
             vec![
                 crate::sqlite_writer::SqliteValue::Text(archive_id.clone()),
-                crate::sqlite_writer::SqliteValue::Integer(FORMAT_VERSION as i64),
+                crate::sqlite_writer::SqliteValue::Integer(FORMAT_VERSION),
                 crate::sqlite_writer::SqliteValue::Text(relative.clone()),
                 crate::sqlite_writer::SqliteValue::Text(archive_hash.clone()),
                 crate::sqlite_writer::SqliteValue::Text(payload_hash.clone()),
