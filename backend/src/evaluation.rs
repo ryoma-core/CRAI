@@ -358,7 +358,7 @@ pub fn list_reports(directory: &std::path::Path) -> Result<Vec<EvaluationReportS
         });
     }
 
-    reports.sort_by(|left, right| right.created_at_unix.cmp(&left.created_at_unix));
+    reports.sort_by_key(|report| std::cmp::Reverse(report.created_at_unix));
     Ok(reports)
 }
 
