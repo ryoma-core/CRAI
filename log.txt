@@ -334,3 +334,16 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 - Exported prefetch and staging APIs from `runtime-core/src/lib.rs`. Updated README, Expert Weight Residency documentation, design review, and this log.
 - Added source-level tests for prefetch limits, deterministic priority/FIFO order, deduplication, cancellation, head-of-line avoidance, Host RAM reservation lifetime, and transfer-retained staging. Tests are authored but were not executed.
 - No model download/installation/load, Cargo fmt/check/test, Clippy, CI, runtime, Knowledge sync, database mutation, embedding rebuild, or master modification was performed. Windows compilation and runtime behavior remain unverified.
+
+
+## Backend-provided pinned Host memory ownership contract
+
+- Added `runtime-core/src/pinned_memory.rs` with `PinnedHostMemoryProvider`, `PinnedHostAllocation`, `PinnedHostBuffer`, and typed `PinnedMemoryError`.
+- A concrete provider must allocate/register memory using the selected inference backend's actual page-locked host-memory API. The abstraction does not equate pageable Vec storage or Windows VirtualLock with CUDA-pinned memory.
+- Pinned Host allocation reserves `BudgetKind::PinnedHostRam` before calling the provider. Existing ResourceBudget semantics atomically charge both total Host RAM and pinned Host RAM; all failure paths release the RAII reservation.
+- `PinnedHostBuffer::from_bytes` copies into provider-owned pinned storage. The buffer exposes a read-only pointer for a backend adapter while its owner remains alive.
+- Added H2D transfer-retention helper that passes an Arc owner into TransferCoordinator. The coordinator retains the allocation after submission until the backend confirms completion; this helper does not issue DMA or mark work submitted.
+- Added source-level fake-provider tests for dual-budget accounting, final-owner release, data copy, and quota rejection. Tests were not executed.
+- Exported the pinned memory API and updated README, Expert Weight Residency, and design review.
+- Remaining work: concrete CUDA/backend allocator and unregister semantics, actual H2D submission, event query/wait and drain/cancel behavior, D2H support, and integration with ExpertDispatch/Prefetch. The fake provider does not prove physical pinning.
+- No Cargo fmt/check/test, Clippy, CI, model download/load, CRAI runtime, Knowledge sync, database mutation, embedding rebuild, or master modification was performed.
