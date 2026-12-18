@@ -181,3 +181,12 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 - This removes an unnecessary incompatibility with a separate read-only inference backend, but does not itself integrate or coordinate llama.cpp process lifecycle.
 - Mapping remains whole-file; windowed mapping and actual page-residency telemetry are still open work.
 - No Windows test was executed; the test is authored only.
+
+
+## Owner design review requested
+
+- Added `docs/engineering/CRAZY_AI_DESIGN_REVIEW.md` to isolate architecture decisions that should not be guessed in code.
+- Highest-impact owner decisions: Set DB commit/storage model and writer concurrency; Set/Element identity mapping; embedding byte-fidelity and ANN recall acceptance; first inference backend boundary (local HTTP server versus in-process native); layer-scoped MoE expert identity; and mmap/page-cache versus explicit host expert cache.
+- The current ExpertCachePlanner uses a bare u32 expert ID. This is insufficient as a canonical identity if IDs are layer-local; layer_index + expert_index should be adopted before model-specific expert routing.
+- The review document also records the limitations of unknown GGML tensor types, whole-file mapping, policy-only KV/batching/placement, and telemetry not yet connected to real hardware.
+- No compile, formatting, tests, Clippy, or CI were run. No runtime, model, Knowledge store, or existing database was touched.
