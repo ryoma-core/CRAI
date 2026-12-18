@@ -15,7 +15,6 @@ mod windows {
         collections::HashMap,
     };
 
-    const FILE_SHARE_READ: u32 = 0x0000_0001;
     const PAGE_READONLY: u32 = 0x02;
     const FILE_MAP_READ: u32 = 0x0004;
 
@@ -91,7 +90,8 @@ mod windows {
     impl MappedFile {
         pub fn open(path: impl AsRef<Path>) -> Result<Self, MappingError> {
             let path = path.as_ref().canonicalize()?;
-            let file = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&path)?;
+            // Exclusive sharing prevents another handle from mutating or truncating the mapped file.
+            let file = OpenOptions::new().read(true).share_mode(0).open(&path)?;
             let file_len = file.metadata()?.len();
             if file_len == 0 { return Err(MappingError::EmptyFile); }
             let len = usize::try_from(file_len).map_err(|_| MappingError::FileTooLarge)?;
@@ -202,7 +202,7 @@ mod windows {
             let files = self.files.lock().unwrap_or_else(|p| p.into_inner());
             WeightManagerSnapshot {
                 mapped_files: files.len(),
-                mapped_bytes: files.values().map(|file| file.len() as u64).sum(),
+                mapped_bytes: files.values().fold(0u64, |total, file| total.saturating_add(file.len() as u64)),
             }
         }
     }
