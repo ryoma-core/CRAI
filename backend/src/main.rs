@@ -8726,9 +8726,15 @@ async fn chat(
 
         // Each planned query gets hybrid retrieval; RRF then combines the
         // independently ranked query lists without comparing raw BM25/vector scores.
-        let (ranked_chunk_refs, retrieval_trace) = retriever
-            .search_hybrid_chunk_refs_with_trace(queries.clone(), retrieval_top_k)
-            .await;
+        let ranked_chunk_refs = navigation::search_knowledge_chunk_refs(
+            &state.agent_db, queries.clone(), retrieval_top_k,
+        ).await.map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"Navigation catalog search failed","details":error})),
+        ))?;
+        let retrieval_trace = retriever
+            .search_hybrid_chunk_refs_with_trace(Vec::new(), 0)
+            .await.1;
         let knowledge_candidate_count = ranked_chunk_refs.len();
         let archive_fallback_attempted = knowledge_candidate_count < 2;
         let mut archive_chunks = Vec::<retriever::RetrievedChunk>::new();
@@ -8794,10 +8800,13 @@ async fn chat(
                 .chunks(WORKSPACE_CHUNK_BATCH_SIZE)
                 .enumerate()
             {
-                let chunk_batch = retriever.load_ranked_chunk_batch_bounded(
-                    ranked_batch,
+                let chunk_batch = navigation::load_knowledge_chunk_batch_bounded(
+                    &state.agent_db, &state.knowledge_root, ranked_batch,
                     retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
-                );
+                ).await.map_err(|error| (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":"Navigation Chunk batch read failed","details":error})),
+                ))?;
                 if chunk_batch.len() != ranked_batch.len() {
                     eprintln!(
                         "Cognitive Workspace batch {} skipped {} unavailable/oversized Chunk body record(s).",
@@ -9050,10 +9059,13 @@ async fn chat(
         let mut chunks = if workspace_evidence_ready {
             Vec::<retriever::RetrievedChunk>::new()
         } else {
-            retriever.load_ranked_chunk_batch_bounded(
-                &selected_ranked_refs,
+            navigation::load_knowledge_chunk_batch_bounded(
+                &state.agent_db, &state.knowledge_root, &selected_ranked_refs,
                 retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
-            )
+            ).await.map_err(|error| (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"Navigation selected Chunk read failed","details":error})),
+            ))?
         };
         if !workspace_evidence_ready {
             for candidate_id in &candidate_ids {
@@ -9387,10 +9399,13 @@ async fn chat(
                 }
                 // Optional Workspace mode may use the bounded compatibility
                 // path, but never mixes it with a partial Elasticsearch result.
-                chunks = retriever.load_ranked_chunk_batch_bounded(
-                    &selected_ranked_refs,
+                chunks = navigation::load_knowledge_chunk_batch_bounded(
+                    &state.agent_db, &state.knowledge_root, &selected_ranked_refs,
                     retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
-                );
+                ).await.map_err(|error| (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":"Navigation fallback Chunk read failed","details":error})),
+                ))?;
                 for candidate_id in &candidate_ids {
                     if let Some(archive) = archive_chunks
                         .iter()
@@ -9512,12 +9527,14 @@ async fn chat(
                     if remaining == 0 {
                         break;
                     }
-                    let (ranked_refs, _) = retriever
-                        .search_hybrid_chunk_refs_with_trace(
-                            vec![follow_up_query.clone()],
-                            FOLLOW_UP_RETRIEVAL_TOP_K,
-                        )
-                        .await;
+                    let ranked_refs = navigation::search_knowledge_chunk_refs(
+                        &state.agent_db,
+                        vec![follow_up_query.clone()],
+                        FOLLOW_UP_RETRIEVAL_TOP_K,
+                    ).await.map_err(|error| (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error":"Navigation follow-up search failed","details":error})),
+                    ))?;
                     let new_refs = ranked_refs
                         .into_iter()
                         .filter(|reference| known_chunk_ids.insert(reference.chunk_id.clone()))
@@ -9527,10 +9544,13 @@ async fn chat(
                         continue;
                     }
 
-                    let follow_up_batch = retriever.load_ranked_chunk_batch_bounded(
-                        &new_refs,
+                    let follow_up_batch = navigation::load_knowledge_chunk_batch_bounded(
+                        &state.agent_db, &state.knowledge_root, &new_refs,
                         retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
-                    );
+                    ).await.map_err(|error| (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error":"Navigation follow-up Chunk read failed","details":error})),
+                    ))?;
                     if follow_up_batch.is_empty() {
                         continue;
                     }
