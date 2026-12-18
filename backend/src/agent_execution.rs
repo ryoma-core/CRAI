@@ -4534,10 +4534,10 @@ struct DispatchActionRequest {
     idempotency_key: Option<String>,
 }
 
-fn dispatch_action(
+async fn dispatch_action(
     request: DispatchActionRequest,
-) -> impl std::future::Future<Output = Result<Value, String>> + Send + 'static {
-    async move {
+) -> Result<Value, String> {
+
         let DispatchActionRequest {
             state,
             project_id,
@@ -5127,7 +5127,7 @@ fn dispatch_action(
         }
 
         action_result
-    }
+    
 }
 
 fn bound_workspace_context(records: Vec<Value>, max_chars: usize) -> Vec<Value> {
