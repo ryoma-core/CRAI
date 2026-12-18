@@ -877,6 +877,16 @@ impl DiskBm25Index {
         self.search_filtered(query, top_k, None, None)
     }
 
+    pub fn search_in_category(
+        &self,
+        query: &str,
+        top_k: usize,
+        category: &str,
+        subcategory: Option<&str>,
+    ) -> Vec<SearchResult> {
+        self.search_filtered(query, top_k, Some(category), subcategory)
+    }
+
     fn search_filtered(
         &self,
         query: &str,

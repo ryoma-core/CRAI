@@ -649,9 +649,9 @@ impl<'ast> Visit<'ast> for FlowVisitor {
     }
 }
 
-#[derive(Default)]
 type IndexedFunctionCall = (String, String, Vec<Option<String>>, Vec<String>);
 
+#[derive(Default)]
 struct FunctionCallIndex {
     current_function: String,
     parameters: BTreeMap<String, Vec<String>>,
