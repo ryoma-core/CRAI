@@ -985,7 +985,7 @@ pub async fn search_knowledge_chunk_refs(
             .collect::<Vec<_>>();
         if terms.is_empty() { continue; }
         let match_query = terms.iter()
-            .map(|term| format!("\\"{}\\"", term.replace('"', "")))
+            .map(|term| format!("\"{}\"", term.replace('"', "")))
             .collect::<Vec<_>>()
             .join(" OR ");
         let rows = sqlx::query(
