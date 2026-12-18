@@ -17,6 +17,7 @@ use uuid::Uuid;
 const DEFAULT_LIMIT: usize = 20;
 const MAX_LIMIT: usize = 100;
 const MAX_QUERY_BYTES: usize = 512;
+const MAX_CHUNK_LOCATOR_BYTES: u64 = 4 * 1024 * 1024;
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
@@ -1774,8 +1775,8 @@ fn load_generation_chunk(
         .map_err(|error| format!("Knowledge chunks artifact metadata failed: {error}"))?.len();
     let end = byte_offset.checked_add(byte_length)
         .ok_or_else(|| "Knowledge Chunk locator range overflow".to_string())?;
-    if byte_length == 0 || end > file_length {
-        return Err("Knowledge Chunk locator is outside the Generation artifact".into());
+    if byte_length == 0 || byte_length > MAX_CHUNK_LOCATOR_BYTES || end > file_length {
+        return Err("Knowledge Chunk locator is outside the Generation artifact or exceeds the read budget".into());
     }
     file.seek(SeekFrom::Start(byte_offset))
         .map_err(|error| format!("Knowledge Chunk seek failed: {error}"))?;
