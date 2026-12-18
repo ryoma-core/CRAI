@@ -427,18 +427,35 @@ impl RequestWorkingSet {
             id,
             spill_id
         ));
+        let mut created_by_request = false;
         let write_result = (|| -> io::Result<()> {
             fs::create_dir_all(&root)?;
             let mut file = OpenOptions::new().write(true).create_new(true).open(&path)?;
+            created_by_request = true;
             file.write_all(bytes)?;
             file.flush()?;
             Ok(())
         })();
 
         if let Err(error) = write_result {
-            let _ = fs::remove_file(&path);
+            // Never remove a path when create_new failed: it may belong to another
+            // request or be a stale file left by an earlier process.
+            let cleanup_succeeded = if created_by_request {
+                match fs::remove_file(&path) {
+                    Ok(()) => true,
+                    Err(remove_error) if remove_error.kind() == io::ErrorKind::NotFound => true,
+                    Err(_) => false,
+                }
+            } else {
+                true
+            };
             let mut state = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
-            state.spill_reserved_bytes = state.spill_reserved_bytes.saturating_sub(len);
+            if cleanup_succeeded {
+                state.spill_reserved_bytes = state.spill_reserved_bytes.saturating_sub(len);
+            } else {
+                state.orphaned_spill_bytes =
+                    state.orphaned_spill_bytes.saturating_add(len);
+            }
             return Err(WorkingSetError::Io(error));
         }
 
