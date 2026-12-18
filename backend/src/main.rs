@@ -279,7 +279,6 @@ pub struct AppState {
     pub(crate) client: Client,
     pub(crate) runtime_url: String,
     system_prompt: String,
-    retriever: Arc<tokio::sync::RwLock<Arc<retriever::Retriever>>>,
     knowledge_status: Arc<tokio::sync::RwLock<String>>,
     pub(crate) embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     pub user_db: sqlx::SqlitePool,
@@ -685,7 +684,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // Knowledge loading is intentionally deferred until after the HTTP listener
     // is bound. The API can report liveness while the index initializes.
-    let initial_retriever = retriever::Retriever::new();
     let knowledge_status = Arc::new(tokio::sync::RwLock::new("ready".to_string()));
     // Stable identity for this Backend process; each process gets an independent owner ID.
     let backend_instance_id = Uuid::new_v4().to_string();
@@ -712,7 +710,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         system_prompt,
         knowledge_root: knowledge_root_dir(),
         archive_root: cold_archive_root.clone(),
-        retriever: Arc::new(tokio::sync::RwLock::new(Arc::new(initial_retriever))),
         knowledge_status: knowledge_status.clone(),
         embedding_provider,
         user_db: databases.user,
@@ -4314,11 +4311,43 @@ struct IntentTopKEvaluationRequest {
     profiles: Vec<intent_evaluation::IntentTopKProfile>,
 }
 
+async fn load_retriever_for_offline_evaluation(
+    state: &AppState,
+) -> Result<retriever::Retriever, String> {
+    let generation_id = tokio::fs::read_to_string(
+        state.knowledge_root.join("State").join("active-generation.txt"),
+    ).await.map_err(|error| format!("Active Generation pointer unavailable: {error}"))?;
+    let generation_id = generation_id.trim().to_string();
+    if generation_id.is_empty()
+        || generation_id.contains('/')
+        || generation_id.contains('\\\\')
+        || generation_id == "."
+        || generation_id == ".."
+    {
+        return Err("Active Generation ID is invalid".into());
+    }
+    let generation_dir = state.knowledge_root.join("Generations").join(&generation_id);
+    let chunks_path = generation_dir.join("chunks.jsonl");
+    let embeddings_path = generation_dir.join("embeddings.jsonl");
+    let primary_provider = configured_embedding_provider();
+    let secondary_provider = configured_secondary_embedding_provider();
+    let ann_enabled = env::var("CRAI_KNOWLEDGE_ANN_ENABLED")
+        .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"));
+    tokio::task::spawn_blocking(move || {
+        retriever::Retriever::load_generation_with_providers(
+            &chunks_path, &embeddings_path, primary_provider, secondary_provider, ann_enabled,
+        )
+    }).await.map_err(|error| format!("Offline evaluation Retriever task failed: {error}"))?
+}
+
 async fn run_intent_top_k_evaluation(
     State(state): State<Arc<AppState>>,
     Json(request): Json<IntentTopKEvaluationRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let retriever = state.retriever.read().await.clone();
+    let retriever = load_retriever_for_offline_evaluation(&state).await.map_err(|error| (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error":"Offline evaluation index unavailable","details":error})),
+    ))?;
     let report = intent_evaluation::run_profiles(&retriever, request.dataset, request.profiles)
         .await
         .map_err(|error| {
@@ -4558,7 +4587,10 @@ async fn run_evaluation(
             ))?
     };
 
-    let retriever = state.retriever.read().await.clone();
+    let retriever = load_retriever_for_offline_evaluation(&state).await.map_err(|error| (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error":"Offline evaluation index unavailable","details":error})),
+    ))?;
     let top_k = request.top_k;
     let retrieval_mode = request.retrieval_mode;
 
@@ -11917,9 +11949,6 @@ mod workspace_patch_batch_http_tests {
             client: Client::new(),
             runtime_url: "http://127.0.0.1:1".to_string(),
             system_prompt: String::new(),
-            retriever: Arc::new(tokio::sync::RwLock::new(Arc::new(
-                retriever::Retriever::new(),
-            ))),
             knowledge_status: Arc::new(tokio::sync::RwLock::new("ready".to_string())),
             embedding_provider: None,
             user_db: pools.user.clone(),
