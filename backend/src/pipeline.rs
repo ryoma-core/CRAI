@@ -1267,17 +1267,32 @@ fn knowledge_worker_count() -> usize {
         .min(MAX_KNOWLEDGE_WORKERS)
 }
 
+struct ProcessSourceDocumentRequest<'a> {
+    source: &'a Path,
+    source_root: &'a Path,
+    source_hash: &'a str,
+    previous_docs: Option<&'a BTreeMap<String, DocumentManifest>>,
+    previous_dir: Option<&'a Path>,
+    generation_dir: &'a Path,
+    checkpoint_dir: &'a Path,
+    journal: &'a Arc<Mutex<CheckpointJournal>>,
+    journal_entries: &'a BTreeMap<String, CheckpointJournalEntry>,
+}
+
 fn process_source_document(
-    source: &Path,
-    source_root: &Path,
-    source_hash: &str,
-    previous_docs: Option<&BTreeMap<String, DocumentManifest>>,
-    previous_dir: Option<&Path>,
-    generation_dir: &Path,
-    checkpoint_dir: &Path,
-    journal: &Arc<Mutex<CheckpointJournal>>,
-    journal_entries: &BTreeMap<String, CheckpointJournalEntry>,
+    request: ProcessSourceDocumentRequest<'_>,
 ) -> Result<(String, DocumentManifest, DocumentProcessStatus, bool, bool), String> {
+    let ProcessSourceDocumentRequest {
+        source,
+        source_root,
+        source_hash,
+        previous_docs,
+        previous_dir,
+        generation_dir,
+        checkpoint_dir,
+        journal,
+        journal_entries,
+    } = request;
     let relative = source
         .strip_prefix(source_root)
         .map_err(|error| error.to_string())?
@@ -1645,17 +1660,17 @@ pub fn build_generation(
                     let Some((source, source_hash)) = files.get(index) else {
                         break;
                     };
-                    let result = process_source_document(
-                        source,
-                        source_root,
-                        source_hash,
-                        previous_docs,
-                        previous_dir,
-                        &generation_dir,
-                        &checkpoint_dir,
-                        &checkpoint_journal,
-                        &journal_entries,
-                    );
+                    let result = process_source_document(ProcessSourceDocumentRequest {
+                        source: source,
+                        source_root: source_root,
+                        source_hash: source_hash,
+                        previous_docs: previous_docs,
+                        previous_dir: previous_dir,
+                        generation_dir: &generation_dir,
+                        checkpoint_dir: &checkpoint_dir,
+                        journal: &checkpoint_journal,
+                        journal_entries: &journal_entries,
+                    });
                     processed
                         .lock()
                         .map_err(|_| "Knowledge worker result lock poisoned".to_string())?
@@ -2700,17 +2715,17 @@ mod tests {
             .unwrap(),
         ));
         let journal_entries = journal.lock().unwrap().entries.clone();
-        process_source_document(
-            &files[0].0,
-            &workspace.source,
-            &files[0].1,
-            None,
-            None,
-            &generation_dir,
-            &checkpoint_dir,
-            &journal,
-            &journal_entries,
-        )
+        process_source_document(ProcessSourceDocumentRequest {
+            source: &files[0].0,
+            source_root: &workspace.source,
+            source_hash: &files[0].1,
+            previous_docs: None,
+            previous_dir: None,
+            generation_dir: &generation_dir,
+            checkpoint_dir: &checkpoint_dir,
+            journal: &journal,
+            journal_entries: &journal_entries,
+        })
         .unwrap();
         // Simulate process termination: release the fixture's open journal handle
         // before the resumed build publishes the staging directory on Windows.
@@ -2759,32 +2774,32 @@ mod tests {
             .unwrap(),
         ));
         let mut journal_entries = journal.lock().unwrap().entries.clone();
-        let first = process_source_document(
-            &source,
-            &workspace.source,
-            &first_hash,
-            None,
-            None,
-            &generation_dir,
-            &checkpoint_dir,
-            &journal,
-            &journal_entries,
-        )
+        let first = process_source_document(ProcessSourceDocumentRequest {
+            source: &source,
+            source_root: &workspace.source,
+            source_hash: &first_hash,
+            previous_docs: None,
+            previous_dir: None,
+            generation_dir: &generation_dir,
+            checkpoint_dir: &checkpoint_dir,
+            journal: &journal,
+            journal_entries: &journal_entries,
+        })
         .unwrap();
         assert!(!first.4, "first execution must perform Extraction");
         journal_entries = journal.lock().unwrap().entries.clone();
 
-        let resumed = process_source_document(
-            &source,
-            &workspace.source,
-            &first_hash,
-            None,
-            None,
-            &generation_dir,
-            &checkpoint_dir,
-            &journal,
-            &journal_entries,
-        )
+        let resumed = process_source_document(ProcessSourceDocumentRequest {
+            source: &source,
+            source_root: &workspace.source,
+            source_hash: &first_hash,
+            previous_docs: None,
+            previous_dir: None,
+            generation_dir: &generation_dir,
+            checkpoint_dir: &checkpoint_dir,
+            journal: &journal,
+            journal_entries: &journal_entries,
+        })
         .unwrap();
         assert!(
             resumed.4,
@@ -2796,17 +2811,17 @@ mod tests {
         workspace.write_source("checkpoint.md", "Changed source invalidates checkpoint");
         let changed_hash = source_version(&fs::metadata(&source).unwrap());
         assert_ne!(changed_hash, first_hash);
-        let changed = process_source_document(
-            &source,
-            &workspace.source,
-            &changed_hash,
-            None,
-            None,
-            &generation_dir,
-            &checkpoint_dir,
-            &journal,
-            &journal_entries,
-        )
+        let changed = process_source_document(ProcessSourceDocumentRequest {
+            source: &source,
+            source_root: &workspace.source,
+            source_hash: &changed_hash,
+            previous_docs: None,
+            previous_dir: None,
+            generation_dir: &generation_dir,
+            checkpoint_dir: &checkpoint_dir,
+            journal: &journal,
+            journal_entries: &journal_entries,
+        })
         .unwrap();
         assert!(!changed.4, "changed source must be extracted again");
         assert_eq!(changed.1.source_version, changed_hash);
