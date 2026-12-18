@@ -12550,14 +12550,16 @@ pub async fn process_chat_response(
                     .unwrap_or_else(|| "Developer".to_owned());
                 let span_id = crate::engineering_intelligence::start_agent_execution_span_queued(
                     state.agent_writer.clone(),
-                    project_id.clone(),
-                    task_id.clone(),
-                    dispatch_id.clone(),
-                    Some(run_id.clone()),
-                    "agent_orchestration".to_owned(),
-                    role,
-                    owner.clone(),
-                    epoch,
+                    crate::engineering_intelligence::AgentExecutionSpanStart {
+                        project_id: project_id.clone(),
+                        task_id: task_id.clone(),
+                        dispatch_id: dispatch_id.clone(),
+                        agent_run_id: Some(run_id.clone()),
+                        span_kind: "agent_orchestration".to_owned(),
+                        agent_role: role,
+                        lease_owner: owner.clone(),
+                        lease_epoch: epoch,
+                    },
                 )
                 .await
                 .map_err(|error| api_error(StatusCode::CONFLICT, error))?;

@@ -7606,17 +7606,19 @@ impl StreamingLlmMetricsGuard {
         Some(runtime.spawn(async move {
             if let Err(error) = engineering_intelligence::record_llm_runtime_metrics_queued(
                 writer,
-                project_id,
-                model_id,
-                Some(latency_ms),
-                None,
-                ttft_ms,
-                None,
-                None,
-                queue_wait_ms,
-                agent_role,
-                task_id,
-                dispatch_id,
+                engineering_intelligence::LlmRuntimeMetricsInput {
+                    project_id: project_id,
+                    model_id: model_id,
+                    request_latency_ms: Some(latency_ms),
+                    inference_latency_ms: None,
+                    ttft_ms: ttft_ms,
+                    tokens_per_second: None,
+                    completion_tokens: None,
+                    queue_wait_ms: queue_wait_ms,
+                    agent_role: agent_role,
+                    task_id: task_id,
+                    dispatch_id: dispatch_id,
+                },
             )
             .await
             {
@@ -8015,14 +8017,16 @@ async fn chat(
             }
             let span_id = engineering_intelligence::start_agent_execution_span_queued(
                 state.agent_writer.clone(),
-                project_id.to_owned(),
-                task_id.clone(),
-                dispatch_id.clone(),
-                agent_run_id.clone(),
-                "agent_llm_invocation".to_owned(),
-                dispatch_agent_role.clone(),
-                lease_owner.clone(),
-                lease_epoch,
+                engineering_intelligence::AgentExecutionSpanStart {
+                    project_id: project_id.to_owned(),
+                    task_id: task_id.clone(),
+                    dispatch_id: dispatch_id.clone(),
+                    agent_run_id: agent_run_id.clone(),
+                    span_kind: "agent_llm_invocation".to_owned(),
+                    agent_role: dispatch_agent_role.clone(),
+                    lease_owner: lease_owner.clone(),
+                    lease_epoch: lease_epoch,
+                },
             )
             .await
             .map_err(|error| {
@@ -10593,24 +10597,26 @@ async fn chat(
         // Keep project_id owned across awaits so this handler future remains Send.
         if let Err(error) = engineering_intelligence::record_llm_runtime_metrics_queued(
             state.agent_writer.clone(),
-            project_id.to_owned(),
-            payload
-                .get("model")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            Some(llm_request_latency_ms),
-            llm_inference_latency_ms,
-            None,
-            llm_tokens_per_second,
-            completion_tokens,
-            runtime_lease
-                .as_ref()
-                .map(|lease| lease.queue_wait_ms() as f64),
-            active_agent_role.clone(),
-            active_task_id.clone(),
-            task_dispatch_binding
-                .as_ref()
-                .map(|(dispatch_id, _, _)| dispatch_id.clone()),
+            engineering_intelligence::LlmRuntimeMetricsInput {
+                project_id: project_id.to_owned(),
+                model_id: payload
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                request_latency_ms: Some(llm_request_latency_ms),
+                inference_latency_ms: llm_inference_latency_ms,
+                ttft_ms: None,
+                tokens_per_second: llm_tokens_per_second,
+                completion_tokens: completion_tokens,
+                queue_wait_ms: runtime_lease
+                    .as_ref()
+                    .map(|lease| lease.queue_wait_ms() as f64),
+                agent_role: active_agent_role.clone(),
+                task_id: active_task_id.clone(),
+                dispatch_id: task_dispatch_binding
+                    .as_ref()
+                    .map(|(dispatch_id, _, _)| dispatch_id.clone()),
+            },
         )
         .await
         {
