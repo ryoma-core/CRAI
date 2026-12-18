@@ -2208,6 +2208,14 @@ fn validate_workspace_record_size(encoded_bytes: usize) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
+fn workspace_metadata_record_id(workspace_id: &str, execution_id: &str) -> String {
+    workspace_record_id(
+        workspace_id,
+        &json!({"record_kind": "workspace_created", "source_id": execution_id}),
+    )
+}
+
 fn workspace_record_id(workspace_id: &str, record: &Value) -> String {
     let record_kind = record.get("record_kind").and_then(Value::as_str);
     let source_id = record.get("source_id").and_then(Value::as_str);
