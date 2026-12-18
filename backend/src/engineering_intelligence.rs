@@ -2836,7 +2836,7 @@ pub async fn record_completion_judgement_in_transaction(
         .iter()
         .enumerate()
         .filter_map(|(index, item)| is_applied_patch_result(item).then_some(index))
-        .last();
+        .next_back();
     let review_index = items.iter().rposition(|v| {
         v.get("type").and_then(Value::as_str) == Some("independent_post_change_review")
     });
@@ -3215,7 +3215,7 @@ pub async fn evaluate_memory_lifecycle_in_transaction(
     experience_id: &str,
 ) -> Result<Value, String> {
     let row=sqlx::query("SELECT category,outcome,confidence,verification_status,source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,verified_at_unix,created_at FROM cognitive_experiences WHERE id=?")
-        .bind(&experience_id).fetch_optional(&mut *connection).await.map_err(|error| format!("Memory lifecycle evaluation failed: {error}"))?
+        .bind(experience_id).fetch_optional(&mut *connection).await.map_err(|error| format!("Memory lifecycle evaluation failed: {error}"))?
          .ok_or_else(|| "EXPERIENCE_NOT_FOUND: Cognitive experience not found".to_owned())?;
     let category: String = row.get("category");
     let outcome: String = row.get("outcome");
