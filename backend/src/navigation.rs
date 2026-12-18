@@ -49,6 +49,14 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_navigation_catalog_project
             ON navigation_source_catalog(project_id, source_kind, updated_at DESC);
+        CREATE VIRTUAL TABLE IF NOT EXISTS navigation_knowledge_fts USING fts5(
+            generation_id UNINDEXED,
+            document_id UNINDEXED,
+            chunk_id UNINDEXED,
+            source_path,
+            content,
+            tokenize='unicode61'
+        );
         CREATE TABLE IF NOT EXISTS navigation_query_links (
             trace_id TEXT PRIMARY KEY REFERENCES navigation_traces(id) ON DELETE CASCADE,
             query_execution_id TEXT NOT NULL,
@@ -67,7 +75,7 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
 
 async fn flush_navigation_chunk_batch(
     tx: &mut sqlx::SqliteConnection,
-    rows: &mut Vec<(String, String, String, String, u64, u64)>,
+    rows: &mut Vec<(String, String, String, String, u64, u64, String)>,
 ) -> Result<(), String> {
     if rows.is_empty() {
         return Ok(());
@@ -88,7 +96,7 @@ async fn flush_navigation_chunk_batch(
           updated_at=CURRENT_TIMESTAMP",
     );
     let mut statement = sqlx::query(&query);
-    for (document_id, chunk_id, source_path, generation, byte_offset, byte_length) in rows.iter() {
+    for (document_id, chunk_id, source_path, generation, byte_offset, byte_length, _) in rows.iter() {
         statement = statement
             .bind(document_id)
             .bind(chunk_id)
@@ -118,13 +126,33 @@ async fn flush_navigation_chunk_batch(
         seen_query.push_str("(?,?)");
     }
     let mut seen_statement = sqlx::query(&seen_query);
-    for (document_id, chunk_id, _, _, _, _) in rows.iter() {
+    for (document_id, chunk_id, _, _, _, _, _) in rows.iter() {
         seen_statement = seen_statement.bind(document_id).bind(chunk_id);
     }
     seen_statement
         .execute(&mut *tx)
         .await
         .map_err(|error| format!("Navigation Chunk reconciliation staging failed: {error}"))?;
+
+    let mut fts_query = String::from(
+        "INSERT INTO navigation_knowledge_fts
+         (generation_id,document_id,chunk_id,source_path,content) VALUES ",
+    );
+    for index in 0..rows.len() {
+        if index > 0 { fts_query.push(','); }
+        fts_query.push_str("(?,?,?,?,?)");
+    }
+    let mut fts_statement = sqlx::query(&fts_query);
+    for (document_id, chunk_id, source_path, generation, _, _, content) in rows.iter() {
+        fts_statement = fts_statement
+            .bind(generation)
+            .bind(document_id)
+            .bind(chunk_id)
+            .bind(source_path)
+            .bind(content);
+    }
+    fts_statement.execute(&mut *tx).await
+        .map_err(|error| format!("Navigation Knowledge FTS batch failed: {error}"))?;
     rows.clear();
     Ok(())
 }
@@ -268,7 +296,12 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
         .execute(&mut *connection)
         .await
         .map_err(|error| error.to_string())?;
-    let mut batch: Vec<(String, String, String, String, u64, u64)> = Vec::with_capacity(100);
+    sqlx::query("DELETE FROM navigation_knowledge_fts")
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| format!("Navigation Knowledge FTS reset failed: {error}"))?;
+    let mut batch: Vec<(String, String, String, String, u64, u64, String)> = Vec::with_capacity(100);
+    let mut batch_content_bytes = 0usize;
     let mut line_buffer = Vec::new();
     let mut line_number = 0usize;
     loop {
@@ -310,10 +343,16 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
             generation_id.clone(),
             byte_offset,
             byte_length,
+            chunk.get("content").and_then(Value::as_str).unwrap_or("").to_string(),
         ));
-        if batch.len() == 100 {
+        batch_content_bytes = batch_content_bytes.saturating_add(
+            chunk.get("content").and_then(Value::as_str).map(str::len).unwrap_or(0)
+        );
+        if batch.len() >= 100 || batch_content_bytes >= 4 * 1024 * 1024 {
+            let flushed = batch.len();
             flush_navigation_chunk_batch(connection, &mut batch).await?;
-            chunks_indexed += 100;
+            chunks_indexed += flushed;
+            batch_content_bytes = 0;
         }
     }
     let remaining = batch.len();
@@ -938,28 +977,29 @@ pub async fn search_knowledge_chunk_refs(
 ) -> Result<Vec<crate::retriever::RankedChunkRef>, String> {
     let mut ranked = std::collections::HashMap::<String, f64>::new();
     for query in queries {
-        let tokens = query.split_whitespace().filter(|token| token.len() > 1).take(12).collect::<Vec<_>>();
-        if tokens.is_empty() { continue; }
-        let mut sql = String::from(
-            "SELECT native_id,display_label FROM navigation_source_catalog
-             WHERE source_kind='knowledge_chunk' AND ("
-        );
-        for (index, _) in tokens.iter().enumerate() {
-            if index > 0 { sql.push_str(" OR "); }
-            sql.push_str("lower(display_label) LIKE ?");
-        }
-        sql.push_str(") ORDER BY display_label,native_id LIMIT ?");
-        let mut statement = sqlx::query(&sql);
-        for token in &tokens {
-            statement = statement.bind(format!("%{}%", token.to_lowercase()));
-        }
-        statement = statement.bind(limit.min(MAX_LIMIT) as i64);
-        let rows = statement.fetch_all(pool).await.map_err(|error| error.to_string())?;
+        let terms = query.split_whitespace()
+            .map(|token| token.chars().filter(|character| character.is_alphanumeric()).collect::<String>())
+            .filter(|token| token.chars().count() > 1)
+            .take(16)
+            .collect::<Vec<_>>();
+        if terms.is_empty() { continue; }
+        let match_query = terms.iter()
+            .map(|term| format!("\\"{}\\"", term.replace('"', "")))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let rows = sqlx::query(
+            "SELECT chunk_id, bm25(navigation_knowledge_fts) AS rank
+             FROM navigation_knowledge_fts
+             WHERE navigation_knowledge_fts MATCH ?
+             ORDER BY rank ASC LIMIT ?",
+        )
+        .bind(match_query)
+        .bind(limit.min(MAX_LIMIT) as i64)
+        .fetch_all(pool).await.map_err(|error| error.to_string())?;
         for row in rows {
-            let chunk_id: String = row.try_get("native_id").map_err(|error| error.to_string())?;
-            let label: String = row.try_get("display_label").unwrap_or_default();
-            let matched = tokens.iter().filter(|token| label.to_lowercase().contains(&token.to_lowercase())).count();
-            let score = matched as f64 / tokens.len() as f64;
+            let chunk_id: String = row.try_get("chunk_id").map_err(|error| error.to_string())?;
+            let rank: f64 = row.try_get("rank").unwrap_or(0.0);
+            let score = 1.0 / (1.0 + rank.abs());
             ranked.entry(chunk_id).and_modify(|value| *value = value.max(score)).or_insert(score);
         }
     }
