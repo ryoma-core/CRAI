@@ -10,14 +10,13 @@ The model used for inference and the model used to embed the existing Knowledge 
 
 | Responsibility | Selected model | Policy |
 |---|---|---|
-| CRazy AI Runtime Core inference | **NVIDIA Nemotron 3.5 Bolt 74B-A9B** | Primary runtime model target for `crazy-ai/runtime-core`. Backend integration, model-format compatibility, memory placement, and hardware feasibility must be validated independently. |
+| CRazy AI Runtime Core inference | **Qwen4-35B-A3B (Q4_K_M, 3 GGUF shards)** | Selected primary generation model for `crazy-ai/runtime-core`. Backend integration, model-format compatibility, memory placement, and hardware feasibility must still be validated independently. |
 | Existing CRAI Knowledge Base embeddings | **Existing Qwen embedding model (Qwen3-Embedding-0.6B)** | Keep using the embedding model that produced the current KB vectors. Do not replace it as a side effect of changing the Runtime Core inference model. |
 
 ### Model separation and KB compatibility
 
-- Nemotron 3.5 Bolt 74B-A9B is the selected inference target for the `crazy-ai/runtime-core` branch. This is a model-selection decision, not a claim that backend integration or local execution has already been completed.
-- By default, keep the downloaded model artifacts in the checkout-local `models/Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF/` directory beside the runtime source tree. The root `models/` path is Git-ignored; model binaries are never committed or pushed with the branch.
-- Run `powershell -NoProfile -File .\scripts\Download-Nemotron.ps1` from the repository root after installing the Hugging Face CLI (`py -m pip install -U huggingface_hub`). The script downloads the official model GGUF and vision projector, checks free space, and supports Hugging Face CLI resume behavior. Use `-SkipVisionProjector` only when image/video input is not needed.
+- Qwen4-35B-A3B is the selected inference target for the `crazy-ai/runtime-core` branch. The existing local artifact is the Q4_K_M split GGUF at `D:\RYOMA-AI\Models\Qwen4-35B-A3B\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf`; all three shard files are required. This is a model-selection decision, not a claim that the new Runtime Core backend integration is complete.
+- Model artifacts remain outside Git in the existing local model directory. Do not download another copy, move the existing weights into the repository, or commit model binaries as part of this selection change.
 - The existing KB continues to use its established Qwen embedding model and current embedding pipeline.
 - Do not regenerate, re-embed, normalize differently, or rebuild existing KB vectors merely because the inference model changes.
 - Preserve the current embedding model revision/configuration, vector dimensions, preprocessing, and index compatibility as part of the existing KB contract.
@@ -46,11 +45,11 @@ A persistent Set-oriented database, not a serialized HashSet:
 
 ### Cognitive Workspace retrieval
 
-The request pipeline combines bounded candidates from the durable Set Database and the existing CRAI Knowledge Base, then sends them through a request-isolated Elasticsearch Cognitive Workspace for evidence fusion and ranking before bounded context assembly for Nemotron inference. The model's pretrained knowledge remains in its weights; CRazy AI does not attempt to extract or copy all latent pretrained knowledge into Set Database. Set stores curated, attributable knowledge and verified experience that supplements the model.
+The request pipeline combines bounded candidates from the durable Set Database and the existing CRAI Knowledge Base, then sends them through a request-isolated Elasticsearch Cognitive Workspace for evidence fusion and ranking before bounded context assembly for Qwen4 inference. The model's pretrained knowledge remains in its weights; CRazy AI does not attempt to extract or copy all latent pretrained knowledge into Set Database. Set stores curated, attributable knowledge and verified experience that supplements the model.
 
 The existing KB continues to use Qwen3-Embedding-0.6B and its current vector/index contract. Elasticsearch request-scoped evidence must use isolated temporary namespaces and must never mutate existing KB indices. The Rust retrieval contracts are in [cognitive.rs](runtime-core/src/cognitive.rs); the architecture and adapter requirements are in [COGNITIVE_WORKSPACE_RETRIEVAL.md](docs/engineering/COGNITIVE_WORKSPACE_RETRIEVAL.md).
 
-Current implementation is the orchestration contract only. Concrete Set/KB adapters, Elasticsearch temporary-workspace adapter, token-budgeted ContextAssembler, WorkingSetManager-to-inference lifetime integration, and Nemotron backend integration remain incomplete.
+Current implementation is the orchestration contract only. Concrete Set/KB adapters, Elasticsearch temporary-workspace adapter, token-budgeted ContextAssembler, WorkingSetManager-to-inference lifetime integration, and Qwen4 backend integration remain incomplete.
 
 ## Experience Learning
 CRazy AI accumulates verified outcomes from its own problem-solving work. This is experience learning, not automatic model-weight training:
@@ -85,7 +84,7 @@ We adopt architecture and algorithms, not unreviewed source dumps. Any source re
 - Rust-first implementation.
 - Target hardware: Ryzen 9 7950X3D, RTX 4070 SUPER 12 GB, 64 GB RAM.
 - No Docker, Linux, WSL, or general-purpose PowerShell installer/bootstrap/build/test scripts.
-- The explicit opt-in `scripts/Download-Nemotron.ps1` utility is the sole model-download exception; it downloads only the selected official GGUF artifacts.
+- No model downloader is required for the selected Qwen4 artifact; use the existing local three-shard GGUF set. Model download/load is not part of source configuration changes.
 - Keep bin/crai.ps1 as the compatibility launcher for established CRAI commands.
 - Do not commit model weights, Knowledge corpora, generated indexes, or machine-specific runtime data.
 
