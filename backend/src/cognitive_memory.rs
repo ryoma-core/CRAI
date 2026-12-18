@@ -3329,6 +3329,7 @@ mod relation_schema_migration_tests {
 
 #[cfg(test)]
 mod context_tests {
+    use super::{ExperienceOutcomeProvenance, ExperienceRelevanceInput};
     use serde_json::json;
 
     #[test]
