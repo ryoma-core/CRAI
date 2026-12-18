@@ -36,7 +36,7 @@ The runtime must not count mapped virtual bytes as resident RAM. Telemetry must 
 - `ExpertCachePlanner` now keys observations, peer-residency exclusion, snapshots, and placements by the layer-scoped identity.
 - `ExpertWeightManifest` stores a model-adapter-supplied inventory of expert tensor names and absolute file byte ranges.
 - Manifest registration rejects empty/unknown extents, duplicate tensor names, duplicate expert descriptors, overflow, and ranges outside the declared file size.
-- The manifest does not guess model tensor naming conventions. A Nemotron-specific adapter must be based on the actual model architecture and inspected model metadata.
+- The manifest does not guess model tensor naming conventions. A Qwen4-specific adapter must be based on the actual model architecture and inspected model metadata.
 - Existing Windows `WeightManager` provides read-only section handles and bounded, zero-copy windowed regions. Each requested file range is aligned to the OS allocation granularity; only that view is mapped, and clones retain the view/section/file lifetime.
 - Windows-only `ExpertWeightReader` now connects the manifest to `WeightManager`. Construction verifies the mapped model file size exactly matches the manifest's declared file size. `map_tensor(ExpertId, tensor_name)` resolves the exact registered range and maps only that tensor window; unknown experts/tensors and file-size mismatches fail closed. Returned `MappedExpertTensor` retains the mapped view through RAII.
 - The reader maps one tensor per call rather than mapping an entire Expert's tensors eagerly. Callers should stage/consume and drop each view before requesting more ranges to keep view lifetime bounded.
@@ -47,8 +47,8 @@ The runtime must not count mapped virtual bytes as resident RAM. Telemetry must 
 
 ## Explicit non-claims
 
-This is not yet a working Nemotron Expert Offload engine. The following are not implemented:
-- Nemotron-specific tensor-name-to-layer/expert mapping.
+This is not yet a working Qwen4 Expert Offload engine. The following are not implemented:
+- Qwen4-specific tensor-name-to-layer/expert mapping.
 - Router output integration and expert prefetch prediction.
 - Page-residency feedback and measured working-set/page-fault telemetry.
 - Host expert execution, pinned staging allocation, CUDA DMA, kernels, and event-driven GPU cache eviction.
