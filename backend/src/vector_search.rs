@@ -38,7 +38,7 @@ impl Ord for HeapEntry<'_> {
         other
             .score
             .total_cmp(&self.score)
-            .then_with(|| other.document_id.cmp(&self.document_id))
+            .then_with(|| other.document_id.cmp(self.document_id))
     }
 }
 
@@ -150,7 +150,7 @@ impl VectorIndex {
             right
                 .score
                 .total_cmp(&left.score)
-                .then_with(|| left.document_id.cmp(&right.document_id))
+                .then_with(|| left.document_id.cmp(right.document_id))
         });
 
         results
@@ -234,7 +234,7 @@ pub fn reciprocal_rank_fusion(
         right
             .score
             .total_cmp(&left.score)
-            .then_with(|| left.document_id.cmp(&right.document_id))
+            .then_with(|| left.document_id.cmp(right.document_id))
     });
     results.truncate(top_k);
     results

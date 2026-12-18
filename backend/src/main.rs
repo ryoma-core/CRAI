@@ -6543,7 +6543,7 @@ async fn verify_knowledge_answer_semantics(
     let mut extracted = Vec::new();
     for sentence in answer.split(['.', '!', '?', '\n', '。', '！', '？']) {
         let claim = strip_answer_citation_markers(sentence)
-            .trim_start_matches(|character: char| matches!(character, '#' | '-' | '*' | '>'))
+            .trim_start_matches(['#', '-', '*', '>'])
             .trim()
             .to_string();
         let citation_ids = answer_sentence_citation_ids(sentence);
@@ -7585,9 +7585,7 @@ impl StreamingLlmMetricsGuard {
         // Mark before spawning so cancellation while awaiting the write cannot
         // cause Drop to enqueue a duplicate request-metrics row.
         self.finalized = true;
-        let Some(project_id) = self.project_id.clone() else {
-            return None;
-        };
+        let project_id = self.project_id.clone()?;
         let writer = self.writer.clone();
         let model_id = self.model_id.clone();
         let latency_ms = self.started_at.elapsed().as_secs_f64() * 1000.0;
