@@ -145,6 +145,18 @@ impl TransferCoordinator {
         Ok(())
     }
 
+    /// Completes a submitted record if it is still present. This is useful
+    /// when a shutdown drainer races with a request-side event poller.
+    pub fn complete_if_present(&self, id: TransferId) -> Result<bool, TransferError> {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(record) = state.records.get(&id) else { return Ok(false); };
+        if !record.submitted { return Err(TransferError::NotSubmitted(id)); }
+        let record = state.records.remove(&id).expect("record checked above");
+        state.in_flight_bytes = state.in_flight_bytes.saturating_sub(record.bytes);
+        self.drained.notify_all();
+        Ok(true)
+    }
+
     /// Closes admission atomically. Submitted records remain owned until their
     /// backend completion event is reconciled by the event watcher.
     pub fn begin_shutdown(&self) -> TransferSnapshot {
@@ -236,14 +248,14 @@ impl TransferLease {
 
     /// Call only after the backend completion event confirms the transfer has stopped reading the resource.
     pub fn complete(mut self) -> Result<(), TransferError> {
-        self.coordinator.complete(self.id)?;
+        self.coordinator.complete_if_present(self.id)?;
         self.active = false;
         Ok(())
     }
 
     /// Call only after the backend confirms a submitted transfer was cancelled or drained.
     pub fn abort_after_drain(mut self) -> Result<(), TransferError> {
-        self.coordinator.complete(self.id)?;
+        self.coordinator.complete_if_present(self.id)?;
         self.active = false;
         Ok(())
     }
