@@ -135,7 +135,7 @@ The shallow taxonomy, Navigation Catalog generation, conflict scoring, monthly m
 - No CI, Cargo fmt/check/test, or Clippy execution.
 - No CRAI runtime launch, model loading, Knowledge sync, migration, re-indexing, or database mutation.
 - No changes to master, existing SQLite/Elasticsearch data, embeddings, model weights, or the compatibility launcher.
-- No assumption that the local Qwen4-35B file's exact architecture, quantization, or expert layout is known until its GGUF metadata is inspected.
+- Qwen4-35B-A3B Q4_K_M is the selected inference artifact. The Runtime Core must still parse and validate the actual GGUF architecture, tensor names, quantization types, and expert layout before enabling model-specific routing or offload.
 
 ## E. Experience Learning specification
 
