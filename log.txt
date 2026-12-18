@@ -3,7 +3,7 @@
 Date: 2026-12-18
 Branch: crazy-ai/runtime-core
 Project: CRazy AI
-Status: Repository scope reset; Runtime and Set Database implementation not yet started.
+Status: Repository scope reset complete; Runtime and Set Database implementation not yet started.
 
 ## Approved project direction
 
@@ -18,8 +18,8 @@ Build a Windows-native, Rust-first AI platform consisting of:
 - Windows 11 x64 native execution only.
 - Rust is the primary implementation language.
 - No Docker, Linux, WSL, shell scripts, or container runtime requirements.
-- Do not add PowerShell installer/bootstrap scripts.
-- Retain `bin/crai.ps1` as the established Windows CRAI command compatibility entry for `crai start`, `stop`, `status`, `logs`, and related operations.
+- Do not add PowerShell installer/bootstrap/build/test scripts.
+- Retain `bin/crai.ps1` as the established Windows CRAI command compatibility entry for `crai start`, `stop`, `status`, `logs`, and related operations. Do not casually rewrite its behavior.
 - Do not commit model weights, downloaded Knowledge corpora, generated indexes, or machine-specific runtime data.
 - Do not modify or regenerate existing Knowledge Item, Chunk, Generation, embedding, BM25, HNSW, or Navigation data during initial development.
 - Existing embedding model and vectors are fixed compatibility inputs. No full re-embedding.
@@ -32,6 +32,22 @@ Build a Windows-native, Rust-first AI platform consisting of:
 - GPU: NVIDIA GeForce RTX 4070 SUPER, 12 GB VRAM.
 - RAM: 64 GB.
 - OS: Windows 11 x64.
+
+## Repository cleanup completed
+
+- Replaced the old CRAI README with the CRazy AI Runtime + Set Database project README.
+- Reset this log to a clean CRazy AI work record.
+- Removed Dockerfile, Docker ignore/configuration, OCI compose, Nginx configuration, and the old GitLab CI file.
+- Removed all repository PowerShell scripts except `bin/crai.ps1`.
+- Removed all shell scripts.
+- Removed the Linux-only resource telemetry helper.
+- Kept Rust application source, frontend source, Asset Agent source helpers, Game E2E SDK, documentation, Cargo lockfiles, and reviewed third-party metadata as the starting compatibility baseline.
+- No model files or Knowledge corpus files were migrated or modified.
+- No CRAI services were started and no database/Knowledge data was touched.
+
+### Cleanup caution
+
+Some removed PowerShell helpers may still be referenced by legacy Asset Agent, AppContainer, validation, or maintenance paths. Their call sites must be audited. Any required behavior should be ported to Rust or replaced with a native Windows implementation; do not silently restore a new PowerShell dependency.
 
 ## Work plan
 
@@ -50,8 +66,9 @@ Build a Windows-native, Rust-first AI platform consisting of:
 ### 2026-12-18 - Initial branch scope reset
 
 - Confirmed the target branch is `crazy-ai/runtime-core`; master is not the target for this work.
-- Replaced the project README with the CRazy AI Runtime + Set Database direction.
-- Repository cleanup is being performed as a focused tree update.
-- The existing CRAI command launcher `bin/crai.ps1` is retained.
+- Replaced the root README with the CRazy AI Runtime + Set Database direction.
+- Kept only `bin/crai.ps1` from the repository's PowerShell scripts.
+- Removed shell and Docker/OCI deployment artifacts.
+- Removed Linux-only telemetry helper.
 - No application runtime was started and no existing Knowledge/database data was touched.
-- Pending: inspect retained source references before removing legacy scripts, complete the Windows-native source inventory, then define baseline verification commands.
+- Pending: inspect retained source references, identify broken legacy helper call sites, establish Windows-native build/test entry points, and define baseline verification commands.
