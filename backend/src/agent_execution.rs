@@ -9626,19 +9626,36 @@ fn independent_specialist_consultation_enabled_with_fingerprints(
         && model_fingerprints_are_independent(primary_hash, reviewer_hash, tester_hash)
 }
 
-async fn run_additional_action_cycles(
+struct AdditionalActionCyclesRequest<'a> {
     state: Arc<AppState>,
     project_id: String,
     run_id: String,
     request_payload: Value,
-    feedback: &mut String,
+    feedback: &'a mut String,
     round_one_action_count: usize,
-    all_actions: &mut Vec<AgentAction>,
-    round_two_actions: &mut Vec<AgentAction>,
-    results: &mut Vec<Value>,
-    deferred_actions: &mut bool,
-    context_budgets: &mut Vec<Value>,
+    all_actions: &'a mut Vec<AgentAction>,
+    round_two_actions: &'a mut Vec<AgentAction>,
+    results: &'a mut Vec<Value>,
+    deferred_actions: &'a mut bool,
+    context_budgets: &'a mut Vec<Value>,
+}
+
+async fn run_additional_action_cycles(
+    request: AdditionalActionCyclesRequest<'_>,
 ) -> Result<(), String> {
+    let AdditionalActionCyclesRequest {
+        state,
+        project_id,
+        run_id,
+        request_payload,
+        feedback,
+        round_one_action_count,
+        all_actions,
+        round_two_actions,
+        results,
+        deferred_actions,
+        context_budgets,
+    } = request;
     let mut stopped_early = false;
     for cycle in 0..MAX_ADDITIONAL_FOLLOWUP_STEPS {
         if all_actions.len() >= MAX_TOTAL_ACTIONS {
@@ -13012,19 +13029,19 @@ pub async fn process_chat_response(
                                     } else {
                                         let mut cycle_feedback = analysis.clone();
                                         let mut cycle_budgets = Vec::new();
-                                        match run_additional_action_cycles(
-                                            state.clone(),
-                                            project_id.clone(),
-                                            run_id.clone(),
-                                            request_payload.clone(),
-                                            &mut cycle_feedback,
-                                            offset,
-                                            &mut actions,
-                                            &mut round_two_actions,
-                                            &mut results,
-                                            &mut deferred_actions,
-                                            &mut cycle_budgets,
-                                        )
+                                        match run_additional_action_cycles(AdditionalActionCyclesRequest {
+                                            state: state.clone(),
+                                            project_id: project_id.clone(),
+                                            run_id: run_id.clone(),
+                                            request_payload: request_payload.clone(),
+                                            feedback: &mut cycle_feedback,
+                                            round_one_action_count: offset,
+                                            all_actions: &mut actions,
+                                            round_two_actions: &mut round_two_actions,
+                                            results: &mut results,
+                                            deferred_actions: &mut deferred_actions,
+                                            context_budgets: &mut cycle_budgets,
+                                        })
                                         .await
                                         {
                                             Err(error) => {
@@ -15530,19 +15547,19 @@ pub(crate) async fn resume_run_impl(
     if execution_error.is_none() && round2.is_some() && !tool_feedback.is_empty() {
         let mut round_two_actions = round2.clone().unwrap_or_default();
         let round_one_action_count = round1.as_ref().map(Vec::len).unwrap_or(0);
-        if let Err(error) = run_additional_action_cycles(
-            state.clone(),
-            project_id.clone(),
-            run_id.clone(),
-            request_payload.clone(),
-            &mut tool_feedback,
+        if let Err(error) = run_additional_action_cycles(AdditionalActionCyclesRequest {
+            state: state.clone(),
+            project_id: project_id.clone(),
+            run_id: run_id.clone(),
+            request_payload: request_payload.clone(),
+            feedback: &mut tool_feedback,
             round_one_action_count,
-            &mut all_actions,
-            &mut round_two_actions,
-            &mut results,
-            &mut deferred_actions,
-            &mut followup_context_budgets,
-        )
+            all_actions: &mut all_actions,
+            round_two_actions: &mut round_two_actions,
+            results: &mut results,
+            deferred_actions: &mut deferred_actions,
+            context_budgets: &mut followup_context_budgets,
+        })
         .await
         {
             execution_error = Some(error);
