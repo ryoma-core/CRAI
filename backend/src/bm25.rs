@@ -124,7 +124,10 @@ impl Bm25Index {
     #[cfg(test)]
     pub fn document_frequency(&self, term: &str) -> usize {
         let normalized = term.to_lowercase();
-        self.inverted_index.get(&normalized).map(Vec::len).unwrap_or(0)
+        self.inverted_index
+            .get(&normalized)
+            .map(Vec::len)
+            .unwrap_or(0)
     }
 
     pub fn search(&self, query: &str, top_k: usize) -> Vec<SearchResult> {
