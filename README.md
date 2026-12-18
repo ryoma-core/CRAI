@@ -21,8 +21,20 @@ A persistent Set-oriented database, not a serialized HashSet:
 - Stable Set/Element identity and set algebra.
 - Relationships, adjacency, compact ID sets, bitmaps, and posting lists.
 - Metadata, full-text, filtered, and vector/ANN retrieval.
-- WAL, transactions, concurrency control, crash recovery, snapshots, and compaction.
-- Bounded page cache, streaming I/O, and predictable memory budgets.
+- Immutable knowledge and experience records with explicit provenance, lifecycle, and taxonomy links.
+- Bounded page/block readers, cache, and streaming I/O.
+- Transaction, recovery, snapshot, and compaction semantics remain subject to owner approval before the physical storage format is implemented.
+
+### Experience Learning
+CRazy AI accumulates verified outcomes from its own problem-solving work. This is experience learning, not automatic model-weight training:
+- Reader retrieves existing Knowledge and Experience before an Agent acts.
+- Solver performs the task and captures observations, actions, and outcome.
+- Validator distinguishes attempted, observed, reproduced, and regression-verified results.
+- Writer links accepted Experience to existing Categories and Knowledge Elements, preferring reuse over taxonomy growth.
+- Conflicts, environment scope, provenance, supersession, and sensitive-data controls are explicit.
+- Future requests retrieve bounded, applicable experience instead of loading the full database into model context.
+
+See [the Experience Learning architecture](docs/engineering/SET_DATABASE_EXPERIENCE_LEARNING.md) and [the Runtime reference matrix](docs/engineering/CRAZY_AI_RUNTIME_REFERENCE_MATRIX.md).
 
 ### CRAI compatibility and migration
 The Set Database will ultimately replace SQLite and Elasticsearch responsibilities only after read/write parity, recovery, performance, and rollback acceptance. Existing Item, Chunk, Generation IDs, embeddings, BM25, HNSW, Navigation, and provenance semantics are compatibility requirements. No re-embedding and no destructive cutover.
@@ -39,8 +51,6 @@ We selectively study and adopt ideas from:
 - **KTransformers**: heterogeneous CPU/GPU MoE execution.
 
 We adopt architecture and algorithms, not unreviewed source dumps. Any source reuse requires license/provenance review. Reference performance numbers are not assumed to apply to CRazy AI or its hardware.
-
-See [the Runtime reference matrix](docs/engineering/CRAZY_AI_RUNTIME_REFERENCE_MATRIX.md) for decisions and boundaries.
 
 ## Platform
 
@@ -60,11 +70,13 @@ See [the Runtime reference matrix](docs/engineering/CRAZY_AI_RUNTIME_REFERENCE_M
 - Cancellation and shutdown must release owned resources.
 - Never assume all MoE architectures, quantization formats, or MTP layouts are interchangeable.
 - Keep SQLite/Elasticsearch and existing Knowledge artifacts intact until migration acceptance.
+- Treat LLM output as a candidate, not verified knowledge; only evidence-backed experiences may be promoted.
+- Keep model weights, canonical knowledge records, experience records, and derived indexes independently versioned.
 
 ## Current implementation
 
 The isolated runtime-core crate now contains backend-neutral contracts, RAII resource reservations, paged-KV metadata ownership, model lifecycle, a bounded priority scheduler, a RuntimeCore coordinator, a bounded GGUF metadata/tensor-directory reader with architecture/MoE/MTP descriptor extraction, a Windows read-only mmap WeightManager that allows concurrent readers while denying write/delete opens, with region lifetime ownership, an event-owned transfer staging coordinator, an expert hot-set planner with peer-residency exclusion, a prefill/decode iteration planner with reserved prefill capacity, an LRU conversation-slot manager, a multi-tier placement planner, and normalized runtime telemetry. RuntimeCore coordinates admission, backend lifecycle, cancellation, in-flight ownership, and request telemetry. These are control-plane and memory-lifetime primitives, not tensor kernels or a production inference engine. GGUF tensor byte extents are computed for a pinned subset of GGML types; known payload ranges are checked for overlap, while unknown/newer formats remain explicitly unknown rather than guessed. Tensor payloads are not yet connected to GPU execution.
 
-The next runtime work is partial/windowed mapping, verified tensor-size/layout interpretation, llama.cpp adapter parity, backend-backed KV allocation, and real CUDA event/transfer integration. The current telemetry and transfer modules provide normalized contracts but still need live backend measurements and driver events. Set Database design and implementation proceed alongside, without touching existing Knowledge data.
+The next runtime work is partial/windowed mapping, verified tensor-size/layout interpretation, llama.cpp adapter parity, backend-backed KV allocation, and real CUDA event/transfer integration. The Experience Learning document is an architecture specification only; Writer, Validator, Experience persistence, and Set Database storage are not implemented yet.
 
 See [log.txt](./log.txt) for the current implementation and verification record.

@@ -190,3 +190,19 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 - The current ExpertCachePlanner uses a bare u32 expert ID. This is insufficient as a canonical identity if IDs are layer-local; layer_index + expert_index should be adopted before model-specific expert routing.
 - The review document also records the limitations of unknown GGML tensor types, whole-file mapping, policy-only KV/batching/placement, and telemetry not yet connected to real hardware.
 - No compile, formatting, tests, Clippy, or CI were run. No runtime, model, Knowledge store, or existing database was touched.
+
+
+## Set Database Experience Learning architecture
+
+- Added `docs/engineering/SET_DATABASE_EXPERIENCE_LEARNING.md` to specify the user's intended learning loop: CRAI retrieves existing Knowledge/Experience, solves a task, captures the outcome, validates evidence, and uses Writer to attach accepted Experience to existing Categories and Knowledge Elements.
+- Explicitly distinguished canonical Knowledge ("what is understood") from Experience ("what happened during a concrete task, under which environment, and with what verified outcome").
+- Defined candidate lifecycle states: Captured, Normalized, Validated, Accepted, Superseded, Rejected, and Quarantined. Verification levels distinguish unverified output from observed, reproduced, regression-verified, and externally corroborated outcomes.
+- Defined a logical Experience record with task/execution linkage, environment, problem, observations, actions, outcome, evidence references, applicability, limitations, confidence, provenance, lifecycle, and supersession/conflict links.
+- Writer is reuse-first: it should attach experiences to existing taxonomy, detect duplicates/conflicts, and propose new Categories only when existing categories cannot represent the knowledge. It must not silently overwrite Knowledge.
+- Added retrieval requirements for environment/version applicability, verification strength, outcomes, limitations, provenance, and supersession. Future context must remain bounded; the full Set Database must never be loaded into the prompt.
+- Added trust boundaries: permission to read external data is distinct from permission to persist it. Approval is bound to the exact target and payload digest; physical storage commits are not individually user-approved.
+- Recorded failure modes: hallucinated fixes, environment mismatch, taxonomy explosion, stale recommendations, context bloat, sensitive-data leakage, self-confirming agent loops, contradictory results, and partial commits.
+- This is an architecture specification only. No Writer, Validator, Experience persistence, Set DB physical format, runtime integration, model training, or database migration was implemented.
+- Updated README and design review to reflect the Experience Learning subsystem and its unresolved owner decisions.
+- No CI, Cargo fmt/check/test, Clippy, CRAI runtime, Knowledge sync, database mutation, model loading, or master modification was performed.
+- Remaining architecture decisions include WAL versus Copy-on-Write commit model, writer concurrency/durability, Set/Element identity, embedding fidelity/ANN acceptance, backend boundary, layer-scoped expert identity, and evidence retention/approval policy.

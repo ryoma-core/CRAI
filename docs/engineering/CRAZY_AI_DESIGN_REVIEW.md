@@ -59,6 +59,25 @@ This document separates implementation defects from architectural choices. The r
 
 **Owner decision required:** Should host-resident experts be demand-paged directly from mmap, or copied into an explicit managed host cache before CPU execution? This materially changes memory accounting and I/O scheduling.
 
+### 7. Experience learning and Writer authority
+
+**Problem:** Agent-generated conclusions can be wrong, environment-specific, duplicated, sensitive, or contradicted by later evidence. Automatically writing every successful-looking answer into durable Knowledge would poison future retrieval.
+
+**Proposed rule:** distinguish canonical Knowledge from task Experience. A task creates a candidate Experience with environment, observations, actions, outcome, evidence references, applicability, verification level, and lifecycle state. Validator determines whether the candidate is supported. Writer links accepted Experience to existing Categories and Knowledge Elements, preferring reuse over new taxonomy branches. Conflicts and supersession are explicit; no silent overwrite.
+
+**Owner decision required:**
+- Which verification levels may be persisted automatically, and which require approval?
+- Can Writer create new Categories automatically, or must taxonomy expansion be approved?
+- Should routine Experience records be private to the local workspace by default, with promotion to shared Knowledge requiring approval?
+
+### 8. Evidence, retention, and privacy boundary
+
+**Problem:** Logs and task artifacts can contain credentials, tokens, personal data, proprietary source, or data the agent was only permitted to read temporarily. Persisting raw evidence without controls creates a data-leak and retention risk.
+
+**Proposed rule:** store redacted evidence references, not unrestricted raw transcripts by default. Attach source, access label, retention policy, and content digest. Separate permission to read a source from permission to persist its content. Support tombstones and audit history for authorized removal.
+
+**Owner decision required:** define default retention for raw evidence, candidate Experiences, and accepted Experiences, plus the approval boundary for external-source persistence.
+
 ## B. Implementation risks found during source review
 
 1. **GGUF type coverage is intentionally incomplete.** Unknown GGML types have no trusted byte length. A model containing an unknown type cannot receive full tensor-range validation or safe tensor-region mapping until that type's layout is reviewed.
@@ -69,7 +88,8 @@ This document separates implementation defects from architectural choices. The r
 6. **KV cache is metadata ownership only.** No device allocation, paged attention kernel, prefix-cache backend bridge, or spill path exists yet.
 7. **BatchPlanner is a policy planner only.** It does not perform continuous batching or guarantee backend scheduling behavior.
 8. **Telemetry is partly backend supplied.** Memory, KV, transfer, and expert counters are not yet connected to real Windows/CUDA measurements.
-9. **No source has been compiled or tested after these edits.** Rust formatting, compilation, tests, and Clippy remain unverified because CI/validation was intentionally not run.
+9. **Experience capture, validation, Writer, and persistence are not implemented.** The new experience-learning document is a logical architecture specification, not a working self-learning subsystem.
+10. **No source has been compiled or tested after these edits.** Rust formatting, compilation, tests, and Clippy remain unverified because CI/validation was intentionally not run.
 
 ## C. Work that can proceed without owner decisions
 
@@ -79,6 +99,7 @@ This document separates implementation defects from architectural choices. The r
 - Implement bounded/windowed Windows mapping with explicit alignment and view-lifetime rules.
 - Define backend conformance tests using a fake backend before integrating a real engine.
 - Specify Set Database invariants and crash-state diagrams, but defer on-disk format and transaction semantics until section A decisions are confirmed.
+- Implement Experience candidate schemas, validation policy contracts, and taxonomy-linking logic without selecting the physical persistence format.
 
 ## D. Explicit non-goals during this review
 
@@ -86,3 +107,9 @@ This document separates implementation defects from architectural choices. The r
 - No CRAI runtime launch, model loading, Knowledge sync, migration, re-indexing, or database mutation.
 - No changes to master, existing SQLite/Elasticsearch data, embeddings, model weights, or the compatibility launcher.
 - No assumption that the local Qwen4-35B file's exact architecture, quantization, or expert layout is known until its GGUF metadata is inspected.
+
+## E. Experience Learning specification
+
+See [SET_DATABASE_EXPERIENCE_LEARNING.md](./SET_DATABASE_EXPERIENCE_LEARNING.md) for the complete lifecycle, logical record, Writer rules, retrieval ranking, taxonomy invariants, safety boundaries, failure modes, and implementation sequence.
+
+The design intentionally describes accumulated verified problem-solving experience. It does not propose bulk document training or automatic modification of LLM weights.
