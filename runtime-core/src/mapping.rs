@@ -17,6 +17,7 @@ mod windows {
 
     const PAGE_READONLY: u32 = 0x02;
     const FILE_MAP_READ: u32 = 0x0004;
+    const FILE_SHARE_READ: u32 = 0x00000001;
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -76,7 +77,7 @@ mod windows {
         len: usize,
     }
 
-    // The view is read-only, and the file handle denies concurrent write/delete opens.
+    // The view is read-only; sharing permits other readers but denies write/delete opens.
     // The mapping can therefore be shared for immutable reads across worker threads.
     unsafe impl Send for MappedFile {}
     unsafe impl Sync for MappedFile {}
@@ -90,8 +91,9 @@ mod windows {
     impl MappedFile {
         pub fn open(path: impl AsRef<Path>) -> Result<Self, MappingError> {
             let path = path.as_ref().canonicalize()?;
-            // Exclusive sharing denies concurrent file handles that could mutate or truncate the mapped view.
-            let file = OpenOptions::new().read(true).share_mode(0).open(&path)?;
+            // Permit concurrent read-only consumers (including a separate inference backend),
+            // while denying write/delete opens that could invalidate the mapped view.
+            let file = OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&path)?;
             let file_len = file.metadata()?.len();
             if file_len == 0 { return Err(MappingError::EmptyFile); }
             let len = usize::try_from(file_len).map_err(|_| MappingError::FileTooLarge)?;
@@ -171,7 +173,7 @@ mod windows {
 
         pub fn map_file(&self, path: impl AsRef<Path>) -> Result<Arc<MappedFile>, MappingError> {
             let canonical = path.as_ref().canonicalize()?;
-            // Serialize creation because each mapping holds an exclusive file lock.
+            // Serialize creation so one canonical path has one manager-owned mapping.
             let mut files = self.files.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(existing) = files.get(&canonical).cloned() {
                 return Ok(existing);
@@ -234,6 +236,23 @@ mod windows {
             assert_eq!(manager.snapshot().mapped_files, 0);
             drop(region);
             drop(mapped);
+            fs::remove_file(path).unwrap();
+        }
+
+        #[test]
+        fn mapping_allows_other_readers_but_denies_writers() {
+            let path = temp_file();
+            let manager = WeightManager::new();
+            manager.map_file(&path).unwrap();
+
+            let reader = OpenOptions::new().read(true).open(&path);
+            assert!(reader.is_ok(), "concurrent read-only access should be allowed");
+
+            let writer = OpenOptions::new().write(true).open(&path);
+            assert!(writer.is_err(), "write access must be denied while mapped");
+
+            drop(reader);
+            manager.unmap_file(&path).unwrap();
             fs::remove_file(path).unwrap();
         }
 
