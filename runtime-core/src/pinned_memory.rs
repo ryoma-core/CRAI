@@ -233,6 +233,8 @@ mod tests {
     struct FakeCudaAdapter { complete: AtomicBool, context: u64 }
     impl CudaTransferAdapter for FakeCudaAdapter {
         fn context_id(&self) -> u64 { self.context }
+        fn begin_shutdown(&self) -> Result<(), CudaTransferError> { Ok(()) }
+        fn synchronize(&self) -> Result<(), CudaTransferError> { Ok(()) }
         fn submit_host_to_device(&self, source: *const u8, _destination: &CudaDeviceBuffer, _bytes: u64) -> Result<CudaTransferEvent, CudaTransferError> {
             if source.is_null() { return Err(CudaTransferError::Backend("null source".into())); }
             Ok(CudaTransferEvent(7))
@@ -244,6 +246,90 @@ mod tests {
             self.complete.store(true, Ordering::SeqCst);
             Ok(())
         }
+    }
+
+    #[test]
+    fn cuda_shutdown_closes_admission_and_waits_for_device_allocations() {
+        use std::time::Duration;
+
+        let context_drops = Arc::new(AtomicUsize::new(0));
+        let context = CudaContext::new(Arc::new(FakeContextOwner {
+            id: 61, device: 0, drops: context_drops.clone(),
+        }));
+        let device_drops = Arc::new(AtomicUsize::new(0));
+        let allocation = Box::new(FakeDeviceAllocationOwner {
+            context_id: 61, bytes: 32, handle: 21, drops: device_drops.clone(),
+        });
+        let buffer = Arc::new(CudaDeviceBuffer::new(context.clone(), allocation).unwrap());
+        assert_eq!(context.snapshot().live_allocations, 1);
+
+        let transfers = TransferCoordinator::default();
+        let adapter: Arc<dyn CudaTransferAdapter> =
+            Arc::new(FakeCudaAdapter { complete: AtomicBool::new(true), context: 61 });
+        let mut shutdown = CudaShutdownCoordinator::new(context.clone(), transfers.clone(), adapter).unwrap();
+        assert_eq!(shutdown.begin_shutdown().unwrap().accepting_submissions, false);
+        assert_eq!(context.snapshot().accepting_allocations, false);
+
+        let rejected = CudaDeviceBuffer::new(
+            context.clone(),
+            Box::new(FakeDeviceAllocationOwner {
+                context_id: 61, bytes: 8, handle: 22,
+                drops: Arc::new(AtomicUsize::new(0)),
+            }),
+        );
+        assert!(matches!(rejected, Err(CudaTransferError::ContextShuttingDown)));
+        assert_eq!(context.snapshot().live_allocations, 1);
+
+        drop(buffer);
+        let report = shutdown.finish(Duration::from_millis(20)).unwrap();
+        assert_eq!(report.transfers.active_transfers, 0);
+        assert_eq!(report.context.live_allocations, 0);
+        assert_eq!(device_drops.load(Ordering::SeqCst), 1);
+        drop(shutdown);
+        drop(context);
+        assert_eq!(context_drops.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn cuda_shutdown_timeout_preserves_live_device_allocation() {
+        use std::time::Duration;
+
+        let context = CudaContext::new(Arc::new(FakeContextOwner {
+            id: 62, device: 0, drops: Arc::new(AtomicUsize::new(0)),
+        }));
+        let buffer = CudaDeviceBuffer::new(
+            context.clone(),
+            Box::new(FakeDeviceAllocationOwner {
+                context_id: 62, bytes: 16, handle: 23,
+                drops: Arc::new(AtomicUsize::new(0)),
+            }),
+        ).unwrap();
+        let transfers = TransferCoordinator::default();
+        let adapter: Arc<dyn CudaTransferAdapter> =
+            Arc::new(FakeCudaAdapter { complete: AtomicBool::new(true), context: 62 });
+        let mut shutdown = CudaShutdownCoordinator::new(context, transfers, adapter).unwrap();
+        shutdown.begin_shutdown().unwrap();
+
+        assert_eq!(
+            shutdown.finish(Duration::from_millis(1)),
+            Err(CudaTransferError::ContextShutdownTimeout { live_allocations: 1 })
+        );
+        drop(buffer);
+        assert!(shutdown.finish(Duration::from_millis(20)).is_ok());
+    }
+
+    #[test]
+    fn cuda_shutdown_requires_explicit_begin() {
+        use std::time::Duration;
+
+        let context = CudaContext::new(Arc::new(FakeContextOwner {
+            id: 63, device: 0, drops: Arc::new(AtomicUsize::new(0)),
+        }));
+        let transfers = TransferCoordinator::default();
+        let adapter: Arc<dyn CudaTransferAdapter> =
+            Arc::new(FakeCudaAdapter { complete: AtomicBool::new(true), context: 63 });
+        let shutdown = CudaShutdownCoordinator::new(context, transfers, adapter).unwrap();
+        assert_eq!(shutdown.finish(Duration::from_millis(1)), Err(CudaTransferError::ShutdownNotStarted));
     }
 
     #[test]
@@ -291,6 +377,8 @@ mod tests {
     struct RejectingCudaAdapter { context: u64 }
     impl CudaTransferAdapter for RejectingCudaAdapter {
         fn context_id(&self) -> u64 { self.context }
+        fn begin_shutdown(&self) -> Result<(), CudaTransferError> { Ok(()) }
+        fn synchronize(&self) -> Result<(), CudaTransferError> { Ok(()) }
         fn submit_host_to_device(
             &self,
             _source: *const u8,
@@ -342,6 +430,8 @@ mod tests {
     }
     impl CudaTransferAdapter for DropObservedCudaAdapter {
         fn context_id(&self) -> u64 { self.context }
+        fn begin_shutdown(&self) -> Result<(), CudaTransferError> { Ok(()) }
+        fn synchronize(&self) -> Result<(), CudaTransferError> { Ok(()) }
         fn submit_host_to_device(
             &self,
             _source: *const u8,
