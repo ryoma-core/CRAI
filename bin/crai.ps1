@@ -14,6 +14,8 @@ param(
     [string]$ElasticsearchUrl = $(if ($env:CRAI_ELASTICSEARCH_URL) { $env:CRAI_ELASTICSEARCH_URL } else { "http://127.0.0.1:9200" }),
     [ValidateRange(30, 600)]
     [int]$ElasticsearchStartupTimeoutSec = 180,
+    [ValidateSet("1g", "2g", "4g", "8g")]
+    [string]$ElasticsearchHeapSize = $(if ($env:CRAI_ELASTICSEARCH_HEAP_SIZE) { $env:CRAI_ELASTICSEARCH_HEAP_SIZE } else { "2g" }),
     [string]$LegacyLauncher = (Join-Path $PSScriptRoot "crai-legacy.ps1")
 )
 
@@ -25,6 +27,9 @@ $ElasticsearchHome = if ($env:CRAI_ELASTICSEARCH_HOME) {
     Join-Path $env:LOCALAPPDATA "CRAI\Elasticsearch"
 }
 $ElasticsearchVersion = "9.6.0"
+$ElasticsearchConfigRoot = Join-Path (Join-Path $ElasticsearchHome "elasticsearch-$ElasticsearchVersion") "config"
+$ElasticsearchJvmOptionsDirectory = Join-Path $ElasticsearchConfigRoot "jvm.options.d"
+$ElasticsearchCraiJvmOptionsPath = Join-Path $ElasticsearchJvmOptionsDirectory "crai.options"
 $ElasticsearchBatch = Join-Path (Join-Path $ElasticsearchHome "elasticsearch-$ElasticsearchVersion") "bin\elasticsearch.bat"
 $RuntimeRoot = if ($env:CRAI_HOME) { Join-Path $env:CRAI_HOME "runtime" } else { Join-Path $env:LOCALAPPDATA "CRAI\runtime" }
 $ElasticsearchStdout = Join-Path $RuntimeRoot "elasticsearch.stdout.log"
@@ -54,7 +59,20 @@ function Test-ElasticsearchIdentity {
     }
 }
 
+function Ensure-CraiElasticsearchHeapOptions {
+    if (Test-Path -LiteralPath $ElasticsearchCraiJvmOptionsPath -PathType Leaf) {
+        Write-Host "[CRAI] Preserving existing Elasticsearch JVM options: $ElasticsearchCraiJvmOptionsPath" -ForegroundColor DarkGray
+        return
+    }
+
+    New-Item -ItemType Directory -Force -Path $ElasticsearchJvmOptionsDirectory | Out-Null
+    @("-Xms$ElasticsearchHeapSize", "-Xmx$ElasticsearchHeapSize") |
+        Set-Content -LiteralPath $ElasticsearchCraiJvmOptionsPath -Encoding ASCII
+    Write-Host "[CRAI] Set Elasticsearch JVM heap to $ElasticsearchHeapSize (Xms=Xmx)." -ForegroundColor Cyan
+}
+
 function Start-CraiElasticsearch {
+    Ensure-CraiElasticsearchHeapOptions
     $existing = Test-ElasticsearchIdentity
     if ($existing) {
         $health = Get-ElasticsearchHealth
