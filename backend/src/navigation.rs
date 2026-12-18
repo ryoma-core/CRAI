@@ -1359,34 +1359,54 @@ pub async fn search(
     }
 
     if source_enabled(&request, "knowledge") {
-        // Navigation selects candidate Chunk references from its SQLite catalog.
-        // Chunk bodies are loaded only by /resolve through the byte-range locator.
-        let rows = sqlx::query(
-            "SELECT namespace,native_id,display_label,metadata_json
-             FROM navigation_source_catalog
-             WHERE source_kind='knowledge_chunk'
-               AND lower(display_label) LIKE ?
-             ORDER BY display_label,native_id
-             LIMIT ?",
+        let ranked = search_knowledge_chunk_refs(
+            &state.agent_db,
+            &state.knowledge_root,
+            vec![query.to_string()],
+            limit,
         )
-        .bind(&pattern)
-        .bind(limit as i64)
-        .fetch_all(&state.agent_db)
         .await
         .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         searched.push("knowledge".into());
-        for row in rows {
-            let metadata_json: String = row.try_get("metadata_json").unwrap_or_default();
-            let metadata = serde_json::from_str::<Value>(&metadata_json).unwrap_or(Value::Null);
-            let locator = metadata.get("locator").cloned().unwrap_or(Value::Null);
+        for reference in ranked {
+            let Some((document_id, chunk_index)) =
+                parse_knowledge_chunk_reference(&reference.chunk_id)
+            else {
+                continue;
+            };
+            let row = sqlx::query(
+                "SELECT namespace,display_label FROM navigation_source_catalog
+                 WHERE source_kind='knowledge_item' AND native_id=?
+                 ORDER BY updated_at DESC LIMIT 1",
+            )
+            .bind(&document_id)
+            .fetch_optional(&state.agent_db)
+            .await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            let Some(row) = row else {
+                continue;
+            };
+            let generation_id: String = row
+                .try_get("namespace")
+                .unwrap_or_default();
+            let source_path: String = row
+                .try_get("display_label")
+                .unwrap_or_default();
             hits.push(json!({
                 "source_kind":"knowledge_chunk",
-                "source_id":row.try_get::<String,_>("native_id").unwrap_or_default(),
-                "namespace":row.try_get::<String,_>("namespace").unwrap_or_default(),
-                "generation_id":locator.get("generation_id"),
-                "source_path":row.try_get::<String,_>("display_label").unwrap_or_default(),
-                "locator":locator,
-                "snippet":metadata.get("source_path")
+                "source_id":reference.chunk_id,
+                "namespace":document_id,
+                "generation_id":generation_id,
+                "source_path":source_path,
+                "chunk_index":chunk_index,
+                "score":reference.score,
+                "locator":{
+                    "artifact":format!("documents/{document_id}.jsonl"),
+                    "generation_id":generation_id,
+                    "document_id":document_id,
+                    "chunk_index":chunk_index
+                },
+                "snippet":source_path
             }));
         }
     }
