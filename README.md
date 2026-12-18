@@ -113,7 +113,7 @@ See [log.txt](./log.txt) for the current implementation and verification record.
 
 - Added a backend-provided `PinnedHostMemoryProvider` contract and RAII `PinnedHostBuffer`. A concrete provider must use the selected backend's supported page-locked allocation/registration API; Windows `VirtualLock` is not treated as CUDA-pinned memory.
 - Pinned allocations reserve both total Host RAM and Pinned Host RAM before allocation. Provider allocation lifetime and both budget charges remain held while any Arc owner or submitted transfer retains the buffer.
-- The H2D retention helper reserves transfer capacity and keeps the pinned source alive. It does not submit CUDA DMA or fabricate completion events. A concrete CUDA adapter must mark submission and release the transfer lease only after its event confirms completion.
+- The generic H2D retention helper reserves transfer capacity and keeps the pinned source alive without submitting DMA. The context-aware `submit_host_to_device` path additionally retains the destination allocation and context until the adapter's completion event is confirmed.
 - A fake provider exercises ownership and accounting contracts only; actual CUDA pinning, DMA, event polling, and D2H support remain unimplemented.
 
 
