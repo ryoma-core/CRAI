@@ -2082,19 +2082,30 @@ pub async fn resolve(
                     "knowledge_chunk resolution requires namespace=document_id and generation_id",
                 ));
             };
+            let Some((resolved_document_id, chunk_index)) =
+                parse_knowledge_chunk_reference(&request.source_id)
+            else {
+                return Err(error(StatusCode::BAD_REQUEST, "invalid Knowledge Chunk ID"));
+            };
+            if resolved_document_id != document_id {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "Knowledge Chunk ID does not belong to the requested Item",
+                ));
+            }
             let catalog_row = sqlx::query(
-                "SELECT metadata_json FROM navigation_source_catalog
-                 WHERE source_kind='knowledge_chunk' AND namespace=? AND native_id=?",
+                "SELECT namespace,metadata_json FROM navigation_source_catalog
+                 WHERE source_kind='knowledge_item' AND native_id=? AND namespace=?",
             )
             .bind(document_id)
-            .bind(&request.source_id)
+            .bind(generation_id)
             .fetch_optional(&state.agent_db)
             .await
             .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?
             .ok_or_else(|| {
                 error(
                     StatusCode::NOT_FOUND,
-                    "Knowledge Chunk is not in the Navigation catalog",
+                    "Knowledge Item is not in the Navigation catalog",
                 )
             })?;
             let metadata_json: String = catalog_row
@@ -2102,42 +2113,19 @@ pub async fn resolve(
                 .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
             let metadata: Value = serde_json::from_str(&metadata_json)
                 .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            let locator = metadata
-                .get("locator")
-                .ok_or_else(|| error(StatusCode::CONFLICT, "Knowledge Chunk locator is missing"))?;
-            if locator.get("generation_id").and_then(Value::as_str) != Some(generation_id)
-                || locator.get("artifact").and_then(Value::as_str) != Some("chunks.jsonl")
-            {
+            let expected_artifact = format!("documents/{document_id}.jsonl");
+            if metadata.get("artifact").and_then(Value::as_str) != Some(expected_artifact.as_str()) {
                 return Err(error(
                     StatusCode::CONFLICT,
-                    "Knowledge Chunk locator generation mismatch",
+                    "Knowledge Item artifact locator mismatch",
                 ));
             }
-            let byte_offset = locator
-                .get("byte_offset")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| {
-                    error(
-                        StatusCode::CONFLICT,
-                        "Knowledge Chunk byte offset is missing",
-                    )
-                })?;
-            let byte_length = locator
-                .get("byte_length")
-                .and_then(Value::as_u64)
-                .ok_or_else(|| {
-                    error(
-                        StatusCode::CONFLICT,
-                        "Knowledge Chunk byte length is missing",
-                    )
-                })?;
-            load_generation_chunk(
+            load_generation_chunk_by_index(
                 &state.knowledge_root,
                 generation_id,
                 document_id,
-                &request.source_id,
-                byte_offset,
-                byte_length,
+                chunk_index,
+                MAX_CHUNK_LOCATOR_BYTES as usize,
             )
             .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?
             .map(|chunk| {
