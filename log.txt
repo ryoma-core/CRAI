@@ -171,3 +171,13 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 - Added a synthetic regression test for two known Q4_0 tensor payloads with the same offset.
 - Unknown GGML tensor types still have no trusted byte extent, so overlap with those payloads cannot be proven or rejected. Such models must not be treated as fully range-validated until every encountered type has a reviewed layout.
 - Validation remains source-level only: no Cargo fmt, check, test, Clippy, or CI was run, per user direction.
+
+
+## Windows mapping interoperability correction
+
+- Changed the mapped model file's Windows share mode from fully exclusive to read-sharing only.
+- Concurrent read-only consumers can now open the same model file while WeightManager holds its mapping. New write/delete opens remain denied, preserving the immutability assumption behind the shared read-only view.
+- Added a Windows-only regression test that expects a second read-only open to succeed and a write open to fail while mapped.
+- This removes an unnecessary incompatibility with a separate read-only inference backend, but does not itself integrate or coordinate llama.cpp process lifecycle.
+- Mapping remains whole-file; windowed mapping and actual page-residency telemetry are still open work.
+- No Windows test was executed; the test is authored only.
