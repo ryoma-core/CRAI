@@ -415,7 +415,7 @@ impl std::fmt::Display for CudaTransferError {
             Self::InvalidByteCount => f.write_str("CUDA transfer byte count exceeds pinned source"),
             Self::InvalidDeviceAllocation => f.write_str("CUDA device allocation must be non-empty"),
             Self::DestinationTooSmall { requested_bytes, available_bytes } => write!(f, "CUDA destination has {available_bytes} bytes, but {requested_bytes} were requested"),
-            Self::DeviceContextMismatch { expected, actual } => write!(f, "CUDA device allocation belongs to context {actual}, expected context {expected}"),
+            Self::DeviceContextMismatch { expected, actual } => write!(f, "CUDA context mismatch: expected context {expected}, got context {actual}"),
             Self::Transfer(error) => write!(f, "transfer coordinator error: {error}"),
             Self::Backend(message) => write!(f, "CUDA transfer backend error: {message}"),
         }
@@ -426,10 +426,11 @@ impl From<TransferError> for CudaTransferError {
     fn from(value: TransferError) -> Self { Self::Transfer(value) }
 }
 
-/// Contract for a future CUDA implementation. Implementations must enqueue an
-/// asynchronous H2D copy on their selected stream and report completion only
-/// after the device no longer reads the host source. No CUDA runtime is linked
-/// by this trait and no concrete adapter is included in this crate.
+/// Contract for a future CUDA implementation. The adapter must operate on
+/// the same stable context identity as the destination allocation. Implementations
+/// enqueue asynchronous H2D work and report completion only after the device no
+/// longer reads the host source. Returning Err from submission guarantees that
+/// no DMA was queued. No CUDA runtime is linked by this trait.
 pub trait CudaTransferAdapter: Send + Sync {
     /// Stable identity of the native context used by this adapter.
     fn context_id(&self) -> u64;
