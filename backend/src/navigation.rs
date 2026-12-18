@@ -2542,6 +2542,24 @@ mod tests {
         assert_eq!(first["projects_indexed"], 1);
         assert_eq!(first["knowledge_items_indexed"], 1);
         assert_eq!(first["knowledge_chunks_indexed"], 1);
+        let locator_json: String = sqlx::query_scalar(
+            "SELECT metadata_json FROM navigation_source_catalog
+             WHERE source_kind='knowledge_chunk' AND native_id=?",
+        )
+        .bind(format!("{document_id}:0"))
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let locator_metadata: Value = serde_json::from_str(&locator_json).unwrap();
+        let locator = &locator_metadata["locator"];
+        assert_eq!(locator["artifact"], "chunks.jsonl");
+        assert_eq!(locator["generation_id"], generation_id);
+        let offset = locator["byte_offset"].as_u64().unwrap() as usize;
+        let length = locator["byte_length"].as_u64().unwrap() as usize;
+        let artifact = fs::read(generation_dir.join("chunks.jsonl")).unwrap();
+        let located_chunk: Value = serde_json::from_slice(&artifact[offset..offset + length]).unwrap();
+        assert_eq!(located_chunk["chunk_id"], format!("{document_id}:0"));
+        assert_eq!(located_chunk["content"], "Navigation fixture content");
         assert_eq!(first["workspace_files_indexed"], 1);
         assert_eq!(first["workspace_symbols_indexed"], 1);
         assert_eq!(first["asset_projects_indexed"], 1);
