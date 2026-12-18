@@ -8673,8 +8673,7 @@ async fn chat(
                 .map(str::to_owned);
         }
 
-        // Each planned query gets hybrid retrieval; RRF then combines the
-        // independently ranked query lists without comparing raw BM25/vector scores.
+        // SQLite FTS5 ranks Chunk identities; bodies are loaded only after selection.
         let ranked_chunk_refs = navigation::search_knowledge_chunk_refs(
             &state.agent_db, queries.clone(), retrieval_top_k,
         ).await.map_err(|error| (
@@ -9121,7 +9120,7 @@ async fn chat(
             json!({
                 "candidate_count": retrieval_candidate_count,
                 "vector_channel_available": vector_usable,
-                "retrieval_strategy": "multi_query_hybrid_rrf",
+                "retrieval_strategy": "sqlite_fts5_navigation_catalog",
                 "retrieval_route_plan": retrieval_route_plan.as_json()
             }),
         );
@@ -9159,17 +9158,18 @@ async fn chat(
                 "queries": queries,
                 "query_count": query_count
             },
-            "generation_id": active_generation_id,
+            "generation_id": active_generation_id.clone(),
             "top_k": retrieval_top_k,
             "per_query_fusion_limit": retrieval_top_k.saturating_mul(4),
             "per_query_channel_candidate_limit": retrieval_top_k.saturating_mul(16),
             "channels": {
-                "bm25": { "enabled": true, "score_semantics": "BM25 score" },
+                "sqlite_fts5": { "enabled": true, "score_semantics": "SQLite FTS5 rank" },
+                "bm25_artifact": { "enabled": false, "reason": "not used by Navigation runtime" },
                 "ann": {
                     "enabled": primary_vector_usable,
                     "model_id": Value::Null,
                     "index_state": "disabled_navigation_catalog",
-                    "score_semantics": "HNSW distance; lower is nearer"
+                    "score_semantics": "disabled"
                 },
                 "ann_secondary": {
                     "enabled": secondary_vector_usable,
