@@ -1714,3 +1714,12 @@ All ceilings above are implementation bounds, not measured performance claims. F
 
 
 - Heap-option isolation correction: the installer and normal `crai start` launcher now use a dedicated `config/jvm.options.d/crai-heap.options` file instead of the generic `crai.options` name. This avoids treating an unrelated user-created CRAI JVM options file as the heap cap file and preserves other custom JVM options. Commits: `2166c6fd7d7b99260ad6c84d06723bc65c12a51b`, `83bc6da051131819427694f259fd82eca8a7c20f`.
+
+
+## CI #1059 result and exact-master revalidation (2026-12-19)
+
+- Workflow run: https://github.com/ryoma-core/CRAI/actions/runs/50409960209 (run #1059).
+- GitHub push event SHA: 9533d7bb203c583e0c7c504e663264fdb815fb84. During the Backend job, canonical rustfmt generated and pushed formatting-only master commit 2dca53889f02d92b85d8a56dd8ba9c5704d58a98; Backend check, Clippy, Elasticsearch E2E tests, and Release Build then ran after that formatting step.
+- Result: all four CI jobs succeeded. Backend Elasticsearch 9.6.0 reached green health; Backend tests: 1,151 passed, 0 failed, 4 ignored, plus 2 additional tests passed; Release Build succeeded. Frontend, Asset Agent Windows (including PowerShell syntax validation), and Game E2E SDK jobs also succeeded.
+- The CI event itself was attached to the pre-rustfmt SHA, so a new push-triggered workflow is requested against the exact current master HEAD 2dca53889f02d92b85d8a56dd8ba9c5704d58a98. No source behavior changed in the rustfmt commit.
+- No CRAI runtime startup, Knowledge Sync, model load, or persistent Knowledge data mutation was performed.
