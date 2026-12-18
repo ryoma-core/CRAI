@@ -1723,3 +1723,14 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Result: all four CI jobs succeeded. Backend Elasticsearch 9.6.0 reached green health; Backend tests: 1,151 passed, 0 failed, 4 ignored, plus 2 additional tests passed; Release Build succeeded. Frontend, Asset Agent Windows (including PowerShell syntax validation), and Game E2E SDK jobs also succeeded.
 - The CI event itself was attached to the pre-rustfmt SHA, so a new push-triggered workflow is requested against the exact current master HEAD 2dca53889f02d92b85d8a56dd8ba9c5704d58a98. No source behavior changed in the rustfmt commit.
 - No CRAI runtime startup, Knowledge Sync, model load, or persistent Knowledge data mutation was performed.
+
+
+## CI #1060 final result: startup memory and workspace fixes (2026-12-19)
+
+- Workflow: https://github.com/ryoma-core/CRAI/actions/runs/50413118673
+- Exact tested HEAD: bbc76df48a37876b75c671c4eaf1ad2575cc303b.
+- Result: all four jobs succeeded: Backend Windows, Frontend, Asset Agent Windows, and Game E2E SDK.
+- Backend: rustfmt, cargo check, Clippy, Elasticsearch 9.6.0 startup/health (green), full all-target tests, and Release Build all passed. Test results: 1,151 passed, 0 failed, 4 ignored; 2 additional tests passed.
+- Asset Agent PowerShell syntax validation, formatting, check, Clippy, tests, and Release Build passed. Frontend lint/contracts/production builds passed. Game E2E SDK formatting/check/Clippy/tests/Release Build passed.
+- This validates the current Elasticsearch heap cap, launcher integration, delayed first scheduled-refresh poll, and idempotent Workspace cleanup race fix.
+- Log-only follow-up commit is marked [skip ci]; no source code changed after the tested HEAD. No CRAI runtime startup, Knowledge Sync, model load, or persistent Knowledge data mutation was performed.
