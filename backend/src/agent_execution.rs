@@ -11999,27 +11999,8 @@ pub(crate) async fn persist_agent_action_checkpoint_in_writer_transaction(
 
 async fn persist_action_checkpoint_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
-    project_id: String,
-    run_id: String,
-    action_round: usize,
-    action_index: usize,
-    action_count: usize,
-    action: AgentAction,
-    actions: Vec<AgentAction>,
-    results: Vec<Value>,
-    request_payload: Value,
+    command: PersistAgentActionCheckpointCommand,
 ) -> Result<(), String> {
-    let command = PersistAgentActionCheckpointCommand {
-        project_id,
-        run_id,
-        action_round,
-        action_index,
-        action_count,
-        action,
-        actions,
-        results,
-        request_payload,
-    };
     let task = crate::workspace::workspace_writer_task("agent.action_checkpoint.persist");
     let ticket = writer
         .submit_persist_agent_action_checkpoint_task(&task, command)
@@ -14643,15 +14624,17 @@ async fn execute_resumable_round(
         results.push(result);
         persist_action_checkpoint_queued(
             &state.agent_writer,
-            project_id.clone(),
-            run_id.clone(),
-            action_round,
-            index,
-            round_actions.len(),
-            action.clone(),
-            all_actions.clone(),
-            results.clone(),
-            request_payload.clone(),
+            PersistAgentActionCheckpointCommand {
+            project_id: project_id.clone(),
+            run_id: run_id.clone(),
+            action_round: action_round,
+            action_index: index,
+            action_count: round_actions.len(),
+            action: action.clone(),
+            actions: all_actions.clone(),
+            results: results.clone(),
+            request_payload: request_payload.clone(),
+            },
         )
         .await?;
     }
