@@ -291,6 +291,15 @@ mod tests {
         assert!(plan.contains(hot));
         assert!(!plan.contains(cold));
         assert_eq!(plan.selected_bytes(), 12);
+        assert!(plan.was_routed(cold));
+        assert!(!plan.contains(cold));
+        // A cold Expert selected by the current Router batch remains readable from
+        // the file-backed tier even though it is not promoted into the hot cache.
+        let cold_tensor = coordinator
+            .map_routed_tensor(&plan, cold, "layer1.expert3.weight")
+            .unwrap();
+        assert_eq!(cold_tensor.as_bytes(), b"qrstuvwx");
+        drop(cold_tensor);
         assert_eq!(coordinator.snapshot().unwrap().observed_route_count, 2);
         coordinator.reader.release_file_mapping().unwrap();
         fs::remove_file(path).unwrap();
