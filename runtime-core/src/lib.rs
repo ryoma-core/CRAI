@@ -14,6 +14,7 @@ pub mod runtime;
 pub mod scheduler;
 pub mod slots;
 pub mod transfer;
+pub mod telemetry;
 
 pub use backend::{BackendCapabilities, BackendError, BackendFuture, BackendKind, CancellationFlag, ExecutionStats, GenerationEvent, GenerationRequest, InferenceBackend, ModelSpec, TokenSink};
 pub use batching::{BatchAssignment, BatchCandidate, BatchPlan, BatchPlanner, BatchPlannerConfig, BatchPlannerError, WorkPhase};
@@ -27,6 +28,7 @@ pub use placement::{MemoryPlacementPlan, MemoryPlacementPlanner, MemoryPlacement
 pub use mapping::{MappedFile, MappedRegion, MappingError, WeightManager, WeightManagerSnapshot};
 pub use lifecycle::{LifecycleError, ModelLifecycle, ModelOperation, ModelOperationKind, ModelSnapshot, ModelState};
 pub use runtime::{RuntimeCore, RuntimeError, RuntimeSnapshot};
+pub use telemetry::{BackendObservation, RequestObservation, RuntimeTelemetry, TelemetryConfig, TelemetryError, TelemetrySnapshot};
 pub use transfer::{TransferConfig, TransferCoordinator, TransferDirection, TransferError, TransferId, TransferLease, TransferSnapshot};
 pub use slots::{ConversationClass, ConversationSlotConfig, ConversationSlotError, ConversationSlotLease, ConversationSlotManager, ConversationSlotSnapshot};
 pub use scheduler::{RequestClass, RequestScheduler, RequestTicket, ScheduledRequest, SchedulerConfig, SchedulerError, SchedulerSnapshot};
