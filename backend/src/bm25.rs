@@ -121,6 +121,12 @@ impl Bm25Index {
         self.average_document_length
     }
 
+    #[cfg(test)]
+    pub fn document_frequency(&self, term: &str) -> usize {
+        let normalized = term.to_lowercase();
+        self.inverted_index.get(&normalized).map(Vec::len).unwrap_or(0)
+    }
+
     pub fn search(&self, query: &str, top_k: usize) -> Vec<SearchResult> {
         if self.documents.is_empty() || top_k == 0 || query.trim().is_empty() {
             return Vec::new();
