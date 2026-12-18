@@ -110,7 +110,7 @@ The shallow taxonomy, Navigation Catalog generation, conflict scoring, monthly m
 
 1. **GGUF type coverage is intentionally incomplete.** Unknown GGML types have no trusted byte length. A model containing an unknown type cannot receive full tensor-range validation or safe tensor-region mapping until that type's layout is reviewed.
 2. **Tensor overlap validation now covers known extents only.** An unknown-sized tensor can still overlap a known tensor because its end offset is unknowable. This must remain a hard limitation, not silently treated as validated.
-3. **Layer-scoped expert identity is implemented.** `ExpertCachePlanner` now uses `(layer_index, expert_index)` via `ExpertId`; `ExpertWeightManifest` provides validated file-range inventory. The model-specific tensor-name adapter and physical offload path remain unimplemented.
+3. **Layer-scoped expert identity and manifest-backed file reads are implemented.** `ExpertCachePlanner` uses `(layer_index, expert_index)`; `ExpertWeightManifest` validates supplied file ranges; Windows-only `ExpertWeightReader` checks manifest/file-size parity and maps one exact registered tensor range through `WeightManager`. Model-specific tensor-name extraction, Router integration, staging, and physical offload remain unimplemented.
 4. **WeightManager now maps bounded windows.** It creates a read-only section for the file and maps only requested, allocation-granularity-aligned views. This avoids reserving one whole-file view, but there is still no page-fault/working-set feedback loop and no claim that mapped pages are resident.
 5. **TransferCoordinator is bookkeeping only.** It does not submit CUDA work. Its coordinator and event watcher must outlive every submitted transfer until driver completion is observed.
 6. **KV cache is metadata ownership only.** No device allocation, paged attention kernel, prefix-cache backend bridge, or spill path exists yet.
@@ -147,3 +147,8 @@ The design intentionally describes accumulated verified problem-solving experien
 ## F. Windowed WeightManager implementation update
 
 The whole-file view has been replaced by per-region Windows views. `MappedFile` owns the read-only file and section handles; `WeightManager::region` maps only the requested range after aligning its base offset to the OS allocation granularity. `MappedRegion` owns a shared RAII view and exposes only the requested subrange. The section/file remains alive until the final region clone drops. This is a virtual-address-space and view-lifetime improvement, not proof of physical residency or a page-fault optimization. Windows tests are authored but remain unexecuted.
+
+
+## G. Expert manifest-to-mapping bridge update
+
+Added Windows-only `runtime-core/src/expert_store.rs`. The reader binds one verified manifest to one canonical model path, validates the actual file length at construction, and maps an exact tensor range by `(ExpertId, tensor_name)`. It maps one tensor at a time and returns an RAII-owned `MappedExpertTensor`; outstanding views remain valid if the manager mapping reference is released. This is a file-read bridge only. No architecture-specific tensor naming, Router output, staging allocation, CUDA transfer, or backend execution was added. Source-level tests are authored but unexecuted.
