@@ -284,3 +284,16 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 - Added source-level Windows cases for unaligned offsets, exact slice boundaries, out-of-bounds and zero-length rejection, read-only sharing, and region lifetime after manager unmap.
 - Updated README, Expert Weight Residency documentation, and the design review. The next memory-mapping task is observed page-fault/working-set telemetry and measured prefetch policy, not another pageable copy of mmap-backed weights.
 - This is a source implementation only. No Cargo fmt/check/test, Clippy, CI, model download/load, CRAI runtime, Knowledge sync, database mutation, embedding rebuild, or master modification was performed. Windows API behavior and source-level tests remain unverified on the user's machine.
+
+
+## Expert manifest to windowed tensor mapping bridge
+
+- Added Windows-only `runtime-core/src/expert_store.rs` with `ExpertWeightReader`, `MappedExpertTensor`, and typed `ExpertWeightStoreError`.
+- `ExpertWeightReader::open` canonicalizes the model path, creates a read-only `WeightManager`, and verifies the actual file length exactly matches `ExpertWeightManifest::file_size()`. `with_manager` supports a shared manager instance.
+- `map_tensor(ExpertId, tensor_name)` resolves the exact tensor entry registered for that layer-scoped Expert and requests only its absolute byte range from `WeightManager::region`. Unknown Expert IDs, unknown tensor names, mapping errors, and manifest/file-size mismatches are surfaced as errors.
+- Returned `MappedExpertTensor` exposes the exact bytes, file offset, and mapped-view size while retaining the underlying `MappedRegion`. Clones share the view's RAII lifetime. Releasing the manager's mapping reference does not invalidate outstanding tensor views.
+- Deliberately maps one tensor at a time rather than eagerly mapping every tensor belonging to an Expert. The caller must stage/consume and drop each view to bound view lifetime and virtual address use.
+- Exported the Windows-only reader API from `runtime-core/src/lib.rs`; updated README, Expert Weight Residency documentation, and the design review.
+- Added source-level Windows tests for exact byte resolution, file-size mismatch, unknown tensor name, and unknown Expert identity. Tests are authored but not executed.
+- This bridges verified manifest metadata to read-only file-backed tensor bytes only. Router integration, Nemotron-specific tensor-name extraction, Host/pinned staging, CUDA DMA/events, GPU cache eviction, and backend inference remain incomplete.
+- No Cargo fmt/check/test, Clippy, CI, model download/load, CRAI runtime, Knowledge sync, database mutation, embedding rebuild, or master modification was performed. Windows compilation and runtime behavior remain unverified.
