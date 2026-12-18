@@ -212,7 +212,6 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
             .unwrap(),
         runtime_url,
         system_prompt: String::new(),
-        retriever: Arc::new(tokio::sync::RwLock::new(Arc::new(test_retriever))),
         knowledge_status: Arc::new(tokio::sync::RwLock::new("ready".to_string())),
         embedding_provider: None,
         user_db: pools.user.clone(),
