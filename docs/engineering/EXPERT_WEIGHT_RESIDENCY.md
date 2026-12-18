@@ -132,3 +132,12 @@ Dropping a tracked transfer while it is still in flight intentionally detaches t
 The interface does not implement CUDA. A concrete adapter still needs real device allocation ownership, stream selection, async copy submission, event query/wait, error/drain handling, and device-context lifetime management. D2H is not yet supported by this adapter.
 
 The process-level `PinnedHostMemoryManager` now owns the shared `ResourceBudget` and provider, while each allocation remains an independently reference-counted buffer so asynchronous transfer ownership can outlive its originating request.
+
+## CUDA context and endpoint lifetime update
+
+- Added a backend-owned `CudaContextOwner` contract and reference-counted `CudaContext`. A `CudaDeviceBuffer` binds one allocation to one context identity and rejects a mismatched allocation/context pair.
+- The device-buffer owner holds the allocation before the context field, so Rust drops the allocation owner first and the context owner afterward. Backend allocation owners must still ensure their native free operation is valid under that retained context.
+- H2D submission validates that the adapter and destination use the same context and that the destination is large enough.
+- `TransferCoordinator` now retains a composite containing both the pinned source and destination device allocation/context. Neither endpoint can be released until the backend event confirms completion, including when the caller drops its `TrackedCudaTransfer`.
+- Submission is marked in the coordinator before calling the adapter, eliminating a fallible ownership transition after DMA may have been queued. Adapter submission errors must guarantee that no DMA was enqueued; uncertain submission state must be drained/reconciled before returning.
+- Fake-adapter source tests cover context mismatch rejection and source/destination/context retention through event completion. Tests remain unexecuted. No concrete CUDA runtime, stream, event, allocator, device reset, or kernel path has been implemented.
