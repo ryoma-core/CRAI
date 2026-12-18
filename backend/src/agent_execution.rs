@@ -10704,13 +10704,15 @@ pub(crate) async fn record_repair_strategy_outcomes_in_writer_transaction(
     .to_owned();
     record_repair_strategy_outcomes_in_transaction(
         connection,
-        command.project_id.clone(),
-        command.run_id.clone(),
-        outcome,
-        summary,
-        verification_evidence_json,
-        verification_evidence_sha256,
-        repair_run_status,
+        RepairStrategyOutcomeUpdate {
+            project_id: command.project_id.clone(),
+            run_id: command.run_id.clone(),
+            outcome,
+            summary,
+            verification_evidence_json,
+            verification_evidence_sha256,
+            repair_run_status,
+        },
     )
     .await?;
     Ok(json!({"persisted":true,"run_id":command.run_id}))
@@ -10786,13 +10788,15 @@ async fn record_repair_strategy_outcomes(
         .map_err(|error| error.to_string())?;
     let result = record_repair_strategy_outcomes_in_transaction(
         &mut tx,
-        project_id,
-        run_id,
-        outcome,
-        summary,
-        verification_evidence_json,
-        verification_evidence_sha256,
-        repair_run_status,
+        RepairStrategyOutcomeUpdate {
+            project_id,
+            run_id,
+            outcome,
+            summary,
+            verification_evidence_json,
+            verification_evidence_sha256,
+            repair_run_status,
+        },
     )
     .await;
 
@@ -10805,8 +10809,7 @@ async fn record_repair_strategy_outcomes(
     }
 }
 
-async fn record_repair_strategy_outcomes_in_transaction(
-    tx: &mut sqlx::SqliteConnection,
+struct RepairStrategyOutcomeUpdate {
     project_id: String,
     run_id: String,
     outcome: String,
@@ -10814,7 +10817,21 @@ async fn record_repair_strategy_outcomes_in_transaction(
     verification_evidence_json: String,
     verification_evidence_sha256: String,
     repair_run_status: String,
+}
+
+async fn record_repair_strategy_outcomes_in_transaction(
+    tx: &mut sqlx::SqliteConnection,
+    update: RepairStrategyOutcomeUpdate,
 ) -> Result<(), String> {
+    let RepairStrategyOutcomeUpdate {
+        project_id,
+        run_id,
+        outcome,
+        summary,
+        verification_evidence_json,
+        verification_evidence_sha256,
+        repair_run_status,
+    } = update;
     sqlx::query(
         "UPDATE agent_repair_runs
          SET status=?,updated_at_unix=?,last_error=?,
