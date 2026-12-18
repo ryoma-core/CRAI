@@ -2536,7 +2536,7 @@ mod tests {
         });
         let item_dir = generation_dir.join("documents");
         fs::create_dir_all(&item_dir).unwrap();
-        fs::write(item_dir.join(format!("{document_id}.jsonl")), format!("{chunk}\\n")).unwrap();
+        fs::write(item_dir.join(format!("{document_id}.jsonl")), format!("{chunk}\n")).unwrap();
 
         let resolved = load_generation_chunk_by_index(
             &root,
@@ -2760,7 +2760,7 @@ mod tests {
         fs::create_dir_all(generation_dir.join("documents")).unwrap();
         fs::write(
             generation_dir.join("documents").join(format!("{document_id}.jsonl")),
-            format!("{chunk}\\n"),
+            format!("{chunk}\n"),
         )
         .unwrap();
         fs::write(
