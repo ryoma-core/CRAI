@@ -2121,6 +2121,13 @@ pub async fn resolve(
                     "Knowledge Item artifact locator mismatch",
                 ));
             }
+            let chunk_count = metadata
+                .get("chunk_count")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize;
+            if chunk_index >= chunk_count {
+                return Err(error(StatusCode::NOT_FOUND, "Knowledge Chunk index is outside the Item"));
+            }
             load_generation_chunk_by_index(
                 &state.knowledge_root,
                 generation_id,
