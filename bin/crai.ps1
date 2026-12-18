@@ -256,7 +256,7 @@ switch ($Action) {
                         Stop-Service -Name $serviceName -ErrorAction Stop
                         Write-Host "[CRAI] Stopped owned service $serviceName." -ForegroundColor DarkGray
                     } catch {
-                        Write-Warning "Could not stop owned service $serviceName: $($_.Exception.Message)"
+                        Write-Warning "Could not stop owned service ${serviceName}: $($_.Exception.Message)"
                     }
                 }
             } elseif ($startedServices.Count -gt 0) {
