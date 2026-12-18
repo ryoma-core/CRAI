@@ -3607,7 +3607,7 @@ async fn create_agent_run_asset_job_queued(
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-enum AgentAction {
+pub(crate) enum AgentAction {
     InspectProjectFile {
         path: String,
         #[serde(default)]
@@ -23437,7 +23437,7 @@ mod parent_execution_id_validation_tests {
 
 #[cfg(test)]
 mod workspace_context_budget_tests {
-    use super::{bound_workspace_context, truncate_text_bytes};
+    use super::bound_workspace_context;
     use serde_json::json;
 
     #[test]
