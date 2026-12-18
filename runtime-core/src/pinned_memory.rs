@@ -783,6 +783,7 @@ pub trait CudaTransferAdapter: Send + Sync {
     fn is_complete(&self, event: CudaTransferEvent) -> Result<bool, CudaTransferError>;
     /// Waits at most timeout for one event. Returns false when the deadline
     /// expires without completion; it must never release transfer resources.
+    /// Implementations must serialize or safely support concurrent query/wait.
     fn wait(&self, event: CudaTransferEvent, timeout: Duration) -> Result<bool, CudaTransferError>;
 }
 
@@ -850,6 +851,7 @@ pub struct CudaShutdownCoordinator {
     adapter: Arc<dyn CudaTransferAdapter>,
     transfers: TransferCoordinator,
     context: CudaContext,
+    finish_lock: Mutex<()>,
     started: bool,
 }
 impl std::fmt::Debug for CudaShutdownCoordinator {
@@ -876,7 +878,7 @@ impl CudaShutdownCoordinator {
                 actual: adapter.context_id(),
             });
         }
-        Ok(Self { adapter, transfers, context, started: false })
+        Ok(Self { adapter, transfers, context, finish_lock: Mutex::new(()), started: false })
     }
 
     /// Closes transfer admission, device-allocation admission, and backend work.
@@ -895,6 +897,7 @@ impl CudaShutdownCoordinator {
     /// and the caller may retry after the outstanding work is resolved.
     pub fn finish(&self, timeout: Duration) -> Result<CudaShutdownReport, CudaTransferError> {
         if !self.started { return Err(CudaTransferError::ShutdownNotStarted); }
+        let _finish_guard = self.finish_lock.lock().unwrap_or_else(|p| p.into_inner());
         let started_at = Instant::now();
         for (id, resource) in self.transfers.submitted_resources::<CudaTransferResources>() {
             let remaining = timeout.saturating_sub(started_at.elapsed());
