@@ -75,6 +75,7 @@ pub enum GgufError {
     HeaderOutOfBounds,
     TensorOffsetOutOfBounds { name: String, offset: u64 },
     TensorExtentOutOfBounds { name: String, offset: u64, length: u64 },
+    InvalidTensorAlignment { name: String, offset: u64, alignment: u32 },
     InvalidTensorShape { name: String, first_dimension: u64, block_size: u64 },
 }
 impl std::fmt::Display for GgufError {
@@ -96,6 +97,7 @@ impl std::fmt::Display for GgufError {
             Self::HeaderOutOfBounds => f.write_str("GGUF header or tensor directory exceeds file bounds"),
             Self::TensorOffsetOutOfBounds { name, offset } => write!(f, "tensor {name} offset {offset} is outside GGUF data section"),
             Self::TensorExtentOutOfBounds { name, offset, length } => write!(f, "tensor {name} range [{offset}, {}) exceeds GGUF data section", offset.saturating_add(*length)),
+            Self::InvalidTensorAlignment { name, offset, alignment } => write!(f, "tensor {name} offset {offset} is not aligned to {alignment} bytes"),
             Self::InvalidTensorShape { name, first_dimension, block_size } => write!(f, "tensor {name} first dimension {first_dimension} is not divisible by quantization block size {block_size}"),
         }
     }
@@ -196,6 +198,13 @@ impl GgufFile {
 
         let data_len = file_size - data_offset;
         for tensor in &mut tensors {
+            if tensor.relative_offset % u64::from(alignment_u32) != 0 {
+                return Err(GgufError::InvalidTensorAlignment {
+                    name: tensor.name.clone(),
+                    offset: tensor.relative_offset,
+                    alignment: alignment_u32,
+                });
+            }
             if tensor.relative_offset >= data_len {
                 return Err(GgufError::TensorOffsetOutOfBounds {
                     name: tensor.name.clone(),
@@ -229,7 +238,8 @@ impl GgufFile {
 
 
 /// GGML block size and encoded byte size for formats whose layout is known here.
-/// Unknown/newer formats deliberately return None instead of guessing.
+/// The initial table is checked against ggml-org/llama.cpp commit
+/// f76d439510885e6a3eff9a8cb58a05a58db589c4. Unknown/newer formats return None.
 pub fn ggml_type_layout(ggml_type: u32) -> Option<(u64, u64)> {
     Some(match ggml_type {
         0 => (1, 4), 1 => (1, 2),
@@ -425,6 +435,26 @@ mod tests {
         data.extend_from_slice(&[0u8; 18]);
         let parsed = GgufFile::parse(&mut Cursor::new(data), GgufLimits::default()).unwrap();
         assert_eq!(parsed.tensors[0].byte_len, Some(18));
+    }
+
+
+    #[test]
+    fn rejects_tensor_payload_shorter_than_quantized_extent() {
+        let mut data = b"GGUF".to_vec();
+        push_u32(&mut data, 3);
+        push_u64(&mut data, 1);
+        push_u64(&mut data, 0);
+        push_string(&mut data, "blk.0.weight");
+        push_u32(&mut data, 1);
+        push_u64(&mut data, 32);
+        push_u32(&mut data, 2);
+        push_u64(&mut data, 0);
+        while data.len() % 32 != 0 { data.push(0); }
+        data.extend_from_slice(&[0u8; 17]);
+        assert!(matches!(
+            GgufFile::parse(&mut Cursor::new(data), GgufLimits::default()),
+            Err(GgufError::TensorExtentOutOfBounds { .. })
+        ));
     }
 
     #[test]
