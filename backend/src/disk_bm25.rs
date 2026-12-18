@@ -347,7 +347,7 @@ impl DiskBm25Index {
             }
             total_documents += 1;
             total_length += length;
-            if total_documents % 100_000 == 0 {
+            if total_documents.is_multiple_of(100_000) {
                 eprintln!(
                     "Disk BM25 build progress: documents={total_documents}, source={}",
                     chunks_path.display()
