@@ -504,14 +504,16 @@ pub async fn start_agent_execution_span(
         .map_err(|error| error.to_string())?;
     let result = start_agent_execution_span_queued(
         writer.clone(),
-        project_id,
-        task_id,
-        dispatch_id,
-        agent_run_id,
-        span_kind,
-        agent_role,
-        lease_owner,
-        lease_epoch,
+        AgentExecutionSpanStart {
+            project_id,
+            task_id,
+            dispatch_id,
+            agent_run_id,
+            span_kind,
+            agent_role,
+            lease_owner,
+            lease_epoch,
+        },
     )
     .await;
     let shutdown = writer.shutdown().await;
@@ -1972,17 +1974,19 @@ pub async fn record_llm_runtime_metrics(
         .map_err(|error| error.to_string())?;
     let result = record_llm_runtime_metrics_queued(
         writer.clone(),
-        project_id,
-        model_id,
-        request_latency_ms,
-        inference_latency_ms,
-        ttft_ms,
-        tokens_per_second,
-        completion_tokens,
-        queue_wait_ms,
-        agent_role,
-        task_id,
-        dispatch_id,
+        LlmRuntimeMetricsInput {
+            project_id,
+            model_id,
+            request_latency_ms,
+            inference_latency_ms,
+            ttft_ms,
+            tokens_per_second,
+            completion_tokens,
+            queue_wait_ms,
+            agent_role,
+            task_id,
+            dispatch_id,
+        },
     )
     .await;
     let shutdown = writer.shutdown().await;
