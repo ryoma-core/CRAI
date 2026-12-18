@@ -273,3 +273,14 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 - Root `models/` and model binary extensions are already Git-ignored. Model weights remain local and are never committed to Git.
 - README documents installation and invocation. This is a download-script addition only: the model was not downloaded, inspected, loaded, or executed. No runtime, database, Knowledge sync, embedding rebuild, Cargo validation, tests, Clippy, CI, or master modification was performed.
 - Hardware note: the official 24GB quantized artifact is larger than the RTX 4070 SUPER's 12 GiB VRAM. Local execution therefore still depends on backend offload/host-memory behavior and must be measured; the downloader does not imply inference compatibility or acceptable performance.
+
+
+## Bounded Windows windowed weight mapping
+
+- Replaced the previous whole-file `MapViewOfFile` with a read-only file section plus per-region views.
+- `MappedFile` now retains the backing file and section handle and tracks file length as `u64`; it no longer reserves one process-sized view for the entire model.
+- `WeightManager::region` validates offset/length with checked arithmetic, queries Windows allocation granularity using `GetSystemInfo`, aligns the view base, and maps only the requested byte range plus the alignment prefix.
+- `MappedRegion` exposes exactly the requested bytes. Cloned regions share one RAII view; the view retains its section/file owner and unmaps only after the last clone drops.
+- Added source-level Windows cases for unaligned offsets, exact slice boundaries, out-of-bounds and zero-length rejection, read-only sharing, and region lifetime after manager unmap.
+- Updated README, Expert Weight Residency documentation, and the design review. The next memory-mapping task is observed page-fault/working-set telemetry and measured prefetch policy, not another pageable copy of mmap-backed weights.
+- This is a source implementation only. No Cargo fmt/check/test, Clippy, CI, model download/load, CRAI runtime, Knowledge sync, database mutation, embedding rebuild, or master modification was performed. Windows API behavior and source-level tests remain unverified on the user's machine.
