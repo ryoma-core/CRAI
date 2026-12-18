@@ -92,6 +92,8 @@ mod windows {
             let path = path.as_ref().canonicalize()?;
             // Exclusive sharing prevents another handle from mutating or truncating the mapped file.
             let file = OpenOptions::new().read(true).share_mode(0).open(&path)?;
+            // Windows file locking prevents a concurrent writer from invalidating the mapped view.
+            file.lock()?;
             let file_len = file.metadata()?.len();
             if file_len == 0 { return Err(MappingError::EmptyFile); }
             let len = usize::try_from(file_len).map_err(|_| MappingError::FileTooLarge)?;
