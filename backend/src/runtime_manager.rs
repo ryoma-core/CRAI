@@ -316,6 +316,19 @@ struct DistributedAdmissionLease {
     lost: watch::Receiver<bool>,
 }
 
+impl DistributedAdmissionLease {
+    #[cfg(test)]
+    async fn release(&mut self) -> Result<(), String> {
+        let _ = self.stop.send(true);
+        sqlx::query("DELETE FROM runtime_admission_leases WHERE lease_id = ?")
+            .bind(&self.lease_id)
+            .execute(&self.pool)
+            .await
+            .map_err(|error| format!("Release shared runtime admission lease: {error}"))?;
+        Ok(())
+    }
+}
+
 impl Drop for DistributedAdmissionLease {
     fn drop(&mut self) {
         let _ = self.stop.send(true);
@@ -1338,6 +1351,15 @@ impl RuntimeManager {
                 "scope": if self.admission_store.is_some() { "shared_sqlite_across_backend_processes" } else { "process_local_only" }
             }
         })
+    }
+
+    #[cfg(test)]
+    pub async fn lease(
+        self: &Arc<Self>,
+        requested: RuntimeProfile,
+    ) -> Result<RuntimeLease, String> {
+        self.lease_with_priority(requested, RuntimeAdmissionPriority::Normal)
+            .await
     }
 
     pub async fn lease_for_request(
