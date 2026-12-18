@@ -247,14 +247,13 @@ switch ($Action) {
             } catch {}
             $safeToStop = (-not $activeJob) -or ($activeJob.status -in @("completed", "failed", "paused", "interrupted"))
             if ($safeToStop) {
-                foreach ($serviceName in @($startedServices.ToArray())[-1..-($startedServices.Count)]) {
-                    if ($serviceName) {
-                        try {
-                            Stop-Service -Name $serviceName -ErrorAction Stop
-                            Write-Host "[CRAI] Stopped owned service $serviceName." -ForegroundColor DarkGray
-                        } catch {
-                            Write-Warning "Could not stop owned service $serviceName: $($_.Exception.Message)"
-                        }
+                for ($index = $startedServices.Count - 1; $index -ge 0; $index--) {
+                    $serviceName = $startedServices[$index]
+                    try {
+                        Stop-Service -Name $serviceName -ErrorAction Stop
+                        Write-Host "[CRAI] Stopped owned service $serviceName." -ForegroundColor DarkGray
+                    } catch {
+                        Write-Warning "Could not stop owned service $serviceName: $($_.Exception.Message)"
                     }
                 }
             } elseif ($startedServices.Count -gt 0) {
