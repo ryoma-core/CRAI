@@ -176,3 +176,11 @@ Added Windows-only `HostStagingBuffer` backed by pageable `Vec<u8>` memory and `
 - Added a backend-owned pinned-memory provider interface and RAII buffer. Budget is charged against both Host RAM and Pinned Host RAM before allocation; provider allocation failure rolls back the reservation.
 - Pinned source memory can be retained by the existing transfer coordinator until an adapter confirms completion. Dropping a submitted transfer lease detaches it but does not release its retained resource.
 - No claim of real CUDA page locking or DMA is made. A concrete backend adapter still must implement allocation/registration, stream submission, completion events, error recovery/drain, and D2H behavior. Windows VirtualLock is not an interchangeable CUDA pinning implementation.
+
+
+### CUDA H2D transfer contract
+
+- Added an adapter contract for asynchronous H2D submission, opaque device/event handles, and completion polling/waiting.
+- Pinned source ownership is coupled to TransferCoordinator. The source remains retained until the backend event confirms completion; abandoning an in-flight tracked transfer detaches rather than frees the source record.
+- Submission errors must guarantee no queued DMA, or the adapter must drain/reconcile before returning. Concrete CUDA integration, device allocation lifecycle, streams/events, D2H, and error recovery remain pending.
+- The fake adapter validates host-side lifetime/accounting only; it is not evidence of CUDA runtime integration or physical pinning.
