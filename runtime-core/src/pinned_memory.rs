@@ -199,9 +199,38 @@ mod tests {
         assert!(matches!(PinnedHostBuffer::allocate(&budget, &provider, 32), Err(PinnedMemoryError::Budget(BudgetError::CapacityExceeded { kind: BudgetKind::PinnedHostRam, .. }))));
     }
 
-    struct FakeCudaAdapter { complete: AtomicBool }
+    struct FakeContextOwner {
+        id: u64,
+        device: u32,
+        drops: Arc<AtomicUsize>,
+    }
+    impl CudaContextOwner for FakeContextOwner {
+        fn context_id(&self) -> u64 { self.id }
+        fn device_ordinal(&self) -> u32 { self.device }
+    }
+    impl Drop for FakeContextOwner {
+        fn drop(&mut self) { self.drops.fetch_add(1, Ordering::SeqCst); }
+    }
+
+    struct FakeDeviceAllocationOwner {
+        context_id: u64,
+        bytes: u64,
+        handle: u64,
+        drops: Arc<AtomicUsize>,
+    }
+    impl CudaDeviceAllocationOwner for FakeDeviceAllocationOwner {
+        fn context_id(&self) -> u64 { self.context_id }
+        fn len(&self) -> u64 { self.bytes }
+        fn handle(&self) -> u64 { self.handle }
+    }
+    impl Drop for FakeDeviceAllocationOwner {
+        fn drop(&mut self) { self.drops.fetch_add(1, Ordering::SeqCst); }
+    }
+
+    struct FakeCudaAdapter { complete: AtomicBool, context: u64 }
     impl CudaTransferAdapter for FakeCudaAdapter {
-        fn submit_host_to_device(&self, source: *const u8, _destination: CudaDeviceBuffer, _bytes: u64) -> Result<CudaTransferEvent, CudaTransferError> {
+        fn context_id(&self) -> u64 { self.context }
+        fn submit_host_to_device(&self, source: *const u8, _destination: &CudaDeviceBuffer, _bytes: u64) -> Result<CudaTransferEvent, CudaTransferError> {
             if source.is_null() { return Err(CudaTransferError::Backend("null source".into())); }
             Ok(CudaTransferEvent(7))
         }
@@ -215,18 +244,74 @@ mod tests {
     }
 
     #[test]
+    fn device_allocation_must_belong_to_its_context() {
+        let context = CudaContext::new(Arc::new(FakeContextOwner {
+            id: 21, device: 0, drops: Arc::new(AtomicUsize::new(0)),
+        }));
+        let result = CudaDeviceBuffer::new(
+            context,
+            Box::new(FakeDeviceAllocationOwner {
+                context_id: 22, bytes: 64, handle: 9,
+                drops: Arc::new(AtomicUsize::new(0)),
+            }),
+        );
+        assert!(matches!(
+            result,
+            Err(CudaTransferError::DeviceContextMismatch { expected: 21, actual: 22 })
+        ));
+    }
+
+    #[test]
+    fn transfer_rejects_adapter_from_another_context_before_reserving() {
+        let budget = ResourceBudget::new(128, 64, 96);
+        let provider = FakeProvider { drops: Arc::new(AtomicUsize::new(0)) };
+        let source = PinnedHostBuffer::allocate(&budget, &provider, 32).unwrap();
+        let context = CudaContext::new(Arc::new(FakeContextOwner {
+            id: 31, device: 0, drops: Arc::new(AtomicUsize::new(0)),
+        }));
+        let destination = Arc::new(CudaDeviceBuffer::new(
+            context,
+            Box::new(FakeDeviceAllocationOwner {
+                context_id: 31, bytes: 32, handle: 10,
+                drops: Arc::new(AtomicUsize::new(0)),
+            }),
+        ).unwrap());
+        let transfers = TransferCoordinator::default();
+        let adapter = FakeCudaAdapter { complete: AtomicBool::new(false), context: 32 };
+        assert!(matches!(
+            PinnedHostBuffer::submit_host_to_device(source, destination, 16, &transfers, &adapter),
+            Err(CudaTransferError::DeviceContextMismatch { expected: 31, actual: 32 })
+        ));
+        assert_eq!(transfers.snapshot().active_transfers, 0);
+    }
+
+    #[test]
     fn cuda_event_controls_pinned_source_lifetime() {
         let budget = ResourceBudget::new(128, 64, 96);
         let drops = Arc::new(AtomicUsize::new(0));
         let provider = FakeProvider { drops: drops.clone() };
         let buffer = PinnedHostBuffer::allocate(&budget, &provider, 48).unwrap();
         let transfers = TransferCoordinator::default();
-        let adapter = FakeCudaAdapter { complete: AtomicBool::new(false) };
+        let context_drops = Arc::new(AtomicUsize::new(0));
+        let device_drops = Arc::new(AtomicUsize::new(0));
+        let context = CudaContext::new(Arc::new(FakeContextOwner {
+            id: 11, device: 0, drops: context_drops.clone(),
+        }));
+        let destination = Arc::new(CudaDeviceBuffer::new(
+            context,
+            Box::new(FakeDeviceAllocationOwner {
+                context_id: 11, bytes: 64, handle: 3, drops: device_drops.clone(),
+            }),
+        ).unwrap());
+        let adapter = FakeCudaAdapter { complete: AtomicBool::new(false), context: 11 };
         let mut tracked = PinnedHostBuffer::submit_host_to_device(
-            buffer.clone(), CudaDeviceBuffer(3), 48, &transfers, &adapter,
+            buffer.clone(), destination.clone(), 48, &transfers, &adapter,
         ).unwrap();
         drop(buffer);
+        drop(destination);
         assert_eq!(budget.snapshot().pinned_host_ram_reserved_bytes, 48);
+        assert_eq!(device_drops.load(Ordering::SeqCst), 0);
+        assert_eq!(context_drops.load(Ordering::SeqCst), 0);
         assert_eq!(tracked.poll_complete(&adapter).unwrap(), false);
         assert_eq!(transfers.snapshot().in_flight_bytes, 48);
         adapter.complete.store(true, Ordering::SeqCst);
@@ -235,12 +320,81 @@ mod tests {
         assert_eq!(transfers.snapshot().in_flight_bytes, 0);
         assert_eq!(budget.snapshot().pinned_host_ram_reserved_bytes, 0);
         assert_eq!(drops.load(Ordering::SeqCst), 1);
+        assert_eq!(device_drops.load(Ordering::SeqCst), 1);
+        assert_eq!(context_drops.load(Ordering::SeqCst), 1);
     }
 }
 
-/// Opaque device allocation token owned and interpreted by one CUDA adapter.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub struct CudaDeviceBuffer(pub u64);
+/// Backend-owned CUDA context lifetime. The owner must keep the native context
+/// alive until its final Arc is dropped.
+pub trait CudaContextOwner: Send + Sync {
+    fn context_id(&self) -> u64;
+    fn device_ordinal(&self) -> u32;
+}
+
+/// Backend-owned device allocation. Its Drop implementation must release the
+/// allocation while the associated context is still alive.
+pub trait CudaDeviceAllocationOwner: Send + Sync {
+    fn context_id(&self) -> u64;
+    fn len(&self) -> u64;
+    fn handle(&self) -> u64;
+}
+
+/// Reference-counted ownership of one concrete CUDA context.
+#[derive(Clone)]
+pub struct CudaContext {
+    owner: Arc<dyn CudaContextOwner>,
+}
+impl std::fmt::Debug for CudaContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CudaContext")
+            .field("context_id", &self.context_id())
+            .field("device_ordinal", &self.device_ordinal())
+            .finish()
+    }
+}
+impl CudaContext {
+    pub fn new(owner: Arc<dyn CudaContextOwner>) -> Self { Self { owner } }
+    pub fn context_id(&self) -> u64 { self.owner.context_id() }
+    pub fn device_ordinal(&self) -> u32 { self.owner.device_ordinal() }
+}
+
+/// One allocation bound to one CUDA context. Field order is intentional:
+/// allocation is dropped before context, so native free operations can still
+/// use the owning context. Transfer records retain this whole value.
+pub struct CudaDeviceBuffer {
+    allocation: Box<dyn CudaDeviceAllocationOwner>,
+    context: CudaContext,
+}
+impl std::fmt::Debug for CudaDeviceBuffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CudaDeviceBuffer")
+            .field("context_id", &self.context_id())
+            .field("device_ordinal", &self.device_ordinal())
+            .field("handle", &self.handle())
+            .field("len", &self.len())
+            .finish()
+    }
+}
+impl CudaDeviceBuffer {
+    pub fn new(
+        context: CudaContext,
+        allocation: Box<dyn CudaDeviceAllocationOwner>,
+    ) -> Result<Self, CudaTransferError> {
+        if allocation.len() == 0 { return Err(CudaTransferError::InvalidDeviceAllocation); }
+        if allocation.context_id() != context.context_id() {
+            return Err(CudaTransferError::DeviceContextMismatch {
+                expected: context.context_id(),
+                actual: allocation.context_id(),
+            });
+        }
+        Ok(Self { allocation, context })
+    }
+    pub fn context_id(&self) -> u64 { self.context.context_id() }
+    pub fn device_ordinal(&self) -> u32 { self.context.device_ordinal() }
+    pub fn len(&self) -> u64 { self.allocation.len() }
+    pub fn handle(&self) -> u64 { self.allocation.handle() }
+}
 
 /// Opaque completion event token owned and interpreted by one CUDA adapter.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -249,6 +403,9 @@ pub struct CudaTransferEvent(pub u64);
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum CudaTransferError {
     InvalidByteCount,
+    InvalidDeviceAllocation,
+    DestinationTooSmall { requested_bytes: u64, available_bytes: u64 },
+    DeviceContextMismatch { expected: u64, actual: u64 },
     Transfer(TransferError),
     Backend(String),
 }
@@ -256,6 +413,9 @@ impl std::fmt::Display for CudaTransferError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidByteCount => f.write_str("CUDA transfer byte count exceeds pinned source"),
+            Self::InvalidDeviceAllocation => f.write_str("CUDA device allocation must be non-empty"),
+            Self::DestinationTooSmall { requested_bytes, available_bytes } => write!(f, "CUDA destination has {available_bytes} bytes, but {requested_bytes} were requested"),
+            Self::DeviceContextMismatch { expected, actual } => write!(f, "CUDA device allocation belongs to context {actual}, expected context {expected}"),
             Self::Transfer(error) => write!(f, "transfer coordinator error: {error}"),
             Self::Backend(message) => write!(f, "CUDA transfer backend error: {message}"),
         }
@@ -271,10 +431,13 @@ impl From<TransferError> for CudaTransferError {
 /// after the device no longer reads the host source. No CUDA runtime is linked
 /// by this trait and no concrete adapter is included in this crate.
 pub trait CudaTransferAdapter: Send + Sync {
+    /// Stable identity of the native context used by this adapter.
+    fn context_id(&self) -> u64;
+
     fn submit_host_to_device(
         &self,
         source: *const u8,
-        destination: CudaDeviceBuffer,
+        destination: &CudaDeviceBuffer,
         bytes: u64,
     ) -> Result<CudaTransferEvent, CudaTransferError>;
 
@@ -317,12 +480,18 @@ impl TrackedCudaTransfer {
     }
 }
 
+struct CudaTransferResources {
+    _source: Arc<PinnedHostBuffer>,
+    _destination: Arc<CudaDeviceBuffer>,
+}
+
 impl PinnedHostBuffer {
-    /// Enqueues H2D through a backend adapter and binds its event to the retained
-    /// source allocation. On submission failure the unsubmitted lease is dropped.
+    /// Enqueues H2D and retains both transfer endpoints and the owning CUDA
+    /// context until the completion event confirms the device is done reading.
+    /// The adapter contract requires Err to mean that no DMA was queued.
     pub fn submit_host_to_device(
         buffer: Arc<Self>,
-        destination: CudaDeviceBuffer,
+        destination: Arc<CudaDeviceBuffer>,
         bytes: u64,
         transfers: &TransferCoordinator,
         adapter: &dyn CudaTransferAdapter,
@@ -330,9 +499,37 @@ impl PinnedHostBuffer {
         if bytes == 0 || bytes > buffer.len() as u64 {
             return Err(CudaTransferError::InvalidByteCount);
         }
-        let lease = transfers.begin(TransferDirection::HostToDevice, bytes, buffer.clone())?;
-        let event = adapter.submit_host_to_device(buffer.as_ptr(), destination, bytes)?;
+        if bytes > destination.len() {
+            return Err(CudaTransferError::DestinationTooSmall {
+                requested_bytes: bytes,
+                available_bytes: destination.len(),
+            });
+        }
+        if adapter.context_id() != destination.context_id() {
+            return Err(CudaTransferError::DeviceContextMismatch {
+                expected: destination.context_id(),
+                actual: adapter.context_id(),
+            });
+        }
+
+        let resources = Arc::new(CudaTransferResources {
+            _source: buffer.clone(),
+            _destination: destination.clone(),
+        });
+        let lease = transfers.begin(TransferDirection::HostToDevice, bytes, resources)?;
+        // Publish submitted ownership before entering the backend. This removes
+        // a fallible bookkeeping step after DMA may already have been queued.
         lease.mark_submitted()?;
+        let event = match adapter.submit_host_to_device(buffer.as_ptr(), destination.as_ref(), bytes) {
+            Ok(event) => event,
+            Err(error) => {
+                // The adapter guarantees no DMA was queued on Err. If this
+                // reconciliation unexpectedly fails, Drop detaches the
+                // submitted record and conservatively retains both endpoints.
+                let _ = lease.abort_after_drain();
+                return Err(error);
+            }
+        };
         Ok(TrackedCudaTransfer { event, lease: Some(lease) })
     }
 }
