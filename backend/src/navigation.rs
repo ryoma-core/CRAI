@@ -2600,6 +2600,18 @@ mod tests {
         let located_chunk: Value = serde_json::from_slice(&artifact[offset..offset + length]).unwrap();
         assert_eq!(located_chunk["chunk_id"], format!("{document_id}:0"));
         assert_eq!(located_chunk["content"], "Navigation fixture content");
+        let ranked = search_knowledge_chunk_refs(&pool, vec!["Navigation fixture".into()], 5)
+            .await
+            .unwrap();
+        assert_eq!(ranked.len(), 1);
+        assert_eq!(ranked[0].chunk_id, format!("{document_id}:0"));
+        let loaded = load_knowledge_chunk_batch_bounded(
+            &pool, &root, &ranked, crate::retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
+        )
+        .await
+        .unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].content, "Navigation fixture content");
         assert_eq!(first["workspace_files_indexed"], 1);
         assert_eq!(first["workspace_symbols_indexed"], 1);
         assert_eq!(first["asset_projects_indexed"], 1);
