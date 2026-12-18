@@ -1172,17 +1172,19 @@ async fn persist_agent_role_state(
         .map_err(|error| error.to_string())?;
     match persist_agent_role_state_in_transaction(
         &mut tx,
-        project_id.to_owned(),
-        run_id.to_owned(),
-        role,
-        stage.to_owned(),
-        persisted_stage,
-        cycle,
-        status.to_owned(),
-        encoded,
-        now_unix(),
-        task_id,
-        output.clone(),
+        PersistAgentRoleStateTransaction {
+            project_id: project_id.to_owned(),
+            run_id: run_id.to_owned(),
+            role,
+            stage: stage.to_owned(),
+            persisted_stage,
+            cycle,
+            status: status.to_owned(),
+            encoded,
+            now: now_unix(),
+            task_id,
+            output: output.clone(),
+        },
     )
     .await
     {
@@ -1288,17 +1290,19 @@ pub(crate) async fn persist_agent_role_state_in_writer_transaction(
     }
     persist_agent_role_state_in_transaction(
         connection,
-        command.project_id.clone(),
-        command.run_id.clone(),
-        role,
-        command.stage.clone(),
-        persisted_stage,
-        command.cycle,
-        command.status.clone(),
-        encoded,
-        now_unix(),
-        task_id.clone(),
-        command.output.clone(),
+        PersistAgentRoleStateTransaction {
+            project_id: command.project_id.clone(),
+            run_id: command.run_id.clone(),
+            role,
+            stage: command.stage.clone(),
+            persisted_stage,
+            cycle: command.cycle,
+            status: command.status.clone(),
+            encoded,
+            now: now_unix(),
+            task_id: task_id.clone(),
+            output: command.output.clone(),
+        },
     )
     .await?;
     if let (Some(task_id), Some(dispatch_id), Some(lease_epoch)) =
@@ -1337,8 +1341,7 @@ async fn persist_agent_role_state_queued(
     Ok(())
 }
 
-async fn persist_agent_role_state_in_transaction(
-    tx: &mut sqlx::SqliteConnection,
+struct PersistAgentRoleStateTransaction {
     project_id: String,
     run_id: String,
     role: AgentRole,
@@ -1350,7 +1353,25 @@ async fn persist_agent_role_state_in_transaction(
     now: i64,
     task_id: Option<String>,
     output: Value,
+}
+
+async fn persist_agent_role_state_in_transaction(
+    tx: &mut sqlx::SqliteConnection,
+    request: PersistAgentRoleStateTransaction,
 ) -> Result<(), String> {
+    let PersistAgentRoleStateTransaction {
+        project_id,
+        run_id,
+        role,
+        stage,
+        persisted_stage,
+        cycle,
+        status,
+        encoded,
+        now,
+        task_id,
+        output,
+    } = request;
     let role_name = role.as_str();
 
     if let Some(task_id) = task_id.as_ref() {
