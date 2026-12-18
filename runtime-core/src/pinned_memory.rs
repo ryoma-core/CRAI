@@ -955,7 +955,6 @@ impl CudaShutdownCoordinator {
         let remaining = timeout.saturating_sub(started_at.elapsed());
         self.context.wait_for_allocations(remaining)?;
         let remaining = timeout.saturating_sub(started_at.elapsed());
-        let remaining = timeout.saturating_sub(started_at.elapsed());
         self.adapter.synchronize(remaining)?;
         Ok(CudaShutdownReport {
             transfers: self.transfers.snapshot(),
