@@ -318,7 +318,7 @@ mod tests {
     }
 
     #[test]
-    fn cuda_shutdown_waits_for_event_watcher_to_reconcile_transfer() {
+    fn cuda_shutdown_drains_detached_transfer_event_without_request_handle() {
         use std::time::Duration;
 
         let context = CudaContext::new(Arc::new(FakeContextOwner {
