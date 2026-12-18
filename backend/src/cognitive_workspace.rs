@@ -2021,21 +2021,6 @@ impl WorkspaceLease {
 
     /// Stage records and wait for visibility when the same execution must
     /// immediately read them back. Other writes remain asynchronous.
-    pub async fn index_records_and_refresh(
-        &self,
-        kind: WorkspaceIndex,
-        records: impl IntoIterator<Item = Value>,
-    ) -> Result<usize, String> {
-        let indexed = self
-            .manager
-            .index_records(kind, &self.workspace_id, &self.execution_id, records)
-            .await?;
-        if indexed > 0 {
-            self.manager.refresh_index(kind).await?;
-        }
-        Ok(indexed)
-    }
-
     /// Makes previously acknowledged writes visible after a multi-batch
     /// ingestion pass without forcing a refresh for every individual batch.
     pub async fn refresh(&self, kind: WorkspaceIndex) -> Result<(), String> {
@@ -2063,38 +2048,6 @@ impl Drop for WorkspaceLease {
             task.abort();
         }
     }
-}
-
-async fn read_json_response_limited(
-    mut response: reqwest::Response,
-    max_bytes: usize,
-    context: &str,
-) -> Result<Value, String> {
-    if response
-        .content_length()
-        .is_some_and(|length| length > max_bytes as u64)
-    {
-        return Err(format!(
-            "Elasticsearch {context} response exceeds {max_bytes} bytes"
-        ));
-    }
-
-    let mut bytes =
-        Vec::with_capacity(response.content_length().unwrap_or(0).min(max_bytes as u64) as usize);
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| format!("Elasticsearch {context} response read failed: {error}"))?
-    {
-        if !append_bounded_response_chunk(&mut bytes, &chunk, max_bytes) {
-            return Err(format!(
-                "Elasticsearch {context} response exceeds {max_bytes} bytes"
-            ));
-        }
-    }
-
-    serde_json::from_slice(&bytes)
-        .map_err(|error| format!("Elasticsearch {context} response was invalid: {error}"))
 }
 
 async fn read_response_prefix_limited(mut response: reqwest::Response, max_bytes: usize) -> String {
@@ -2221,16 +2174,6 @@ fn validate_workspace_record_size(encoded_bytes: usize) -> Result<(), String> {
         ));
     }
     Ok(())
-}
-
-fn workspace_metadata_record_id(workspace_id: &str, execution_id: &str) -> String {
-    workspace_record_id(
-        workspace_id,
-        &json!({
-            "record_kind": "workspace_created",
-            "source_id": execution_id
-        }),
-    )
 }
 
 fn workspace_record_id(workspace_id: &str, record: &Value) -> String {
