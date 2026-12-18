@@ -424,3 +424,5 @@ Date: 2026-12-18
 
 - Adapter identity invariant: each live `CudaContext` now binds to one live `CudaTransferAdapter` instance via a weak identity registration. A second adapter instance for the same live context is rejected before transfer reservation. This ensures the adapter closed at shutdown is the same adapter that owns every context transfer event.
 - The shutdown coordinator serializes concurrent `finish` calls, validates each retained event's adapter identity, and uses one total timeout budget across event waits, residual transfer drain, device-allocation release, and native synchronization.
+
+- Shutdown race correction: CUDA transfer resources now distinguish a published completion event from a submission rejected before enqueue. A rejected submission signals the event-state Condvar before aborting its transfer lease, so a concurrent shutdown drainer wakes immediately instead of waiting until timeout for an event that can never exist.
