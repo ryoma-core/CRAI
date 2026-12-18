@@ -410,3 +410,11 @@ Date: 2026-12-18
 - Added source-level tests for transfer admission closure, submission-vs-shutdown race rejection, context allocation rejection, live-allocation timeout/retry, event-watcher reconciliation, and explicit begin requirement. Tests remain unexecuted.
 - Exported `CudaContextSnapshot`, `CudaShutdownCoordinator`, and `CudaShutdownReport`.
 - No Cargo fmt/check/test, Clippy, CI, CUDA runtime start, model load, CRAI Runtime start, Knowledge Sync, database mutation, embedding rebuild, or master modification was performed.
+
+- Drain-path hardening: `TransferCoordinator::submitted_resources<T>()` now exposes retained submitted resources by concrete type without dropping their Arc ownership. Each CUDA transfer resource publishes its completion event into a Condvar-backed slot.
+- `CudaShutdownCoordinator::finish` now enumerates every submitted CUDA transfer, including detached records, waits each event through the originating adapter using the remaining shutdown deadline, and reconciles the transfer record itself. It then waits for remaining non-CUDA transfer records, waits for all device allocations to drop, and synchronizes the context.
+- Changed the adapter event wait contract to be timeout-aware. A false result or timeout leaves the transfer record and all endpoints retained; a later `finish` call can retry.
+- Added idempotent transfer completion to handle a race where a request-side poller and the shutdown drainer observe the same completed event concurrently.
+- Updated the integration test so the request-side `TrackedCudaTransfer` is dropped before shutdown. The shutdown coordinator must still locate, wait, and release that detached event without an external CUDA event watcher.
+- Non-CUDA transfer resource types still require their own completion watchers. The shutdown coordinator does not infer completion from host-side scope exit.
+- Tests remain unexecuted. No CUDA runtime, native stream/event implementation, model execution, or device reset was added.
