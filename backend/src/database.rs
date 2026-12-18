@@ -2300,18 +2300,33 @@ pub fn create_query_execution(
 
 /// Create a QueryExecution through the User DB single-writer. The
 /// fencing token is returned by SQLite inside the same writer transaction.
+pub struct CreateQueryExecutionInput {
+    pub id: String,
+    pub parent_execution_id: String,
+    pub query_text: String,
+    pub planner_version: String,
+    pub decomposed: bool,
+    pub planned_queries: Vec<String>,
+    pub project_id: Option<String>,
+    pub backend_instance_id: String,
+    pub owner_instance_id: String,
+}
+
 pub async fn create_query_execution_queued(
     writer: crate::sqlite_writer::SqliteWriteQueue,
-    id: String,
-    parent_execution_id: String,
-    query_text: String,
-    planner_version: String,
-    decomposed: bool,
-    planned_queries: Vec<String>,
-    project_id: Option<String>,
-    backend_instance_id: String,
-    owner_instance_id: String,
+    input: CreateQueryExecutionInput,
 ) -> Result<i64, String> {
+    let CreateQueryExecutionInput {
+        id,
+        parent_execution_id,
+        query_text,
+        planner_version,
+        decomposed,
+        planned_queries,
+        project_id,
+        backend_instance_id,
+        owner_instance_id,
+    } = input;
     use crate::sqlite_writer::{SqliteValue as V, WriteStatement as S};
     let normalized_query = query_text.split_whitespace().collect::<Vec<_>>().join(" ");
     let statement = S::new(
@@ -2438,19 +2453,35 @@ pub fn persist_retrieval_run(
 
 /// Persist a retrieval run, its channel/fallback diagnostics, and the
 /// QueryExecution state transition as one bounded User DB writer request.
+pub struct PersistRetrievalRunInput {
+    pub id: String,
+    pub parent_execution_id: String,
+    pub query_execution_id: String,
+    pub generation_id: Option<String>,
+    pub strategy: String,
+    pub top_k: usize,
+    pub metadata: Value,
+    pub backend_instance_id: String,
+    pub owner_instance_id: String,
+    pub fencing_token: i64,
+}
+
 pub async fn persist_retrieval_run_queued(
     writer: crate::sqlite_writer::SqliteWriteQueue,
-    id: String,
-    parent_execution_id: String,
-    query_execution_id: String,
-    generation_id: Option<String>,
-    strategy: String,
-    top_k: usize,
-    metadata: Value,
-    backend_instance_id: String,
-    owner_instance_id: String,
-    fencing_token: i64,
+    input: PersistRetrievalRunInput,
 ) -> Result<(), String> {
+    let PersistRetrievalRunInput {
+        id,
+        parent_execution_id,
+        query_execution_id,
+        generation_id,
+        strategy,
+        top_k,
+        metadata,
+        backend_instance_id,
+        owner_instance_id,
+        fencing_token,
+    } = input;
     use crate::sqlite_writer::{SqliteValue as V, WriteStatement as S};
     let channel_hits = metadata
         .get("channel_hits")

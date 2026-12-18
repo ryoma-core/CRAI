@@ -8556,21 +8556,23 @@ async fn chat(
         let execution_owner_id = Uuid::new_v4().to_string();
         let fencing_token = database::create_query_execution_queued(
             state.user_writer.clone(),
-            query_execution_id
-                .as_deref()
-                .expect("QueryExecution ID was initialized")
-                .to_owned(),
-            parent_execution_id.clone(),
-            query.clone(),
-            "query-planner/1.0.0".to_owned(),
-            query_decomposed,
-            queries.clone(),
-            payload
-                .get("project_id")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            state.backend_instance_id.clone(),
-            execution_owner_id.clone(),
+            database::CreateQueryExecutionInput {
+                id: query_execution_id
+                    .as_deref()
+                    .expect("QueryExecution ID was initialized")
+                    .to_owned(),
+                parent_execution_id: parent_execution_id.clone(),
+                query_text: query.clone(),
+                planner_version: "query-planner/1.0.0".to_owned(),
+                decomposed: query_decomposed,
+                planned_queries: queries.clone(),
+                project_id: payload
+                    .get("project_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                backend_instance_id: state.backend_instance_id.clone(),
+                owner_instance_id: execution_owner_id.clone(),
+            },
         )
         .await
         .map_err(|error| {
@@ -9267,29 +9269,31 @@ async fn chat(
         }));
         database::persist_retrieval_run_queued(
             state.user_writer.clone(),
-            retrieval_run_id
-                .clone()
-                .expect("RetrievalRun ID was initialized"),
-            parent_execution_id.clone(),
-            query_execution_id
-                .clone()
-                .expect("QueryExecution ID was initialized"),
-            active_generation_id.clone(),
-            "multi_query_hybrid_rrf".to_owned(),
-            retrieval_top_k,
-            retrieval_run_metadata
-                .clone()
-                .expect("RetrievalRun metadata was initialized"),
-            state.backend_instance_id.clone(),
-            query_execution_guard
-                .as_ref()
-                .expect("QueryExecution guard must exist")
-                .owner_instance_id()
-                .to_owned(),
-            query_execution_guard
-                .as_ref()
-                .expect("QueryExecution guard must exist")
-                .fencing_token(),
+            database::PersistRetrievalRunInput {
+                id: retrieval_run_id
+                    .clone()
+                    .expect("RetrievalRun ID was initialized"),
+                parent_execution_id: parent_execution_id.clone(),
+                query_execution_id: query_execution_id
+                    .clone()
+                    .expect("QueryExecution ID was initialized"),
+                generation_id: active_generation_id.clone(),
+                strategy: "multi_query_hybrid_rrf".to_owned(),
+                top_k: retrieval_top_k,
+                metadata: retrieval_run_metadata
+                    .clone()
+                    .expect("RetrievalRun metadata was initialized"),
+                backend_instance_id: state.backend_instance_id.clone(),
+                owner_instance_id: query_execution_guard
+                    .as_ref()
+                    .expect("QueryExecution guard must exist")
+                    .owner_instance_id()
+                    .to_owned(),
+                fencing_token: query_execution_guard
+                    .as_ref()
+                    .expect("QueryExecution guard must exist")
+                    .fencing_token(),
+            },
         )
         .await
         .map_err(|error| {
