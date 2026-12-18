@@ -513,6 +513,7 @@ async fn append_ledger_event_via_writer(
         cancel_requested_at_unix_ms: None,
         acknowledged_at_unix_ms: None,
     };
+    task.validate()?;
     let ticket = writer
         .submit_ledger_event_task(&task, project_id.to_owned(), event, received_at_unix)
         .await?;

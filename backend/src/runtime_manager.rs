@@ -1699,10 +1699,6 @@ impl RuntimeManager {
         }))
     }
 
-    async fn model_status(&self, model_id: &str) -> Result<String, String> {
-        self.model_status_at(&self.base_url, model_id).await
-    }
-
     async fn model_status_at(&self, base_url: &str, model_id: &str) -> Result<String, String> {
         let cache_key = (base_url.to_string(), model_id.to_string());
         let cache_epoch = self.model_status_cache_epoch.load(Ordering::Acquire);
