@@ -948,10 +948,11 @@ impl CudaShutdownCoordinator {
                 return Err(CudaTransferError::AdapterMismatch);
             }
             let remaining = timeout.saturating_sub(started_at.elapsed());
-            let event = resource.wait_for_event(remaining)?;
-            let remaining = timeout.saturating_sub(started_at.elapsed());
-            if !resource._adapter.wait(event, remaining)? {
-                return Err(CudaTransferError::EventWaitTimeout);
+            if let Some(event) = resource.wait_for_event(remaining)? {
+                let remaining = timeout.saturating_sub(started_at.elapsed());
+                if !resource._adapter.wait(event, remaining)? {
+                    return Err(CudaTransferError::EventWaitTimeout);
+                }
             }
             self.transfers.complete_if_present(id)?;
         }
@@ -974,21 +975,34 @@ struct CudaTransferResources {
     _adapter: Arc<dyn CudaTransferAdapter>,
     _destination: Arc<CudaDeviceBuffer>,
     _source: Arc<PinnedHostBuffer>,
-    event: Mutex<Option<CudaTransferEvent>>,
+    event: Mutex<CudaTransferEventState>,
     event_ready: Condvar,
+}
+#[derive(Default)]
+struct CudaTransferEventState {
+    event: Option<CudaTransferEvent>,
+    rejected_before_enqueue: bool,
 }
 impl CudaTransferResources {
     fn publish_event(&self, event: CudaTransferEvent) {
-        let mut slot = self.event.lock().unwrap_or_else(|p| p.into_inner());
-        *slot = Some(event);
+        let mut state = self.event.lock().unwrap_or_else(|p| p.into_inner());
+        state.event = Some(event);
         self.event_ready.notify_all();
     }
 
-    fn wait_for_event(&self, timeout: Duration) -> Result<CudaTransferEvent, CudaTransferError> {
-        let slot = self.event.lock().unwrap_or_else(|p| p.into_inner());
-        let (slot, _wait) = self.event_ready.wait_timeout_while(slot, timeout, |event| event.is_none())
-            .unwrap_or_else(|p| p.into_inner());
-        slot.ok_or(CudaTransferError::EventWaitTimeout)
+    fn reject_before_enqueue(&self) {
+        let mut state = self.event.lock().unwrap_or_else(|p| p.into_inner());
+        state.rejected_before_enqueue = true;
+        self.event_ready.notify_all();
+    }
+
+    fn wait_for_event(&self, timeout: Duration) -> Result<Option<CudaTransferEvent>, CudaTransferError> {
+        let state = self.event.lock().unwrap_or_else(|p| p.into_inner());
+        let (state, _wait) = self.event_ready.wait_timeout_while(state, timeout, |state| {
+            state.event.is_none() && !state.rejected_before_enqueue
+        }).unwrap_or_else(|p| p.into_inner());
+        if state.rejected_before_enqueue { Ok(None) }
+        else { state.event.ok_or(CudaTransferError::EventWaitTimeout).map(Some) }
     }
 }
 
@@ -1018,7 +1032,7 @@ impl PinnedHostBuffer {
             _adapter: adapter.clone(),
             _destination: destination.clone(),
             _source: buffer.clone(),
-            event: Mutex::new(None),
+            event: Mutex::new(CudaTransferEventState::default()),
             event_ready: Condvar::new(),
         });
         let lease = transfers.begin(TransferDirection::HostToDevice, bytes, resources)?;
@@ -1031,8 +1045,10 @@ impl PinnedHostBuffer {
                 event
             },
             Err(error) => {
-                // The adapter guarantees no DMA was queued on Err. If this
-                // reconciliation unexpectedly fails, Drop detaches the
+                // The adapter guarantees no DMA was queued on Err. Wake a
+                // concurrent shutdown drainer before removing the reservation.
+                resources.reject_before_enqueue();
+                // If reconciliation unexpectedly fails, Drop detaches the
                 // submitted record and conservatively retains both endpoints.
                 let _ = lease.abort_after_drain();
                 return Err(error);
