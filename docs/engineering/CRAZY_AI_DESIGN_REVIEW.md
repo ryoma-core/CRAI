@@ -184,3 +184,5 @@ Added Windows-only `HostStagingBuffer` backed by pageable `Vec<u8>` memory and `
 - Pinned source ownership is coupled to TransferCoordinator. The source remains retained until the backend event confirms completion; abandoning an in-flight tracked transfer detaches rather than frees the source record.
 - Submission errors must guarantee no queued DMA, or the adapter must drain/reconcile before returning. Concrete CUDA integration, device allocation lifecycle, streams/events, D2H, and error recovery remain pending.
 - The fake adapter validates host-side lifetime/accounting only; it is not evidence of CUDA runtime integration or physical pinning.
+
+The process-level `PinnedHostMemoryManager` now owns the shared `ResourceBudget` and provider, while each allocation remains an independently reference-counted buffer so asynchronous transfer ownership can outlive its originating request.
