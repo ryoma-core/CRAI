@@ -863,6 +863,8 @@ impl std::fmt::Debug for CudaShutdownCoordinator {
     }
 }
 impl CudaShutdownCoordinator {
+    /// The transfer coordinator must be dedicated to this CUDA context;
+    /// sharing it across independently managed contexts would couple shutdown.
     pub fn new(
         context: CudaContext,
         transfers: TransferCoordinator,
