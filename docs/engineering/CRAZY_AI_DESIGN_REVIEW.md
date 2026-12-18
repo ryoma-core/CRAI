@@ -162,3 +162,10 @@ Added `runtime-core/src/expert_dispatch.rs`. The coordinator registers manifest 
 ## I. Active route availability versus hot-cache residency
 
 The Expert dispatch contract now keeps the current Router batch's active Expert IDs separate from the cache planner's selected hot set. A valid active Expert must always be readable from the file-backed weight tier, even on its first observation or when it does not fit in the cache budget. `map_routed_tensor` is gated by the current route batch; `map_cached_tensor` is gated by the residency plan. Cache admission must never become an execution-availability gate.
+
+
+## J. Expert prefetch queue and pageable Host staging
+
+Added a bounded `ExpertPrefetchScheduler` with priority/FIFO ordering, byte/item limits for queued and in-flight work, deduplication across queued and in-flight Experts, cancellation, RAII work leases, and protection against large-item head-of-line blocking. It remains a policy queue and does not spawn workers.
+
+Added Windows-only `HostStagingBuffer` backed by pageable `Vec<u8>` memory and `ResourceBudget`. The transfer-retention helper passes an `Arc` into `TransferCoordinator`, retaining the staging bytes and their budget lease until completion. This is not pinned allocation and does not submit DMA. Pinned memory and actual backend transfer remain blocked on backend-specific APIs and completion semantics.
