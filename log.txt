@@ -391,3 +391,5 @@ Date: 2026-12-18
 - No Cargo fmt/check/test, Clippy, CI, CRAI runtime, Knowledge sync, database mutation, embedding rebuild, or master modification was performed.
 
 - Follow-up source-test coverage: added a rejecting fake adapter case proving that an adapter error under the no-DMA-enqueued contract aborts the submitted reservation and releases pinned Host memory, device allocation, and context ownership. Test remains unexecuted.
+
+- Additional adapter-lifetime hardening: `CudaTransferResources` now retains an `Arc<dyn CudaTransferAdapter>` alongside both transfer endpoints. Its field order releases adapter-owned event/stream resources before the destination allocation/context. A regression case verifies the adapter remains alive after the tracked handle is dropped and is released only when the detached transfer ID is reconciled. Test remains unexecuted.
