@@ -1977,14 +1977,14 @@ fn is_safe_portable_path_component(component: &str) -> bool {
 }
 
 pub(crate) struct ExperienceOutcomeProvenance<'a> {
-    outcome: &'a str,
-    source_run_id: Option<&'a str>,
-    verification_run_id: Option<&'a str>,
-    artifact_path: Option<&'a str>,
-    artifact_sha256: &'a str,
-    verifier_identity: &'a str,
-    verified_at_unix: Option<i64>,
-    verification_status: &'a str,
+    pub(crate) outcome: &'a str,
+    pub(crate) source_run_id: Option<&'a str>,
+    pub(crate) verification_run_id: Option<&'a str>,
+    pub(crate) artifact_path: Option<&'a str>,
+    pub(crate) artifact_sha256: &'a str,
+    pub(crate) verifier_identity: &'a str,
+    pub(crate) verified_at_unix: Option<i64>,
+    pub(crate) verification_status: &'a str,
 }
 
 pub(crate) fn experience_outcome_class_with_provenance(
