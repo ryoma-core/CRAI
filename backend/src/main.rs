@@ -4702,13 +4702,13 @@ fn runtime_model_metadata(props: &Value) -> Value {
         .and_then(Value::as_str)
         .unwrap_or_default();
     let file_name = model_path
-        .rsplit(|character| character == '/' || character == '\\')
+        .rsplit(['/', '\\'])
         .next()
         .filter(|name| !name.is_empty())
         .unwrap_or_default();
 
     let quantization = file_name
-        .split(|character| character == '-' || character == '.')
+        .split(['-', '.'])
         .find(|part| {
             part.len() >= 2
                 && part.starts_with('Q')
@@ -6543,7 +6543,7 @@ async fn verify_knowledge_answer_semantics(
         .unwrap_or_default();
     let mut extracted = Vec::new();
     for sentence in
-        answer.split(|character| matches!(character, '.' | '!' | '?' | '\n' | '。' | '！' | '？'))
+        answer.split(['.', '!', '?', '\n', '。', '！', '？'])
     {
         let claim = strip_answer_citation_markers(sentence)
             .trim_start_matches(|character: char| matches!(character, '#' | '-' | '*' | '>'))
