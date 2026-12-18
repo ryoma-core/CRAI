@@ -1609,3 +1609,13 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Existing Knowledge/Item/Chunk/Generation/Embedding/ANN/BM25/SQLite/Elasticsearch data was not touched. No CRAI runtime startup or Knowledge Sync was performed.
 
 - Validation trigger: this log-only commit is intentionally not marked `[skip ci]`, so the repository's push workflow can validate the complete current `master` tree including `615fcd1b1834b70d3fafb23468e29cd90662cdcb`. It changes no source or persistent runtime data.
+
+
+### Master Clippy warning batch: struct field shorthand (2026-12-19)
+
+- Re-read the CI #1005 Windows Backend job log and extracted the compiler's exact redundant-field suggestions rather than applying broad formatting changes.
+- Applied the 58 behavior-preserving field-shorthand corrections in `agent_execution.rs` (23), `ann_hnsw.rs` (16), `cognitive_memory.rs` (4), `pipeline.rs` (5), and `main.rs` (10). The seven `agent_control.rs` suggestions were already corrected in the earlier master cleanup.
+- Commits were applied directly to `master`: `3708323a`, `b1afea28`, `7431a496`, `881533a7`, and `867bcd64`.
+- These are syntax-only Rust struct initializer simplifications. No values, evaluation order, ownership, or runtime behavior were changed.
+- The warning locations originate from CI #1005's pre-refactor source snapshot. The current source was edited by matching the compiler-suggested `field: field` initializer form, not by blindly editing stale line numbers.
+- Validation is pending on the current master tree. CI #1005 is historical and does not validate these changes. No runtime startup, Knowledge Sync, or persistent Knowledge data mutation was performed.
