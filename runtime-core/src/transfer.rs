@@ -1,7 +1,8 @@
 use std::{
     any::Any,
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Condvar, Mutex},
+    time::Duration,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -28,6 +29,7 @@ pub struct TransferSnapshot {
     pub in_flight_bytes: u64,
     pub host_to_device_bytes: u64,
     pub device_to_host_bytes: u64,
+    pub accepting_submissions: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -40,6 +42,8 @@ pub enum TransferError {
     UnknownTransfer(TransferId),
     AlreadySubmitted(TransferId),
     NotSubmitted(TransferId),
+    ShuttingDown,
+    ShutdownTimeout { active_transfers: usize },
 }
 impl std::fmt::Display for TransferError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -52,6 +56,8 @@ impl std::fmt::Display for TransferError {
             Self::UnknownTransfer(id) => write!(f, "unknown transfer {}", id.0),
             Self::AlreadySubmitted(id) => write!(f, "transfer {} was already submitted", id.0),
             Self::NotSubmitted(id) => write!(f, "transfer {} has not been submitted", id.0),
+            Self::ShuttingDown => f.write_str("transfer coordinator is shutting down and rejects new submissions"),
+            Self::ShutdownTimeout { active_transfers } => write!(f, "transfer coordinator shutdown timed out with {active_transfers} active transfers"),
         }
     }
 }
@@ -70,11 +76,13 @@ struct State {
     next_id: u64,
     in_flight_bytes: u64,
     records: HashMap<TransferId, TransferRecord>,
+    accepting_submissions: bool,
 }
 #[derive(Clone)]
 pub struct TransferCoordinator {
     config: TransferConfig,
     state: Arc<Mutex<State>>,
+    drained: Arc<Condvar>,
 }
 impl std::fmt::Debug for TransferCoordinator {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -87,7 +95,11 @@ impl TransferCoordinator {
         if config.max_in_flight_transfers == 0 || config.max_in_flight_bytes == 0 {
             return Err(TransferError::InvalidConfiguration);
         }
-        Ok(Self { config, state: Arc::new(Mutex::new(State { next_id: 1, ..State::default() })) })
+        Ok(Self {
+            config,
+            state: Arc::new(Mutex::new(State { next_id: 1, accepting_submissions: true, ..State::default() })),
+            drained: Arc::new(Condvar::new()),
+        })
     }
 
     /// Reserves bounded transfer capacity and retains the resource until the GPU/IO event completes.
@@ -99,6 +111,7 @@ impl TransferCoordinator {
     ) -> Result<TransferLease, TransferError> {
         if bytes == 0 { return Err(TransferError::ZeroBytes); }
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if !state.accepting_submissions { return Err(TransferError::ShuttingDown); }
         if state.records.len() >= self.config.max_in_flight_transfers {
             return Err(TransferError::TransferLimitReached { capacity: self.config.max_in_flight_transfers });
         }
@@ -128,14 +141,46 @@ impl TransferCoordinator {
         if !record.submitted { return Err(TransferError::NotSubmitted(id)); }
         let record = state.records.remove(&id).expect("record checked above");
         state.in_flight_bytes = state.in_flight_bytes.saturating_sub(record.bytes);
+        self.drained.notify_all();
         Ok(())
+    }
+
+    /// Closes admission atomically. Submitted records remain owned until their
+    /// backend completion event is reconciled by the event watcher.
+    pub fn begin_shutdown(&self) -> TransferSnapshot {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.accepting_submissions = false;
+        self.drained.notify_all();
+        snapshot_state(&state)
+    }
+
+    /// Waits for all transfer records, including detached submissions, to be
+    /// completed. This barrier does not itself synchronize a GPU or backend.
+    pub fn wait_until_drained(&self, timeout: Duration) -> Result<(), TransferError> {
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let (state, wait) = self.drained.wait_timeout_while(state, timeout, |s| !s.records.is_empty())
+            .unwrap_or_else(|p| p.into_inner());
+        if !state.records.is_empty() || wait.timed_out() {
+            return Err(TransferError::ShutdownTimeout { active_transfers: state.records.len() });
+        }
+        Ok(())
+    }
+
+    pub fn is_accepting_submissions(&self) -> bool {
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).accepting_submissions
     }
 
     pub fn snapshot(&self) -> TransferSnapshot {
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        snapshot_state(&state)
+    }
+}
+
+fn snapshot_state(state: &State) -> TransferSnapshot {
         let mut snapshot = TransferSnapshot {
             active_transfers: state.records.len(),
             in_flight_bytes: state.in_flight_bytes,
+            accepting_submissions: state.accepting_submissions,
             ..TransferSnapshot::default()
         };
         for record in state.records.values() {
@@ -149,7 +194,6 @@ impl TransferCoordinator {
             }
         }
         snapshot
-    }
 }
 
 pub struct TransferLease {
@@ -167,6 +211,7 @@ impl TransferLease {
 
     pub fn mark_submitted(&self) -> Result<(), TransferError> {
         let mut state = self.coordinator.state.lock().unwrap_or_else(|p| p.into_inner());
+        if !state.accepting_submissions { return Err(TransferError::ShuttingDown); }
         let record = state.records.get_mut(&self.id).ok_or(TransferError::UnknownTransfer(self.id))?;
         if record.submitted { return Err(TransferError::AlreadySubmitted(self.id)); }
         record.submitted = true;
@@ -195,6 +240,7 @@ impl Drop for TransferLease {
         if release {
             if let Some(record) = state.records.remove(&self.id) {
                 state.in_flight_bytes = state.in_flight_bytes.saturating_sub(record.bytes);
+                self.coordinator.drained.notify_all();
             }
         } else if let Some(record) = state.records.get_mut(&self.id) {
             record.detached = true;
@@ -206,6 +252,37 @@ impl Drop for TransferLease {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shutdown_closes_admission_and_waits_for_detached_submissions() {
+        use std::time::Duration;
+
+        let c = TransferCoordinator::default();
+        let lease = c.begin(TransferDirection::HostToDevice, 16, Arc::new(vec![0u8; 16])).unwrap();
+        let id = lease.id();
+        lease.mark_submitted().unwrap();
+        drop(lease);
+
+        let snapshot = c.begin_shutdown();
+        assert!(!snapshot.accepting_submissions);
+        assert_eq!(snapshot.detached_submitted_transfers, 1);
+        assert_eq!(c.begin(TransferDirection::HostToDevice, 8, Arc::new(vec![0u8; 8])).unwrap_err(), TransferError::ShuttingDown);
+        assert_eq!(c.wait_until_drained(Duration::from_millis(1)), Err(TransferError::ShutdownTimeout { active_transfers: 1 }));
+
+        c.complete(id).unwrap();
+        assert_eq!(c.wait_until_drained(Duration::from_millis(10)), Ok(()));
+        assert_eq!(c.snapshot().active_transfers, 0);
+    }
+
+    #[test]
+    fn shutdown_race_rejects_unsubmitted_lease_promotion() {
+        let c = TransferCoordinator::default();
+        let lease = c.begin(TransferDirection::HostToDevice, 8, Arc::new(vec![0u8; 8])).unwrap();
+        c.begin_shutdown();
+        assert_eq!(lease.mark_submitted(), Err(TransferError::ShuttingDown));
+        drop(lease);
+        assert_eq!(c.snapshot().active_transfers, 0);
+    }
 
     #[test]
     fn capacity_is_bounded() {
