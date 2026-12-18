@@ -832,9 +832,10 @@ pub struct CudaShutdownReport {
 /// detached transfer IDs while finish() waits. The coordinator never guesses
 /// that a timed-out or abandoned transfer is safe to free.
 pub struct CudaShutdownCoordinator {
-    context: CudaContext,
-    transfers: TransferCoordinator,
+    // Drop order: backend adapter/event resources, coordinator clone, then context.
     adapter: Arc<dyn CudaTransferAdapter>,
+    transfers: TransferCoordinator,
+    context: CudaContext,
     started: bool,
 }
 impl std::fmt::Debug for CudaShutdownCoordinator {
@@ -859,7 +860,7 @@ impl CudaShutdownCoordinator {
                 actual: adapter.context_id(),
             });
         }
-        Ok(Self { context, transfers, adapter, started: false })
+        Ok(Self { adapter, transfers, context, started: false })
     }
 
     /// Closes transfer admission, device-allocation admission, and backend work.
