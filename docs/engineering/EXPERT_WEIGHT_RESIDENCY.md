@@ -135,7 +135,7 @@ The interface does not implement CUDA. A concrete adapter still needs native con
 
 The process-level `PinnedHostMemoryManager` now owns the shared `ResourceBudget` and provider, while each allocation remains an independently reference-counted buffer so asynchronous transfer ownership can outlive its originating request.
 
-## CUDA context and endpoint lifetime update
+## CUDA context, transfer, and shutdown lifecycle
 
 - Added a backend-owned `CudaContextOwner` contract and reference-counted `CudaContext`. A `CudaDeviceBuffer` binds one allocation to one context identity and rejects a mismatched allocation/context pair.
 - The device-buffer owner holds the allocation before the context field, so Rust drops the allocation owner first and the context owner afterward. Backend allocation owners must still ensure their native free operation is valid under that retained context.
