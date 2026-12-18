@@ -4,7 +4,10 @@
 //! memory using the selected inference backend's supported host-registration or
 //! host-allocation API and release/unregister it when the allocation is dropped.
 
-use std::sync::Arc;
+use std::{
+    sync::{Arc, Condvar, Mutex},
+    time::Duration,
+};
 
 use crate::budget::{BudgetError, BudgetKind, BudgetLease, ResourceBudget};
 use crate::transfer::{TransferCoordinator, TransferDirection, TransferError, TransferLease};
@@ -436,6 +439,23 @@ pub trait CudaContextOwner: Send + Sync {
     fn device_ordinal(&self) -> u32;
 }
 
+#[derive(Debug)]
+struct ContextLifecycleState {
+    accepting_allocations: bool,
+    live_allocations: usize,
+}
+#[derive(Debug)]
+struct ContextLifecycle {
+    state: Mutex<ContextLifecycleState>,
+    allocations_drained: Condvar,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CudaContextSnapshot {
+    pub accepting_allocations: bool,
+    pub live_allocations: usize,
+}
+
 /// Backend-owned device allocation. Its Drop implementation must release the
 /// allocation while the associated context is still alive.
 pub trait CudaDeviceAllocationOwner: Send + Sync {
@@ -448,6 +468,7 @@ pub trait CudaDeviceAllocationOwner: Send + Sync {
 #[derive(Clone)]
 pub struct CudaContext {
     owner: Arc<dyn CudaContextOwner>,
+    lifecycle: Arc<ContextLifecycle>,
 }
 impl std::fmt::Debug for CudaContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -458,16 +479,63 @@ impl std::fmt::Debug for CudaContext {
     }
 }
 impl CudaContext {
-    pub fn new(owner: Arc<dyn CudaContextOwner>) -> Self { Self { owner } }
+    pub fn new(owner: Arc<dyn CudaContextOwner>) -> Self {
+        Self {
+            owner,
+            lifecycle: Arc::new(ContextLifecycle {
+                state: Mutex::new(ContextLifecycleState { accepting_allocations: true, live_allocations: 0 }),
+                allocations_drained: Condvar::new(),
+            }),
+        }
+    }
     pub fn context_id(&self) -> u64 { self.owner.context_id() }
     pub fn device_ordinal(&self) -> u32 { self.owner.device_ordinal() }
+
+    /// Closes device-allocation admission. Existing allocations remain valid
+    /// and must be released before native context teardown.
+    pub fn begin_shutdown(&self) -> CudaContextSnapshot {
+        let mut state = self.lifecycle.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.accepting_allocations = false;
+        self.lifecycle.allocations_drained.notify_all();
+        CudaContextSnapshot { accepting_allocations: false, live_allocations: state.live_allocations }
+    }
+
+    pub fn snapshot(&self) -> CudaContextSnapshot {
+        let state = self.lifecycle.state.lock().unwrap_or_else(|p| p.into_inner());
+        CudaContextSnapshot { accepting_allocations: state.accepting_allocations, live_allocations: state.live_allocations }
+    }
+
+    /// Waits until every CudaDeviceBuffer has dropped its backend allocation.
+    pub fn wait_for_allocations(&self, timeout: Duration) -> Result<(), CudaTransferError> {
+        let state = self.lifecycle.state.lock().unwrap_or_else(|p| p.into_inner());
+        let (state, wait) = self.lifecycle.allocations_drained
+            .wait_timeout_while(state, timeout, |s| s.live_allocations != 0)
+            .unwrap_or_else(|p| p.into_inner());
+        if state.live_allocations != 0 || wait.timed_out() {
+            return Err(CudaTransferError::ContextShutdownTimeout { live_allocations: state.live_allocations });
+        }
+        Ok(())
+    }
 }
 
 /// One allocation bound to one CUDA context. Field order is intentional:
 /// allocation is dropped before context, so native free operations can still
 /// use the owning context. Transfer records retain this whole value.
+struct CudaAllocationRegistration {
+    lifecycle: Arc<ContextLifecycle>,
+}
+impl Drop for CudaAllocationRegistration {
+    fn drop(&mut self) {
+        let mut state = self.lifecycle.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.live_allocations = state.live_allocations.saturating_sub(1);
+        self.lifecycle.allocations_drained.notify_all();
+    }
+}
+
 pub struct CudaDeviceBuffer {
+    // Drop order: native allocation, registration counter, then context owner.
     allocation: Box<dyn CudaDeviceAllocationOwner>,
+    _registration: CudaAllocationRegistration,
     context: CudaContext,
 }
 impl std::fmt::Debug for CudaDeviceBuffer {
@@ -492,7 +560,13 @@ impl CudaDeviceBuffer {
                 actual: allocation.context_id(),
             });
         }
-        Ok(Self { allocation, context })
+        let mut lifecycle = context.lifecycle.state.lock().unwrap_or_else(|p| p.into_inner());
+        if !lifecycle.accepting_allocations { return Err(CudaTransferError::ContextShuttingDown); }
+        lifecycle.live_allocations = lifecycle.live_allocations.checked_add(1)
+            .ok_or(CudaTransferError::InvalidDeviceAllocation)?;
+        drop(lifecycle);
+        let registration = CudaAllocationRegistration { lifecycle: context.lifecycle.clone() };
+        Ok(Self { allocation, _registration: registration, context })
     }
     pub fn context_id(&self) -> u64 { self.context.context_id() }
     pub fn device_ordinal(&self) -> u32 { self.context.device_ordinal() }
@@ -510,6 +584,9 @@ pub enum CudaTransferError {
     InvalidDeviceAllocation,
     DestinationTooSmall { requested_bytes: u64, available_bytes: u64 },
     DeviceContextMismatch { expected: u64, actual: u64 },
+    ContextShuttingDown,
+    ContextShutdownTimeout { live_allocations: usize },
+    ShutdownNotStarted,
     Transfer(TransferError),
     Backend(String),
 }
@@ -520,6 +597,9 @@ impl std::fmt::Display for CudaTransferError {
             Self::InvalidDeviceAllocation => f.write_str("CUDA device allocation must be non-empty"),
             Self::DestinationTooSmall { requested_bytes, available_bytes } => write!(f, "CUDA destination has {available_bytes} bytes, but {requested_bytes} were requested"),
             Self::DeviceContextMismatch { expected, actual } => write!(f, "CUDA context mismatch: expected context {expected}, got context {actual}"),
+            Self::ContextShuttingDown => f.write_str("CUDA context is shutting down and rejects new device allocations"),
+            Self::ContextShutdownTimeout { live_allocations } => write!(f, "CUDA context shutdown timed out with {live_allocations} live device allocations"),
+            Self::ShutdownNotStarted => f.write_str("CUDA shutdown must be started before it can be finished"),
             Self::Transfer(error) => write!(f, "transfer coordinator error: {error}"),
             Self::Backend(message) => write!(f, "CUDA transfer backend error: {message}"),
         }
@@ -538,6 +618,13 @@ impl From<TransferError> for CudaTransferError {
 pub trait CudaTransferAdapter: Send + Sync {
     /// Stable identity of the native context used by this adapter.
     fn context_id(&self) -> u64;
+
+    /// Stops accepting backend work and serializes with in-progress submissions.
+    /// On return, each racing submission is either rejected or event-owned.
+    fn begin_shutdown(&self) -> Result<(), CudaTransferError>;
+
+    /// Synchronizes the native context after tracked transfers are reconciled.
+    fn synchronize(&self) -> Result<(), CudaTransferError>;
 
     fn submit_host_to_device(
         &self,
