@@ -319,6 +319,56 @@ mod tests {
     }
 
     #[test]
+    fn cuda_shutdown_waits_for_event_watcher_to_reconcile_transfer() {
+        use std::time::Duration;
+
+        let context = CudaContext::new(Arc::new(FakeContextOwner {
+            id: 64, device: 0, drops: Arc::new(AtomicUsize::new(0)),
+        }));
+        let device_drops = Arc::new(AtomicUsize::new(0));
+        let destination = Arc::new(CudaDeviceBuffer::new(
+            context.clone(),
+            Box::new(FakeDeviceAllocationOwner {
+                context_id: 64, bytes: 32, handle: 24, drops: device_drops.clone(),
+            }),
+        ).unwrap());
+        let host_drops = Arc::new(AtomicUsize::new(0));
+        let provider = FakeProvider { drops: host_drops.clone() };
+        let source = PinnedHostBuffer::allocate(
+            &ResourceBudget::new(128, 64, 96), &provider, 32,
+        ).unwrap();
+        let transfers = TransferCoordinator::default();
+        let adapter = Arc::new(FakeCudaAdapter { complete: AtomicBool::new(false), context: 64 });
+        let mut tracked = PinnedHostBuffer::submit_host_to_device(
+            source.clone(), destination.clone(), 32, &transfers, adapter.clone(),
+        ).unwrap();
+        drop(source);
+        drop(destination);
+
+        let mut shutdown = CudaShutdownCoordinator::new(
+            context.clone(), transfers.clone(), adapter.clone(),
+        ).unwrap();
+        shutdown.begin_shutdown().unwrap();
+        assert!(matches!(
+            shutdown.finish(Duration::from_millis(1)),
+            Err(CudaTransferError::Transfer(TransferError::ShutdownTimeout { active_transfers: 1 }))
+        ));
+        assert_eq!(host_drops.load(Ordering::SeqCst), 0);
+        assert_eq!(device_drops.load(Ordering::SeqCst), 0);
+
+        // The event watcher confirms completion and releases the transfer lease.
+        adapter.complete.store(true, Ordering::SeqCst);
+        tracked.wait_complete().unwrap();
+        drop(tracked);
+
+        let report = shutdown.finish(Duration::from_millis(20)).unwrap();
+        assert_eq!(report.transfers.active_transfers, 0);
+        assert_eq!(report.context.live_allocations, 0);
+        assert_eq!(host_drops.load(Ordering::SeqCst), 1);
+        assert_eq!(device_drops.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
     fn cuda_shutdown_requires_explicit_begin() {
         use std::time::Duration;
 
