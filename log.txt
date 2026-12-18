@@ -1607,3 +1607,5 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Direct-to-master source commit: `615fcd1b1834b70d3fafb23468e29cd90662cdcb`.
 - Validation status: source-level migration and call-site count were checked during the edit. Rust formatting, Clippy, Backend tests, Elasticsearch E2E, and Release Build have not yet been run against this commit. Do not treat this as CI-verified.
 - Existing Knowledge/Item/Chunk/Generation/Embedding/ANN/BM25/SQLite/Elasticsearch data was not touched. No CRAI runtime startup or Knowledge Sync was performed.
+
+- Validation trigger: this log-only commit is intentionally not marked `[skip ci]`, so the repository's push workflow can validate the complete current `master` tree including `615fcd1b1834b70d3fafb23468e29cd90662cdcb`. It changes no source or persistent runtime data.
