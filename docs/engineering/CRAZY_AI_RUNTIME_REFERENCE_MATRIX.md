@@ -96,11 +96,14 @@ Normalized Telemetry + Quality / Parity Harness
 - Bounded GGUF metadata parser and tensor inventory with checked offsets.
 - File-backed mappings with explicit lifetime; never copy a whole model into a temporary Vec.
 - Host RAM, pinned host RAM, VRAM, and file-backed residency tracked separately.
+- Windows read-only mappings own their file/section/view lifetimes; mapped regions retain the mapping until the last owner releases it.
+- Asynchronous transfer staging leases retain their backing resource until a completion event is confirmed; dropping a submitted lease must not free the staging buffer.
 - Reservations are budgets, not proof of physical allocation.
 - Expert placement considers route frequency, bytes, transfer latency, and headroom.
 - Prefetch is bounded, cancellable, and demand-aware.
 - Peer GPU expert ownership is consulted live to avoid duplicate cache residency.
 - Async transfer staging buffers are not reused until their completion events have fired; cancellation and teardown drain outstanding work.
+- A submitted transfer whose caller is dropped remains accounted as detached in-flight work until the event watcher explicitly completes it.
 
 ### Execution plane
 - Separate prefill and decode queues. Chunked prefill yields to decode under pressure.

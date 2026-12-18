@@ -106,3 +106,19 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 - Added a reserved prefill sequence budget so a steady stream of decode requests cannot consume every active slot when prefill work is waiting.
 - Tightened GGUF validation for alignment metadata, non-empty tensor data offsets, and per-item array header limits.
 - All tests remain authored but unexecuted. CI remains manual-only and was not run.
+
+
+## Weight mapping and transfer ownership
+
+- Added a Windows-native read-only memory-mapped file primitive using CreateFileMappingW/MapViewOfFile, RAII unmapping/handle cleanup, and a WeightManager that caches mappings and exposes bounded zero-copy regions.
+- MappedRegion retains an Arc to its backing mapping, so removing a manager entry does not invalidate outstanding regions.
+- Mapping uses an exclusive read-only file handle and file lock to protect the mapped view from concurrent mutation/truncation. This path is intended for the future native execution backend; it is not yet integrated with the llama.cpp server adapter, which opens model paths independently.
+- Added TransferCoordinator with bounded in-flight transfer count/bytes, retained staging-resource ownership, explicit submitted/completed state, and detached-submission accounting. Dropping an unsubmitted lease releases immediately; dropping a submitted lease deliberately retains its resource and budget until the event watcher completes the transfer by ID.
+- Added Windows mapping tests and transfer ownership tests. They are authored but not executed.
+- No GPU DMA, CUDA stream, or kernel work is claimed. TransferCoordinator is the lifetime/accounting contract that a future CUDA adapter must connect to real completion events.
+
+## Current implementation boundary
+
+- GGUF parser currently reads metadata and tensor descriptors, but does not yet derive exact tensor byte extents for every GGML quantization type.
+- WeightManager maps complete files read-only; partial view mapping/windowed mapping and observed working-set/page-fault telemetry are future work.
+- TransferCoordinator does not issue DMA. A backend event watcher must call completion only after the hardware/driver confirms that the staging resource is no longer in use.
