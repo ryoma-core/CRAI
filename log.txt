@@ -360,3 +360,19 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 - This remains a host-side contract only. No CUDA library is linked and no concrete cudaHostAlloc/cudaHostRegister, cudaMemcpyAsync, stream/event creation, device allocation, D2H path, or CUDA error recovery is implemented.
 
 - Added process-level `PinnedHostMemoryManager`, which owns the shared ResourceBudget and provider and creates independently reference-counted pinned buffers. Buffer ownership can safely extend beyond request scope while transfer records remain active.
+
+
+## Inference model selection reverted to the existing Qwen4 artifact
+
+Date: 2026-12-18
+
+- Selected **Qwen4-35B-A3B, Q4_K_M**, as the primary generation model for `crazy-ai/runtime-core`.
+- Reuse the already-installed local three-shard GGUF set:
+  - `D:\RYOMA-AI\Models\Qwen4-35B-A3B\Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf`
+  - `D:\RYOMA-AI\Models\Qwen4-35B-A3B\Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf`
+  - `D:\RYOMA-AI\Models\Qwen4-35B-A3B\Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf`
+- Removed the obsolete Nemotron-specific downloader. No replacement downloader was added because the selected Qwen4 artifacts already exist locally.
+- The Runtime Core remains backend-neutral. This selection does not hard-code model paths into Rust execution contracts and does not claim that the Runtime Core's Qwen4-specific tensor adapter or inference integration is complete.
+- The existing **Qwen3-Embedding-0.6B** embedding model, embedding vectors, preprocessing, vector dimensions, and existing KB/index compatibility remain unchanged. No re-embedding or index rebuild.
+- Earlier Nemotron planning entries above are historical records of the superseded decision, not the current model assignment.
+- No model download, model load, inference run, CRAI runtime start, Knowledge sync, database mutation, embedding rebuild, Cargo fmt/check/test, Clippy, CI, or master modification was performed.
