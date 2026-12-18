@@ -1346,7 +1346,7 @@ mod tests {
         let (first_pool, second_pool, path) = concurrent_ledger_pools().await;
         let mut first_tx = first_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         let first_event =
-            append_trusted_event_in_transaction(&mut *first_tx, "project-1", request(), 101)
+            append_trusted_event_in_transaction(&mut first_tx, "project-1", request(), 101)
                 .await
                 .unwrap();
 
@@ -1360,7 +1360,7 @@ mod tests {
             next_request.external_event_id = "export-43".into();
             next_request.event_type = "scene.review.completed".into();
             let event =
-                append_trusted_event_in_transaction(&mut *tx, "project-1", next_request, 102)
+                append_trusted_event_in_transaction(&mut tx, "project-1", next_request, 102)
                     .await
                     .unwrap();
             tx.commit().await.unwrap();
@@ -1388,7 +1388,7 @@ mod tests {
         let (first_pool, second_pool, path) = concurrent_ledger_pools().await;
         let mut first_tx = first_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         let first_event =
-            append_trusted_event_in_transaction(&mut *first_tx, "project-1", request(), 101)
+            append_trusted_event_in_transaction(&mut first_tx, "project-1", request(), 101)
                 .await
                 .unwrap();
 
@@ -1398,7 +1398,7 @@ mod tests {
                 .begin_with("BEGIN IMMEDIATE")
                 .await
                 .unwrap();
-            let event = append_trusted_event_in_transaction(&mut *tx, "project-1", request(), 102)
+            let event = append_trusted_event_in_transaction(&mut tx, "project-1", request(), 102)
                 .await
                 .unwrap();
             tx.commit().await.unwrap();
@@ -1433,7 +1433,7 @@ mod tests {
         let (first_pool, second_pool, path) = concurrent_ledger_pools().await;
         let mut first_tx = first_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         let first =
-            append_trusted_event_in_transaction(&mut *first_tx, "project-1", request(), 101)
+            append_trusted_event_in_transaction(&mut first_tx, "project-1", request(), 101)
                 .await
                 .unwrap();
         first_tx.commit().await.unwrap();
@@ -1442,7 +1442,7 @@ mod tests {
         changed.payload = json!({"scene":"different-payload"});
         let mut second_tx = second_pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         let conflict =
-            append_trusted_event_in_transaction(&mut *second_tx, "project-1", changed, 102)
+            append_trusted_event_in_transaction(&mut second_tx, "project-1", changed, 102)
                 .await
                 .unwrap_err();
         assert!(conflict.contains("different event payload"));

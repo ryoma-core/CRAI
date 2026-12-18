@@ -232,8 +232,10 @@ fn encoding_failure_diagnostic(path: &Path) -> String {
             }
         } else if let Some(payload) = bytes.strip_prefix(&[0xFF, 0xFE]) {
             let units: Vec<u16> = payload
-                .chunks_exact(2)
-                .map(|part| u16::from_le_bytes([part[0], part[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|part| u16::from_le_bytes(*part))
                 .collect();
             let mut invalid = None;
             let mut index = 0usize;
@@ -262,8 +264,10 @@ fn encoding_failure_diagnostic(path: &Path) -> String {
             )
         } else if let Some(payload) = bytes.strip_prefix(&[0xFE, 0xFF]) {
             let units: Vec<u16> = payload
-                .chunks_exact(2)
-                .map(|part| u16::from_be_bytes([part[0], part[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|part| u16::from_be_bytes(*part))
                 .collect();
             let mut invalid = None;
             let mut index = 0usize;
@@ -766,12 +770,11 @@ fn knowledge_build_process_is_running(_pid: u32) -> Result<bool, String> {
             ));
         }
         let output = String::from_utf8_lossy(&output.stdout);
-        return Ok(output.lines().any(|line| {
+        Ok(output.lines().any(|line| {
             line.split(',')
                 .nth(1)
-                .map(|value| value.trim().trim_matches('"') == _pid.to_string())
-                .unwrap_or(false)
-        }));
+                .is_some_and(|value| value.trim().trim_matches('"') == _pid.to_string())
+        }))
     }
 
     #[cfg(not(windows))]

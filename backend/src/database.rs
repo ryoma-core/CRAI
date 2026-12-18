@@ -51,21 +51,18 @@ pub fn spawn_writer_telemetry(
             for (name, writer) in [("user", &user), ("agent", &agent)] {
                 match writer.metrics().await {
                     Ok(metrics) => {
-                        let acquire_avg = if metrics.acquire_count == 0 {
-                            0
-                        } else {
-                            metrics.acquire_total_micros / metrics.acquire_count
-                        };
-                        let query_avg = if metrics.query_count == 0 {
-                            0
-                        } else {
-                            metrics.query_total_micros / metrics.query_count
-                        };
-                        let transaction_avg = if metrics.transaction_count == 0 {
-                            0
-                        } else {
-                            metrics.transaction_total_micros / metrics.transaction_count
-                        };
+                        let acquire_avg = metrics
+                            .acquire_total_micros
+                            .checked_div(metrics.acquire_count)
+                            .unwrap_or(0);
+                        let query_avg = metrics
+                            .query_total_micros
+                            .checked_div(metrics.query_count)
+                            .unwrap_or(0);
+                        let transaction_avg = metrics
+                            .transaction_total_micros
+                            .checked_div(metrics.transaction_count)
+                            .unwrap_or(0);
                         eprintln!(
                             "SQLite writer [{name}]: queued={}, capacity={}/{}, completed={}, failed={}, acquire_avg/max_us={}/{}, query_avg/max_us={}/{}, transaction_avg/max_us={}/{}, errors(pool_timeout/busy/locked/other)={}/{}/{}/{}",
                             metrics.queued_requests,
