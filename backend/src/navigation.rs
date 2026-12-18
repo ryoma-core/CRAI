@@ -931,6 +931,97 @@ fn rank_hit(query: &str, hit: &Value) -> f64 {
     score
 }
 
+pub async fn search_knowledge_chunk_refs(
+    pool: &SqlitePool,
+    queries: Vec<String>,
+    limit: usize,
+) -> Result<Vec<crate::retriever::RankedChunkRef>, String> {
+    let mut ranked = std::collections::HashMap::<String, f64>::new();
+    for query in queries {
+        let tokens = query.split_whitespace().filter(|token| token.len() > 1).take(12).collect::<Vec<_>>();
+        if tokens.is_empty() { continue; }
+        let mut sql = String::from(
+            "SELECT native_id,display_label FROM navigation_source_catalog
+             WHERE source_kind='knowledge_chunk' AND ("
+        );
+        for (index, _) in tokens.iter().enumerate() {
+            if index > 0 { sql.push_str(" OR "); }
+            sql.push_str("lower(display_label) LIKE ?");
+        }
+        sql.push_str(") ORDER BY display_label,native_id LIMIT ?");
+        let mut statement = sqlx::query(&sql);
+        for token in &tokens {
+            statement = statement.bind(format!("%{}%", token.to_lowercase()));
+        }
+        statement = statement.bind(limit.min(MAX_LIMIT) as i64);
+        let rows = statement.fetch_all(pool).await.map_err(|error| error.to_string())?;
+        for row in rows {
+            let chunk_id: String = row.try_get("native_id").map_err(|error| error.to_string())?;
+            let label: String = row.try_get("display_label").unwrap_or_default();
+            let matched = tokens.iter().filter(|token| label.to_lowercase().contains(&token.to_lowercase())).count();
+            let score = matched as f64 / tokens.len() as f64;
+            ranked.entry(chunk_id).and_modify(|value| *value = value.max(score)).or_insert(score);
+        }
+    }
+    let mut results = ranked.into_iter()
+        .map(|(chunk_id, score)| crate::retriever::RankedChunkRef { chunk_id, score })
+        .collect::<Vec<_>>();
+    results.sort_by(|left, right| right.score.total_cmp(&left.score).then_with(|| left.chunk_id.cmp(&right.chunk_id)));
+    results.truncate(limit.min(MAX_LIMIT));
+    Ok(results)
+}
+
+pub async fn load_knowledge_chunk_batch_bounded(
+    pool: &SqlitePool,
+    knowledge_root: &std::path::Path,
+    refs: &[crate::retriever::RankedChunkRef],
+    max_source_bytes: usize,
+) -> Result<Vec<crate::retriever::RetrievedChunk>, String> {
+    let mut selected = Vec::with_capacity(refs.len());
+    for reference in refs {
+        let row = sqlx::query(
+            "SELECT namespace,metadata_json FROM navigation_source_catalog
+             WHERE source_kind='knowledge_chunk' AND native_id=? ORDER BY updated_at DESC LIMIT 1",
+        )
+        .bind(&reference.chunk_id)
+        .fetch_optional(pool).await.map_err(|error| error.to_string())?;
+        let Some(row) = row else { continue; };
+        let document_id: String = row.try_get("namespace").map_err(|error| error.to_string())?;
+        let raw: String = row.try_get("metadata_json").map_err(|error| error.to_string())?;
+        let metadata: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
+        let locator = metadata.get("locator").ok_or("Chunk locator missing")?;
+        let generation_id = locator.get("generation_id").and_then(Value::as_str).ok_or("Chunk Generation ID missing")?.to_string();
+        let byte_offset = locator.get("byte_offset").and_then(Value::as_u64).ok_or("Chunk byte offset missing")?;
+        let byte_length = locator.get("byte_length").and_then(Value::as_u64).ok_or("Chunk byte length missing")?;
+        if byte_length as usize > max_source_bytes { continue; }
+        selected.push((reference.clone(), document_id, generation_id, byte_offset, byte_length));
+    }
+    let root = knowledge_root.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let mut chunks = Vec::with_capacity(selected.len());
+        for (reference, document_id, generation_id, offset, length) in selected {
+            if let Some(value) = load_generation_chunk(&root, &generation_id, &document_id, &reference.chunk_id, offset, length)? {
+                let content = value.get("content").and_then(Value::as_str).unwrap_or_default().to_string();
+                chunks.push(crate::retriever::RetrievedChunk {
+                    chunk_id: reference.chunk_id,
+                    document_id,
+                    source_path: value.get("source_path").and_then(Value::as_str).unwrap_or_default().to_string(),
+                    extension: value.get("extension").and_then(Value::as_str).unwrap_or_default().to_string(),
+                    category: value.get("category").and_then(Value::as_str).unwrap_or("General").to_string(),
+                    subcategory: value.get("subcategory").and_then(Value::as_str).unwrap_or("Unclassified").to_string(),
+                    source_size_bytes: value.get("source_size_bytes").and_then(Value::as_u64).unwrap_or(content.len() as u64),
+                    chunk_index: value.get("chunk_index").and_then(Value::as_u64).unwrap_or(0) as usize,
+                    content,
+                    score: reference.score,
+                    generation_id: Some(generation_id),
+                    source_sha256: value.get("source_sha256").and_then(Value::as_str).map(str::to_owned),
+                });
+            }
+        }
+        Ok::<_, String>(chunks)
+    }).await.map_err(|error| format!("Chunk batch reader task failed: {error}"))?
+}
+
 pub async fn search_for_agent(
     state: Arc<AppState>,
     request: SearchRequest,
