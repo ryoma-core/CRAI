@@ -1,0 +1,88 @@
+# CRazy AI Design Review: Decisions Requiring Owner Input
+
+Date: 2026-12-18
+Branch: `crazy-ai/runtime-core`
+Status: Review requested before committing to irreversible storage/runtime architecture.
+
+This document separates implementation defects from architectural choices. The runtime primitives are not yet a production inference engine, and the Set Database is not yet implemented.
+
+## A. Decisions that need owner review
+
+### 1. Set Database storage engine and commit model — highest priority
+
+**Problem:** Stable IDs, set algebra, metadata, BM25/postings, ANN, relationships, crash recovery, and bounded memory all need one coherent persistence model. Implementing these independently risks incompatible identity, transaction, and compaction semantics.
+
+**Proposed starting point:** append-only WAL + immutable data segments + atomic manifest publication + background compaction. Use bounded page/block readers and a bounded cache. Keep a single writer initially and allow concurrent snapshot readers. This avoids in-place page mutation as the first milestone and makes crash recovery/shadow reads easier to reason about.
+
+**Owner decision required:**
+- Is single-writer / multi-reader acceptable for the first production version?
+- What durability contract is required: acknowledge only after durable flush, or allow configurable relaxed durability?
+- Is the database intended to be one local workspace per machine, or must multiple processes write concurrently?
+
+### 2. Set / Element identity and compatibility contract — highest priority
+
+**Problem:** The database must preserve existing Item, Chunk, Generation IDs and provenance. A new internal ID scheme must not silently replace externally meaningful identities.
+
+**Proposed rule:** retain source-system IDs as stable external keys; assign internal compact IDs for postings/bitmaps/ANN; maintain a durable bijective mapping with generation/version metadata. Never reuse an internal ID while any snapshot or segment can still reference it.
+
+**Owner decision required:** Should Set and Element be first-class entities with explicit membership records, or should a Set be a named immutable/mutable collection over globally identified Elements?
+
+### 3. Vector index and embedding fidelity — highest priority
+
+**Problem:** Existing embeddings must not be regenerated or silently quantized. ANN recall and vector byte representation are part of migration parity.
+
+**Proposed rule:** import original vector bytes and metadata unchanged first. Add an exact-search oracle and ANN shadow index. Treat any vector quantization/compression as a separate opt-in derived artifact with explicit version and recall acceptance threshold.
+
+**Owner decision required:** Is exact preservation of original embedding bytes a hard requirement, or is preserving numeric values after lossless format conversion acceptable? What minimum ANN recall is acceptable versus exact top-k?
+
+### 4. Runtime backend boundary
+
+**Problem:** An HTTP llama.cpp server adapter is easier to integrate, but it cannot fully own model mapping, KV allocation, expert placement, CUDA events, or scheduling. A native library adapter offers more control but creates FFI, ABI/version, and process-lifecycle complexity.
+
+**Proposed staged path:** first build a capability-honest HTTP adapter for generation/streaming/cancellation and baseline telemetry; separately define a native adapter contract for memory/KV/expert operations. Do not advertise unsupported capabilities. Avoid coupling RuntimeCore to llama.cpp-specific types.
+
+**Owner decision required:** Is a local llama.cpp server acceptable as the first working inference backend, or must the first backend be in-process/native from day one?
+
+### 5. MoE expert identity and topology
+
+**Current design risk:** `ExpertCachePlanner` keys experts only by `u32 expert_id`. Real MoE models generally have experts scoped by layer. The same local expert index can occur in many layers, so a bare ID can collide and produce incorrect residency accounting.
+
+**Proposed correction:** use a stable key such as `(layer_index, expert_index)`, with byte size and tensor ranges sourced from a verified architecture-specific GGUF/model adapter. Do not infer routing layout from filenames or assume all MoE architectures share one layout.
+
+**Owner decision required:** Approve layer-scoped expert identity as the canonical key before adding model-specific expert routing and placement.
+
+### 6. Memory ownership and OS page cache
+
+**Problem:** mmap-backed weights, explicit host cache, pinned staging buffers, and OS file cache can all represent overlapping physical pages. Counting each as independent committed RAM can overstate usage; ignoring them can understate pressure.
+
+**Proposed rule:** separate virtual mapped bytes, resident working-set bytes, committed/private bytes, pinned bytes, and device allocations in telemetry. Do not claim mmap means the whole model is resident. Avoid duplicating mapped weight pages into an explicit host cache unless measurements justify it.
+
+**Owner decision required:** Should host-resident experts be demand-paged directly from mmap, or copied into an explicit managed host cache before CPU execution? This materially changes memory accounting and I/O scheduling.
+
+## B. Implementation risks found during source review
+
+1. **GGUF type coverage is intentionally incomplete.** Unknown GGML types have no trusted byte length. A model containing an unknown type cannot receive full tensor-range validation or safe tensor-region mapping until that type's layout is reviewed.
+2. **Tensor overlap validation now covers known extents only.** An unknown-sized tensor can still overlap a known tensor because its end offset is unknowable. This must remain a hard limitation, not silently treated as validated.
+3. **Expert IDs are not layer-scoped yet.** See decision 5.
+4. **WeightManager maps the whole file.** It is not a windowed mapping system and has no page-fault/working-set feedback loop. Very large model files may reserve substantial virtual address space even when pages are not resident.
+5. **TransferCoordinator is bookkeeping only.** It does not submit CUDA work. Its coordinator and event watcher must outlive every submitted transfer until driver completion is observed.
+6. **KV cache is metadata ownership only.** No device allocation, paged attention kernel, prefix-cache backend bridge, or spill path exists yet.
+7. **BatchPlanner is a policy planner only.** It does not perform continuous batching or guarantee backend scheduling behavior.
+8. **Telemetry is partly backend supplied.** Memory, KV, transfer, and expert counters are not yet connected to real Windows/CUDA measurements.
+9. **No source has been compiled or tested after these edits.** Rust formatting, compilation, tests, and Clippy remain unverified because CI/validation was intentionally not run.
+
+## C. Work that can proceed without owner decisions
+
+- Complete static source review and reduce unsafe/unchecked boundaries.
+- Add model-independent GGUF descriptor/range APIs without guessing unknown quantization layouts.
+- Add layer-scoped expert identity types while retaining a compatibility adapter for the current planner API, if approved.
+- Implement bounded/windowed Windows mapping with explicit alignment and view-lifetime rules.
+- Define backend conformance tests using a fake backend before integrating a real engine.
+- Specify Set Database invariants and crash-state diagrams, but defer on-disk format and transaction semantics until section A decisions are confirmed.
+
+## D. Explicit non-goals during this review
+
+- No CI, Cargo fmt/check/test, or Clippy execution.
+- No CRAI runtime launch, model loading, Knowledge sync, migration, re-indexing, or database mutation.
+- No changes to master, existing SQLite/Elasticsearch data, embeddings, model weights, or the compatibility launcher.
+- No assumption that the local Qwen4-35B file's exact architecture, quantization, or expert layout is known until its GGUF metadata is inspected.
