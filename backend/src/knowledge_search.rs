@@ -303,6 +303,11 @@ fn candidate_score_with_terms(
 }
 
 #[cfg(test)]
+fn candidate_score(query: &str, domain: &str, title: &str, snippet: &str) -> i64 {
+    candidate_score_with_terms(&tokenize_query_terms(query), domain, title, snippet)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
