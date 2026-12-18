@@ -320,3 +320,17 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 - Added a regression case proving a cold Expert selected by the current route batch remains readable even though it is not included in the hot-cache plan.
 - This invariant prevents a cache policy from accidentally becoming an execution-availability gate. Actual execution still requires a future backend to consume the mapped bytes and stage or process them.
 - Source-level test added but not run; no model download or installation was needed.
+
+
+## Expert prefetch scheduler and pageable Host staging
+
+- Added `runtime-core/src/expert_prefetch.rs` with a model-independent bounded prefetch scheduler. Queue limits cover both item count and estimated bytes; in-flight limits independently cover item count and bytes.
+- Added deterministic priority-descending/FIFO ordering, queued prediction deduplication, in-flight Expert deduplication, priority upgrades without duplicate byte reservation, queued cancellation, and RAII `PrefetchLease` completion/cancellation semantics.
+- Prevented head-of-line blocking: if the highest-priority item exceeds the currently available in-flight byte budget, the scheduler searches for a lower-priority item that fits rather than stalling all prefetch work.
+- Compacted the priority heap after deduplication upgrades and cancellation so stale heap nodes cannot grow beyond the bounded queue's logical contents.
+- Added Windows-only `runtime-core/src/host_staging.rs` with `HostStagingBuffer`. It reserves Host RAM through `ResourceBudget`, allocates with `try_reserve_exact`, supports copying a `MappedExpertTensor`, and releases its reservation only after the final Arc owner drops.
+- Added `retain_for_host_to_device`, which transfers an Arc owner into `TransferCoordinator`. The transfer record retains the staging allocation and budget lease until completion is reported. No DMA is issued.
+- Explicitly kept this tier pageable. Pinned Host RAM allocation is not claimed or implemented; pinned allocator selection and backend-specific unpin semantics remain open.
+- Exported prefetch and staging APIs from `runtime-core/src/lib.rs`. Updated README, Expert Weight Residency documentation, design review, and this log.
+- Added source-level tests for prefetch limits, deterministic priority/FIFO order, deduplication, cancellation, head-of-line avoidance, Host RAM reservation lifetime, and transfer-retained staging. Tests are authored but were not executed.
+- No model download/installation/load, Cargo fmt/check/test, Clippy, CI, runtime, Knowledge sync, database mutation, embedding rebuild, or master modification was performed. Windows compilation and runtime behavior remain unverified.
