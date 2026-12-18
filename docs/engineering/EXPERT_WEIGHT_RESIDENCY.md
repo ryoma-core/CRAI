@@ -146,7 +146,7 @@ The process-level `PinnedHostMemoryManager` now owns the shared `ResourceBudget`
 
 ### Ordered CUDA shutdown barrier
 
-The runtime now has an explicit shutdown contract spanning transfer admission, device allocations, backend work, and native context synchronization.
+The runtime now has an explicit shutdown contract spanning transfer admission, device allocations, backend work, and native context synchronization. Each independently managed CUDA context must use its own `TransferCoordinator`; sharing one coordinator would couple otherwise independent shutdown domains.
 
 1. `TransferCoordinator::begin_shutdown` atomically closes new transfer admission. A lease that was reserved but not yet promoted to submitted is rejected by `mark_submitted` and releases its unsubmitted reservation.
 2. `CudaContext::begin_shutdown` closes new `CudaDeviceBuffer` allocation admission. Each accepted device buffer registers a live allocation; its registration is released only after the native allocation owner drops.
