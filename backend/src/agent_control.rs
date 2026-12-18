@@ -1237,7 +1237,7 @@ mod cross_system_audit_mapping_tests {
 
 #[cfg(test)]
 mod audit_order_tests {
-    use super::{append_audit, append_audit_as, audit_event_hash_v2};
+    use super::{append_audit, append_audit_as, audit_event_hash_v2, AuditEventHashInput};
     use serde_json::json;
     use sqlx::Connection;
 
