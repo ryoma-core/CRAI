@@ -1033,11 +1033,17 @@ fn write_checkpoint_atomically_unflushed<T: Serialize>(
         let _ = fs::remove_file(&temporary);
         return Err(format!("Checkpoint write failed: {error}"));
     }
-    file.flush()
-        .map_err(|error| format!("Checkpoint flush failed: {error}"))?;
+    if let Err(error) = file.flush() {
+        drop(file);
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("Checkpoint flush failed: {error}"));
+    }
     drop(file);
-    replace_file(&temporary, path)
-        .map_err(|error| format!("Atomic checkpoint publication failed: {error}"))
+    if let Err(error) = replace_file(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("Atomic checkpoint publication failed: {error}"));
+    }
+    Ok(())
 }
 
 fn load_document_checkpoint(
@@ -1245,12 +1251,19 @@ fn knowledge_worker_count() -> usize {
     let available = std::thread::available_parallelism()
         .map(|value| value.get())
         .unwrap_or(4);
+
+    // Extraction performs file decoding, chunk construction and durable writes
+    // concurrently. Keep the default deliberately bounded to avoid multiplying
+    // per-document peak memory and random disk I/O across every logical CPU.
+    // Operators may tune this up to 8 after measuring the target storage/RAM.
+    const MAX_KNOWLEDGE_WORKERS: usize = 8;
     std::env::var("CRAI_KNOWLEDGE_WORKERS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|value| *value > 0)
-        .unwrap_or(available)
+        .unwrap_or(4)
         .min(available)
+        .min(MAX_KNOWLEDGE_WORKERS)
 }
 
 fn process_source_document(
@@ -1611,7 +1624,9 @@ pub fn build_generation(
         .clone();
     let worker_count = knowledge_worker_count().min(files.len().max(1));
     let next_file = AtomicUsize::new(0);
+    let completed_files = AtomicUsize::new(0);
     let processed = Mutex::new(Vec::with_capacity(files.len()));
+    let progress_started = std::time::Instant::now();
     eprintln!(
         "Knowledge extraction started: files={}, workers={}, mode={}, resumed_stage={}",
         files.len(),
@@ -1644,6 +1659,17 @@ pub fn build_generation(
                         .lock()
                         .map_err(|_| "Knowledge worker result lock poisoned".to_string())?
                         .push(result);
+
+                    let completed = completed_files.fetch_add(1, Ordering::Relaxed) + 1;
+                    if completed % 1_000 == 0 || completed == files.len() {
+                        eprintln!(
+                            "Knowledge extraction progress: completed={}/{}, percent={:.2}, elapsed_ms={}",
+                            completed,
+                            files.len(),
+                            completed as f64 * 100.0 / files.len().max(1) as f64,
+                            progress_started.elapsed().as_millis()
+                        );
+                    }
                 }
                 Ok(())
             }));
