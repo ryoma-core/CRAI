@@ -1546,7 +1546,7 @@ pub async fn list_experiences(
                 rationale: &rationale,
                 outcome: &outcome,
                 tags: &tags,
-                confidence: confidence,
+                confidence,
                 age_days: age_days,
             })
         };
