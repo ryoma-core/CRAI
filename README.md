@@ -117,13 +117,14 @@ See [log.txt](./log.txt) for the current implementation and verification record.
 - A fake provider exercises ownership and accounting contracts only; actual CUDA pinning, DMA, event polling, and D2H support remain unimplemented.
 
 
-### CUDA context, device allocation, and H2D lifetime contract
+### CUDA context, transfer, and shutdown lifecycle
 
-- Added `CudaContextOwner` / `CudaContext` and `CudaDeviceAllocationOwner` / `CudaDeviceBuffer`. A device allocation is bound to one stable context identity, and construction rejects mismatched context ownership.
-- `CudaDeviceBuffer` owns both the backend allocation and its context. Its field drop order releases the allocation before the context, so a native free operation can still use the live context.
-- `CudaTransferAdapter` validates that it is operating on the destination's context. The transfer coordinator retains the adapter (including its backend event/stream owner), pinned Host source, and destination allocation/context until completion is reconciled.
-- Submission ownership is marked before entering the backend. An adapter error must guarantee that no DMA was queued; otherwise it must drain/reconcile before returning. If bookkeeping reconciliation fails, the submitted record remains detached and retains both endpoints rather than risking early release.
-- Dropping a tracked submitted transfer leaves its coordinator record, adapter, and both endpoints retained. The process-level coordinator and event-reconciliation owner must remain alive; preserve the transfer ID and explicitly reconcile completion.
-- Fake-adapter source tests cover context mismatch, endpoint/context retention through completion, rejected-submission cleanup, and adapter retention after the tracked handle is dropped. `TrackedCudaTransfer` is bound to the exact adapter instance that created its event. Tests remain unexecuted. No concrete CUDA API calls, allocation, stream, DMA, event, device reset, or backend integration exists yet.
+- `CudaContextOwner` / `CudaContext` and `CudaDeviceAllocationOwner` / `CudaDeviceBuffer` bind each device allocation to one context identity. The context tracks live device-buffer owners and atomically rejects new allocations after shutdown begins.
+- Device-buffer field drop order releases the native allocation before decrementing the live-allocation count and before releasing the retained context owner.
+- H2D validates adapter/context identity and destination capacity. The transfer coordinator retains the adapter/event-stream owner, pinned Host source, and destination allocation/context until event completion is reconciled.
+- `TransferCoordinator::begin_shutdown` closes transfer admission. A racing unsubmitted lease cannot be promoted to a submitted transfer after the shutdown gate closes. `wait_until_drained` waits for tracked and detached records to be reconciled by the event watcher; timeout never frees uncertain resources.
+- `CudaShutdownCoordinator` provides the ordered barrier: close transfer admission, close device-allocation admission, stop backend submissions, wait for transfer-event reconciliation, wait for every device buffer to drop, then synchronize the native context. After a successful report, the caller drops all remaining context/adapter owners; native context destruction occurs with the final owner.
+- The event watcher must continue running concurrently with `finish`. Detached transfers must be reconciled by their retained transfer IDs. A timeout preserves ownership and permits retry after outstanding work is resolved.
+- Fake-adapter source tests cover admission races, event-drain waiting, live-allocation timeout, context allocation rejection, and ordered shutdown. Tests remain unexecuted. This remains a lifecycle contract, not a concrete CUDA runtime/stream/allocator implementation.
 
 The process-level `PinnedHostMemoryManager` owns the shared `ResourceBudget` and provider. Each pinned allocation remains independently reference-counted and can outlive its originating request while an asynchronous transfer owns it.
