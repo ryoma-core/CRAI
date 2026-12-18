@@ -8,6 +8,9 @@ use crate::{
         BackendCapabilities, BackendError, BackendKind, CancellationFlag, ExecutionStats,
         GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
     },
+    batching::BatchPlanner,
+    slots::{ConversationSlotManager, ConversationSlotSnapshot},
+    transfer::{TransferCoordinator, TransferSnapshot},
     budget::ResourceBudget,
     lifecycle::{LifecycleError, ModelLifecycle, ModelOperation, ModelOperationKind, ModelSnapshot, ModelState},
     scheduler::{
@@ -45,6 +48,9 @@ pub struct RuntimeCore {
     scheduler: RequestScheduler,
     budget: ResourceBudget,
     telemetry: RuntimeTelemetry,
+    batch_planner: BatchPlanner,
+    conversation_slots: ConversationSlotManager,
+    transfers: TransferCoordinator,
     gate: Arc<Mutex<RuntimeState>>,
 }
 
@@ -93,6 +99,8 @@ pub struct RuntimeSnapshot {
     pub pending_requests: usize,
     pub in_flight_requests: usize,
     pub loaded_models: usize,
+    pub conversation_slots: Vec<ConversationSlotSnapshot>,
+    pub transfers: TransferSnapshot,
 }
 
 struct InFlightGuard {
@@ -149,6 +157,9 @@ impl RuntimeCore {
             scheduler: RequestScheduler::new(scheduler_config)?,
             budget,
             telemetry: RuntimeTelemetry::default(),
+            batch_planner: BatchPlanner::default(),
+            conversation_slots: ConversationSlotManager::default(),
+            transfers: TransferCoordinator::default(),
             gate: Arc::new(Mutex::new(RuntimeState::default())),
         })
     }
@@ -160,6 +171,9 @@ impl RuntimeCore {
     pub fn record_backend_observation(&self, observation: BackendObservation) {
         self.telemetry.record_backend(observation);
     }
+    pub fn batch_planner(&self) -> &BatchPlanner { &self.batch_planner }
+    pub fn conversation_slots(&self) -> &ConversationSlotManager { &self.conversation_slots }
+    pub fn transfer_coordinator(&self) -> &TransferCoordinator { &self.transfers }
 
     pub async fn load_model(&self, spec: ModelSpec) -> Result<ModelSnapshot, RuntimeError> {
         spec.validate()?;
@@ -303,6 +317,8 @@ impl RuntimeCore {
             pending_requests: state.pending.len(),
             in_flight_requests: state.in_flight.len(),
             loaded_models,
+            conversation_slots: self.conversation_slots.snapshot(),
+            transfers: self.transfers.snapshot(),
         }
     }
 }

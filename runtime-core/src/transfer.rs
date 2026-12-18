@@ -247,3 +247,7 @@ mod tests {
         assert_eq!(c.complete(lease.id()), Err(TransferError::NotSubmitted(lease.id())));
     }
 }
+
+impl Default for TransferCoordinator {
+    fn default() -> Self { Self::new(TransferConfig::default()).expect("default transfer config is valid") }
+}

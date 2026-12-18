@@ -122,3 +122,7 @@ mod tests {
         assert_eq!(planner().plan(&[c.clone(), c]), Err(BatchPlannerError::DuplicateRequestId));
     }
 }
+
+impl Default for BatchPlanner {
+    fn default() -> Self { Self::new(BatchPlannerConfig::default()).expect("default batch planner config is valid") }
+}

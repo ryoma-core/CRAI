@@ -217,3 +217,7 @@ mod tests {
         );
     }
 }
+
+impl Default for ConversationSlotManager {
+    fn default() -> Self { Self::new(ConversationSlotConfig::default()).expect("default slot config is valid") }
+}
