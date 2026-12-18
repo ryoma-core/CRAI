@@ -37,7 +37,9 @@ The runtime must not count mapped virtual bytes as resident RAM. Telemetry must 
 - `ExpertWeightManifest` stores a model-adapter-supplied inventory of expert tensor names and absolute file byte ranges.
 - Manifest registration rejects empty/unknown extents, duplicate tensor names, duplicate expert descriptors, overflow, and ranges outside the declared file size.
 - The manifest does not guess model tensor naming conventions. A Nemotron-specific adapter must be based on the actual model architecture and inspected model metadata.
-- Existing Windows `WeightManager` provides read-only section handles and bounded, zero-copy windowed regions. Each requested file range is aligned to the OS allocation granularity; only that view is mapped, and clones retain the view/section/file lifetime. It is not yet connected to the manifest or expert cache.
+- Existing Windows `WeightManager` provides read-only section handles and bounded, zero-copy windowed regions. Each requested file range is aligned to the OS allocation granularity; only that view is mapped, and clones retain the view/section/file lifetime.
+- Windows-only `ExpertWeightReader` now connects the manifest to `WeightManager`. Construction verifies the mapped model file size exactly matches the manifest's declared file size. `map_tensor(ExpertId, tensor_name)` resolves the exact registered range and maps only that tensor window; unknown experts/tensors and file-size mismatches fail closed. Returned `MappedExpertTensor` retains the mapped view through RAII.
+- The reader maps one tensor per call rather than mapping an entire Expert's tensors eagerly. Callers should stage/consume and drop each view before requesting more ranges to keep view lifetime bounded.
 
 ## Explicit non-claims
 
@@ -68,3 +70,14 @@ The initial file-backed policy can use Windows demand-paged mmap as the canonica
 - The file length is tracked as `u64`, so the entire model no longer needs to fit in one process-sized slice. Individual windows remain bounded by Rust's slice/address-space limits.
 - This reduces the runtime's mapped virtual view to the ranges it actually requests. It does not guarantee those pages are resident in RAM, eliminate OS page faults, or provide page-residency telemetry.
 - Source-level Windows tests cover unaligned ranges, exact byte exposure, bounds, zero-length rejection, read sharing, and lifetime. They were authored but not executed.
+
+
+## Expert manifest to mapped tensor bridge
+
+- Added Windows-only `runtime-core/src/expert_store.rs` with `ExpertWeightReader`, `MappedExpertTensor`, and `ExpertWeightStoreError`.
+- `ExpertWeightReader::open` maps the read-only model file and rejects a manifest whose declared file size differs from the actual file length. `with_manager` allows callers to share an existing `WeightManager`.
+- `map_tensor` resolves a layer-scoped `ExpertId` and exact tensor name from the verified manifest, then asks `WeightManager` to map only the registered absolute byte range. No tensor-name or byte-length inference is performed here.
+- Each returned tensor view owns the underlying `MappedRegion`; clones share the same RAII view, and `release_file_mapping` removes the manager reference without invalidating outstanding tensor views.
+- Mapping is deliberately one tensor per call. The caller controls staging cadence and should drop each view after consumption rather than materializing all tensors for an Expert at once.
+- Added source-level Windows tests for exact tensor bytes, manifest/file-size mismatch, unknown tensor names, and unknown Expert IDs. These tests are authored but were not run.
+- This connects manifest metadata to file-backed bytes only. It does not allocate Host/pinned buffers, invoke a Router, perform CUDA DMA, or integrate a model backend.
