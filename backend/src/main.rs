@@ -1615,67 +1615,31 @@ struct EmbeddingTestRequest {
 }
 
 async fn embedding_status(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let retriever = state.retriever.read().await.clone();
     let provider = state.embedding_provider.as_ref();
-    let vector_index_usable = retriever.vector_index_usable();
-    let secondary_vector_index_usable = retriever.secondary_vector_index_usable();
+    let generation_id = tokio::fs::read_to_string(
+        state.knowledge_root.join("State").join("active-generation.txt"),
+    ).await.ok().map(|value| value.trim().to_string()).filter(|value| !value.is_empty());
+    let generation_dir = generation_id.as_ref().map(|id| state.knowledge_root.join("Generations").join(id));
+    let primary_artifact_ready = generation_dir.as_ref().is_some_and(|path| path.join("embeddings.jsonl").is_file());
+    let secondary_artifact_ready = generation_dir.as_ref().is_some_and(|path| path.join("embeddings.secondary.jsonl").is_file());
     let secondary_url_configured = env::var_os("CRAI_EMBEDDING_SECONDARY_URL").is_some();
     let secondary_model = env::var("CRAI_EMBEDDING_SECONDARY_MODEL").ok();
     let secondary_embedding_configured = secondary_url_configured && secondary_model.is_some();
-    let secondary_embedding_configuration_valid =
-        secondary_url_configured == secondary_model.is_some();
-    let secondary_artifact_ready = retriever
-        .source_path()
-        .and_then(|path| path.parent())
-        .map(|parent| parent.join("embeddings.secondary.jsonl").is_file())
-        .unwrap_or(false);
-
+    let secondary_embedding_configuration_valid = secondary_url_configured == secondary_model.is_some();
     Json(json!({
-        "provider_configured": provider.is_some(),
-        "secondary_embedding_configured": secondary_embedding_configured,
-        "secondary_embedding_configuration_valid": secondary_embedding_configuration_valid,
-        "secondary_embedding_model": secondary_model,
-        "secondary_embedding_artifact_ready": secondary_artifact_ready,
-        "secondary_vector_index_ready": secondary_vector_index_usable,
-        "secondary_vector_index_state": retriever.secondary_vector_index_state(),
-        "secondary_vector_index_error": retriever.secondary_vector_index_error(),
-        "secondary_vector_documents": retriever.secondary_vector_document_count(),
-        "secondary_provider_model_identity": retriever.secondary_embedding_model_id(),
-        "secondary_ann_model_identity": retriever.secondary_ann_model_id(),
-        "provider_model": provider.map(|value| value.model_id()),
-        "vector_index_artifact_ready": retriever.has_vector_index(),
-        "vector_index_ready": vector_index_usable,
-        "vector_model_compatible": vector_index_usable,
-        "vector_documents": retriever.vector_document_count(),
-        "retriever_model": retriever.embedding_model_id(),
-        "ann_model": retriever.ann_model_id(),
-        "retrieval_mode": match (vector_index_usable, secondary_vector_index_usable) {
-            (true, true) => "hybrid_primary_secondary",
-            (true, false) => "hybrid_primary",
-            (false, true) => "hybrid_secondary",
-            (false, false) => "bm25",
-        },
-        "vector_index_state": retriever.vector_index_state(),
-        "vector_index_error": retriever.vector_index_error(),
-        "embedding_records": retriever.embedding_record_count(),
-        "matched_embedding_records": retriever.matched_embedding_record_count(),
-        "unmatched_embedding_records": retriever.unmatched_embedding_record_count(),
-        "sample_unmatched_embedding_ids": retriever.sample_unmatched_embedding_ids(),
-        "sample_missing_chunk_ids": retriever.sample_missing_chunk_ids(),
-        "retrieval_capability": if vector_index_usable || secondary_vector_index_usable { "hybrid_available" } else { "bm25_only" },
-        "retrieval_fallback_note": if vector_index_usable && secondary_vector_index_usable {
-            Value::Null
-        } else if vector_index_usable {
-            json!("Primary ANN is active; secondary ANN is unavailable or not configured.")
-        } else if secondary_vector_index_usable {
-            json!("Primary ANN is unavailable; secondary ANN and BM25 retrieval are active.")
-        } else if retriever.has_vector_index() {
-            json!("Primary ANN artifact and active embedding provider use different model identities; requests use BM25.")
-        } else {
-            json!("Vector retrieval is unavailable; requests use BM25.")
-        },
-        "indexed_chunks": retriever.document_count(),
-        "chunks_file": retriever.source_path().map(|path| path.to_string_lossy().to_string())
+        "provider_configured":provider.is_some(),
+        "provider_model":provider.map(|value| value.model_id()),
+        "secondary_embedding_configured":secondary_embedding_configured,
+        "secondary_embedding_configuration_valid":secondary_embedding_configuration_valid,
+        "secondary_embedding_model":secondary_model,
+        "primary_embedding_artifact_ready":primary_artifact_ready,
+        "secondary_embedding_artifact_ready":secondary_artifact_ready,
+        "vector_index_ready":false,
+        "vector_index_state":"not_loaded_by_navigation_runtime",
+        "vector_retrieval_enabled":false,
+        "retrieval_mode":"sqlite_fts5_navigation_catalog",
+        "retrieval_capability":"navigation_fts5",
+        "generation_id":generation_id
     }))
 }
 
@@ -1846,12 +1810,19 @@ async fn knowledge_ready(
 
 async fn knowledge_index_status(State(state): State<Arc<AppState>>) -> Json<Value> {
     let status = state.knowledge_status.read().await.clone();
-    let retriever = state.retriever.read().await.clone();
+    let indexed_chunks: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM navigation_source_catalog WHERE source_kind='knowledge_chunk'",
+    ).fetch_one(&state.agent_db).await.unwrap_or(0);
+    let searchable_chunks: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM navigation_knowledge_fts",
+    ).fetch_one(&state.agent_db).await.unwrap_or(0);
     Json(json!({
-        "status": status,
-        "indexed_chunks": retriever.document_count(),
-        "vector_index_state": retriever.vector_index_state(),
-        "vector_documents": retriever.vector_document_count()
+        "status":status,
+        "indexed_chunks":indexed_chunks,
+        "searchable_chunks":searchable_chunks,
+        "retrieval_mode":"sqlite_fts5_navigation_catalog",
+        "vector_index_state":"not_loaded_by_navigation_runtime",
+        "vector_documents":0
     }))
 }
 
