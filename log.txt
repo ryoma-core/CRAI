@@ -428,3 +428,13 @@ Date: 2026-12-18
 - Shutdown race correction: CUDA transfer resources now distinguish a published completion event from a submission rejected before enqueue. A rejected submission signals the event-state Condvar before aborting its transfer lease, so a concurrent shutdown drainer wakes immediately instead of waiting until timeout for an event that can never exist.
 
 - Final ownership fail-safe: each submitted `TransferRecord` now self-retains the coordinator state until its record is completed or reconciled. If all external coordinator owners disappear while DMA may still be active, the unresolved state/resources remain intentionally leaked rather than being freed by the last Arc drop. A completion watcher must retain a coordinator clone to release the record. Added a source-level regression test that drops the original owner and verifies the remaining watcher can safely complete the transfer.
+
+
+## Abandoned generation future residency safety
+
+- Fixed a RuntimeCore safety gap: dropping the `run_next` future previously cancelled the cooperative flag and immediately removed the in-flight record, which could make a model appear unloadable while a native backend operation had not confirmed that execution stopped.
+- `InFlightGuard` now distinguishes normal backend completion from future abandonment. Normal success and backend errors disarm the guard and release the in-flight ticket. Dropping the future cancels cooperatively and marks the model residency as uncertain before removing the ticket.
+- Added `ModelLifecycle::mark_residency_uncertain`. A quarantined model cannot accept new requests or be loaded again until `unload_model` successfully reconciles backend residency.
+- Added lifecycle and RuntimeCore regression tests using a deliberately pending backend future. The test verifies future-drop quarantine, request rejection, successful unload reconciliation, and subsequent reload.
+- Lock ordering remains Runtime gate -> lifecycle registry, matching admission/unload paths.
+- Tests are authored but not yet executed. No model load, inference run, CRAI runtime start, Knowledge sync, database mutation, embedding rebuild, or master modification was performed.
