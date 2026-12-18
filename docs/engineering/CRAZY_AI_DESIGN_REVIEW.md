@@ -200,4 +200,4 @@ The Runtime Core now has explicit admission and drain barriers rather than relyi
 
 The shutdown coordinator then waits for all tracked and detached transfer records to be reconciled by the event watcher, waits for all registered device buffers to release their native allocations, and only then asks the adapter to synchronize the native context. Timeouts preserve ownership and can be retried. After a successful report, the caller drops all remaining context and adapter owners; the native context is destroyed by its final owner.
 
-This does not automatically discover or poll backend events. A live event watcher is still mandatory, especially for detached transfers. No concrete CUDA runtime, stream, event, allocator, reset, or model execution path has been added.
+The shutdown coordinator discovers retained CUDA transfer resources through the typed transfer registry and waits each event through its originating adapter, including detached transfers. Other transfer-resource types still require their own completion watcher. No concrete CUDA runtime, stream, event, allocator, reset, or model execution path has been added.
