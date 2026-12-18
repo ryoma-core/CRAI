@@ -195,17 +195,30 @@ A component is not complete because it compiles or because a benchmark looks imp
 
 | Path | Purpose |
 |---|---|
-| `backend/` | Existing Rust CRAI backend and compatibility baseline |
+| `runtime-core/` | New backend-neutral Rust inference runtime primitives |\n| `backend/` | Existing Rust CRAI backend and compatibility baseline |
 | `asset-agent/` | Existing Asset Agent source and integration baseline |
 | `frontend/` | Existing CRAI web interface, retained while still required |
 | `game-e2e-sdk/` | Game integration and E2E contract baseline |
-| `docs/` | Architecture and engineering references |
+| `docs/` | Architecture and engineering references, including the runtime reference adoption matrix |
 | `third_party/` | Small, reviewed dependency metadata and patches |
 | `bin/crai.ps1` | Retained Windows CRAI command compatibility entry |
 | `log.txt` | Current CRazy AI implementation and verification log |
 
+## Runtime implementation status
+
+The first isolated Rust runtime-core slice now exists under runtime-core/:
+
+- Backend-neutral, object-safe inference adapter contract with explicit capability reporting.
+- Shared cancellation flag and streaming event/statistics contracts.
+- RAII resource reservations for Host RAM, Device VRAM, and pinned Host RAM.
+- Fixed-capacity paged-KV metadata allocator with sequence leases and aligned shared-prefix references.
+
+This is deliberately not yet a production inference engine. It does not allocate CUDA memory, execute attention kernels, manage GGUF mmap pages, or mutate llama.cpp KV tensors. The existing backend RuntimeManager remains the current CRAI production path until an adapter is implemented and parity-tested.
+
+The upstream design choices and adoption boundaries are recorded in docs/engineering/CRAZY_AI_RUNTIME_REFERENCE_MATRIX.md.
+
 ## Current status
 
-This branch is being reset from the broad CRAI repository into a focused Windows-native CRazy AI engineering track. The initial work is repository cleanup and architecture definition. The Runtime and Set Database implementation have not yet been declared complete.
+This branch is being reset from the broad CRAI repository into a focused Windows-native CRazy AI engineering track. Repository cleanup is complete. The first isolated Runtime core contracts, resource-budget leases, and paged-KV ownership prototype have been added. Backend integration, native execution, Weight Manager, and Set Database implementation remain incomplete.
 
 See [log.txt](./log.txt) for the active work record.

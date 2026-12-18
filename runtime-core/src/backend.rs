@@ -1,0 +1,111 @@
+use std::{future::Future, pin::Pin, sync::{atomic::{AtomicBool, Ordering}, Arc}, time::Duration};
+
+pub type BackendFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, BackendError>> + Send + 'a>>;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub enum BackendKind { LlamaCpp, Vllm, Sglang, TensorRtLlm, ExLlama, KTransformers, Native, Custom }
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct BackendCapabilities {
+    pub streaming: bool,
+    pub cancellation: bool,
+    pub continuous_batching: bool,
+    pub paged_kv_cache: bool,
+    pub prefix_cache: bool,
+    pub kv_cache_telemetry: bool,
+    pub cpu_offload: bool,
+    pub gpu_offload: bool,
+    pub speculative_decoding: bool,
+    pub structured_output: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ModelSpec { pub model_id: String, pub model_path: String, pub context_tokens: u32 }
+
+impl ModelSpec {
+    pub fn validate(&self) -> Result<(), BackendError> {
+        if self.model_id.trim().is_empty() { return Err(BackendError::new("model_id must not be empty")); }
+        if self.model_path.trim().is_empty() { return Err(BackendError::new("model_path must not be empty")); }
+        if self.context_tokens == 0 { return Err(BackendError::new("context_tokens must be greater than zero")); }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GenerationRequest { pub request_id: String, pub prompt: String, pub max_new_tokens: u32, pub temperature: f32 }
+
+impl GenerationRequest {
+    pub fn validate(&self) -> Result<(), BackendError> {
+        if self.request_id.trim().is_empty() { return Err(BackendError::new("request_id must not be empty")); }
+        if self.prompt.is_empty() { return Err(BackendError::new("prompt must not be empty")); }
+        if self.max_new_tokens == 0 { return Err(BackendError::new("max_new_tokens must be greater than zero")); }
+        if !self.temperature.is_finite() || self.temperature < 0.0 { return Err(BackendError::new("temperature must be finite and non-negative")); }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum GenerationEvent { Token(String), Finished }
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ExecutionStats {
+    pub prompt_tokens: u64,
+    pub generated_tokens: u64,
+    pub time_to_first_token: Option<Duration>,
+    pub total_duration: Duration,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BackendError { message: String }
+
+impl BackendError {
+    pub fn new(message: impl Into<String>) -> Self { Self { message: message.into() } }
+    pub fn message(&self) -> &str { &self.message }
+}
+impl std::fmt::Display for BackendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.message) }
+}
+impl std::error::Error for BackendError {}
+
+#[derive(Clone, Debug, Default)]
+pub struct CancellationFlag(Arc<AtomicBool>);
+impl CancellationFlag {
+    pub fn cancel(&self) { self.0.store(true, Ordering::Release); }
+    pub fn is_cancelled(&self) -> bool { self.0.load(Ordering::Acquire) }
+}
+
+pub trait TokenSink: Send { fn push(&mut self, event: GenerationEvent) -> Result<(), BackendError>; }
+
+/// Object-safe execution boundary for llama.cpp and future engines.
+/// Adapters must report observed metrics, honor cancellation between safe steps,
+/// and expose only capabilities they actually implement.
+pub trait InferenceBackend: Send + Sync {
+    fn kind(&self) -> BackendKind;
+    fn capabilities(&self) -> BackendCapabilities;
+    fn load<'a>(&'a self, model: &'a ModelSpec) -> BackendFuture<'a, ()>;
+    fn unload<'a>(&'a self, model_id: &'a str) -> BackendFuture<'a, ()>;
+    fn generate<'a>(&'a self, request: GenerationRequest, cancellation: CancellationFlag, sink: &'a mut dyn TokenSink) -> BackendFuture<'a, ExecutionStats>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cancellation_is_shared_between_clones() {
+        let flag = CancellationFlag::default();
+        let worker = flag.clone();
+        assert!(!worker.is_cancelled());
+        flag.cancel();
+        assert!(worker.is_cancelled());
+    }
+    #[test]
+    fn model_spec_rejects_missing_identity_or_context() {
+        assert!(ModelSpec { model_id: " ".into(), model_path: "model.gguf".into(), context_tokens: 10 }.validate().is_err());
+        assert!(ModelSpec { model_id: "m".into(), model_path: "model.gguf".into(), context_tokens: 0 }.validate().is_err());
+    }
+    #[test]
+    fn generation_rejects_non_finite_sampling_values() {
+        let request = GenerationRequest { request_id: "r".into(), prompt: "hi".into(), max_new_tokens: 1, temperature: f32::NAN };
+        assert!(request.validate().is_err());
+    }
+}

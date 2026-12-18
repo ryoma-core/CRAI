@@ -1,0 +1,11 @@
+[package]
+name = "crazy-ai-runtime-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "crazy_ai_runtime_core"
+path = "src/lib.rs"
+
+[dependencies]

@@ -3,7 +3,7 @@
 Date: 2026-12-18
 Branch: crazy-ai/runtime-core
 Project: CRazy AI
-Status: Repository scope reset complete; Runtime and Set Database implementation not yet started.
+Status: Repository cleanup complete; first isolated Runtime core slice added; no Windows build/test executed yet.
 
 ## Approved project direction
 
@@ -72,3 +72,17 @@ Some removed PowerShell helpers may still be referenced by legacy Asset Agent, A
 - Removed Linux-only telemetry helper.
 - No application runtime was started and no existing Knowledge/database data was touched.
 - Pending: inspect retained source references, identify broken legacy helper call sites, establish Windows-native build/test entry points, and define baseline verification commands.
+
+### 2026-12-18 - Runtime reference study and first Rust core slice
+
+- Re-inspected the current branch before editing. Existing CRAI already contains a substantial llama.cpp-oriented RuntimeManager: model status/load/unload, request admission, priority aging, distributed admission leases, failover, resource-pressure admission, RuntimeBudget, tiered-memory planning, and native KV/MoE telemetry ingestion.
+- Avoided duplicating that existing production path. The new runtime-core library is isolated and has no external dependencies; it is not wired into the backend yet.
+- Added an object-safe InferenceBackend contract, explicit backend capability flags, generation request/event/statistics types, and shared cancellation flag.
+- Added RAII resource reservations for Host RAM, Device VRAM, and pinned Host RAM with bounded capacity checks.
+- Added a fixed-capacity paged-KV metadata allocator with sequence ownership, atomic capacity checks, block-aligned shared-prefix references, and RAII release.
+- Added docs/engineering/CRAZY_AI_RUNTIME_REFERENCE_MATRIX.md describing what to adopt from llama.cpp, vLLM, SGLang, TensorRT-LLM, ExLlamaV3, and KTransformers, and what must remain backend-specific.
+- Kept llama.cpp as the first execution adapter candidate because the existing workload is GGUF and Windows-native. vLLM/SGLang/TensorRT-LLM techniques are design references, not new runtime dependencies.
+- Important boundary: KV blocks currently track metadata/ownership only. No CUDA allocation, PagedAttention kernel, real prefix tensor sharing, GGUF mmap, or GPU transfer was implemented.
+- Added 10 unit tests across the new core modules. Tests were authored but NOT executed because this work session has GitHub repository access only, not the target Windows toolchain.
+- No existing CRAI backend code, SQLite/Elasticsearch data, Knowledge artifacts, model files, or master branch were modified. No services were started.
+- Next: inspect/fix compile and test results on Windows; then implement a llama.cpp adapter against the existing RuntimeManager contract, consuming actual /props telemetry and preserving current model lifecycle semantics. After that, implement real Weight Manager observations and a backend-confirmed KV allocation bridge.
