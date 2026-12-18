@@ -389,3 +389,5 @@ Date: 2026-12-18
 - Exported the new context/allocation ownership contracts and updated README, Expert Weight Residency, and design review documentation.
 - This remains an ownership/control-plane contract. No concrete CUDA runtime, stream, event, allocator, device reset, kernel, model load, or inference integration was added.
 - No Cargo fmt/check/test, Clippy, CI, CRAI runtime, Knowledge sync, database mutation, embedding rebuild, or master modification was performed.
+
+- Follow-up source-test coverage: added a rejecting fake adapter case proving that an adapter error under the no-DMA-enqueued contract aborts the submitted reservation and releases pinned Host memory, device allocation, and context ownership. Test remains unexecuted.
