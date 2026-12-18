@@ -21,12 +21,10 @@ use crate::{
     AppState,
 };
 
-fn acquire_scheduler_connection(
+async fn acquire_scheduler_connection(
     pool: SqlitePool,
-) -> impl std::future::Future<Output = Result<sqlx::pool::PoolConnection<sqlx::Sqlite>, sqlx::Error>>
-       + Send
-       + 'static {
-    async move { pool.acquire().await }
+) -> Result<sqlx::pool::PoolConnection<sqlx::Sqlite>, sqlx::Error> {
+    pool.acquire().await
 }
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
@@ -1023,11 +1021,11 @@ fn recommend_next(root_path: Option<&str>, scan: Option<&Value>, task_analysis: 
     json!({"stage":"verify","action":"review_completion_evidence","reason":"No actionable tasks remain; review verification evidence and completion state before release"})
 }
 
-fn load_task_records(
+async fn load_task_records(
     db: SqlitePool,
     project_id: String,
-) -> impl std::future::Future<Output = Result<Vec<TaskRecord>, sqlx::Error>> + Send + 'static {
-    async move {
+) -> Result<Vec<TaskRecord>, sqlx::Error> {
+
         let rows = sqlx::query(
             "SELECT id, title, status, details_json FROM project_tasks
              WHERE project_id = ? ORDER BY updated_at DESC, id",
@@ -1056,14 +1054,14 @@ fn load_task_records(
                 }
             })
             .collect())
-    }
+    
 }
 
-fn load_latest_scan(
+async fn load_latest_scan(
     db: SqlitePool,
     project_id: String,
-) -> impl std::future::Future<Output = Result<Option<Value>, sqlx::Error>> + Send + 'static {
-    async move {
+) -> Result<Option<Value>, sqlx::Error> {
+
         let scan = sqlx::query(
             "SELECT id, scanned_at_unix, total_files, total_bytes, scan_errors, truncated
              FROM workspace_scan_runs
@@ -1087,7 +1085,7 @@ fn load_latest_scan(
                 "coverage_status": if truncated != 0 || errors > 0 { "partial" } else { "complete" }
             })
         }))
-    }
+    
 }
 
 pub(crate) async fn build_task_work_package(
@@ -1672,7 +1670,7 @@ pub async fn claim_ready_tasks_in_transaction(
             "lease_epoch":1,
             "lease_owner":lease_owner,
             "lease_expires_at_unix":expires,
-            "work_package":build_work_package(&project_id,&project_name,Some(&task_value))
+            "work_package":build_work_package(project_id, project_name, Some(&task_value))
         }));
     }
 

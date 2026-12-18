@@ -11,13 +11,13 @@ use std::{
 };
 
 /// Model-independent asynchronous embedding interface.
+pub type EmbeddingFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Vec<Vec<f32>>, String>> + Send + 'a>>;
+
 pub trait EmbeddingProvider: Send + Sync {
     fn model_id(&self) -> &str;
 
-    fn embed<'a>(
-        &'a self,
-        texts: &'a [String],
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<Vec<f32>>, String>> + Send + 'a>>;
+    fn embed<'a>(&'a self, texts: &'a [String]) -> EmbeddingFuture<'a>;
 }
 
 /// Client for servers exposing the OpenAI-compatible /v1/embeddings endpoint.

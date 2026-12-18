@@ -230,12 +230,13 @@ pub struct RuntimeManager {
     failover_active: AtomicBool,
     last_primary_probe: Mutex<Instant>,
     model_status_cache: Mutex<ModelStatusCache>,
-    model_status_inflight: Mutex<HashMap<ModelStatusKey, Arc<OnceCell<Result<String, String>>>>>,
+    model_status_inflight: Mutex<HashMap<ModelStatusKey, SharedModelStatusCell>>,
     model_status_cache_epoch: AtomicU64,
     operation_timeout: Duration,
 }
 
 type ModelStatusKey = (String, String);
+type SharedModelStatusCell = Arc<OnceCell<Result<String, String>>>;
 
 struct CachedModelStatus {
     checked_at: Instant,
