@@ -419,7 +419,7 @@ mod tests {
 
         let mut buffers = Vec::new();
         let mut tracked = Vec::new();
-        for (index, adapter) in [adapter_a.clone(), adapter_b.clone()].into_iter().enumerate() {
+        for (index, adapter) in vec![adapter_a.clone(), adapter_b.clone()].into_iter().enumerate() {
             let destination = Arc::new(CudaDeviceBuffer::new(
                 context.clone(),
                 Box::new(FakeDeviceAllocationOwner {
