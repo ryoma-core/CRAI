@@ -96,6 +96,7 @@ Normalized Telemetry + Quality / Parity Harness
 - Bounded GGUF metadata parser and tensor inventory with checked offsets.
 - File-backed mappings with explicit lifetime; never copy a whole model into a temporary Vec.
 - Host RAM, pinned host RAM, VRAM, and file-backed residency tracked separately.
+- A deterministic multi-tier placement planner respects OS/runtime reserves and charges pinned RAM against total host RAM.
 - Windows read-only mappings own their file/section/view lifetimes; mapped regions retain the mapping until the last owner releases it.
 - Asynchronous transfer staging leases retain their backing resource until a completion event is confirmed; dropping a submitted lease must not free the staging buffer.
 - Reservations are budgets, not proof of physical allocation.
@@ -123,6 +124,7 @@ Normalized Telemetry + Quality / Parity Harness
 
 ### Observability
 - TTFT, prefill tok/s, decode tok/s, inter-token latency, queue wait, batch occupancy.
+- Normalize backend observations into EWMA latency/rate metrics, live RAM/VRAM/KV gauges, transfer counters, and expert-cache hit/miss counters.
 - Host committed/working-set/pinned bytes, VRAM used/free, KV bytes by tier, expert hit/miss and transfer bytes.
 - CPU utilization by worker pool, GPU utilization, PCIe throughput, page faults, SSD read latency.
 - Every optimization records baseline, workload, hardware, output parity, and regressions.

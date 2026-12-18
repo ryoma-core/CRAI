@@ -122,3 +122,11 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 - GGUF parser currently reads metadata and tensor descriptors, but does not yet derive exact tensor byte extents for every GGML quantization type.
 - WeightManager maps complete files read-only; partial view mapping/windowed mapping and observed working-set/page-fault telemetry are future work.
 - TransferCoordinator does not issue DMA. A backend event watcher must call completion only after the hardware/driver confirms that the staging resource is no longer in use.
+
+
+## Placement and telemetry
+
+- Added MemoryPlacementPlanner with deterministic priority ordering, preferred/fallback tiers, OS/runtime reserve protection, pinned-host-as-subset-of-host accounting, and optional file-backed fallback. It produces plans only and never allocates memory.
+- Added RuntimeTelemetry with EWMA queue wait, TTFT, prefill throughput, decode throughput, latest physical memory/KV gauges, cumulative transfer bytes, and expert-cache hit/miss counters.
+- Wired RuntimeCore request completion to record backend-provided prompt/generated token counts, queue wait, TTFT, and phase durations. Added a backend-observation entry point for hardware telemetry.
+- Added tests for tier capacity/reserve behavior and telemetry aggregation. Tests remain unexecuted.
