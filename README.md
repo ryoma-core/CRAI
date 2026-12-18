@@ -42,7 +42,15 @@ A persistent Set-oriented database, not a serialized HashSet:
 - Bounded page/block readers, cache, and streaming I/O.
 - Transaction, recovery, snapshot, and compaction semantics remain subject to owner approval before the physical storage format is implemented.
 
-### Experience Learning
+### Cognitive Workspace retrieval
+
+The request pipeline combines bounded candidates from the durable Set Database and the existing CRAI Knowledge Base, then sends them through a request-isolated Elasticsearch Cognitive Workspace for evidence fusion and ranking before bounded context assembly for Nemotron inference. The model's pretrained knowledge remains in its weights; CRazy AI does not attempt to extract or copy all latent pretrained knowledge into Set Database. Set stores curated, attributable knowledge and verified experience that supplements the model.
+
+The existing KB continues to use Qwen3-Embedding-0.6B and its current vector/index contract. Elasticsearch request-scoped evidence must use isolated temporary namespaces and must never mutate existing KB indices. The Rust retrieval contracts are in [cognitive.rs](runtime-core/src/cognitive.rs); the architecture and adapter requirements are in [COGNITIVE_WORKSPACE_RETRIEVAL.md](docs/engineering/COGNITIVE_WORKSPACE_RETRIEVAL.md).
+
+Current implementation is the orchestration contract only. Concrete Set/KB adapters, Elasticsearch temporary-workspace adapter, token-budgeted ContextAssembler, WorkingSetManager-to-inference lifetime integration, and Nemotron backend integration remain incomplete.
+
+## Experience Learning
 CRazy AI accumulates verified outcomes from its own problem-solving work. This is experience learning, not automatic model-weight training:
 - Reader retrieves existing Knowledge and Experience before an Agent acts.
 - Solver performs the task and captures observations, actions, and outcome.
