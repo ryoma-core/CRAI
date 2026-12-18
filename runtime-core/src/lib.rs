@@ -15,6 +15,7 @@ pub mod scheduler;
 pub mod slots;
 pub mod transfer;
 pub mod telemetry;
+pub mod working_set;
 
 pub use backend::{BackendCapabilities, BackendError, BackendFuture, BackendKind, CancellationFlag, ExecutionStats, GenerationEvent, GenerationRequest, InferenceBackend, ModelSpec, TokenSink};
 pub use batching::{BatchAssignment, BatchCandidate, BatchPlan, BatchPlanner, BatchPlannerConfig, BatchPlannerError, WorkPhase};
@@ -31,3 +32,5 @@ pub use telemetry::{BackendObservation, RequestObservation, RuntimeTelemetry, Te
 pub use transfer::{TransferConfig, TransferCoordinator, TransferDirection, TransferError, TransferId, TransferLease, TransferSnapshot};
 pub use slots::{ConversationClass, ConversationSlotConfig, ConversationSlotError, ConversationSlotLease, ConversationSlotManager, ConversationSlotSnapshot};
 pub use scheduler::{RequestClass, RequestScheduler, RequestTicket, ScheduledRequest, SchedulerConfig, SchedulerError, SchedulerSnapshot};
+
+pub use working_set::{BufferDescriptor, BufferStorage, RequestWorkingSet, WorkingSetConfig, WorkingSetError, WorkingSetManager, WorkingSetSnapshot, WorkingSetTier};
