@@ -2078,12 +2078,8 @@ async fn read_json_response_limited(
         ));
     }
 
-    let mut bytes = Vec::with_capacity(
-        response
-            .content_length()
-            .unwrap_or(0)
-            .min(max_bytes as u64) as usize,
-    );
+    let mut bytes =
+        Vec::with_capacity(response.content_length().unwrap_or(0).min(max_bytes as u64) as usize);
     while let Some(chunk) = response
         .chunk()
         .await
