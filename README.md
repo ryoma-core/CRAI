@@ -16,6 +16,8 @@ The model used for inference and the model used to embed the existing Knowledge 
 ### Model separation and KB compatibility
 
 - Nemotron 3.5 Bolt 74B-A9B is the selected inference target for the `crazy-ai/runtime-core` branch. This is a model-selection decision, not a claim that backend integration or local execution has already been completed.
+- By default, keep the downloaded model artifacts in the checkout-local `models/Nemotron-3.5-Bolt-74B-A9B-24GB-GGUF/` directory beside the runtime source tree. The root `models/` path is Git-ignored; model binaries are never committed or pushed with the branch.
+- Run `pwsh -File .\scripts\Download-Nemotron.ps1` from the repository root after installing the Hugging Face CLI (`py -m pip install -U huggingface_hub`). The script downloads the official model GGUF and vision projector, checks free space, and supports Hugging Face CLI resume behavior. Use `-SkipVisionProjector` only when image/video input is not needed.
 - The existing KB continues to use its established Qwen embedding model and current embedding pipeline.
 - Do not regenerate, re-embed, normalize differently, or rebuild existing KB vectors merely because the inference model changes.
 - Preserve the current embedding model revision/configuration, vector dimensions, preprocessing, and index compatibility as part of the existing KB contract.
@@ -82,7 +84,8 @@ We adopt architecture and algorithms, not unreviewed source dumps. Any source re
 - Windows 11 x64, native execution.
 - Rust-first implementation.
 - Target hardware: Ryzen 9 7950X3D, RTX 4070 SUPER 12 GB, 64 GB RAM.
-- No Docker, Linux, WSL, shell scripts, or PowerShell installer/bootstrap scripts.
+- No Docker, Linux, WSL, or general-purpose PowerShell installer/bootstrap/build/test scripts.
+- The explicit opt-in `scripts/Download-Nemotron.ps1` utility is the sole model-download exception; it downloads only the selected official GGUF artifacts.
 - Keep bin/crai.ps1 as the compatibility launcher for established CRAI commands.
 - Do not commit model weights, Knowledge corpora, generated indexes, or machine-specific runtime data.
 
