@@ -7,6 +7,7 @@ pub mod budget;
 pub mod expert_cache;
 pub mod kv_cache;
 pub mod lifecycle;
+pub mod runtime;
 pub mod scheduler;
 
 pub use backend::{BackendCapabilities, BackendError, BackendFuture, BackendKind, CancellationFlag, ExecutionStats, GenerationEvent, GenerationRequest, InferenceBackend, ModelSpec, TokenSink};
@@ -15,4 +16,5 @@ pub use budget::{BudgetError, BudgetKind, BudgetLease, BudgetSnapshot, ResourceB
 pub use expert_cache::{ExpertAccessSnapshot, ExpertCacheConfig, ExpertCacheError, ExpertCachePlan, ExpertCachePlanner, ExpertPlacement};
 pub use kv_cache::{KvCacheError, KvCachePool, KvCacheSnapshot, KvSequenceLease};
 pub use lifecycle::{LifecycleError, ModelLifecycle, ModelOperation, ModelOperationKind, ModelSnapshot, ModelState};
+pub use runtime::{RuntimeCore, RuntimeError, RuntimeSnapshot};
 pub use scheduler::{RequestClass, RequestScheduler, RequestTicket, ScheduledRequest, SchedulerConfig, SchedulerError, SchedulerSnapshot};
