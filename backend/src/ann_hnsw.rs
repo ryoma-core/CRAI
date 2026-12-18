@@ -948,10 +948,9 @@ pub fn paired_search_after_reload_with_ef(
     Ok(measurements)
 }
 
-/// Embeds each Query Set entry exactly once, then feeds the resulting vectors
-/// unchanged to both Exact and HNSW. Reviewed Chunk labels are carried into the
-/// benchmark metrics; unreviewed synthetic questions contribute agreement only.
-
+// Embeds each Query Set entry exactly once, then feeds the resulting vectors
+// unchanged to both Exact and HNSW. Reviewed Chunk labels are carried into the
+// benchmark metrics; unreviewed synthetic questions contribute agreement only.
 /// Loads and validates the exact baseline and HNSW artifact once, then executes
 /// every ef_search setting against identical query vectors. This avoids
 /// rebuilding the in-memory exact index and reloading the graph per setting.
