@@ -92,7 +92,7 @@ This document separates implementation defects from architectural choices. The r
 
 **Problem:** Prompt context is temporary and must not become durable knowledge. Elasticsearch is a search/indexed workspace, not an efficient per-request scratch buffer.
 
-**Proposed direction:** keep current Elasticsearch data intact during migration, but implement a separate bounded Rust WorkingSetManager: request-owned arena, optional LRU/TTL context cache, and quota-limited temporary spill files for oversized evidence. Use leases so active requests cannot lose buffers during eviction. Delete request-owned data on completion and scavenge only stale files in a dedicated temp root after restart. Do not claim secure erasure from ordinary file deletion.
+**Owner-approved direction:** keep current Elasticsearch data intact during migration and use a separate bounded Rust WorkingSetManager. Its first implementation now provides request-owned buffers, per-request/process RAM quotas, optional quota-limited spill files, streaming reads, and Drop-based request cleanup. The in-memory tier uses ordinary Rust allocations; Windows manages virtual-memory paging and Pagefile policy. CRAI does not manipulate Pagefile.sys directly. The spill tier is explicit and used when CRAI RAM quotas are exhausted. LRU/TTL ContextCache, lease-aware cross-request eviction, ContextAssembler, Windows ACL enforcement, startup stale-file scavenging, and RuntimeCore integration remain incomplete. Do not claim secure erasure from ordinary file deletion.
 
 ### 12. Evidence, retention, and privacy boundary
 
@@ -104,7 +104,7 @@ This document separates implementation defects from architectural choices. The r
 
 ### 13. Experience capture, approval, and maintenance are not implemented
 
-The shallow taxonomy, Navigation Catalog, conflict scoring, monthly maintenance, exact-payload approval UI, and ephemeral Working Set are design requirements only. No production implementation is claimed.
+The shallow taxonomy, Navigation Catalog generation, conflict scoring, monthly maintenance, exact-payload approval UI, and Agent-facing Experience workflow remain design requirements. The first bounded WorkingSetManager request-arena/spill slice is implemented, but it is not yet integrated into RuntimeCore or Agent execution.
 
 ## B. Implementation risks found during source review
 
@@ -115,7 +115,8 @@ The shallow taxonomy, Navigation Catalog, conflict scoring, monthly maintenance,
 5. **TransferCoordinator is bookkeeping only.** It does not submit CUDA work. Its coordinator and event watcher must outlive every submitted transfer until driver completion is observed.
 6. **KV cache is metadata ownership only.** No device allocation, paged attention kernel, prefix-cache backend bridge, or spill path exists yet.
 7. **BatchPlanner is a policy planner only.** It does not perform continuous batching or guarantee backend scheduling behavior.
-8. **Telemetry is partly backend supplied.** Memory, KV, transfer, and expert counters are not yet connected to real Windows/CUDA measurements.
+8. **Telemetry is partly backend supplied.** Memory, KV, transfer, and expert counters are not yet connected to real Windows/CUDA measurements. WorkingSetManager counters represent CRAI reservations, not physical residency, process commit, or Windows working-set size.
+9. **WorkingSetManager is a first slice only.** Request-owned buffers, RAM/spill quotas, streaming reads, and request teardown are implemented. Cache leases, Windows ACL enforcement, crash scavenging, and RuntimeCore integration remain open.
 9. **Experience capture, validation, Writer, and persistence are not implemented.** The new experience-learning document is a logical architecture specification, not a working self-learning subsystem.
 10. **No source has been compiled or tested after these edits.** Rust formatting, compilation, tests, and Clippy remain unverified because CI/validation was intentionally not run.
 
