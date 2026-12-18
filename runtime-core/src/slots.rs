@@ -205,6 +205,17 @@ mod tests {
     }
 
     #[test]
+    fn short_interactive_context_is_not_protected_from_side_requests() {
+        let m = manager(1);
+        let now = Instant::now();
+        let chat = m.acquire("short-chat", ConversationClass::InteractiveChat, now).unwrap();
+        chat.set_cached_tokens(1024).unwrap();
+        chat.release_at(now);
+        let side = m.acquire("title", ConversationClass::SideRequest, now + Duration::from_secs(1)).unwrap();
+        assert_eq!(side.session_id(), "title");
+    }
+
+    #[test]
     fn side_request_can_reuse_expired_chat_slot() {
         let m = manager(1); let now = Instant::now();
         let chat = m.acquire("chat", ConversationClass::InteractiveChat, now).unwrap();
