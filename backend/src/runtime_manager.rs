@@ -316,11 +316,6 @@ struct DistributedAdmissionLease {
     lost: watch::Receiver<bool>,
 }
 
-impl DistributedAdmissionLease {
-    /// Release a lease deterministically when the owner is shutting down.
-    /// Drop remains a best-effort fallback for cancellation and early returns.
-}
-
 impl Drop for DistributedAdmissionLease {
     fn drop(&mut self) {
         let _ = self.stop.send(true);

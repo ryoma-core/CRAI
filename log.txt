@@ -1521,3 +1521,13 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Verification boundary: CI #999 validates the preceding source SHA, not this prepared batch. A fresh full Windows CI run is required for the prepared code SHA before deployment or local Knowledge Sync. The next push will trigger that validation.
 
 - 2026-12-19: The prepared refactor batch was pushed to `master` in commit `29bd431c5fc420d784e22dc166ebf3acab2d24cd`. That documentation commit intentionally carried `[skip ci]`; a separate non-skipped validation marker commit follows so GitHub Actions runs against the exact final source tree.
+
+
+### CI #1000 formatting failure and immediate correction (2026-12-19)
+
+- CI #1000 (`50331384357`, source SHA `9172935306d78b84a8d4899f307a42622418a0a1`) started after the Clippy/API refactor batch was pushed.
+- Backend stopped at the Rust formatting/parser stage before cargo check or Clippy. Exact error: `backend/src/runtime_manager.rs:321:5: expected item after doc comment`.
+- Root cause: removing the unused `DistributedAdmissionLease::release` method left its two doc-comment lines and an empty `impl DistributedAdmissionLease` block.
+- Removed the orphaned documentation and empty impl block. No runtime lease/drop behavior changed; the `Drop` implementation remains intact.
+- Frontend and Game E2E SDK jobs passed. Asset Agent was still completing its Release build when the Backend failure was inspected; the full workflow will be rerun against the corrected source.
+- No Knowledge Sync or persistent Knowledge data changes.
