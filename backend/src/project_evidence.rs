@@ -400,11 +400,10 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
     Ok(report)
 }
 
-/// Validates model-authored project citations against the exact filesystem
-/// evidence attached to the request. This is deliberately limited to bracketed
-/// relative-path citations so ordinary Markdown links and numeric references
-/// are left untouched.
-
+// Validates model-authored project citations against the exact filesystem
+// evidence attached to the request. This is deliberately limited to bracketed
+// relative-path citations so ordinary Markdown links and numeric references
+// are left untouched.
 /// Split answer prose conservatively. Newlines delimit Markdown blocks; terminal
 /// punctuation splits only when followed by whitespace and a plausible sentence
 /// start. Periods inside paths, URLs, decimals, and inline code are not boundaries.
