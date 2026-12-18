@@ -1040,10 +1040,10 @@ pub async fn audit_event_write_statement(
     let details_json = details.to_string();
     let event_hash = audit_event_hash_v2(AuditEventHashInput {
         id: &id,
-        project_id: project_id,
-        event_type: event_type,
-        resource_id: resource_id,
-        actor: actor,
+        project_id,
+        event_type,
+        resource_id,
+        actor,
         previous_hash: previous.as_deref(),
         created_at_unix: created_at,
         details_json: &details_json,
@@ -1267,7 +1267,7 @@ mod audit_order_tests {
         let details = "{}";
         let first_hash = audit_event_hash_v2(AuditEventHashInput {
             id: "first",
-            project_id: project_id,
+            project_id,
             event_type: "first",
             resource_id: None,
             actor: "test",
@@ -1290,7 +1290,7 @@ mod audit_order_tests {
         // The second event is inserted later, but its wall-clock timestamp is earlier.
         let second_hash = audit_event_hash_v2(AuditEventHashInput {
             id: "second",
-            project_id: project_id,
+            project_id,
             event_type: "second",
             resource_id: None,
             actor: "test",
@@ -1346,7 +1346,7 @@ mod audit_order_tests {
             assert_eq!(previous_hash, expected_previous);
             let computed = audit_event_hash_v2(AuditEventHashInput {
                 id: &id,
-                project_id: project_id,
+                project_id,
                 event_type: &event_type,
                 resource_id: None,
                 actor: &actor,
