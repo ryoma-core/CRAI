@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use crate::budget::{BudgetError, BudgetKind, BudgetLease, ResourceBudget};
 use crate::expert_store::MappedExpertTensor;
+use crate::transfer::{TransferCoordinator, TransferDirection, TransferError, TransferLease};
 
 #[derive(Debug)]
 pub enum StagingError {
@@ -62,6 +63,19 @@ impl HostStagingBuffer {
         })?;
         staging.bytes.copy_from_slice(tensor.as_bytes());
         Ok(Arc::new(staging))
+    }
+
+    /// Reserves a Host-to-Device transfer and retains this staging allocation until
+    /// the backend confirms completion. No DMA is submitted by this method.
+    pub fn retain_for_host_to_device(
+        buffer: Arc<Self>,
+        transfers: &TransferCoordinator,
+    ) -> Result<TransferLease, TransferError> {
+        transfers.begin(
+            TransferDirection::HostToDevice,
+            buffer.bytes.len() as u64,
+            buffer,
+        )
     }
 
     pub fn as_bytes(&self) -> &[u8] { &self.bytes }
