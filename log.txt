@@ -1281,3 +1281,17 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Existing active Generation, staging Generation, per-document checkpoints, journal, embeddings, BM25, HNSW and Navigation data are not deleted or reset.
 - This is a conservative I/O-pressure reduction, not a claim that the full pipeline has become Navigation-only. Source inventory and one-time aggregate/index preparation remain in the current architecture and require a separate architectural change to eliminate.
 - CI verification is required before local deployment. Do not launch another Sync until the current process is known to have stopped and the new build is installed.
+
+
+## Elasticsearch bounded relationship traversal response (2026-12-18)
+
+- Reviewed the user's latest local Elasticsearch diagnostics. The cluster is green on one node; OS memory reported about 21.5 GB used and 46.3 GB free at the sample, while Windows swap/pagefile reported about 57.6 GB used. This is a point-in-time OS counter and does not by itself prove active memory pressure or identify Elasticsearch as the consumer.
+- The _nodes/jvm PowerShell projection returned empty fields, and Get-Process elasticsearch* returned no process because the Elasticsearch JVM process is normally hosted by a Java process. Therefore no heap reconfiguration was made from that incomplete process-level evidence.
+- The node-level indexing/search counters show only 34 indexing operations, 112 queries, no current indexing/search operations, no search failures, and one version-conflict indexing failure. These low-volume counters are insufficient for throughput tuning.
+- Identified an unbounded response path in WorkspaceManager::traverse_relationships_for_execution: it requested _source: true and deserialized the complete Elasticsearch response with an unbounded JSON read, bypassing the existing 3 MiB workspace response budget.
+- Fixed this path in commit d4611e83f7b780149e8827d82023dd220a1e70ed:
+  - Restrict relationship traversal _source to the workspace fields used by the returned relationship records.
+  - Read response chunks incrementally and reject responses exceeding MAX_WORKSPACE_RESPONSE_BYTES before JSON deserialization.
+  - Preserve the existing traversal depth/result caps, workspace isolation filter, relationship semantics, and durable SQLite/Knowledge data.
+- GitHub Actions returned no workflow runs for this push at the time of this log update. The change is committed but not yet CI-verified. Do not claim CI success until a matching run is available and passes.
+- Follow-up optimization remains: audit other task/workspace JSON response paths for strict response bounds; measure actual Java process RSS/working set and JVM heap under representative CRAI indexing/search load before changing JVM heap, refresh interval, or index mappings.
