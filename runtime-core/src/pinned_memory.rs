@@ -111,7 +111,7 @@ impl PinnedHostBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     struct FakeAllocation { bytes: Vec<u8>, drops: Arc<AtomicUsize> }
     impl PinnedHostAllocation for FakeAllocation {
@@ -167,8 +167,45 @@ mod tests {
         let provider = FakeProvider { drops: Arc::new(AtomicUsize::new(0)) };
         assert!(matches!(PinnedHostBuffer::allocate(&budget, &provider, 32), Err(PinnedMemoryError::Budget(BudgetError::CapacityExceeded { kind: BudgetKind::PinnedHostRam, .. }))));
     }
-}
 
+    struct FakeCudaAdapter { complete: AtomicBool }
+    impl CudaTransferAdapter for FakeCudaAdapter {
+        fn submit_host_to_device(&self, source: *const u8, _destination: CudaDeviceBuffer, _bytes: u64) -> Result<CudaTransferEvent, CudaTransferError> {
+            if source.is_null() { return Err(CudaTransferError::Backend("null source".into())); }
+            Ok(CudaTransferEvent(7))
+        }
+        fn is_complete(&self, _event: CudaTransferEvent) -> Result<bool, CudaTransferError> {
+            Ok(self.complete.load(Ordering::SeqCst))
+        }
+        fn wait(&self, _event: CudaTransferEvent) -> Result<(), CudaTransferError> {
+            self.complete.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn cuda_event_controls_pinned_source_lifetime() {
+        let budget = ResourceBudget::new(128, 64, 96);
+        let drops = Arc::new(AtomicUsize::new(0));
+        let provider = FakeProvider { drops: drops.clone() };
+        let buffer = PinnedHostBuffer::allocate(&budget, &provider, 48).unwrap();
+        let transfers = TransferCoordinator::default();
+        let adapter = FakeCudaAdapter { complete: AtomicBool::new(false) };
+        let mut tracked = PinnedHostBuffer::submit_host_to_device(
+            buffer.clone(), CudaDeviceBuffer(3), 48, &transfers, &adapter,
+        ).unwrap();
+        drop(buffer);
+        assert_eq!(budget.snapshot().pinned_host_ram_reserved_bytes, 48);
+        assert_eq!(tracked.poll_complete(&adapter).unwrap(), false);
+        assert_eq!(transfers.snapshot().in_flight_bytes, 48);
+        adapter.complete.store(true, Ordering::SeqCst);
+        assert_eq!(tracked.poll_complete(&adapter).unwrap(), true);
+        drop(tracked);
+        assert_eq!(transfers.snapshot().in_flight_bytes, 0);
+        assert_eq!(budget.snapshot().pinned_host_ram_reserved_bytes, 0);
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+    }
+}
 
 /// Opaque device allocation token owned and interpreted by one CUDA adapter.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
@@ -242,12 +279,12 @@ impl TrackedCudaTransfer {
     }
 
     pub fn wait_complete(
-        self,
+        &mut self,
         adapter: &dyn CudaTransferAdapter,
-    ) -> Result<(), CudaTransferError> {
+    ) -> Result<bool, CudaTransferError> {
         adapter.wait(self.event)?;
         if let Some(lease) = self.lease.take() { lease.complete()?; }
-        Ok(())
+        Ok(true)
     }
 }
 
