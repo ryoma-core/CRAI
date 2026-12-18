@@ -40,6 +40,8 @@ The runtime must not count mapped virtual bytes as resident RAM. Telemetry must 
 - Existing Windows `WeightManager` provides read-only section handles and bounded, zero-copy windowed regions. Each requested file range is aligned to the OS allocation granularity; only that view is mapped, and clones retain the view/section/file lifetime.
 - Windows-only `ExpertWeightReader` now connects the manifest to `WeightManager`. Construction verifies the mapped model file size exactly matches the manifest's declared file size. `map_tensor(ExpertId, tensor_name)` resolves the exact registered range and maps only that tensor window; unknown experts/tensors and file-size mismatches fail closed. Returned `MappedExpertTensor` retains the mapped view through RAII.
 - The reader maps one tensor per call rather than mapping an entire Expert's tensors eagerly. Callers should stage/consume and drop each view before requesting more ranges to keep view lifetime bounded.
+- `ExpertDispatchCoordinator` accepts backend-provided layer-scoped Router selections, validates the complete route batch against the manifest, records distinct Expert observations atomically, and produces an opaque residency plan from `ExpertCachePlanner`.
+- `map_selected_tensor` requires an Expert present in the supplied coordinator-generated plan before delegating to `ExpertWeightReader`. This connects route decisions to exact file-backed tensor bytes without pretending to implement model-specific Router math.
 
 ## Explicit non-claims
 
@@ -81,3 +83,13 @@ The initial file-backed policy can use Windows demand-paged mmap as the canonica
 - Mapping is deliberately one tensor per call. The caller controls staging cadence and should drop each view after consumption rather than materializing all tensors for an Expert at once.
 - Added source-level Windows tests for exact tensor bytes, manifest/file-size mismatch, unknown tensor names, and unknown Expert IDs. These tests are authored but were not run.
 - This connects manifest metadata to file-backed bytes only. It does not allocate Host/pinned buffers, invoke a Router, perform CUDA DMA, or integrate a model backend.
+
+
+## Router-to-cache dispatch contract
+
+- Added model-independent `runtime-core/src/expert_dispatch.rs` with `ExpertDispatchCoordinator`, opaque `ExpertDispatchPlan`, and snapshot/error types.
+- Construction registers every Expert in the verified manifest with `ExpertCachePlanner`, using the descriptor's validated aggregate tensor byte count as its cache-cost estimate.
+- Backend adapters submit a batch of layer-scoped `ExpertId` values through `observe_routes`. Duplicate IDs in one batch count once. The full batch is validated before mutation and observations are applied to a cloned planner, then published atomically; an unknown Expert or counter failure cannot partially update the hotness state.
+- The resulting plan is an opaque coordinator-created value. `map_selected_tensor` refuses an Expert not present in that plan, then maps only the named tensor through `ExpertWeightReader`.
+- This is the seam where a future llama.cpp/native backend adapter can translate real Router outputs into canonical IDs. It does not parse logits, execute a Router, prefetch experts, allocate Host/pinned memory, or submit CUDA transfers.
+- Added source-level tests for route hotness, duplicate route IDs, selected tensor mapping, capacity exclusion, and rejection of an unknown route without partial state mutation. Tests remain unexecuted.
