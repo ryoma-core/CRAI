@@ -113,6 +113,7 @@ struct State {
     queue: BinaryHeap<QueueEntry>,
     queued: HashMap<ExpertId, QueueEntry>,
     in_flight: HashMap<PrefetchId, PrefetchRequest>,
+    in_flight_experts: HashMap<ExpertId, PrefetchId>,
     queued_bytes: u64,
     in_flight_bytes: u64,
     deduplicated_requests: u64,
@@ -144,6 +145,10 @@ impl ExpertPrefetchScheduler {
     pub fn enqueue(&self, expert: ExpertId, estimated_bytes: u64, priority: PrefetchPriority) -> Result<PrefetchId, PrefetchError> {
         if estimated_bytes == 0 { return Err(PrefetchError::ZeroBytes); }
         let mut state = self.state.lock().map_err(|_| PrefetchError::Poisoned)?;
+        if let Some(existing_id) = state.in_flight_experts.get(&expert).copied() {
+            state.deduplicated_requests = state.deduplicated_requests.saturating_add(1);
+            return Ok(existing_id);
+        }
         if let Some(existing) = state.queued.get(&expert).copied() {
             state.deduplicated_requests = state.deduplicated_requests.saturating_add(1);
             if priority <= existing.request.priority { return Ok(existing.request.id); }
@@ -192,14 +197,36 @@ impl ExpertPrefetchScheduler {
             if current.request.id != entry.request.id || current.request.priority != entry.request.priority { continue; }
             let next_bytes = state.in_flight_bytes.checked_add(entry.request.estimated_bytes).ok_or(PrefetchError::ArithmeticOverflow)?;
             if next_bytes > self.config.max_in_flight_bytes {
-                // Leave the request queued; a smaller request may fit later.
-                state.queue.push(entry);
-                return Ok(None);
+                // Do not let a large high-priority item block smaller work that fits.
+                let mut deferred = vec![entry];
+                let mut selected = None;
+                while let Some(candidate) = state.queue.pop() {
+                    let Some(current) = state.queued.get(&candidate.request.expert) else { continue; };
+                    if current.request.id != candidate.request.id || current.request.priority != candidate.request.priority { continue; }
+                    let candidate_total = state.in_flight_bytes.checked_add(candidate.request.estimated_bytes)
+                        .ok_or(PrefetchError::ArithmeticOverflow)?;
+                    if candidate_total <= self.config.max_in_flight_bytes {
+                        selected = Some(candidate);
+                        break;
+                    }
+                    deferred.push(candidate);
+                }
+                for candidate in deferred { state.queue.push(candidate); }
+                let Some(candidate) = selected else { return Ok(None); };
+                let next_bytes = state.in_flight_bytes.checked_add(candidate.request.estimated_bytes)
+                    .ok_or(PrefetchError::ArithmeticOverflow)?;
+                state.queued.remove(&candidate.request.expert);
+                state.queued_bytes = state.queued_bytes.saturating_sub(candidate.request.estimated_bytes);
+                state.in_flight_bytes = next_bytes;
+                state.in_flight.insert(candidate.request.id, candidate.request);
+                state.in_flight_experts.insert(candidate.request.expert, candidate.request.id);
+                return Ok(Some(PrefetchLease { scheduler: self.clone(), request: candidate.request, active: true }));
             }
             state.queued.remove(&entry.request.expert);
             state.queued_bytes = state.queued_bytes.saturating_sub(entry.request.estimated_bytes);
             state.in_flight_bytes = next_bytes;
             state.in_flight.insert(entry.request.id, entry.request);
+            state.in_flight_experts.insert(entry.request.expert, entry.request.id);
             return Ok(Some(PrefetchLease { scheduler: self.clone(), request: entry.request, active: true }));
         }
     }
@@ -214,6 +241,7 @@ impl ExpertPrefetchScheduler {
     pub fn complete(&self, id: PrefetchId) -> Result<(), PrefetchError> {
         let mut state = self.state.lock().map_err(|_| PrefetchError::Poisoned)?;
         let request = state.in_flight.remove(&id).ok_or(PrefetchError::UnknownRequest(id))?;
+        state.in_flight_experts.remove(&request.expert);
         state.in_flight_bytes = state.in_flight_bytes.saturating_sub(request.estimated_bytes);
         Ok(())
     }
@@ -221,6 +249,7 @@ impl ExpertPrefetchScheduler {
     fn abandon_unsubmitted(&self, id: PrefetchId) {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(request) = state.in_flight.remove(&id) {
+            state.in_flight_experts.remove(&request.expert);
             state.in_flight_bytes = state.in_flight_bytes.saturating_sub(request.estimated_bytes);
         }
     }
