@@ -293,7 +293,7 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
         };
         let relative_text = relative.to_string_lossy().replace('\\', "/");
         if tree_query
-            && (question.to_lowercase().contains("src") == false || is_src_path(&relative_text))
+            && (!question.to_lowercase().contains("src") || is_src_path(&relative_text))
         {
             if report.tree_entries.len() < MAX_TREE_ENTRIES {
                 report.tree_entries.push(relative_text.clone());
