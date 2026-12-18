@@ -121,3 +121,12 @@ The runtime now defines `PinnedHostMemoryProvider`, `PinnedHostAllocation`, and 
 Pinned allocations reserve `BudgetKind::PinnedHostRam`, which atomically charges both total Host RAM and pinned Host RAM. Reservation occurs before provider allocation; failures release the reservation through RAII. The pinned allocation and budget remain alive while Arc owners exist. `retain_for_host_to_device` places an Arc into `TransferCoordinator`; the backend must call `mark_submitted` only after successful submission and complete/abort the lease only after its completion event confirms the DMA no longer accesses the source.
 
 This is an interface and lifetime/accounting slice, not a CUDA implementation. No concrete CUDA allocator, host registration, stream submission, event polling/wait, cancellation/drain, or Device-to-Host staging has been implemented. The fake provider tests ownership semantics only and does not prove physical page locking.
+
+
+## CUDA H2D adapter contract
+
+Added a CUDA-facing contract without adding a CUDA dependency: `CudaTransferAdapter` accepts a pinned source pointer, opaque destination token, and byte count, then returns an opaque completion event. `TrackedCudaTransfer` couples that event with the `TransferLease` that retains the source allocation. `poll_complete` and `wait_complete` release the lease only after the adapter confirms completion. An adapter must treat submission errors as proof that no transfer was enqueued; if submission state is uncertain, it must drain/reconcile the stream before returning an error.
+
+Dropping a tracked transfer while it is still in flight intentionally detaches the submitted record in `TransferCoordinator`; the record and pinned source remain retained. The caller should retain the transfer ID and reconcile it after backend completion. This avoids use-after-free at the cost of an explicit recovery obligation.
+
+The interface does not implement CUDA. A concrete adapter still needs real device allocation ownership, stream selection, async copy submission, event query/wait, error/drain handling, and device-context lifetime management. D2H is not yet supported by this adapter.
