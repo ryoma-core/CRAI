@@ -1322,63 +1322,10 @@ pub(crate) async fn persist_agent_role_state_in_writer_transaction(
     Ok(json!({"persisted":true,"role":command.role,"run_id":command.run_id}))
 }
 
-async fn persist_agent_role_state_owned(
-    writer: crate::sqlite_writer::SqliteWriteQueue,
-    project_id: String,
-    run_id: String,
-    role: AgentRole,
-    stage: String,
-    cycle: usize,
-    status: String,
-    output: Value,
-) -> Result<(), String> {
-    let command = PersistAgentRoleStateCommand {
-        project_id,
-        run_id,
-        role: role.as_str().to_owned(),
-        stage,
-        cycle,
-        status,
-        output,
-        task_id: None,
-        dispatch_id: None,
-        lease_owner: None,
-        lease_epoch: None,
-    };
-    let task = crate::workspace::workspace_writer_task("agent.role_state.persist");
-    let ticket = writer
-        .submit_persist_agent_role_state_task(&task, command)
-        .await?;
-    ticket
-        .wait()
-        .await
-        .map_err(|error| format!("Persist Agent role state: {error}"))?;
-    Ok(())
-}
-
 async fn persist_agent_role_state_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
-    project_id: &str,
-    run_id: &str,
-    role: AgentRole,
-    stage: &str,
-    cycle: usize,
-    status: &str,
-    output: &Value,
+    command: PersistAgentRoleStateCommand,
 ) -> Result<(), String> {
-    let command = PersistAgentRoleStateCommand {
-        project_id: project_id.to_owned(),
-        run_id: run_id.to_owned(),
-        role: role.as_str().to_owned(),
-        stage: stage.to_owned(),
-        cycle,
-        status: status.to_owned(),
-        output: output.clone(),
-        task_id: None,
-        dispatch_id: None,
-        lease_owner: None,
-        lease_epoch: None,
-    };
     let task = crate::workspace::workspace_writer_task("agent.role_state.persist");
     let ticket = writer
         .submit_persist_agent_role_state_task(&task, command)
@@ -2783,13 +2730,19 @@ async fn persist_agent_role_state_fenced_queued(
         }
         return persist_agent_role_state_queued(
             writer,
-            &project_id,
-            &run_id,
-            role,
-            &stage,
-            cycle,
-            &status,
-            &output,
+            PersistAgentRoleStateCommand {
+                project_id,
+                run_id,
+                role: role.as_str().to_owned(),
+                stage,
+                cycle,
+                status,
+                output,
+                task_id: None,
+                dispatch_id: None,
+                lease_owner: None,
+                lease_epoch: None,
+            },
         )
         .await;
     };
@@ -9972,15 +9925,21 @@ async fn run_additional_action_cycles(
                 text
             }
             Err(error) => {
-                persist_agent_role_state_owned(
-                    state.agent_writer.clone(),
-                    project_id.clone(),
-                    run_id.clone(),
-                    AgentRole::Reviewer,
-                    "post_change_review".to_owned(),
-                    all_actions.len(),
-                    "failed".to_owned(),
-                    json!({"error":truncate_text(&error,1200)}),
+                persist_agent_role_state_queued(
+                    &state.agent_writer,
+                    PersistAgentRoleStateCommand {
+                        project_id: project_id.clone(),
+                        run_id: run_id.clone(),
+                        role: AgentRole::Reviewer.as_str().to_owned(),
+                        stage: "post_change_review".to_owned(),
+                        cycle: all_actions.len(),
+                        status: "failed".to_owned(),
+                        output: json!({"error":truncate_text(&error,1200)}),
+                        task_id: None,
+                        dispatch_id: None,
+                        lease_owner: None,
+                        lease_epoch: None,
+                    },
                 )
                 .await?;
                 format!("Reviewer post-change review unavailable: {error}")
@@ -10001,15 +9960,21 @@ async fn run_additional_action_cycles(
                 text
             }
             Err(error) => {
-                persist_agent_role_state_owned(
-                    state.agent_writer.clone(),
-                    project_id.clone(),
-                    run_id.clone(),
-                    AgentRole::Tester,
-                    "post_change_verification_review".to_owned(),
-                    all_actions.len(),
-                    "failed".to_owned(),
-                    json!({"error":truncate_text(&error,1200)}),
+                persist_agent_role_state_queued(
+                    &state.agent_writer,
+                    PersistAgentRoleStateCommand {
+                        project_id: project_id.clone(),
+                        run_id: run_id.clone(),
+                        role: AgentRole::Tester.as_str().to_owned(),
+                        stage: "post_change_verification_review".to_owned(),
+                        cycle: all_actions.len(),
+                        status: "failed".to_owned(),
+                        output: json!({"error":truncate_text(&error,1200)}),
+                        task_id: None,
+                        dispatch_id: None,
+                        lease_owner: None,
+                        lease_epoch: None,
+                    },
                 )
                 .await?;
                 format!("Tester post-change review unavailable: {error}")
@@ -12805,19 +12770,25 @@ pub async fn process_chat_response(
     }
     persist_agent_role_state_queued(
         &state.agent_writer,
-        &project_id,
-        &run_id,
-        AgentRole::Architect,
-        "initial_analysis",
-        0,
-        "completed",
-        &json!({
-            "summary":truncate_text(&clean_content,1200),
-            "task_id":request_payload.get("crai_active_task_id"),
-            "initial_action_count":actions.len(),
-            "runtime_identity":runtime_identity,
-            "prompt_policy":request_payload.get("crai_prompt_policy")
-        }),
+        PersistAgentRoleStateCommand {
+            project_id: project_id.clone(),
+            run_id: run_id.clone(),
+            role: AgentRole::Architect.as_str().to_owned(),
+            stage: "initial_analysis".to_owned(),
+            cycle: 0,
+            status: "completed".to_owned(),
+            output: json!({
+                "summary":truncate_text(&clean_content,1200),
+                "task_id":request_payload.get("crai_active_task_id"),
+                "initial_action_count":actions.len(),
+                "runtime_identity":runtime_identity,
+                "prompt_policy":request_payload.get("crai_prompt_policy")
+            }),
+            task_id: None,
+            dispatch_id: None,
+            lease_owner: None,
+            lease_epoch: None,
+        },
     )
     .await
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
