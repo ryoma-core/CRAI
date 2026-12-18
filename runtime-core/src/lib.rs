@@ -3,6 +3,7 @@
 
 pub mod backend;
 pub mod batching;
+pub mod cognitive;
 pub mod budget;
 pub mod expert_cache;
 pub mod gguf;
@@ -18,6 +19,7 @@ pub mod telemetry;
 pub mod working_set;
 
 pub use backend::{BackendCapabilities, BackendError, BackendFuture, BackendKind, CancellationFlag, ExecutionStats, GenerationEvent, GenerationRequest, InferenceBackend, ModelSpec, TokenSink};
+pub use cognitive::{CognitiveError, CognitiveFuture, CognitiveRetrievalCoordinator, CognitiveRetrievalResult, CognitiveWorkspace, EvidenceRecord, EvidenceSource, EvidenceSourceKind, RetrievalRequest, RetrievalSummary};
 pub use batching::{BatchAssignment, BatchCandidate, BatchPlan, BatchPlanner, BatchPlannerConfig, BatchPlannerError, WorkPhase};
 pub use budget::{BudgetError, BudgetKind, BudgetLease, BudgetSnapshot, ResourceBudget};
 pub use gguf::{ggml_type_layout, GgufDescriptorError, GgufError, GgufFile, GgufLimits, GgufModelDescriptor, GgufTensorInfo, GgufValue};
