@@ -4816,11 +4816,11 @@ async fn dispatch_action(request: DispatchActionRequest) -> Result<Value, String
                 CreateAgentRunAssetJobCommand {
                     project_id: project_id.clone(),
                     run_id: run_id.clone(),
-                    action_key: action_key,
-                    asset_project_id: asset_project_id,
-                    job_type: job_type,
-                    title: title,
-                    brief: brief,
+                    action_key,
+                    asset_project_id,
+                    job_type,
+                    title,
+                    brief,
                     parameters_json: json!({}).to_string(),
                     event_type: "agent.toolchain_job.requested".to_owned(),
                     job_id: Uuid::new_v4().to_string(),
@@ -4959,11 +4959,11 @@ async fn dispatch_action(request: DispatchActionRequest) -> Result<Value, String
                 CreateAgentRunAssetJobCommand {
                     project_id: project_id.clone(),
                     run_id: run_id.clone(),
-                    action_key: action_key,
-                    asset_project_id: asset_project_id,
-                    job_type: job_type,
-                    title: title,
-                    brief: brief,
+                    action_key,
+                    asset_project_id,
+                    job_type,
+                    title,
+                    brief,
                     parameters_json: serde_json::to_string(&parameters)
                         .map_err(|error| error.to_string())?,
                     event_type: "agent.asset_job.requested".to_owned(),
@@ -6385,7 +6385,7 @@ async fn run_tool_followup(
             FencedAgentRoleStateRequest {
                 project_id: project_id.clone(),
                 run_id: run_id.clone(),
-                role: role,
+                role,
                 stage: stage.to_owned(),
                 cycle: current_action_count,
                 status: "failed".to_owned(),
@@ -7287,7 +7287,7 @@ async fn run_tool_followup_inner(
         FencedAgentRoleStateRequest {
             project_id: project_id.to_owned(),
             run_id: run_id.to_owned(),
-            role: role,
+            role,
             stage: stage.to_owned(),
             cycle: current_action_count,
             status: "running".to_owned(),
@@ -7719,7 +7719,7 @@ async fn run_tool_followup_inner(
         FencedAgentRoleStateRequest {
             project_id: project_id.to_owned(),
             run_id: run_id.to_owned(),
-            role: role,
+            role,
             stage: stage.to_owned(),
             cycle: current_action_count,
             status: "running".to_owned(),
@@ -7767,7 +7767,7 @@ async fn run_tool_followup_inner(
             FencedAgentRoleStateRequest {
                 project_id: project_id.to_owned(),
                 run_id: run_id.to_owned(),
-                role: role,
+                role,
                 stage: stage.to_owned(),
                 cycle: current_action_count,
                 status: "warning".to_owned(),
@@ -8056,7 +8056,7 @@ async fn run_tool_followup_inner(
         FencedAgentRoleStateRequest {
             project_id: project_id.to_owned(),
             run_id: run_id.to_owned(),
-            role: role,
+            role,
             stage: stage.to_owned(),
             cycle: current_action_count,
             status: "completed".to_owned(),
@@ -9747,7 +9747,7 @@ async fn run_additional_action_cycles(
             offset: round_one_action_count,
             round_actions: round_two_actions.to_vec(),
             all_actions: all_actions.to_vec(),
-            results: results,
+            results,
             request_payload: request_payload.clone(),
         })
         .await?;
@@ -12818,7 +12818,7 @@ pub async fn process_chat_response(
                                 project_id: project_id.clone(),
                                 run_id: run_id.clone(),
                                 action_round: 2,
-                                offset: offset,
+                                offset,
                                 round_actions: round_two_actions.clone(),
                                 all_actions: actions.clone(),
                                 results: &mut results,
@@ -13163,7 +13163,7 @@ pub async fn process_chat_response(
             results: &mut results,
             error_text: &mut error_text,
             final_answer: &mut final_answer,
-            dispatch_lease: dispatch_lease,
+            dispatch_lease,
         },
     )
     .await
@@ -14516,7 +14516,7 @@ async fn execute_resumable_round(request: ExecuteResumableRoundRequest<'_>) -> R
             PersistAgentActionCheckpointCommand {
                 project_id: project_id.clone(),
                 run_id: run_id.clone(),
-                action_round: action_round,
+                action_round,
                 action_index: index,
                 action_count: round_actions.len(),
                 action: action.clone(),
@@ -15141,7 +15141,7 @@ pub(crate) async fn resume_run_impl(
                                     project_id: project_id.clone(),
                                     run_id: run_id.clone(),
                                     action_round: 2,
-                                    offset: offset,
+                                    offset,
                                     round_actions: round2.as_ref().unwrap().clone(),
                                     all_actions: all_actions.clone(),
                                     results: &mut results,
@@ -15181,7 +15181,7 @@ pub(crate) async fn resume_run_impl(
                 project_id: project_id.clone(),
                 run_id: run_id.clone(),
                 action_round: 2,
-                offset: offset,
+                offset,
                 round_actions: actions.to_vec(),
                 all_actions: all_actions.clone(),
                 results: &mut results,
@@ -15356,7 +15356,7 @@ pub(crate) async fn resume_run_impl(
                                             project_id: project_id.clone(),
                                             run_id: run_id.clone(),
                                             action_round: 2,
-                                            offset: offset,
+                                            offset,
                                             round_actions: actions.to_vec(),
                                             all_actions: all_actions.clone(),
                                             results: &mut results,
@@ -15607,7 +15607,7 @@ pub(crate) async fn resume_run_impl(
             results: &mut results,
             error_text: &mut error_text,
             final_answer: &mut final_answer,
-            dispatch_lease: dispatch_lease,
+            dispatch_lease,
         },
     )
     .await
