@@ -22,7 +22,6 @@ pub use budget::{BudgetError, BudgetKind, BudgetLease, BudgetSnapshot, ResourceB
 pub use gguf::{GgufError, GgufFile, GgufLimits, GgufTensorInfo, GgufValue};
 pub use expert_cache::{ExpertAccessSnapshot, ExpertCacheConfig, ExpertCacheError, ExpertCachePlan, ExpertCachePlanner, ExpertPlacement};
 pub use kv_cache::{KvCacheError, KvCachePool, KvCacheSnapshot, KvSequenceLease};
-#[cfg(windows)]
 pub use placement::{MemoryPlacementPlan, MemoryPlacementPlanner, MemoryPlacementUsage, MemoryPlacementConfig, MemoryTier, PlacementEntry, PlacementError, PlacementRequest};
 #[cfg(windows)]
 pub use mapping::{MappedFile, MappedRegion, MappingError, WeightManager, WeightManagerSnapshot};
