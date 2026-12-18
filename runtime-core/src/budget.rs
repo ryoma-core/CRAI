@@ -67,19 +67,53 @@ impl ResourceBudget {
     /// Atomically reserves bytes. The lease releases the reservation on drop.
     pub fn reserve(&self, kind: BudgetKind, bytes: u64) -> Result<BudgetLease, BudgetError> {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let index = kind.index();
-        let next = state.reserved[index]
-            .checked_add(bytes)
-            .ok_or(BudgetError::ArithmeticOverflow)?;
-        let available = state.capacity[index].saturating_sub(state.reserved[index]);
-        if next > state.capacity[index] {
-            return Err(BudgetError::CapacityExceeded {
-                kind,
-                requested_bytes: bytes,
-                available_bytes: available,
-            });
+        match kind {
+            BudgetKind::HostRam | BudgetKind::DeviceVram => {
+                let index = kind.index();
+                let next = state.reserved[index]
+                    .checked_add(bytes)
+                    .ok_or(BudgetError::ArithmeticOverflow)?;
+                let available = state.capacity[index].saturating_sub(state.reserved[index]);
+                if next > state.capacity[index] {
+                    return Err(BudgetError::CapacityExceeded {
+                        kind,
+                        requested_bytes: bytes,
+                        available_bytes: available,
+                    });
+                }
+                state.reserved[index] = next;
+            }
+            BudgetKind::PinnedHostRam => {
+                let next_host = state.reserved[BudgetKind::HostRam.index()]
+                    .checked_add(bytes)
+                    .ok_or(BudgetError::ArithmeticOverflow)?;
+                let host_available = state.capacity[BudgetKind::HostRam.index()]
+                    .saturating_sub(state.reserved[BudgetKind::HostRam.index()]);
+                if next_host > state.capacity[BudgetKind::HostRam.index()] {
+                    return Err(BudgetError::CapacityExceeded {
+                        kind: BudgetKind::HostRam,
+                        requested_bytes: bytes,
+                        available_bytes: host_available,
+                    });
+                }
+
+                let pinned_index = BudgetKind::PinnedHostRam.index();
+                let next_pinned = state.reserved[pinned_index]
+                    .checked_add(bytes)
+                    .ok_or(BudgetError::ArithmeticOverflow)?;
+                let pinned_available = state.capacity[pinned_index]
+                    .saturating_sub(state.reserved[pinned_index]);
+                if next_pinned > state.capacity[pinned_index] {
+                    return Err(BudgetError::CapacityExceeded {
+                        kind: BudgetKind::PinnedHostRam,
+                        requested_bytes: bytes,
+                        available_bytes: pinned_available,
+                    });
+                }
+                state.reserved[BudgetKind::HostRam.index()] = next_host;
+                state.reserved[pinned_index] = next_pinned;
+            }
         }
-        state.reserved[index] = next;
         Ok(BudgetLease {
             state: Arc::downgrade(&self.state),
             kind,
@@ -125,6 +159,10 @@ impl BudgetLease {
             let mut s = state.lock().unwrap_or_else(|p| p.into_inner());
             let index = self.kind.index();
             s.reserved[index] = s.reserved[index].saturating_sub(self.bytes);
+            if self.kind == BudgetKind::PinnedHostRam {
+                let host_index = BudgetKind::HostRam.index();
+                s.reserved[host_index] = s.reserved[host_index].saturating_sub(self.bytes);
+            }
         }
         self.active = false;
     }
@@ -160,6 +198,42 @@ mod tests {
         }
         assert_eq!(b.snapshot().device_vram_reserved_bytes, 0);
     }
+    #[test]
+    fn pinned_memory_is_also_charged_to_total_host_ram() {
+        let b = ResourceBudget::new(100, 512, 200);
+        let _pinned = b.reserve(BudgetKind::PinnedHostRam, 80).unwrap();
+        assert_eq!(b.snapshot().host_ram_reserved_bytes, 80);
+        assert_eq!(b.snapshot().pinned_host_ram_reserved_bytes, 80);
+        assert_eq!(
+            b.reserve(BudgetKind::HostRam, 30).unwrap_err(),
+            BudgetError::CapacityExceeded {
+                kind: BudgetKind::HostRam,
+                requested_bytes: 30,
+                available_bytes: 20,
+            }
+        );
+    }
+
+    #[test]
+    fn pinned_reservation_checks_both_capacities_and_releases_both() {
+        let b = ResourceBudget::new(1024, 512, 128);
+        {
+            let _pinned = b.reserve(BudgetKind::PinnedHostRam, 96).unwrap();
+            assert_eq!(b.snapshot().host_ram_reserved_bytes, 96);
+            assert_eq!(b.snapshot().pinned_host_ram_reserved_bytes, 96);
+        }
+        assert_eq!(b.snapshot().host_ram_reserved_bytes, 0);
+        assert_eq!(b.snapshot().pinned_host_ram_reserved_bytes, 0);
+        assert_eq!(
+            b.reserve(BudgetKind::PinnedHostRam, 129).unwrap_err(),
+            BudgetError::CapacityExceeded {
+                kind: BudgetKind::PinnedHostRam,
+                requested_bytes: 129,
+                available_bytes: 128,
+            }
+        );
+    }
+
     #[test]
     fn explicit_release_does_not_double_release_on_drop() {
         let b = ResourceBudget::new(1024, 512, 128);
