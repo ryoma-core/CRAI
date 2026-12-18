@@ -618,7 +618,6 @@ pub async fn evaluate_pending_experiences_in_transaction(
             &verification_status,
         );
         let outcome_class = crate::cognitive_memory::experience_outcome_class_with_provenance(
-
             crate::cognitive_memory::ExperienceOutcomeProvenance {
                 outcome: &outcome,
                 source_run_id: source_run.as_deref(),
@@ -3275,7 +3274,6 @@ pub async fn evaluate_memory_lifecycle_in_transaction(
         &verification_status,
     );
     let outcome_class = crate::cognitive_memory::experience_outcome_class_with_provenance(
-
         crate::cognitive_memory::ExperienceOutcomeProvenance {
             outcome: &outcome,
             source_run_id: source_run.as_deref(),
