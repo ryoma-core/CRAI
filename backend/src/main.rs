@@ -1649,8 +1649,8 @@ async fn embedding_status(State(state): State<Arc<AppState>>) -> Json<Value> {
         "vector_index_ready":false,
         "vector_index_state":"not_loaded_by_navigation_runtime",
         "vector_retrieval_enabled":false,
-        "retrieval_mode":"sqlite_fts5_navigation_catalog",
-        "retrieval_capability":"navigation_fts5",
+        "retrieval_mode":"sqlite_item_navigation_on_demand",
+        "retrieval_capability":"item_locator_on_demand",
         "generation_id":generation_id
     }))
 }
@@ -1822,22 +1822,25 @@ async fn knowledge_ready(
 
 async fn knowledge_index_status(State(state): State<Arc<AppState>>) -> Json<Value> {
     let status = state.knowledge_status.read().await.clone();
-    let indexed_chunks: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM navigation_source_catalog WHERE source_kind='knowledge_chunk'",
+    let indexed_items: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM navigation_source_catalog WHERE source_kind='knowledge_item'",
     )
     .fetch_one(&state.agent_db)
     .await
     .unwrap_or(0);
-    let searchable_chunks: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM navigation_knowledge_fts")
-            .fetch_one(&state.agent_db)
-            .await
-            .unwrap_or(0);
+    let indexed_chunks: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(CAST(json_extract(metadata_json,'$.chunk_count') AS INTEGER)),0)
+         FROM navigation_source_catalog WHERE source_kind='knowledge_item'",
+    )
+    .fetch_one(&state.agent_db)
+    .await
+    .unwrap_or(0);
     Json(json!({
         "status":status,
+        "indexed_items":indexed_items,
         "indexed_chunks":indexed_chunks,
-        "searchable_chunks":searchable_chunks,
-        "retrieval_mode":"sqlite_fts5_navigation_catalog",
+        "searchable_chunks":"on_demand",
+        "retrieval_mode":"sqlite_item_navigation_on_demand",
         "vector_index_state":"not_loaded_by_navigation_runtime",
         "vector_documents":0
     }))
@@ -8738,9 +8741,10 @@ async fn chat(
                 .map(str::to_owned);
         }
 
-        // SQLite FTS5 ranks Chunk identities; bodies are loaded only after selection.
+        // SQLite selects Item metadata; only matching Item artifacts are inspected, then the chosen Chunk numbers are resolved on demand.
         let ranked_chunk_refs = navigation::search_knowledge_chunk_refs(
             &state.agent_db,
+            &state.knowledge_root,
             queries.clone(),
             retrieval_top_k,
         )
@@ -9559,6 +9563,7 @@ async fn chat(
                     }
                     let ranked_refs = navigation::search_knowledge_chunk_refs(
                         &state.agent_db,
+                        &state.knowledge_root,
                         vec![follow_up_query.clone()],
                         FOLLOW_UP_RETRIEVAL_TOP_K,
                     ).await.map_err(|error| (
@@ -11870,18 +11875,20 @@ async fn search_knowledge(
         ));
     }
     let indexed_chunks: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM navigation_source_catalog WHERE source_kind='knowledge_chunk'",
+        "SELECT COALESCE(SUM(CAST(json_extract(metadata_json,'$.chunk_count') AS INTEGER)),0)
+         FROM navigation_source_catalog WHERE source_kind='knowledge_item'",
     )
     .fetch_one(&state.agent_db)
     .await
     .map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"Navigation catalog count failed","details":error.to_string()})),
+            Json(json!({"error":"Navigation Item catalog count failed","details":error.to_string()})),
         )
     })?;
     let ranked = navigation::search_knowledge_chunk_refs(
         &state.agent_db,
+        &state.knowledge_root,
         vec![query.clone()],
         request.top_k,
     )
@@ -11889,7 +11896,7 @@ async fn search_knowledge(
     .map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"Navigation FTS search failed","details":error})),
+            Json(json!({"error":"Navigation Item search failed","details":error})),
         )
     })?;
     let results = navigation::load_knowledge_chunk_batch_bounded(
@@ -11917,9 +11924,9 @@ async fn search_knowledge(
         })
         .collect();
     Ok(Json(json!({
-        "query":query,"retrieval_mode":"sqlite_fts5_navigation_catalog",
+        "query":query,"retrieval_mode":"sqlite_item_navigation_on_demand",
         "indexed_chunks":indexed_chunks,"total_results":response_results.len(),
-        "chunks_file":"Generation/chunks.jsonl (direct byte-range reads)",
+        "chunk_locator":"Generation/documents/{document_id}.jsonl + chunk_index",
         "results":response_results
     })))
 }
@@ -11938,7 +11945,7 @@ async fn search_knowledge_vector_only(
         StatusCode::GONE,
         Json(json!({
             "error":"Vector-only Retriever search is retired from the runtime path",
-            "retrieval_mode":"sqlite_fts5_navigation_catalog",
+            "retrieval_mode":"sqlite_item_navigation_on_demand",
             "message":"Use /api/knowledge/search for Navigation Catalog retrieval. ANN artifacts remain offline artifacts and are not loaded into Backend memory."
         })),
     ))
