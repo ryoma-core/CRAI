@@ -1375,3 +1375,5 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Added a completion diagnostic with Chunk/document counts, source size, elapsed time, and configured build-cache budget, plus bounded-cache unit tests.
 - Commit: 1c11ec78ae8257f605888661dd0cdb23daa18a4c.
 - CI and local Windows runtime verification are pending. Do not start a new Knowledge Sync until CI passes and the updated Backend binary is deployed. The current running Backend is not changed by this source commit.
+
+- 2026-12-18 follow-up: Trigger the full GitHub Actions push workflow for commit 1c11ec78ae8257f605888661dd0cdb23daa18a4c and inspect Windows Backend format/check/Clippy/tests/Release build before deployment. This commit is intentionally not marked skip-ci.
