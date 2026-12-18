@@ -166,16 +166,16 @@ switch ($Action) {
     "sync" {
         # Sync owns only the services it starts. Existing user sessions are never stopped.
         $startedServices = [Collections.Generic.List[string]]::new()
-        $syncBase = "http://127.0.0.1:8080"
+        $syncBase = "http://127.0.0.1:8081"
         try {
             Start-CraiElasticsearch
 
             foreach ($serviceName in @("CRAI-Embedding", "CRAI-Backend")) {
-                $service = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
-                if (-not $service) {
+                $serviceController = Get-Service -Name $serviceName -ErrorAction SilentlyContinue
+                if (-not $serviceController) {
                     throw "Required Windows service '$serviceName' is not installed. Install CRAI services before running Sync."
                 }
-                if ($service.Status -ne "Running") {
+                if ($serviceController.Status -ne "Running") {
                     Write-Host "[CRAI] Starting $serviceName..." -ForegroundColor Cyan
                     Start-Service -Name $serviceName -ErrorAction Stop
                     $startedServices.Add($serviceName)
