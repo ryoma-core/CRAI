@@ -1722,9 +1722,10 @@ impl WorkspaceManager {
                         "must": [{
                             "multi_match": {
                                 "query": query,
-                                "fields": ["title^3", "content", "metadata.*"],
+                                "fields": ["title^3", "content"],
                                 "type": "best_fields",
-                                "operator": "or"
+                                "operator": "or",
+                                "lenient": true
                             }
                         }]
                     }
@@ -2750,14 +2751,37 @@ mod elasticsearch_workspace_e2e_tests {
             .unwrap();
         assert!(manager.cleanup_acknowledged_tasks(500).await.unwrap() >= 1);
 
+        for (kind, expected_source_id) in [
+            (WorkspaceIndex::Evidence, "e2e-source-1"),
+            (WorkspaceIndex::AgentResults, "e2e-agent-1"),
+            (WorkspaceIndex::Relationships, "e2e-trace-1"),
+        ] {
+            let indexed = manager
+                .search(kind, &workspace_id, "navigation workspace evidence", 10)
+                .await
+                .unwrap();
+            assert!(
+                indexed.iter().any(|record| {
+                    record.get("source_id").and_then(Value::as_str)
+                        == Some(expected_source_id)
+                }),
+                "fixture {expected_source_id} must be searchable in its own workspace index"
+            );
+        }
+
         let context = manager
             .search_context_for_execution(&execution_id, "navigation workspace evidence", 10)
             .await
             .unwrap();
-        assert_eq!(
-            context.len(),
-            3,
-            "multi-index retrieval must include evidence, agent results, and relationships"
+        let context_source_ids = context
+            .iter()
+            .filter_map(|record| record.get("source_id").and_then(Value::as_str))
+            .collect::<std::collections::HashSet<_>>();
+        assert!(
+            ["e2e-source-1", "e2e-agent-1", "e2e-trace-1"]
+                .iter()
+                .all(|source_id| context_source_ids.contains(source_id)),
+            "multi-index retrieval must include evidence, agent results, and relationships; found {context_source_ids:?}"
         );
         let traversal = manager
             .traverse_relationships_for_execution(
