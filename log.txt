@@ -88,3 +88,5 @@ Some removed PowerShell helpers may still be referenced by legacy Asset Agent, A
 - Next: inspect/fix compile and test results on Windows; then implement a llama.cpp adapter against the existing RuntimeManager contract, consuming actual /props telemetry and preserving current model lifecycle semantics. After that, implement real Weight Manager observations and a backend-confirmed KV allocation bridge.
 
 - CI audit note: the retained backend-ci workflow is Windows-based but its current triggers target master, and it still references scripts/Install-CraiElasticsearch.ps1, which was removed during the branch cleanup. Do not treat that workflow as validation for this branch until its full dependency and trigger audit is complete.
+
+- Added .github/workflows/crazy-ai-runtime-core.yml. It runs on changes to runtime-core on the Crazy branch and checks rustfmt, unit tests, and Clippy on Windows. This workflow is intentionally isolated from the legacy CRAI backend/Elasticsearch workflow.

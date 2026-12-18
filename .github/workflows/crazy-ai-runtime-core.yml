@@ -1,0 +1,52 @@
+name: CRazy AI Runtime Core CI
+
+on:
+  push:
+    branches:
+      - crazy-ai/runtime-core
+    paths:
+      - "runtime-core/**"
+      - ".github/workflows/crazy-ai-runtime-core.yml"
+  pull_request:
+    branches:
+      - crazy-ai/runtime-core
+    paths:
+      - "runtime-core/**"
+      - ".github/workflows/crazy-ai-runtime-core.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: crazy-ai-runtime-core-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  runtime-core-windows:
+    name: Runtime Core Windows format, tests, and Clippy
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            runtime-core -> target
+
+      - name: Rust formatting
+        run: cargo fmt --manifest-path runtime-core/Cargo.toml --all -- --check
+
+      - name: Runtime core tests
+        run: cargo test --manifest-path runtime-core/Cargo.toml --locked
+
+      - name: Runtime core Clippy
+        run: cargo clippy --manifest-path runtime-core/Cargo.toml --all-targets --locked -- -D warnings

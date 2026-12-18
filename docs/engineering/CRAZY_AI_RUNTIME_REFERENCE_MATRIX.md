@@ -35,6 +35,8 @@ The runtime-core Rust library introduces:
 - Shared cancellation and streaming event contracts.
 - RAII reservations for Host RAM, Device VRAM, and pinned Host RAM.
 - Bounded paged-KV metadata allocator with sequence ownership and aligned shared-prefix references.
+- Bounded priority scheduler with aging, FIFO tie-breaking, cancellation, and per-class telemetry.
+- Model lifecycle state machine with operation IDs, stale completion protection, and generation tracking.
 
 The KV allocator is metadata/ownership only. It does not allocate CUDA memory, mutate llama.cpp KV tensors, or claim PagedAttention compatibility. An adapter may map these operations to real backend allocations only after safe ownership integration.
 

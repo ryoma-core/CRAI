@@ -213,6 +213,8 @@ The first isolated Rust runtime-core slice now exists under runtime-core/:
 - Shared cancellation flag and streaming event/statistics contracts.
 - RAII resource reservations for Host RAM, Device VRAM, and pinned Host RAM.
 - Fixed-capacity paged-KV metadata allocator with sequence leases and aligned shared-prefix references.
+- Bounded priority scheduler with FIFO tie-breaking, bounded aging, cancellation, and queue telemetry.
+- Model lifecycle state machine with operation IDs, stale-completion protection, and generation tracking.
 
 This is deliberately not yet a production inference engine. It does not allocate CUDA memory, execute attention kernels, manage GGUF mmap pages, or mutate llama.cpp KV tensors. The existing backend RuntimeManager remains the current CRAI production path until an adapter is implemented and parity-tested.
 
