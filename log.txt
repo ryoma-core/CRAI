@@ -1295,3 +1295,21 @@ All ceilings above are implementation bounds, not measured performance claims. F
   - Preserve the existing traversal depth/result caps, workspace isolation filter, relationship semantics, and durable SQLite/Knowledge data.
 - GitHub Actions returned no workflow runs for this push at the time of this log update. The change is committed but not yet CI-verified. Do not claim CI success until a matching run is available and passes.
 - Follow-up optimization remains: audit other task/workspace JSON response paths for strict response bounds; measure actual Java process RSS/working set and JVM heap under representative CRAI indexing/search load before changing JVM heap, refresh interval, or index mappings.
+
+
+## One-shot Knowledge Sync service lifecycle orchestration (2026-12-18)
+
+- Updated the tracked Windows launcher `bin/crai.ps1` in commits:
+  - `d31fe564326971f570d21aa23761844a51d90e62`: replace the previous fire-and-return Sync call with dependency startup, readiness checks, job tracking, and cleanup.
+  - `fc0d657de3d1e42b021e9fe413237faf4586aff4`: make owned-service shutdown deterministic in reverse startup order.
+- `crai sync` in the tracked launcher now:
+  1. Starts/adopts the existing Elasticsearch 9.6.0 instance and requires green/yellow cluster health.
+  2. Starts only stopped `CRAI-Embedding` and `CRAI-Backend` Windows services; already-running services are adopted and never stopped by this invocation.
+  3. Waits for Backend health and validates the primary embedding provider with the existing embedding status/test APIs.
+  4. Attaches to an already-running Sync job or starts the existing incremental `/api/knowledge/sync/start` job.
+  5. Polls the persistent job status until completed/failed/paused/interrupted, rather than returning immediately after the asynchronous POST.
+  6. Stops only services started by this invocation, in reverse order, after a terminal Sync state. If timeout leaves a job potentially active, owned services are deliberately left running to avoid interrupting it.
+- Elasticsearch remains running after Sync. The current installed instance is launched as a console-managed JVM rather than a Windows service, and the repository does not yet have a verified graceful-stop controller for that process. Force-killing Java or guessing a shutdown API could interrupt shard recovery or corrupt the running datastore; no such unsafe termination was added. A separately managed Elasticsearch service lifecycle is still needed to satisfy automatic ES shutdown safely.
+- No SQLite, Knowledge, Item, Chunk, Generation, Embedding, BM25, ANN/HNSW, or Elasticsearch index/data files are reset, deleted, or rebuilt by this orchestration.
+- Important deployment caveat: the user's current PowerShell profile function handles `crai sync` directly and bypasses `$CRAI_HOME\\bin\\crai.ps1`. This GitHub update therefore becomes active for `crai sync` only after the profile dispatch is routed to the tracked launcher, or when invoking the tracked launcher directly. The previous launcher installer preserves the old launcher but does not currently rewrite the user's profile. Do not claim the user's bare profile command is fixed until that routing is deployed and verified.
+- CI and local Windows service integration have not yet been run for these commits. PowerShell syntax and actual service names/status behavior must be confirmed by the Windows CI run and local deployment. Do not claim verified runtime success yet.
