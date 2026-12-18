@@ -368,6 +368,88 @@ mod tests {
         assert_eq!(device_drops.load(Ordering::SeqCst), 1);
     }
 
+    struct CountingCudaAdapter {
+        context: u64,
+        begin_calls: Arc<AtomicUsize>,
+        sync_calls: Arc<AtomicUsize>,
+    }
+    impl CudaTransferAdapter for CountingCudaAdapter {
+        fn context_id(&self) -> u64 { self.context }
+        fn begin_shutdown(&self) -> Result<(), CudaTransferError> {
+            self.begin_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn synchronize(&self, _timeout: Duration) -> Result<(), CudaTransferError> {
+            self.sync_calls.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+        fn submit_host_to_device(
+            &self,
+            _source: *const u8,
+            _destination: &CudaDeviceBuffer,
+            _bytes: u64,
+        ) -> Result<CudaTransferEvent, CudaTransferError> {
+            Ok(CudaTransferEvent(101))
+        }
+        fn is_complete(&self, _event: CudaTransferEvent) -> Result<bool, CudaTransferError> { Ok(true) }
+        fn wait(&self, _event: CudaTransferEvent, _timeout: Duration) -> Result<bool, CudaTransferError> { Ok(true) }
+    }
+
+    #[test]
+    fn cuda_shutdown_stops_and_synchronizes_every_adapter_for_context() {
+        use std::time::Duration;
+
+        let context = CudaContext::new(Arc::new(FakeContextOwner {
+            id: 65, device: 0, drops: Arc::new(AtomicUsize::new(0)),
+        }));
+        let transfers = TransferCoordinator::default();
+        let budget = ResourceBudget::new(256, 128, 192);
+        let host_drops = Arc::new(AtomicUsize::new(0));
+        let provider = FakeProvider { drops: host_drops.clone() };
+        let begin_a = Arc::new(AtomicUsize::new(0));
+        let sync_a = Arc::new(AtomicUsize::new(0));
+        let begin_b = Arc::new(AtomicUsize::new(0));
+        let sync_b = Arc::new(AtomicUsize::new(0));
+        let adapter_a: Arc<dyn CudaTransferAdapter> = Arc::new(CountingCudaAdapter {
+            context: 65, begin_calls: begin_a.clone(), sync_calls: sync_a.clone(),
+        });
+        let adapter_b: Arc<dyn CudaTransferAdapter> = Arc::new(CountingCudaAdapter {
+            context: 65, begin_calls: begin_b.clone(), sync_calls: sync_b.clone(),
+        });
+
+        let mut buffers = Vec::new();
+        let mut tracked = Vec::new();
+        for (index, adapter) in [adapter_a.clone(), adapter_b.clone()].into_iter().enumerate() {
+            let destination = Arc::new(CudaDeviceBuffer::new(
+                context.clone(),
+                Box::new(FakeDeviceAllocationOwner {
+                    context_id: 65, bytes: 16, handle: 30 + index as u64,
+                    drops: Arc::new(AtomicUsize::new(0)),
+                }),
+            ).unwrap());
+            let source = PinnedHostBuffer::allocate(&budget, &provider, 16).unwrap();
+            tracked.push(PinnedHostBuffer::submit_host_to_device(
+                source.clone(), destination.clone(), 16, &transfers, adapter,
+            ).unwrap());
+            buffers.push((source, destination));
+        }
+        drop(tracked);
+        drop(buffers);
+
+        let mut shutdown = CudaShutdownCoordinator::new(
+            context.clone(), transfers, adapter_a,
+        ).unwrap();
+        shutdown.begin_shutdown().unwrap();
+        let report = shutdown.finish(Duration::from_millis(20)).unwrap();
+        assert_eq!(report.transfers.active_transfers, 0);
+        assert_eq!(report.context.live_allocations, 0);
+        assert_eq!(begin_a.load(Ordering::SeqCst), 1);
+        assert_eq!(begin_b.load(Ordering::SeqCst), 1);
+        assert_eq!(sync_a.load(Ordering::SeqCst), 1);
+        assert_eq!(sync_b.load(Ordering::SeqCst), 1);
+        assert_eq!(host_drops.load(Ordering::SeqCst), 2);
+    }
+
     #[test]
     fn cuda_shutdown_requires_explicit_begin() {
         use std::time::Duration;
