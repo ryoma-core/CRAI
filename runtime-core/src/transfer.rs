@@ -61,6 +61,7 @@ struct TransferRecord {
     direction: TransferDirection,
     bytes: u64,
     submitted: bool,
+    detached: bool,
     // Retains staging/pinned-buffer ownership until completion is confirmed.
     _resource: Arc<dyn Any + Send + Sync>,
 }
@@ -116,7 +117,7 @@ impl TransferCoordinator {
         state.next_id = raw_id.checked_add(1).unwrap_or(0);
         let id = TransferId(raw_id);
         let resource: Arc<dyn Any + Send + Sync> = resource;
-        state.records.insert(id, TransferRecord { direction, bytes, submitted: false, _resource: resource });
+        state.records.insert(id, TransferRecord { direction, bytes, submitted: false, detached: false, _resource: resource });
         state.in_flight_bytes = next_bytes;
         Ok(TransferLease { coordinator: self.clone(), id, active: true })
     }
@@ -138,7 +139,10 @@ impl TransferCoordinator {
             ..TransferSnapshot::default()
         };
         for record in state.records.values() {
-            if record.submitted { snapshot.submitted_transfers += 1; }
+            if record.submitted {
+                snapshot.submitted_transfers += 1;
+                if record.detached { snapshot.detached_submitted_transfers += 1; }
+            }
             match record.direction {
                 TransferDirection::HostToDevice => snapshot.host_to_device_bytes = snapshot.host_to_device_bytes.saturating_add(record.bytes),
                 TransferDirection::DeviceToHost => snapshot.device_to_host_bytes = snapshot.device_to_host_bytes.saturating_add(record.bytes),
@@ -192,6 +196,8 @@ impl Drop for TransferLease {
             if let Some(record) = state.records.remove(&self.id) {
                 state.in_flight_bytes = state.in_flight_bytes.saturating_sub(record.bytes);
             }
+        } else if let Some(record) = state.records.get_mut(&self.id) {
+            record.detached = true;
         }
         // Submitted records deliberately remain owned by the coordinator until complete(id).
     }
@@ -229,6 +235,7 @@ mod tests {
         drop(lease);
         assert_eq!(c.snapshot().in_flight_bytes, 48);
         assert_eq!(c.snapshot().submitted_transfers, 1);
+        assert_eq!(c.snapshot().detached_submitted_transfers, 1);
         c.complete(id).unwrap();
         assert_eq!(c.snapshot().in_flight_bytes, 0);
     }
