@@ -1307,9 +1307,7 @@ fn resource_component_below_release(component: &str, p: &ResourceSampleInput) ->
         "host_memory_pressure" => p.memory_percent >= 88.0 || p.free_memory_mb < 1280,
         "gpu_vram_pressure" => p.gpu_memory_percent.is_none_or(|value| value >= 85.0),
         "gpu_compute_saturation" => {
-            workload_active
-                && p.gpu_utilization_percent
-                    .is_none_or(|value| value >= 90.0)
+            workload_active && p.gpu_utilization_percent.is_none_or(|value| value >= 90.0)
         }
         "disk_io_contention" => {
             p.disk_queue_length.is_none_or(|value| value >= 3.0)
@@ -1318,8 +1316,7 @@ fn resource_component_below_release(component: &str, p: &ResourceSampleInput) ->
         "network_or_remote_runtime_path_pressure_suspected" => {
             p.network_utilization_percent
                 .is_none_or(|value| value >= 75.0)
-                && p.llm_lease_duration_ms
-                    .is_none_or(|value| value >= 2400.0)
+                && p.llm_lease_duration_ms.is_none_or(|value| value >= 2400.0)
         }
         "llm_queue_congestion" => {
             p.llm_queue_depth.is_none_or(|value| value > 0)
