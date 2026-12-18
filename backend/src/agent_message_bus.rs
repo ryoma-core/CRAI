@@ -733,8 +733,7 @@ mod tests {
     #[test]
     fn evidence_reference_validation_rejects_unknown_or_unbounded_refs() {
         assert!(validate_evidence_refs(&json!([{"kind":"secret","locator":"x"}])).is_err());
-        let too_many = std::iter::repeat(json!({"kind":"file","locator":"x"}))
-            .take(17)
+        let too_many = std::iter::repeat_n(json!({"kind":"file","locator":"x"}), 17)
             .collect::<Vec<_>>();
         assert!(validate_evidence_refs(&json!(too_many)).is_err());
     }
