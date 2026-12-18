@@ -1121,10 +1121,7 @@ fn run_bounded_command(
         // Keep build scripts and proc-macro descendants in one killable group.
         command.process_group(0);
     }
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => return Err(error),
-    };
+    let mut child = command.spawn()?;
     // Windows Job Objects keep Cargo build scripts and proc-macro descendants
     // attached to the check. Closing/terminating the job kills the whole tree.
     let process_tree = attach_process_tree(&child);
@@ -1723,7 +1720,7 @@ async fn create_check_inner(
     let duration_ms = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
     let finished_at_unix = now_unix();
 
-    if let Err(_) = persist_check_result_queued(
+    if persist_check_result_queued(
         &state.agent_writer,
         PersistCompilerCheckResultCommand {
             project_id: project_id.clone(),
@@ -1746,6 +1743,7 @@ async fn create_check_inner(
         },
     )
     .await
+    .is_err()
     {
         drop(permit);
         return Err((
