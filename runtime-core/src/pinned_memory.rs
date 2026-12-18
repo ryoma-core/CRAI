@@ -763,6 +763,8 @@ pub trait CudaTransferAdapter: Send + Sync {
 
     /// Stops accepting backend work and serializes with in-progress submissions.
     /// On return, each racing submission is either rejected or event-owned.
+    /// This operation must be idempotent because a failed shutdown attempt may
+    /// be retried after the context and transfer admission gates are already closed.
     fn begin_shutdown(&self) -> Result<(), CudaTransferError>;
 
     /// Synchronizes the native context after tracked transfers are reconciled.
