@@ -25,6 +25,7 @@ struct QueuedRuntimeRequest {
 #[derive(Clone, Debug)]
 struct InFlightRequest {
     model_id: String,
+    request_id: String,
     cancellation: CancellationFlag,
 }
 
@@ -54,6 +55,7 @@ pub enum RuntimeError {
     ModelBusy(String),
     DuplicateRequestId(String),
     CancellationUnsupported,
+    QueuePayloadMissing,
 }
 
 impl std::fmt::Display for RuntimeError {
@@ -66,6 +68,7 @@ impl std::fmt::Display for RuntimeError {
             Self::ModelBusy(id) => write!(f, "model has queued or running requests: {id}"),
             Self::DuplicateRequestId(id) => write!(f, "request ID is already active: {id}"),
             Self::CancellationUnsupported => f.write_str("backend does not support in-flight cancellation"),
+            Self::QueuePayloadMissing => f.write_str("scheduler ticket has no matching runtime request payload"),
         }
     }
 }
@@ -179,12 +182,8 @@ impl RuntimeCore {
             return Err(RuntimeError::ModelNotReady(model_id));
         }
         let duplicate_pending = state.pending.values().any(|r| r.request.request_id == request.request_id);
-        let duplicate_running = state.in_flight.values().any(|r| {
-            // In-flight IDs are tracked by their ticket in the request map below.
-            let _ = r;
-            false
-        });
-        if duplicate_pending || duplicate_running || state.pending.values().any(|r| r.request.request_id == request.request_id) {
+        let duplicate_running = state.in_flight.values().any(|r| r.request_id == request.request_id);
+        if duplicate_pending || duplicate_running {
             return Err(RuntimeError::DuplicateRequestId(request.request_id));
         }
         let ticket = self.scheduler.enqueue(request.request_id.clone(), class)?;
@@ -193,11 +192,8 @@ impl RuntimeCore {
     }
 
     pub fn cancel(&self, ticket: RequestTicket) -> Result<bool, RuntimeError> {
-        let state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
-        if state.pending.contains_key(&ticket) {
-            drop(state);
-            let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
-            state.pending.remove(&ticket);
+        let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+        if state.pending.remove(&ticket).is_some() {
             self.scheduler.cancel(ticket);
             return Ok(true);
         }
@@ -221,7 +217,7 @@ impl RuntimeCore {
             let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
             let Some(scheduled) = self.scheduler.dequeue_next() else { return Ok(None); };
             let Some(queued) = state.pending.remove(&scheduled.ticket) else {
-                return Err(RuntimeError::Scheduler(SchedulerError::InvalidRequestId));
+                return Err(RuntimeError::QueuePayloadMissing);
             };
             let model = self.lifecycle.snapshot(&queued.model_id)?;
             if !matches!(model.state, ModelState::Ready { .. }) {
@@ -230,6 +226,7 @@ impl RuntimeCore {
             let cancellation = CancellationFlag::default();
             state.in_flight.insert(scheduled.ticket, InFlightRequest {
                 model_id: queued.model_id.clone(),
+                request_id: queued.request.request_id.clone(),
                 cancellation: cancellation.clone(),
             });
             (scheduled, queued, cancellation)
@@ -242,13 +239,18 @@ impl RuntimeCore {
 
     pub fn snapshot(&self) -> RuntimeSnapshot {
         let state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+        let loaded_models = state.models.keys().filter(|model_id| {
+            self.lifecycle.snapshot(model_id)
+                .map(|snapshot| matches!(snapshot.state, ModelState::Ready { .. }))
+                .unwrap_or(false)
+        }).count();
         RuntimeSnapshot {
             backend: self.backend.kind(),
             capabilities: self.backend.capabilities(),
             scheduler: self.scheduler.snapshot(std::time::Instant::now()),
             pending_requests: state.pending.len(),
             in_flight_requests: state.in_flight.len(),
-            loaded_models: state.models.len(),
+            loaded_models,
         }
     }
 }
