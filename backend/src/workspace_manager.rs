@@ -13,21 +13,37 @@ fn truncate_text(value: &str, max_chars: usize) -> String {
     value.chars().take(max_chars).collect()
 }
 
+/// Parameters for the task-scoped shared Agent Workspace projection.
+pub(crate) struct SharedAgentWorkspaceUpdate<'a> {
+    pub(crate) project_id: String,
+    pub(crate) task_id: String,
+    pub(crate) role: String,
+    pub(crate) stage: String,
+    pub(crate) cycle: usize,
+    pub(crate) status: String,
+    pub(crate) output: Value,
+    pub(crate) recipients: Vec<&'static str>,
+    pub(crate) details: &'a mut Option<Value>,
+}
+
 /// Owns the only write path for the task-scoped shared Agent Workspace.
 /// Callers must provide the caller's existing transaction so role-state,
 /// message delivery, and workspace projection remain one atomic transition.
 pub(crate) async fn persist_shared_agent_workspace(
     tx: &mut SqliteConnection,
-    project_id: String,
-    task_id: String,
-    role: String,
-    stage: String,
-    cycle: usize,
-    status: String,
-    output: Value,
-    recipients: Vec<&'static str>,
-    details: &mut Option<Value>,
+    update: SharedAgentWorkspaceUpdate<'_>,
 ) -> Result<(), String> {
+    let SharedAgentWorkspaceUpdate {
+        project_id,
+        task_id,
+        role,
+        stage,
+        cycle,
+        status,
+        output,
+        recipients,
+        details,
+    } = update;
     let mut document = details.take().unwrap_or_else(|| json!({}));
     let object = document
         .as_object_mut()

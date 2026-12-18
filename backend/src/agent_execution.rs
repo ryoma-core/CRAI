@@ -1474,17 +1474,19 @@ async fn persist_agent_role_state_in_transaction(
                     format!("Decode shared Agent Workspace for {role_name}: {error}")
                 })?;
             let planned_recipients = terminal_role_recipients(role, details.as_ref())?;
-            persist_shared_agent_workspace(
+            crate::workspace_manager::persist_shared_agent_workspace(
                 tx,
-                project_id.clone(),
-                task_id.clone(),
-                role,
-                stage.clone(),
-                cycle,
-                status.clone(),
-                output.clone(),
-                planned_recipients,
-                &mut details,
+                crate::workspace_manager::SharedAgentWorkspaceUpdate {
+                    project_id: project_id.clone(),
+                    task_id: task_id.clone(),
+                    role: role.as_str().to_owned(),
+                    stage: stage.clone(),
+                    cycle,
+                    status: status.clone(),
+                    output: output.clone(),
+                    recipients: planned_recipients,
+                    details: &mut details,
+                },
             )
             .await?;
         }
@@ -1889,36 +1891,6 @@ fn terminal_role_recipients(
     })
 }
 
-/// Updates the task's single shared Agent Workspace document. Agent role outputs
-/// are immutable evidence; this backend-owned projection is the single-writer
-/// status board read by every subsequent role invocation.
-async fn persist_shared_agent_workspace(
-    tx: &mut sqlx::SqliteConnection,
-    project_id: String,
-    task_id: String,
-    role: AgentRole,
-    stage: String,
-    cycle: usize,
-    status: String,
-    output: Value,
-    recipients: Vec<&'static str>,
-    details: &mut Option<Value>,
-) -> Result<(), String> {
-    crate::workspace_manager::persist_shared_agent_workspace(
-        tx,
-        project_id,
-        task_id,
-        role.as_str().to_owned(),
-        stage,
-        cycle,
-        status,
-        output,
-        recipients,
-        details,
-    )
-    .await
-}
-
 async fn publish_terminal_role_message(
     tx: &mut sqlx::SqliteConnection,
     project_id: String,
@@ -1974,17 +1946,19 @@ async fn publish_terminal_role_message(
         details.remove("_specialist_history");
     }
     if recipients.is_empty() {
-        persist_shared_agent_workspace(
+        crate::workspace_manager::persist_shared_agent_workspace(
             tx,
-            project_id.clone(),
-            task_id.clone(),
-            role,
-            stage.clone(),
-            cycle,
-            status.clone(),
-            output.clone(),
-            recipients.clone(),
-            &mut parsed_details,
+            crate::workspace_manager::SharedAgentWorkspaceUpdate {
+                project_id: project_id.clone(),
+                task_id: task_id.clone(),
+                role: role.as_str().to_owned(),
+                stage: stage.clone(),
+                cycle,
+                status: status.clone(),
+                output: output.clone(),
+                recipients: recipients.clone(),
+                details: &mut parsed_details,
+            },
         )
         .await?;
         return Ok(());
@@ -2012,17 +1986,19 @@ async fn publish_terminal_role_message(
     }
     // Publish the shared workspace projection only for a newly accepted
     // delivery so duplicate terminal callbacks remain idempotent.
-    persist_shared_agent_workspace(
+    crate::workspace_manager::persist_shared_agent_workspace(
         tx,
-        project_id.clone(),
-        task_id.clone(),
-        role,
-        stage.clone(),
-        cycle,
-        status.clone(),
-        output.clone(),
-        recipients.clone(),
-        &mut parsed_details,
+        crate::workspace_manager::SharedAgentWorkspaceUpdate {
+            project_id: project_id.clone(),
+            task_id: task_id.clone(),
+            role: role.as_str().to_owned(),
+            stage: stage.clone(),
+            cycle,
+            status: status.clone(),
+            output: output.clone(),
+            recipients: recipients.clone(),
+            details: &mut parsed_details,
+        },
     )
     .await?;
     let encoded = serde_json::to_string(&output).unwrap_or_else(|_| "{}".into());
@@ -2742,17 +2718,19 @@ async fn persist_agent_role_state_fenced(
             .transpose()
             .map_err(|error| format!("Decode shared Agent Workspace for {role_name}: {error}"))?;
         let planned_recipients = terminal_role_recipients(role, details.as_ref())?;
-        persist_shared_agent_workspace(
+        crate::workspace_manager::persist_shared_agent_workspace(
             &mut tx,
-            project_id.clone(),
-            task_id.clone(),
-            role,
-            stage.clone(),
-            cycle,
-            status.clone(),
-            output.clone(),
-            planned_recipients.clone(),
-            &mut details,
+            crate::workspace_manager::SharedAgentWorkspaceUpdate {
+                project_id: project_id.clone(),
+                task_id: task_id.clone(),
+                role: role.as_str().to_owned(),
+                stage: stage.clone(),
+                cycle,
+                status: status.clone(),
+                output: output.clone(),
+                recipients: planned_recipients.clone(),
+                details: &mut details,
+            },
         )
         .await?;
     }
