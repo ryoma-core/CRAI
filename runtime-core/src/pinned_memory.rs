@@ -168,3 +168,106 @@ mod tests {
         assert!(matches!(PinnedHostBuffer::allocate(&budget, &provider, 32), Err(PinnedMemoryError::Budget(BudgetError::CapacityExceeded { kind: BudgetKind::PinnedHostRam, .. }))));
     }
 }
+
+
+/// Opaque device allocation token owned and interpreted by one CUDA adapter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct CudaDeviceBuffer(pub u64);
+
+/// Opaque completion event token owned and interpreted by one CUDA adapter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct CudaTransferEvent(pub u64);
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub enum CudaTransferError {
+    InvalidByteCount,
+    Transfer(TransferError),
+    Backend(String),
+    NotComplete,
+}
+impl std::fmt::Display for CudaTransferError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidByteCount => f.write_str("CUDA transfer byte count exceeds pinned source"),
+            Self::Transfer(error) => write!(f, "transfer coordinator error: {error}"),
+            Self::Backend(message) => write!(f, "CUDA transfer backend error: {message}"),
+            Self::NotComplete => f.write_str("CUDA transfer has not completed"),
+        }
+    }
+}
+impl std::error::Error for CudaTransferError {}
+impl From<TransferError> for CudaTransferError {
+    fn from(value: TransferError) -> Self { Self::Transfer(value) }
+}
+
+/// Contract for a future CUDA implementation. Implementations must enqueue an
+/// asynchronous H2D copy on their selected stream and report completion only
+/// after the device no longer reads the host source. No CUDA runtime is linked
+/// by this trait and no concrete adapter is included in this crate.
+pub trait CudaTransferAdapter: Send + Sync {
+    fn submit_host_to_device(
+        &self,
+        source: *const u8,
+        destination: CudaDeviceBuffer,
+        bytes: u64,
+    ) -> Result<CudaTransferEvent, CudaTransferError>;
+
+    fn is_complete(&self, event: CudaTransferEvent) -> Result<bool, CudaTransferError>;
+    fn wait(&self, event: CudaTransferEvent) -> Result<(), CudaTransferError>;
+}
+
+/// Couples a backend event with the coordinator lease retaining its pinned
+/// source. Dropping this value before completion deliberately leaves the
+/// submitted record detached in TransferCoordinator, preserving memory safety.
+pub struct TrackedCudaTransfer {
+    event: CudaTransferEvent,
+    lease: TransferLease,
+}
+impl std::fmt::Debug for TrackedCudaTransfer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrackedCudaTransfer").field("event", &self.event).field("lease", &self.lease).finish()
+    }
+}
+impl TrackedCudaTransfer {
+    pub fn event(&self) -> CudaTransferEvent { self.event }
+
+    pub fn poll_complete(
+        self,
+        adapter: &dyn CudaTransferAdapter,
+    ) -> Result<(), CudaTransferError> {
+        if !adapter.is_complete(self.event)? {
+            return Err(CudaTransferError::NotComplete);
+        }
+        self.lease.complete()?;
+        Ok(())
+    }
+
+    pub fn wait_complete(
+        self,
+        adapter: &dyn CudaTransferAdapter,
+    ) -> Result<(), CudaTransferError> {
+        adapter.wait(self.event)?;
+        self.lease.complete()?;
+        Ok(())
+    }
+}
+
+impl PinnedHostBuffer {
+    /// Enqueues H2D through a backend adapter and binds its event to the retained
+    /// source allocation. On submission failure the unsubmitted lease is dropped.
+    pub fn submit_host_to_device(
+        buffer: Arc<Self>,
+        destination: CudaDeviceBuffer,
+        bytes: u64,
+        transfers: &TransferCoordinator,
+        adapter: &dyn CudaTransferAdapter,
+    ) -> Result<TrackedCudaTransfer, CudaTransferError> {
+        if bytes == 0 || bytes > buffer.len() as u64 {
+            return Err(CudaTransferError::InvalidByteCount);
+        }
+        let lease = transfers.begin(TransferDirection::HostToDevice, bytes, buffer.clone())?;
+        let event = adapter.submit_host_to_device(buffer.as_ptr(), destination, bytes)?;
+        lease.mark_submitted()?;
+        Ok(TrackedCudaTransfer { event, lease })
+    }
+}
