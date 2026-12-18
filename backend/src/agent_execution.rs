@@ -9856,17 +9856,17 @@ async fn run_additional_action_cycles(
         .await?;
         *round_two_actions = combined_round;
         *all_actions = combined_all;
-        execute_resumable_round(
-            state.clone(),
-            project_id.clone(),
-            run_id.clone(),
-            2,
-            round_one_action_count,
-            round_two_actions.to_vec(),
-            all_actions.to_vec(),
-            results,
-            request_payload.clone(),
-        )
+        execute_resumable_round(ExecuteResumableRoundRequest {
+            state: state.clone(),
+            project_id: project_id.clone(),
+            run_id: run_id.clone(),
+            action_round: 2,
+            offset: round_one_action_count,
+            round_actions: round_two_actions.to_vec(),
+            all_actions: all_actions.to_vec(),
+            results: results,
+            request_payload: request_payload.clone(),
+        })
         .await?;
         results.push(json!({
             "type":"agent_followup_cycle","status":"completed",
@@ -12843,17 +12843,17 @@ pub async fn process_chat_response(
             }
         }
         if !checkpoint_failed {
-            if let Err(error) = execute_resumable_round(
-                state.clone(),
-                project_id.clone(),
-                run_id.clone(),
-                1,
-                0,
-                actions.clone(),
-                actions.clone(),
-                &mut results,
-                request_payload.clone(),
-            )
+            if let Err(error) = execute_resumable_round(ExecuteResumableRoundRequest {
+                state: state.clone(),
+                project_id: project_id.clone(),
+                run_id: run_id.clone(),
+                action_round: 1,
+                offset: 0,
+                round_actions: actions.clone(),
+                all_actions: actions.clone(),
+                results: &mut results,
+                request_payload: request_payload.clone(),
+            })
             .await
             {
                 checkpoint_failed = true;
@@ -12982,17 +12982,17 @@ pub async fn process_chat_response(
                         Ok(()) => {
                             actions = combined_actions;
                             action_rounds = 2;
-                            match execute_resumable_round(
-                                state.clone(),
-                                project_id.clone(),
-                                run_id.clone(),
-                                2,
-                                offset,
-                                round_two_actions.clone(),
-                                actions.clone(),
-                                &mut results,
-                                request_payload.clone(),
-                            )
+                            match execute_resumable_round(ExecuteResumableRoundRequest {
+                                state: state.clone(),
+                                project_id: project_id.clone(),
+                                run_id: run_id.clone(),
+                                action_round: 2,
+                                offset: offset,
+                                round_actions: round_two_actions.clone(),
+                                all_actions: actions.clone(),
+                                results: &mut results,
+                                request_payload: request_payload.clone(),
+                            })
                             .await
                             {
                                 Err(error) => {
@@ -14564,7 +14564,7 @@ async fn update_agent_round_progress_queued(
     Ok(())
 }
 
-async fn execute_resumable_round(
+struct ExecuteResumableRoundRequest<'a> {
     state: Arc<AppState>,
     project_id: String,
     run_id: String,
@@ -14572,9 +14572,24 @@ async fn execute_resumable_round(
     offset: usize,
     round_actions: Vec<AgentAction>,
     all_actions: Vec<AgentAction>,
-    results: &mut Vec<Value>,
+    results: &'a mut Vec<Value>,
     request_payload: Value,
+}
+
+async fn execute_resumable_round(
+    request: ExecuteResumableRoundRequest<'_>,
 ) -> Result<(), String> {
+    let ExecuteResumableRoundRequest {
+        state,
+        project_id,
+        run_id,
+        action_round,
+        offset,
+        round_actions,
+        all_actions,
+        results,
+        request_payload,
+    } = request;
     let stage = if action_round == 1 {
         "action_round_1"
     } else {
@@ -15198,17 +15213,17 @@ pub(crate) async fn resume_run_impl(
     let mut action_rounds = 0usize;
     if let Some(actions) = round1.as_ref() {
         action_rounds = 1;
-        let round_future = execute_resumable_round(
-            state.clone(),
-            project_id.clone(),
-            run_id.clone(),
-            1,
-            0,
-            actions.to_vec(),
-            all_actions.clone(),
-            &mut results,
-            request_payload.clone(),
-        );
+        let round_future = execute_resumable_round(ExecuteResumableRoundRequest {
+            state: state.clone(),
+            project_id: project_id.clone(),
+            run_id: run_id.clone(),
+            action_round: 1,
+            offset: 0,
+            round_actions: actions.to_vec(),
+            all_actions: all_actions.clone(),
+            results: &mut results,
+            request_payload: request_payload.clone(),
+        });
         assert_send_future(&round_future);
         if let Err(error) = round_future.await {
             execution_error = Some(error);
@@ -15289,17 +15304,17 @@ pub(crate) async fn resume_run_impl(
                             all_actions = combined_actions;
                             round2 = Some(next_actions);
                             action_rounds = 2;
-                            if let Err(error) = execute_resumable_round(
-                                state.clone(),
-                                project_id.clone(),
-                                run_id.clone(),
-                                2,
-                                offset,
-                                round2.as_ref().unwrap().clone(),
-                                all_actions.clone(),
-                                &mut results,
-                                request_payload.clone(),
-                            )
+                            if let Err(error) = execute_resumable_round(ExecuteResumableRoundRequest {
+                                state: state.clone(),
+                                project_id: project_id.clone(),
+                                run_id: run_id.clone(),
+                                action_round: 2,
+                                offset: offset,
+                                round_actions: round2.as_ref().unwrap().clone(),
+                                all_actions: all_actions.clone(),
+                                results: &mut results,
+                                request_payload: request_payload.clone(),
+                            })
                             .await
                             {
                                 execution_error = Some(error);
@@ -15329,17 +15344,17 @@ pub(crate) async fn resume_run_impl(
         if let Some(actions) = round2.as_ref() {
             action_rounds = 2;
             let offset = round1.as_ref().map(Vec::len).unwrap_or(0);
-            if let Err(error) = execute_resumable_round(
-                state.clone(),
-                project_id.clone(),
-                run_id.clone(),
-                2,
-                offset,
-                actions.to_vec(),
-                all_actions.clone(),
-                &mut results,
-                request_payload.clone(),
-            )
+            if let Err(error) = execute_resumable_round(ExecuteResumableRoundRequest {
+                state: state.clone(),
+                project_id: project_id.clone(),
+                run_id: run_id.clone(),
+                action_round: 2,
+                offset: offset,
+                round_actions: actions.to_vec(),
+                all_actions: all_actions.clone(),
+                results: &mut results,
+                request_payload: request_payload.clone(),
+            })
             .await
             {
                 execution_error = Some(error);
@@ -15503,17 +15518,17 @@ pub(crate) async fn resume_run_impl(
                             if execution_error.is_none() {
                                 action_rounds = 2;
                                 if let Some(actions) = round2.as_ref() {
-                                    if let Err(error) = execute_resumable_round(
-                                        state.clone(),
-                                        project_id.clone(),
-                                        run_id.clone(),
-                                        2,
-                                        offset,
-                                        actions.to_vec(),
-                                        all_actions.clone(),
-                                        &mut results,
-                                        request_payload.clone(),
-                                    )
+                                    if let Err(error) = execute_resumable_round(ExecuteResumableRoundRequest {
+                                        state: state.clone(),
+                                        project_id: project_id.clone(),
+                                        run_id: run_id.clone(),
+                                        action_round: 2,
+                                        offset: offset,
+                                        round_actions: actions.to_vec(),
+                                        all_actions: all_actions.clone(),
+                                        results: &mut results,
+                                        request_payload: request_payload.clone(),
+                                    })
                                     .await
                                     {
                                         execution_error = Some(error);
