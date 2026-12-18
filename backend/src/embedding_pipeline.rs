@@ -447,7 +447,7 @@ pub async fn build_generation_embeddings(
                 );
                 batch_limit = next_batch_limit;
             }
-            if batch_number == 1 || batch_number % 100 == 0 {
+            if batch_number == 1 || batch_number.is_multiple_of(100) {
                 eprintln!(
                     "Knowledge embedding progress: batches={}, scanned_chunks={}, generated_vectors={}, reused_vectors={}, elapsed_secs={:.1}",
                     batch_number,
@@ -1037,7 +1037,7 @@ fn load_checkpoint_store(
             loaded_vectors += batch_vectors;
 
             if processed_files == 1
-                || processed_files % 1000 == 0
+                || processed_files.is_multiple_of(1000)
                 || last_progress.elapsed() >= Duration::from_secs(10)
             {
                 eprintln!(
