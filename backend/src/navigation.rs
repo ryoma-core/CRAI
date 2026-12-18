@@ -178,7 +178,10 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
             "source_path": source_path,
             "generation_id": generation_id,
             "chunk_count": document.get("chunk_count"),
-            "source_version": document.get("source_version")
+            "source_version": document.get("source_version"),
+            "artifact": document.get("artifact"),
+            "artifact_size_bytes": document.get("artifact_size_bytes"),
+            "size_bytes": document.get("size_bytes")
         });
         sqlx::query(
             "INSERT INTO navigation_source_catalog
@@ -198,123 +201,25 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
         items_indexed += 1;
     }
 
-    let file = fs::File::open(&chunks_path)
-        .map_err(|error| format!("Knowledge chunks artifact open failed: {error}"))?;
-    let mut reader = BufReader::new(file);
-    sqlx::query(
-        "CREATE TEMP TABLE IF NOT EXISTS navigation_sync_seen_chunks (
-            document_id TEXT NOT NULL,
-            native_id TEXT NOT NULL,
-            PRIMARY KEY(document_id, native_id)
-        )",
-    )
-    .execute(&mut *connection)
-    .await
-    .map_err(|error| error.to_string())?;
-    sqlx::query("DELETE FROM navigation_sync_seen_chunks")
-        .execute(&mut *connection)
-        .await
-        .map_err(|error| error.to_string())?;
-    sqlx::query("DELETE FROM navigation_knowledge_fts")
-        .execute(&mut *connection)
-        .await
-        .map_err(|error| format!("Navigation Knowledge FTS reset failed: {error}"))?;
-    let mut batch: Vec<(String, String, String, String, u64, u64, String)> =
-        Vec::with_capacity(100);
-    let mut batch_content_bytes = 0usize;
-    let mut line_buffer = Vec::new();
-    let mut line_number = 0usize;
-    loop {
-        let byte_offset = reader
-            .stream_position()
-            .map_err(|error| format!("Knowledge chunks position read failed: {error}"))?;
-        line_buffer.clear();
-        let bytes_read = reader
-            .read_until(b'\n', &mut line_buffer)
-            .map_err(|error| {
-                format!(
-                    "Knowledge chunks read failed at line {}: {error}",
-                    line_number + 1
-                )
-            })?;
-        if bytes_read == 0 {
-            break;
-        }
-        line_number += 1;
-        let byte_length = line_buffer
-            .iter()
-            .rev()
-            .skip_while(|byte| **byte == b'\n' || **byte == b'\r')
-            .count() as u64;
-        if line_buffer.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
-        let line = std::str::from_utf8(&line_buffer)
-            .map_err(|error| {
-                format!("Knowledge chunks UTF-8 decode failed at line {line_number}: {error}")
-            })?
-            .trim_end_matches(['\r', '\n']);
-        let chunk: Value = serde_json::from_str(line).map_err(|error| {
-            format!("Knowledge chunk parse failed at line {line_number}: {error}")
-        })?;
-        let chunk_id = chunk.get("chunk_id").and_then(Value::as_str).unwrap_or("");
-        let document_id = chunk
-            .get("document_id")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        let source_path = chunk
-            .get("source_path")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        if chunk_id.is_empty() || document_id.is_empty() {
-            return Err(format!(
-                "Knowledge chunk at line {} has no stable ID",
-                line_number + 1
-            ));
-        }
-        batch.push((
-            document_id.to_string(),
-            chunk_id.to_string(),
-            source_path.to_string(),
-            generation_id.clone(),
-            byte_offset,
-            byte_length,
-            chunk
-                .get("content")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string(),
-        ));
-        batch_content_bytes = batch_content_bytes.saturating_add(
-            chunk
-                .get("content")
-                .and_then(Value::as_str)
-                .map(str::len)
-                .unwrap_or(0),
-        );
-        if batch.len() >= 100 || batch_content_bytes >= 4 * 1024 * 1024 {
-            let flushed = batch.len();
-            flush_navigation_chunk_batch(connection, &mut batch).await?;
-            chunks_indexed += flushed;
-            batch_content_bytes = 0;
-        }
-    }
-    let remaining = batch.len();
-    flush_navigation_chunk_batch(connection, &mut batch).await?;
-    chunks_indexed += remaining;
+    // Knowledge is cataloged at Item granularity. Chunk bodies and per-Item
+    // chunk numbers remain in immutable documents/{document_id}.jsonl files.
+    // Do not scan the aggregate chunks.jsonl or duplicate its payload into SQLite.
+    let chunks_indexed = documents
+        .values()
+        .map(|document| {
+            document
+                .get("chunk_count")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize
+        })
+        .sum::<usize>();
 
-    sqlx::query(
-        "DELETE FROM navigation_source_catalog
-         WHERE source_kind='knowledge_chunk'
-           AND NOT EXISTS (
-             SELECT 1 FROM navigation_sync_seen_chunks seen
-             WHERE seen.document_id=navigation_source_catalog.namespace
-               AND seen.native_id=navigation_source_catalog.native_id
-           )",
-    )
-    .execute(&mut *connection)
-    .await
-    .map_err(|error| format!("Stale Knowledge Chunk catalog cleanup failed: {error}"))?;
+    // Remove legacy per-Chunk locator rows. Item records are now the sole
+    // navigation entry point; chunk_index is resolved inside the selected Item.
+    sqlx::query("DELETE FROM navigation_source_catalog WHERE source_kind='knowledge_chunk'")
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| format!("Legacy Knowledge Chunk catalog cleanup failed: {error}"))?;
     sqlx::query(
         "DELETE FROM navigation_source_catalog WHERE source_kind='knowledge_item' AND namespace<>?",
     )
@@ -643,7 +548,7 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
         "generation_id": generation_id,
         "projects_indexed": projects_indexed,
         "knowledge_items_indexed": items_indexed,
-        "knowledge_chunks_indexed": chunks_indexed,
+        "knowledge_chunks_available": chunks_indexed,
         "workspace_files_indexed": workspace_files_indexed,
         "workspace_symbols_indexed": workspace_symbols_indexed,
         "asset_projects_indexed": asset_projects_indexed,
