@@ -106,7 +106,10 @@ impl KvSequenceLease {
         let count = usize::try_from(prefix_tokens / b).map_err(|_| KvCacheError::ArithmeticOverflow)?;
         let shared = self.blocks.get(..count).ok_or(KvCacheError::PrefixOutOfRange { current_tokens: self.token_count, requested_tokens: prefix_tokens })?.to_vec();
         let mut s = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
-        for id in &shared { s.references[*id] = s.references[*id].checked_add(1).ok_or(KvCacheError::ArithmeticOverflow)?; }
+        if shared.iter().any(|id| s.references[*id] == u32::MAX) {
+            return Err(KvCacheError::ArithmeticOverflow);
+        }
+        for id in &shared { s.references[*id] += 1; }
         Ok(KvSequenceLease { inner: self.inner.clone(), sequence_id: new_id.into(), token_count: prefix_tokens, blocks: shared, active: true })
     }
     fn release(&mut self) {

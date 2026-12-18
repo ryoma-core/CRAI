@@ -195,7 +195,7 @@ A component is not complete because it compiles or because a benchmark looks imp
 
 | Path | Purpose |
 |---|---|
-| `runtime-core/` | New backend-neutral Rust inference runtime primitives |
+| `runtime-core/` | Backend-neutral Rust inference runtime primitives and isolated Cargo lockfile |
 | `backend/` | Existing Rust CRAI backend and compatibility baseline |
 | `asset-agent/` | Existing Asset Agent source and integration baseline |
 | `frontend/` | Existing CRAI web interface, retained while still required |
