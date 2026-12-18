@@ -28,7 +28,9 @@ const DEFAULT_RUNTIME_QUEUE_TIMEOUT_SECS: u64 = 180;
 const RUNTIME_ADMISSION_LEASE_TTL_SECS: i64 = 300;
 const RUNTIME_ADMISSION_RENEW_INTERVAL_SECS: u64 = 60;
 const RUNTIME_ADMISSION_POLL_INTERVAL_MS: u64 = 100;
+#[cfg(test)]
 const RUNTIME_ADMISSION_AGING_INTERVAL_SECS: i64 = 30;
+#[cfg(test)]
 const RUNTIME_ADMISSION_MAX_PRIORITY: i64 = 2;
 const RESOURCE_PRESSURE_DEESCALATION_COOLDOWN_SECS: u64 = 30;
 
@@ -68,6 +70,7 @@ impl RuntimeRequestClass {
     }
 }
 
+#[cfg(test)]
 fn effective_runtime_admission_priority(
     priority: i64,
     enqueued_at_unix: i64,
@@ -315,38 +318,6 @@ struct DistributedAdmissionLease {
 impl DistributedAdmissionLease {
     /// Release a lease deterministically when the owner is shutting down.
     /// Drop remains a best-effort fallback for cancellation and early returns.
-    async fn release(&mut self) -> Result<(), String> {
-        let _ = self.stop.send(true);
-        if let Some(writer) = self.writer.as_ref() {
-            writer
-                .execute(
-                    "runtime-admission-release-lease",
-                    vec![crate::sqlite_writer::WriteStatement::new(
-                        "DELETE FROM runtime_admission_leases WHERE lease_id = ?",
-                        vec![crate::sqlite_writer::SqliteValue::Text(
-                            self.lease_id.clone(),
-                        )],
-                    )],
-                )
-                .await?;
-        } else {
-            #[cfg(test)]
-            {
-                sqlx::query("DELETE FROM runtime_admission_leases WHERE lease_id = ?")
-                    .bind(&self.lease_id)
-                    .execute(&self.pool)
-                    .await
-                    .map_err(|error| format!("Release shared runtime admission lease: {error}"))?;
-            }
-            #[cfg(not(test))]
-            {
-                return Err(
-                    "Runtime admission lease release requires the SQLite Writer queue".into(),
-                );
-            }
-        }
-        Ok(())
-    }
 }
 
 impl Drop for DistributedAdmissionLease {
@@ -1371,14 +1342,6 @@ impl RuntimeManager {
                 "scope": if self.admission_store.is_some() { "shared_sqlite_across_backend_processes" } else { "process_local_only" }
             }
         })
-    }
-
-    pub async fn lease(
-        self: &Arc<Self>,
-        requested: RuntimeProfile,
-    ) -> Result<RuntimeLease, String> {
-        self.lease_with_priority(requested, RuntimeAdmissionPriority::Normal)
-            .await
     }
 
     pub async fn lease_for_request(

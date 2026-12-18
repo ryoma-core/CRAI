@@ -101,10 +101,6 @@ fn query_terms_with_status(question: &str) -> (Vec<String>, bool) {
     (terms, truncated)
 }
 
-fn query_terms(question: &str) -> Vec<String> {
-    query_terms_with_status(question).0
-}
-
 fn is_source_file(path: &Path) -> bool {
     match path.extension().and_then(|value| value.to_str()) {
         Some(extension) => matches!(
