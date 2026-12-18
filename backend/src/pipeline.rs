@@ -186,8 +186,10 @@ fn decode_text_bytes(bytes: &[u8]) -> (String, bool) {
     }
     if let Some(payload) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         let units: Vec<u16> = payload
-            .chunks_exact(2)
-            .map(|p| u16::from_le_bytes([p[0], p[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|p| u16::from_le_bytes(*p))
             .collect();
         let malformed_length = payload.len() % 2 != 0;
         return match String::from_utf16(&units) {
@@ -197,8 +199,10 @@ fn decode_text_bytes(bytes: &[u8]) -> (String, bool) {
     }
     if let Some(payload) = bytes.strip_prefix(&[0xFE, 0xFF]) {
         let units: Vec<u16> = payload
-            .chunks_exact(2)
-            .map(|p| u16::from_be_bytes([p[0], p[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|p| u16::from_be_bytes(*p))
             .collect();
         let malformed_length = payload.len() % 2 != 0;
         return match String::from_utf16(&units) {
