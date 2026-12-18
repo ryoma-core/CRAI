@@ -112,3 +112,12 @@ The dispatch contract explicitly separates execution availability from hot-cache
 - `HostStagingBuffer::retain_for_host_to_device` hands an `Arc<HostStagingBuffer>` to `TransferCoordinator`. The transfer lease therefore retains the actual staging allocation and its budget lease until completion is reported. This method reserves lifetime/accounting only; it does not pin pages or submit a CUDA transfer.
 - Pinned Host RAM remains deliberately unimplemented until a backend-specific allocator and unpin/completion contract are selected. Ordinary pageable staging is not mislabeled as pinned memory.
 - Source-level tests cover queue bounds, priority/FIFO, queued and in-flight deduplication, head-of-line avoidance, lease cleanup, Host RAM quotas, and transfer-retained staging. Tests are authored but not run.
+
+
+## Pinned Host allocation boundary
+
+The runtime now defines `PinnedHostMemoryProvider`, `PinnedHostAllocation`, and `PinnedHostBuffer` as backend-neutral ownership contracts. The provider is responsible for using a real backend-supported page-locked allocation or registration API and for unregistering/freeing it when the allocation drops. Do not implement this by relabeling pageable Vec storage or Windows `VirtualLock` as CUDA-pinned memory.
+
+Pinned allocations reserve `BudgetKind::PinnedHostRam`, which atomically charges both total Host RAM and pinned Host RAM. Reservation occurs before provider allocation; failures release the reservation through RAII. The pinned allocation and budget remain alive while Arc owners exist. `retain_for_host_to_device` places an Arc into `TransferCoordinator`; the backend must call `mark_submitted` only after successful submission and complete/abort the lease only after its completion event confirms the DMA no longer accesses the source.
+
+This is an interface and lifetime/accounting slice, not a CUDA implementation. No concrete CUDA allocator, host registration, stream submission, event polling/wait, cancellation/drain, or Device-to-Host staging has been implemented. The fake provider tests ownership semantics only and does not prove physical page locking.
