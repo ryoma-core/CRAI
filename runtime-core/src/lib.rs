@@ -6,6 +6,7 @@ pub mod batching;
 pub mod cognitive;
 pub mod budget;
 pub mod expert_cache;
+pub mod expert_weights;
 pub mod gguf;
 pub mod kv_cache;
 pub mod lifecycle;
@@ -23,6 +24,7 @@ pub use cognitive::{CognitiveError, CognitiveFuture, CognitiveRetrievalCoordinat
 pub use batching::{BatchAssignment, BatchCandidate, BatchPlan, BatchPlanner, BatchPlannerConfig, BatchPlannerError, WorkPhase};
 pub use budget::{BudgetError, BudgetKind, BudgetLease, BudgetSnapshot, ResourceBudget};
 pub use gguf::{ggml_type_layout, GgufDescriptorError, GgufError, GgufFile, GgufLimits, GgufModelDescriptor, GgufTensorInfo, GgufValue};
+pub use expert_weights::{ExpertTensorRange, ExpertWeightDescriptor, ExpertWeightError, ExpertWeightManifest};
 pub use expert_cache::{ExpertId, ExpertAccessSnapshot, ExpertCacheConfig, ExpertCacheError, ExpertCachePlan, ExpertCachePlanner, ExpertPlacement};
 pub use kv_cache::{KvCacheError, KvCachePool, KvCacheSnapshot, KvSequenceLease};
 pub use placement::{MemoryPlacementPlan, MemoryPlacementPlanner, MemoryPlacementUsage, MemoryPlacementConfig, MemoryTier, PlacementEntry, PlacementError, PlacementRequest};
