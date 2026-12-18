@@ -1252,16 +1252,16 @@ fn knowledge_worker_count() -> usize {
         .map(|value| value.get())
         .unwrap_or(4);
 
-    // Knowledge extraction is storage-bound on large Windows corpora.
-    // Keep the default at two workers and cap operator overrides at four so
-    // document reads, artifact writes and metadata traffic do not saturate the
-    // same volume. Increase only after measuring the target storage.
-    const MAX_KNOWLEDGE_WORKERS: usize = 4;
+    // The dedicated Sync run is allowed to use the workstation aggressively.
+    // Keep concurrency bounded to the machine's logical CPU count, while using
+    // a high default for large corpora and allowing an explicit operator override.
+    const DEFAULT_KNOWLEDGE_WORKERS: usize = 16;
+    const MAX_KNOWLEDGE_WORKERS: usize = 32;
     std::env::var("CRAI_KNOWLEDGE_WORKERS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|value| *value > 0)
-        .unwrap_or(2)
+        .unwrap_or(DEFAULT_KNOWLEDGE_WORKERS)
         .min(available)
         .min(MAX_KNOWLEDGE_WORKERS)
 }
