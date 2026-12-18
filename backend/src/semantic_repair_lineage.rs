@@ -226,7 +226,7 @@ mod tests {
 
         let mut first_tx = pool.begin().await.unwrap();
         let first_id = record_in_transaction(
-            &mut *first_tx,
+            &mut first_tx,
             "project-1",
             None,
             "batch-1",
@@ -240,7 +240,7 @@ mod tests {
 
         let mut second_tx = pool.begin().await.unwrap();
         let second_id = record_in_transaction(
-            &mut *second_tx,
+            &mut second_tx,
             "project-1",
             None,
             "batch-2",
@@ -255,7 +255,7 @@ mod tests {
         // Explicit task IDs cannot redirect a batch's repair history.
         let mut mismatched_tx = pool.begin().await.unwrap();
         let mismatch = record_in_transaction(
-            &mut *mismatched_tx,
+            &mut mismatched_tx,
             "project-1",
             Some("task-other"),
             "batch-1",
@@ -270,7 +270,7 @@ mod tests {
         // A batch from another/nonexistent project must not create an orphan lineage.
         let mut missing_tx = pool.begin().await.unwrap();
         let missing = record_in_transaction(
-            &mut *missing_tx,
+            &mut missing_tx,
             "project-other",
             None,
             "batch-1",
