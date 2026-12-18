@@ -1431,3 +1431,13 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Added a 4 MiB hard upper bound to direct Chunk locator reads, including Navigation resolve, preventing malformed locator metadata from causing unbounded allocations.
 - FTS5 indexes Chunk content in bounded batches (100 rows or approximately 4 MiB content per batch); Chunk bodies remain in immutable Generation JSONL and are loaded only by byte-range locator.
 - Windows format/check/Clippy/tests/Release build remain required before deployment.
+
+
+## Navigation Retriever removal: Windows CI failure follow-up (2026-12-18)
+
+- Reviewed Windows CI run #953 for commit 9b4b57ad26a0a1dbf6ed4e8c22c357eb95afc4dc. Backend Rust formatting, cargo check, and Clippy passed. Elasticsearch 9.6.0 started successfully and reported GREEN with one node; the Elasticsearch startup probe was not the failure.
+- Backend tests completed with 1,151 passed, 1 failed, and 4 ignored. The only failure was `cognitive_workspace::elasticsearch_workspace_e2e_tests::elasticsearch_workspace_isolates_retrieves_and_cleans_execution_context`: cross-index retrieval returned two records instead of the expected evidence, agent-result, and relationship records.
+- Root-cause hypothesis: the cross-index `multi_match` expanded the dynamic `metadata.*` field family across separately mapped workspace indices. Those fields are not a stable shared search schema. The shared context query now searches only the common `title` and `content` fields and uses lenient multi-field handling. Per-index assertions were added so a missing fixture is identified independently before the cross-index assertion.
+- This change does not alter workspace writes, record IDs, TTL/cleanup, Knowledge Generation, Chunk, Embedding, Navigation Catalog, or Elasticsearch persisted data. It changes only the cross-index retrieval field set and its E2E assertions.
+- Commit: `06b8f40c2aa06a59c24e115a5e644f3a2d6758b2`.
+- Verification remains pending for the final master HEAD: Windows backend tests, Release build, and full CI. Do not deploy or run a production Knowledge Sync until the final CI passes. The user will perform the final local real-world validation after receiving the verified commit.
