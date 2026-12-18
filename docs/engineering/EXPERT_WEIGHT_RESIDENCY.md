@@ -42,6 +42,8 @@ The runtime must not count mapped virtual bytes as resident RAM. Telemetry must 
 - The reader maps one tensor per call rather than mapping an entire Expert's tensors eagerly. Callers should stage/consume and drop each view before requesting more ranges to keep view lifetime bounded.
 - `ExpertDispatchCoordinator` accepts backend-provided layer-scoped Router selections, validates the complete route batch against the manifest, records distinct Expert observations atomically, and produces an opaque residency plan from `ExpertCachePlanner`.
 - The dispatch plan distinguishes the current batch's `routed_experts` from `cache_resident_experts`. `map_routed_tensor` allows any Expert selected by the current Router batch to be read from the file-backed tier, even if its hot-cache observation threshold has not been reached. `map_cached_tensor` is separately gated by the cache residency plan. A cold active Expert must never become unavailable merely because it is not hot.
+- `ExpertPrefetchScheduler` provides bounded item/byte queues, priority ordering, FIFO tie-breaking, queued/in-flight deduplication, cancellation, and RAII leases. It is a queue policy only; no worker threads are spawned and no model data is read by the scheduler.
+- Windows-only `HostStagingBuffer` copies a mapped tensor into pageable Host RAM under a `ResourceBudget` lease. Its transfer-retention helper hands an `Arc` to `TransferCoordinator`, keeping the allocation and Host RAM reservation alive until the backend reports transfer completion. This is not pinned memory and does not submit CUDA DMA.
 
 ## Explicit non-claims
 
@@ -98,3 +100,15 @@ The initial file-backed policy can use Windows demand-paged mmap as the canonica
 ## Active route versus cache residency correction
 
 The dispatch contract explicitly separates execution availability from hot-cache promotion. Every valid Expert selected by the current Router batch must remain readable from the canonical file-backed weight store, regardless of the cache planner's observation threshold or VRAM capacity. The residency plan only decides which Experts are candidates for cache promotion; it must never gate whether an active route can execute. `ExpertDispatchPlan` therefore carries both the current batch's routed Expert IDs and the planner's cache-resident placements. `map_routed_tensor` uses the former, while `map_cached_tensor` uses the latter.
+
+
+## Expert prefetch and Host staging
+
+- Added platform-independent `runtime-core/src/expert_prefetch.rs` with a bounded priority queue. Both queued and in-flight work have independent item and byte limits.
+- Queue order is priority descending and FIFO within a priority. Repeated queued Expert predictions are coalesced; a later higher-priority prediction upgrades the queued item without increasing its byte reservation. In-flight Experts are deduplicated as well.
+- `take_next` yields an RAII `PrefetchLease`. Dropping/cancelling an unsubmitted lease releases in-flight accounting. A backend worker must retain the lease while it owns work and complete it only after its own operation finishes. The scheduler does not create threads or perform IO.
+- A large high-priority request that cannot fit the current in-flight byte budget does not block smaller requests that can fit. Queue heap storage is compacted on priority upgrades and cancellation so stale nodes cannot grow without bound.
+- Added Windows-only `runtime-core/src/host_staging.rs` with `HostStagingBuffer`. It allocates pageable `Vec<u8>` storage only after reserving the shared Host RAM budget, supports copying a mapped Expert tensor, and releases the reservation with the final owner.
+- `HostStagingBuffer::retain_for_host_to_device` hands an `Arc<HostStagingBuffer>` to `TransferCoordinator`. The transfer lease therefore retains the actual staging allocation and its budget lease until completion is reported. This method reserves lifetime/accounting only; it does not pin pages or submit a CUDA transfer.
+- Pinned Host RAM remains deliberately unimplemented until a backend-specific allocator and unpin/completion contract are selected. Ordinary pageable staging is not mislabeled as pinned memory.
+- Source-level tests cover queue bounds, priority/FIFO, queued and in-flight deduplication, head-of-line avoidance, lease cleanup, Host RAM quotas, and transfer-retained staging. Tests are authored but not run.
