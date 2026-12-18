@@ -3853,7 +3853,7 @@ pub async fn report_asset_job_result_in_transaction(
         };
         let event_timestamp = now();
         crate::cross_system_ledger::append_trusted_event_in_transaction(
-            &mut *connection,
+            &mut connection,
             &target_project_id,
             crate::cross_system_ledger::EventIngestRequest {
                 source: event_source.to_string(),
@@ -3882,7 +3882,7 @@ pub async fn report_asset_job_result_in_transaction(
         .await
         .map_err(|error| format!("ASSET_JOB_RESULT_DB_ERROR: {error}"))?;
         crate::agent_control::record_event_in_transaction(
-            &mut *connection,
+            &mut connection,
             &target_project_id,
             lifecycle_event,
             Some(&job_id),
@@ -3906,7 +3906,7 @@ pub async fn report_asset_job_result_in_transaction(
                 "asset.job.rework_requested"
             };
             crate::agent_control::record_event_in_transaction(
-                &mut *connection,
+                &mut connection,
                 &target_project_id,
                 followup_event_type,
                 followup.get("id").and_then(Value::as_str),
