@@ -884,9 +884,10 @@ impl CheckpointJournal {
         }
 
         let mut file = OpenOptions::new()
-            .create(true)
+             .create(true)
+            .truncate(false)
             .read(true)
-            .write(true)
+            .write(true
             .open(path)
             .map_err(|error| format!("Checkpoint journal open failed: {error}"))?;
         if let Some(valid_len) = repair_to {
