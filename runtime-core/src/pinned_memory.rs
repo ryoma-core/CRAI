@@ -333,6 +333,62 @@ mod tests {
         assert_eq!(budget.snapshot().pinned_host_ram_reserved_bytes, 0);
     }
 
+    struct DropObservedCudaAdapter {
+        context: u64,
+        drops: Arc<AtomicUsize>,
+    }
+    impl CudaTransferAdapter for DropObservedCudaAdapter {
+        fn context_id(&self) -> u64 { self.context }
+        fn submit_host_to_device(
+            &self,
+            _source: *const u8,
+            _destination: &CudaDeviceBuffer,
+            _bytes: u64,
+        ) -> Result<CudaTransferEvent, CudaTransferError> {
+            Ok(CudaTransferEvent(99))
+        }
+        fn is_complete(&self, _event: CudaTransferEvent) -> Result<bool, CudaTransferError> { Ok(false) }
+        fn wait(&self, _event: CudaTransferEvent) -> Result<(), CudaTransferError> { Ok(()) }
+    }
+    impl Drop for DropObservedCudaAdapter {
+        fn drop(&mut self) { self.drops.fetch_add(1, Ordering::SeqCst); }
+    }
+
+    #[test]
+    fn detached_transfer_retains_adapter_until_explicit_completion() {
+        let budget = ResourceBudget::new(128, 64, 96);
+        let provider = FakeProvider { drops: Arc::new(AtomicUsize::new(0)) };
+        let source = PinnedHostBuffer::allocate(&budget, &provider, 16).unwrap();
+        let context = CudaContext::new(Arc::new(FakeContextOwner {
+            id: 51, device: 0, drops: Arc::new(AtomicUsize::new(0)),
+        }));
+        let destination = Arc::new(CudaDeviceBuffer::new(
+            context,
+            Box::new(FakeDeviceAllocationOwner {
+                context_id: 51, bytes: 16, handle: 12,
+                drops: Arc::new(AtomicUsize::new(0)),
+            }),
+        ).unwrap());
+        let adapter_drops = Arc::new(AtomicUsize::new(0));
+        let adapter: Arc<dyn CudaTransferAdapter> = Arc::new(DropObservedCudaAdapter {
+            context: 51, drops: adapter_drops.clone(),
+        });
+        let transfers = TransferCoordinator::default();
+        let tracked = PinnedHostBuffer::submit_host_to_device(
+            source, destination, 16, &transfers, adapter.clone(),
+        ).unwrap();
+        let transfer_id = tracked.transfer_id().unwrap();
+        drop(adapter);
+        drop(tracked);
+        assert_eq!(adapter_drops.load(Ordering::SeqCst), 0);
+        assert_eq!(transfers.snapshot().detached_submitted_transfers, 1);
+
+        // The external event watcher has confirmed completion and reconciles
+        // the detached record by its retained transfer ID.
+        transfers.complete(transfer_id).unwrap();
+        assert_eq!(adapter_drops.load(Ordering::SeqCst), 1);
+    }
+
     #[test]
     fn cuda_event_controls_pinned_source_lifetime() {
         let budget = ResourceBudget::new(128, 64, 96);
