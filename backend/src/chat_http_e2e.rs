@@ -420,7 +420,8 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
         .unwrap();
     assert!(
         evidence_records.iter().any(|record| {
-            record.get("source_id").and_then(Value::as_str) == Some(format!("{document_id}:0").as_str())
+            record.get("source_id").and_then(Value::as_str)
+                == Some(format!("{document_id}:0").as_str())
         }),
         "the chat path must read and retain selected evidence from Elasticsearch"
     );
