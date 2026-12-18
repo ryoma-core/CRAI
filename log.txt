@@ -224,13 +224,13 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 ## WorkingSetManager first implementation slice
 
 - Added `runtime-core/src/working_set.rs` and exported its public API from `lib.rs`.
-- Implemented a process-wide `WorkingSetManager` with bounded active-request admission, per-request buffer-count and buffer-size limits, and shared process-wide RAM/spill reservations.
+- Implemented a process-wide `WorkingSetManager` with bounded active-request admission, per-request buffer-count and buffer-size limits, and shared manager-wide RAM/spill reservations.
 - Implemented request-owned `RequestWorkingSet` buffers. Ordinary heap storage is preferred while both request and process RAM quotas permit it.
-- Added an optional explicit spill-file tier. When RAM quota is exhausted, payloads can be written to a configured dedicated directory under per-request and process-wide spill quotas.
+- Added an optional explicit spill-file tier. When RAM quota is exhausted, payloads can be written to a configured dedicated directory under per-request and manager-wide spill quotas.
 - Added streaming `copy_to` so spill payloads can be consumed without materializing another full-size Vec.
 - Request teardown through `Drop` or `finish` releases owned RAM and removes spill files. If spill deletion fails, those bytes remain charged to the spill quota and are reported as orphaned, preventing silent quota overcommit.
 - Documented the Windows virtual-memory boundary: ordinary Rust heap allocations are subject to Windows paging policy; CRAI does not manipulate Pagefile.sys. Pagefile is an OS-managed fallback, not a CRAI-controlled spill API.
-- Added source-level unit tests for per-request RAM bounds, spill round-trip and cleanup, active-request admission, and shared process-wide RAM quotas. Tests are authored but were not executed.
+- Added source-level unit tests for per-request RAM bounds, spill round-trip and cleanup, active-request admission, and shared manager-wide RAM quotas. Tests are authored but were not executed.
 - Added `docs/engineering/WORKING_SET_MANAGER.md` and updated README/design review with implementation status and remaining work.
 - Known incomplete items: lease-aware LRU/TTL ContextCache, ContextAssembler/token budgeting, Windows ACL enforcement for spill roots, startup crash scavenging, Windows process memory/page-fault telemetry, and RuntimeCore/Agent integration.
 - Spill is disabled unless an explicit directory is configured. Do not store sensitive evidence until redaction/encryption and private-directory ACL enforcement are in place.
