@@ -1,0 +1,60 @@
+# MoE Expert Weight Residency
+
+Date: 2026-12-18  
+Branch: `crazy-ai/runtime-core`  
+Status: Generic metadata and residency-planning foundation implemented; model adapter and physical transfer path remain future work.
+
+## Goal
+
+Keep the complete model weights available without requiring every MoE Expert to reside in GPU VRAM simultaneously. Route-selected experts should be promoted through a bounded memory hierarchy, while cold experts remain available from the model weight file.
+
+This is weight residency management, not moving inactive neural-network parameters into Set Database. Active and inactive Experts are all executable neural-network weights. Set Database stores explicit curated knowledge and verified experience, not model tensors.
+
+## Intended hierarchy
+
+1. **GPU VRAM:** shared layers and currently hot/active Expert tensors, within an explicit device budget.
+2. **Host RAM / pinned staging:** optional bounded staging and recently used expert data. Pinned allocations count against both pinned and total host RAM budgets.
+3. **File-backed weight store:** canonical read-only model weight file. Windows memory mapping and the OS file cache provide demand-paged access; mapping a file does not mean all its pages are resident.
+4. **Set Database:** independent structured knowledge, facts, relationships, provenance, and validated Experience.
+5. **Existing CRAI KB:** source documents, chunks, and the existing Qwen embedding/index contract. No re-embedding or mutation is implied.
+
+The runtime must not count mapped virtual bytes as resident RAM. Telemetry must distinguish mapped address space, process working set, committed/private bytes, pinned host bytes, and device allocations.
+
+## Request-time flow
+
+- The model-specific adapter identifies expert tensor groups from verified architecture metadata and tensor names.
+- Router output is translated to canonical `ExpertId { layer_index, expert_index }`. Bare expert indices are invalid because local indices can repeat across layers.
+- The expert cache records access and produces a deterministic hot-set plan under the configured VRAM budget.
+- A file-backed descriptor resolves the selected expert to exact, validated tensor byte ranges.
+- A future backend adapter stages those ranges to VRAM and retains staging ownership until the CUDA/driver completion event confirms the transfer has ended.
+- Cache eviction is allowed only when no active kernel/transfer lease references the expert allocation.
+- If an expert is not resident, the backend must either fetch/stage it or execute it through a supported host path. It must never silently substitute unrelated data.
+
+## Implemented in this slice
+
+- `ExpertId` scopes identity by transformer layer and local expert index.
+- `ExpertCachePlanner` now keys observations, peer-residency exclusion, snapshots, and placements by the layer-scoped identity.
+- `ExpertWeightManifest` stores a model-adapter-supplied inventory of expert tensor names and absolute file byte ranges.
+- Manifest registration rejects empty/unknown extents, duplicate tensor names, duplicate expert descriptors, overflow, and ranges outside the declared file size.
+- The manifest does not guess model tensor naming conventions. A Nemotron-specific adapter must be based on the actual model architecture and inspected model metadata.
+- Existing Windows `WeightManager` provides read-only whole-file mapping and bounded zero-copy regions. It is not yet connected to the manifest or expert cache.
+
+## Explicit non-claims
+
+This is not yet a working Nemotron Expert Offload engine. The following are not implemented:
+- Nemotron-specific tensor-name-to-layer/expert mapping.
+- Router output integration and expert prefetch prediction.
+- Partial/windowed file mapping and page-residency feedback.
+- Host expert execution, pinned staging allocation, CUDA DMA, kernels, and event-driven GPU cache eviction.
+- Real hardware telemetry and measured latency/throughput.
+- llama.cpp or native backend integration for this expert path.
+
+The planner and manifest are metadata/control-plane foundations only. Source-level tests were authored but not run. No model file was inspected or loaded, no runtime was started, and no existing database or Knowledge artifact was changed.
+
+## Storage boundary
+
+Do not put Expert tensors in Set Database. Keep model tensors in a dedicated immutable Weight Store (initially the original GGUF/model files plus verified tensor-range manifests). Set Database remains a separate source of explicit knowledge and Experience. This separation preserves tensor layout, quantization, alignment, and backend execution requirements.
+
+## Open design choice
+
+The initial file-backed policy can use Windows demand-paged mmap as the canonical cold tier, with bounded pinned staging only for transfers. An explicit pageable Host RAM expert cache may be added if measurements show it improves reuse enough to justify duplicate memory. Keep this choice measurement-driven; do not duplicate mmap-backed pages preemptively.
