@@ -554,6 +554,25 @@ mod tests {
         }
         assert_eq!(manager.snapshot().spill_reserved_bytes, 0);
         assert_eq!(manager.snapshot().active_requests, 0);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn separate_managers_do_not_collide_in_a_shared_spill_directory() {
+        let root = unique_temp_dir();
+        let first_manager = WorkingSetManager::new(test_config(Some(root.clone()))).unwrap();
+        let second_manager = WorkingSetManager::new(test_config(Some(root.clone()))).unwrap();
+        let mut first = first_manager.begin_request().unwrap();
+        let mut second = second_manager.begin_request().unwrap();
+        let first_buffer = first.store_bytes(b"first spill").unwrap();
+        let second_buffer = second.store_bytes(b"other spill").unwrap();
+        assert_eq!(first_buffer.storage, BufferStorage::Spill);
+        assert_eq!(second_buffer.storage, BufferStorage::Spill);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+        drop(first);
+        drop(second);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
         let _ = fs::remove_dir_all(root);
     }
 
