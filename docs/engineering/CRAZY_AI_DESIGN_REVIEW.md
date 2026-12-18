@@ -193,3 +193,11 @@ The process-level `PinnedHostMemoryManager` now owns the shared `ResourceBudget`
 The H2D ownership contract now models the native CUDA context and device allocation as owned resources rather than a copyable integer token. The destination allocation is associated with a stable context identity, and the adapter must report the same identity. The transfer coordinator retains a composite owner for the adapter/event-stream owner, source, and destination through completion reconciliation. Adapter-owned event/stream resources are dropped before the destination allocation, and device allocation destruction precedes context-owner destruction. If a tracked transfer is dropped while submitted, the coordinator keeps the composite owner detached until explicit completion reconciliation.
 
 This closes the host-side lifetime gap where pinned source memory could survive while the destination allocation or CUDA context was torn down. It does not prove that a future adapter correctly implements native CUDA destruction, stream synchronization, or event semantics. Source-level fake tests were added but remain unexecuted.
+
+## L. Ordered CUDA shutdown and drain lifecycle
+
+The Runtime Core now has explicit admission and drain barriers rather than relying on object Drop order alone. Transfer admission closes atomically; a previously reserved but not-yet-submitted lease cannot cross the shutdown boundary. The context independently rejects new device-buffer registrations and counts live allocations. The adapter shutdown gate must serialize against in-progress backend submissions and is idempotent so a partial shutdown can be retried.
+
+The shutdown coordinator then waits for all tracked and detached transfer records to be reconciled by the event watcher, waits for all registered device buffers to release their native allocations, and only then asks the adapter to synchronize the native context. Timeouts preserve ownership and can be retried. After a successful report, the caller drops all remaining context and adapter owners; the native context is destroyed by its final owner.
+
+This does not automatically discover or poll backend events. A live event watcher is still mandatory, especially for detached transfers. No concrete CUDA runtime, stream, event, allocator, reset, or model execution path has been added.
