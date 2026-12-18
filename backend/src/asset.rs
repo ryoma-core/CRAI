@@ -4361,7 +4361,7 @@ pub async fn promote_asset(
     .ok_or_else(|| err(StatusCode::CONFLICT, "Stored asset.glb artifact is missing"))?;
     let digest: String = artifact.get("sha256");
     let size: i64 = artifact.get("size_bytes");
-    if size < 20 || size > 128 * 1024 * 1024 {
+    if !(20..=128 * 1024 * 1024).contains(&size) {
         return Err(err(
             StatusCode::CONFLICT,
             "Stored GLB size is outside the promotion policy",
