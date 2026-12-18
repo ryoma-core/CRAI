@@ -9324,23 +9324,8 @@ pub(crate) async fn append_agent_round_two_actions_in_writer_transaction(
 
 async fn persist_round_plan_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
-    project_id: String,
-    run_id: String,
-    action_round: usize,
-    round_actions: Vec<AgentAction>,
-    all_actions: Vec<AgentAction>,
-    tool_feedback: Option<String>,
-    request_payload: Value,
+    command: PersistAgentRoundPlanCommand,
 ) -> Result<(), String> {
-    let command = PersistAgentRoundPlanCommand {
-        project_id,
-        run_id,
-        action_round,
-        round_actions,
-        all_actions,
-        tool_feedback,
-        request_payload,
-    };
     let task = crate::workspace::workspace_writer_task("agent.round_plan.persist");
     let ticket = writer
         .submit_persist_agent_round_plan_task(&task, command)
@@ -12817,13 +12802,15 @@ pub async fn process_chat_response(
         if !actions.is_empty() {
             if let Err(error) = persist_round_plan_queued(
                 &state.agent_writer,
-                project_id.clone(),
-                run_id.clone(),
-                1,
-                actions.clone(),
-                actions.clone(),
-                None,
-                request_payload.clone(),
+                PersistAgentRoundPlanCommand {
+                project_id: project_id.clone(),
+                run_id: run_id.clone(),
+                action_round: 1,
+                round_actions: actions.clone(),
+                all_actions: actions.clone(),
+                tool_feedback: None,
+                request_payload: request_payload.clone(),
+                },
             )
             .await
             {
@@ -12948,13 +12935,15 @@ pub async fn process_chat_response(
                     combined_actions.extend(next_actions.iter().cloned());
                     match persist_round_plan_queued(
                         &state.agent_writer,
-                        project_id.clone(),
-                        run_id.clone(),
-                        2,
-                        round_two_actions.clone(),
-                        combined_actions.clone(),
-                        Some(analysis.clone()),
-                        request_payload.clone(),
+                        PersistAgentRoundPlanCommand {
+                        project_id: project_id.clone(),
+                        run_id: run_id.clone(),
+                        action_round: 2,
+                        round_actions: round_two_actions.clone(),
+                        all_actions: combined_actions.clone(),
+                        tool_feedback: Some(analysis.clone()),
+                        request_payload: request_payload.clone(),
+                        },
                     )
                     .await
                     {
@@ -15163,13 +15152,15 @@ pub(crate) async fn resume_run_impl(
         let planned = all_actions.clone();
         if let Err(error) = persist_round_plan_queued(
             &state.agent_writer,
-            project_id.clone(),
-            run_id.clone(),
-            1,
-            planned.clone(),
-            all_actions.clone(),
-            None,
-            request_payload.clone(),
+            PersistAgentRoundPlanCommand {
+            project_id: project_id.clone(),
+            run_id: run_id.clone(),
+            action_round: 1,
+            round_actions: planned.clone(),
+            all_actions: all_actions.clone(),
+            tool_feedback: None,
+            request_payload: request_payload.clone(),
+            },
         )
         .await
         {
@@ -15256,13 +15247,15 @@ pub(crate) async fn resume_run_impl(
                     combined_actions.extend(next_actions.iter().cloned());
                     match persist_round_plan_queued(
                         &state.agent_writer,
-                        project_id.clone(),
-                        run_id.clone(),
-                        2,
-                        next_actions.clone(),
-                        combined_actions.clone(),
-                        Some(analysis.clone()),
-                        request_payload.clone(),
+                        PersistAgentRoundPlanCommand {
+                        project_id: project_id.clone(),
+                        run_id: run_id.clone(),
+                        action_round: 2,
+                        round_actions: next_actions.clone(),
+                        all_actions: combined_actions.clone(),
+                        tool_feedback: Some(analysis.clone()),
+                        request_payload: request_payload.clone(),
+                        },
                     )
                     .await
                     {
@@ -15460,13 +15453,15 @@ pub(crate) async fn resume_run_impl(
                                 combined_actions.extend(next_actions.iter().cloned());
                                 match persist_round_plan_queued(
                                     &state.agent_writer,
-                                    project_id.clone(),
-                                    run_id.clone(),
-                                    2,
-                                    next_actions.clone(),
-                                    combined_actions.clone(),
-                                    Some(analysis.clone()),
-                                    request_payload.clone(),
+                                    PersistAgentRoundPlanCommand {
+                                    project_id: project_id.clone(),
+                                    run_id: run_id.clone(),
+                                    action_round: 2,
+                                    round_actions: next_actions.clone(),
+                                    all_actions: combined_actions.clone(),
+                                    tool_feedback: Some(analysis.clone()),
+                                    request_payload: request_payload.clone(),
+                                    },
                                 )
                                 .await
                                 {
