@@ -168,7 +168,7 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
         "chunk_index": 0,
         "content": "Kerberos authentication troubleshooting: verify client and domain controller time synchronization, inspect Service Principal Name (SPN) uniqueness, validate DNS resolution, and confirm domain controller connectivity."
     });
-    std::fs::write(generation_dir.join("chunks.jsonl"), format!("{}\\n", chunk)).unwrap();
+    std::fs::write(generation_dir.join("chunks.jsonl"), format!("{}\n", chunk)).unwrap();
     std::fs::write(
         generation_dir.join("manifest.json"),
         json!({
