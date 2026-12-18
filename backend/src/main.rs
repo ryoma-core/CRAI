@@ -1839,7 +1839,7 @@ async fn knowledge_index_status(State(state): State<Arc<AppState>>) -> Json<Valu
         "status":status,
         "indexed_items":indexed_items,
         "indexed_chunks":indexed_chunks,
-        "searchable_chunks":"on_demand",
+        "searchable_chunks":indexed_chunks,
         "retrieval_mode":"sqlite_item_navigation_on_demand",
         "vector_index_state":"not_loaded_by_navigation_runtime",
         "vector_documents":0
