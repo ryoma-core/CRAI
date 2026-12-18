@@ -648,7 +648,7 @@ impl CudaContext {
     /// Waits until every CudaDeviceBuffer has dropped its backend allocation.
     pub fn wait_for_allocations(&self, timeout: Duration) -> Result<(), CudaTransferError> {
         let state = self.lifecycle.state.lock().unwrap_or_else(|p| p.into_inner());
-        let (state, wait) = self.lifecycle.allocations_drained
+        let (state, _wait) = self.lifecycle.allocations_drained
             .wait_timeout_while(state, timeout, |s| s.live_allocations != 0)
             .unwrap_or_else(|p| p.into_inner());
         if state.live_allocations != 0 {
