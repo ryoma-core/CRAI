@@ -118,18 +118,20 @@ The dispatch contract explicitly separates execution availability from hot-cache
 
 The runtime now defines `PinnedHostMemoryProvider`, `PinnedHostAllocation`, and `PinnedHostBuffer` as backend-neutral ownership contracts. The provider is responsible for using a real backend-supported page-locked allocation or registration API and for unregistering/freeing it when the allocation drops. Do not implement this by relabeling pageable Vec storage or Windows `VirtualLock` as CUDA-pinned memory.
 
-Pinned allocations reserve `BudgetKind::PinnedHostRam`, which atomically charges both total Host RAM and pinned Host RAM. Reservation occurs before provider allocation; failures release the reservation through RAII. The pinned allocation and budget remain alive while Arc owners exist. `retain_for_host_to_device` places an Arc into `TransferCoordinator`; the backend must call `mark_submitted` only after successful submission and complete/abort the lease only after its completion event confirms the DMA no longer accesses the source.
+Pinned allocations reserve `BudgetKind::PinnedHostRam`, which atomically charges both total Host RAM and pinned Host RAM. Reservation occurs before provider allocation; failures release the reservation through RAII. The pinned allocation and budget remain alive while Arc owners exist. The generic `retain_for_host_to_device` helper places an Arc into `TransferCoordinator` for adapter-managed retention. The context-aware `submit_host_to_device` path owns the submission transition itself, retains both source and destination/context, and completes the lease only after its event confirms the DMA no longer accesses either endpoint.
 
 This is an interface and lifetime/accounting slice, not a CUDA implementation. No concrete CUDA allocator, host registration, stream submission, event polling/wait, cancellation/drain, or Device-to-Host staging has been implemented. The fake provider tests ownership semantics only and does not prove physical page locking.
 
 
 ## CUDA H2D adapter contract
 
-Added a CUDA-facing contract without adding a CUDA dependency: `CudaTransferAdapter` accepts a pinned source pointer, opaque destination token, and byte count, then returns an opaque completion event. `TrackedCudaTransfer` couples that event with the `TransferLease` that retains the source allocation. `poll_complete` and `wait_complete` release the lease only after the adapter confirms completion. An adapter must treat submission errors as proof that no transfer was enqueued; if submission state is uncertain, it must drain/reconcile the stream before returning an error.
+Added a CUDA-facing contract without adding a CUDA dependency. `CudaContextOwner` and `CudaContext` retain the native context; `CudaDeviceAllocationOwner` and `CudaDeviceBuffer` bind one allocation to that context. `CudaTransferAdapter` receives the pinned source pointer and a borrowed context-bound destination, then returns an opaque completion event. The adapter's stable context identity must match the destination context, and the requested byte count must fit both endpoints.
 
-Dropping a tracked transfer while it is still in flight intentionally detaches the submitted record in `TransferCoordinator`; the record and pinned source remain retained. The caller should retain the transfer ID and reconcile it after backend completion. This avoids use-after-free at the cost of an explicit recovery obligation.
+`TrackedCudaTransfer` couples the event with a `TransferLease` whose coordinator record retains a composite owner for the pinned source and destination/context. `poll_complete` and `wait_complete` release that composite only after the adapter confirms completion. Dropping a tracked transfer while it is still in flight detaches the record; the process-level `TransferCoordinator` and event-reconciliation owner must remain alive until completion is reconciled.
 
-The interface does not implement CUDA. A concrete adapter still needs real device allocation ownership, stream selection, async copy submission, event query/wait, error/drain handling, and device-context lifetime management. D2H is not yet supported by this adapter.
+Submission ownership is marked before calling the adapter, so there is no fallible host bookkeeping transition after DMA may have been queued. An adapter must guarantee that a submission error means no transfer was enqueued; uncertain submission state must be drained/reconciled before returning an error.
+
+The interface does not implement CUDA. A concrete adapter still needs native context creation/destruction, device allocation/free, stream selection, async copy submission, event query/wait, error/drain handling, and D2H support.
 
 The process-level `PinnedHostMemoryManager` now owns the shared `ResourceBudget` and provider, while each allocation remains an independently reference-counted buffer so asynchronous transfer ownership can outlive its originating request.
 
