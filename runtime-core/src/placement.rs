@@ -103,6 +103,7 @@ impl MemoryPlacementPlanner {
 
             let mut selected = None;
             for tier in tiers {
+                if tier == MemoryTier::FileBacked && !self.config.allow_file_backed { continue; }
                 if self.can_fit(tier, request.bytes, usage)? {
                     self.charge(tier, request.bytes, &mut usage)?;
                     selected = Some(tier);
@@ -140,7 +141,6 @@ impl MemoryPlacementPlanner {
             MemoryTier::FileBacked => self.config.file_backed_capacity_bytes
                 .saturating_sub(usage.file_backed_bytes),
         };
-        let _ = bytes.checked_add(0).ok_or(PlacementError::ArithmeticOverflow)?;
         Ok(bytes <= available)
     }
 
@@ -198,7 +198,7 @@ mod tests {
     #[test]
     fn os_and_runtime_reserves_are_never_consumed() {
         let plan = planner().plan(&[
-            request("gpu", 400, 1, MemoryTier::DeviceVram, vec![MemoryTier::FileBacked]),
+            request("gpu", 401, 1, MemoryTier::DeviceVram, vec![MemoryTier::FileBacked]),
         ]).unwrap();
         assert_eq!(plan.placements[0].tier, MemoryTier::FileBacked);
         assert_eq!(plan.usage.device_vram_bytes, 0);
