@@ -3544,7 +3544,7 @@ pub(crate) async fn create_agent_run_asset_job_in_writer_transaction(
     .await
     .map_err(|error| error.to_string())?;
     agent_control::record_event_in_transaction_owned(
-        &mut connection,
+        &mut *connection,
         command.project_id.clone(),
         command.event_type,
         Some(command.run_id.clone()),
@@ -11639,7 +11639,7 @@ pub(crate) async fn finalize_agent_run_in_writer_transaction(
             completion_judge_required_for_run(dispatched_task_count, mapped_acceptance_count);
         let candidate_results = Value::Array(compact_action_results(&results));
         match crate::engineering_intelligence::record_completion_judgement_in_transaction(
-            &mut connection,
+            &mut *connection,
             project_id.clone(),
             run_id.clone(),
             "completed".to_owned(),
@@ -11788,7 +11788,7 @@ pub(crate) async fn finalize_agent_run_in_writer_transaction(
     .await
     .map_err(|error| error.to_string())?;
     if let Err(error) = agent_control::record_event_in_transaction_owned(
-        &mut connection,
+        &mut *connection,
         project_id.clone(),
         "agent_run.finalized".to_owned(),
         Some(run_id.clone()),
@@ -12505,7 +12505,7 @@ pub(crate) async fn create_agent_run_in_writer_transaction(
         }
     }
     agent_control::record_event_in_transaction_owned(
-        &mut connection,
+        &mut *connection,
         command.project_id.clone(),
         "agent_run.started".to_owned(),
         Some(command.run_id.clone()),
@@ -13673,7 +13673,7 @@ pub(crate) async fn attach_agent_run_verification_in_writer_transaction(
         return Err("CONFLICT: Verification can only be attached after the Agent Run has stopped and all linked Patch Batches have left the approval state".into());
     }
     let has_pending_patch = agent_run_has_pending_patch(
-        &mut connection,
+        &mut *connection,
         command.project_id.clone(),
         command.run_id.clone(),
     )
@@ -13710,7 +13710,7 @@ pub(crate) async fn attach_agent_run_verification_in_writer_transaction(
         return Err("CONFLICT: Compiler Check started before the latest Agent Run or Patch Batch state change. Run a new check and attach that result.".into());
     }
     if !claim_verification_check(
-        &mut connection,
+        &mut *connection,
         command.project_id.clone(),
         command.run_id.clone(),
         command.check_id.clone(),
@@ -13804,7 +13804,7 @@ pub(crate) async fn attach_agent_run_verification_in_writer_transaction(
     .map_err(|error| format!("Could not load Patch Batches for verification lineage: {error}"))?;
     for batch_id in linked_batches {
         crate::semantic_repair_lineage::record_in_transaction(
-            &mut connection,
+            &mut *connection,
             &command.project_id,
             None,
             &batch_id,
@@ -13827,7 +13827,7 @@ pub(crate) async fn attach_agent_run_verification_in_writer_transaction(
         .map_err(|error| format!("Repair verification lineage recording failed: {error}"))?;
     }
     agent_control::record_event_in_transaction_owned(
-        &mut connection,
+        &mut *connection,
         command.project_id.clone(),
         "agent_run.verification_attached".to_owned(),
         Some(command.run_id.clone()),
@@ -22119,7 +22119,7 @@ pub(crate) async fn submit_agent_arbitration_label_in_writer_transaction(
     .await
     .map_err(|error| error.to_string())?;
     crate::cross_system_ledger::append_trusted_event_in_transaction(
-        &mut connection,
+        &mut *connection,
         &command.project_id,
         crate::cross_system_ledger::EventIngestRequest {
             source: "agent".into(),
