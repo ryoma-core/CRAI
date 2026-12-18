@@ -416,10 +416,10 @@ mod tests {
         assert_eq!(budget.snapshot().pinned_host_ram_reserved_bytes, 48);
         assert_eq!(device_drops.load(Ordering::SeqCst), 0);
         assert_eq!(context_drops.load(Ordering::SeqCst), 0);
-        assert_eq!(tracked.poll_complete(adapter.as_ref()).unwrap(), false);
+        assert_eq!(tracked.poll_complete().unwrap(), false);
         assert_eq!(transfers.snapshot().in_flight_bytes, 48);
         adapter.complete.store(true, Ordering::SeqCst);
-        assert_eq!(tracked.poll_complete(adapter.as_ref()).unwrap(), true);
+        assert_eq!(tracked.poll_complete().unwrap(), true);
         drop(tracked);
         assert_eq!(transfers.snapshot().in_flight_bytes, 0);
         assert_eq!(budget.snapshot().pinned_host_ram_reserved_bytes, 0);
@@ -557,30 +557,29 @@ pub trait CudaTransferAdapter: Send + Sync {
 pub struct TrackedCudaTransfer {
     event: CudaTransferEvent,
     lease: Option<TransferLease>,
+    adapter: Arc<dyn CudaTransferAdapter>,
 }
 impl std::fmt::Debug for TrackedCudaTransfer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TrackedCudaTransfer").field("event", &self.event).field("lease", &self.lease).finish()
+        f.debug_struct("TrackedCudaTransfer")
+            .field("event", &self.event)
+            .field("lease", &self.lease)
+            .field("adapter_context", &self.adapter.context_id())
+            .finish()
     }
 }
 impl TrackedCudaTransfer {
     pub fn event(&self) -> CudaTransferEvent { self.event }
     pub fn transfer_id(&self) -> Option<crate::transfer::TransferId> { self.lease.as_ref().map(TransferLease::id) }
 
-    pub fn poll_complete(
-        &mut self,
-        adapter: &dyn CudaTransferAdapter,
-    ) -> Result<bool, CudaTransferError> {
-        if !adapter.is_complete(self.event)? { return Ok(false); }
+    pub fn poll_complete(&mut self) -> Result<bool, CudaTransferError> {
+        if !self.adapter.is_complete(self.event)? { return Ok(false); }
         if let Some(lease) = self.lease.take() { lease.complete()?; }
         Ok(true)
     }
 
-    pub fn wait_complete(
-        &mut self,
-        adapter: &dyn CudaTransferAdapter,
-    ) -> Result<(), CudaTransferError> {
-        adapter.wait(self.event)?;
+    pub fn wait_complete(&mut self) -> Result<(), CudaTransferError> {
+        self.adapter.wait(self.event)?;
         if let Some(lease) = self.lease.take() { lease.complete()?; }
         Ok(())
     }
@@ -640,6 +639,6 @@ impl PinnedHostBuffer {
                 return Err(error);
             }
         };
-        Ok(TrackedCudaTransfer { event, lease: Some(lease) })
+        Ok(TrackedCudaTransfer { event, lease: Some(lease), adapter })
     }
 }
