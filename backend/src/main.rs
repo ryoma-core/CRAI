@@ -4707,16 +4707,14 @@ fn runtime_model_metadata(props: &Value) -> Value {
         .filter(|name| !name.is_empty())
         .unwrap_or_default();
 
-    let quantization = file_name
-        .split(['-', '.'])
-        .find(|part| {
-            part.len() >= 2
-                && part.starts_with('Q')
-                && part
-                    .as_bytes()
-                    .get(1)
-                    .is_some_and(|digit| digit.is_ascii_digit())
-        });
+    let quantization = file_name.split(['-', '.']).find(|part| {
+        part.len() >= 2
+            && part.starts_with('Q')
+            && part
+                .as_bytes()
+                .get(1)
+                .is_some_and(|digit| digit.is_ascii_digit())
+    });
 
     let model_alias = props
         .get("model_alias")
@@ -6542,9 +6540,7 @@ async fn verify_knowledge_answer_semantics(
         .and_then(Value::as_str)
         .unwrap_or_default();
     let mut extracted = Vec::new();
-    for sentence in
-        answer.split(['.', '!', '?', '\n', '。', '！', '？'])
-    {
+    for sentence in answer.split(['.', '!', '?', '\n', '。', '！', '？']) {
         let claim = strip_answer_citation_markers(sentence)
             .trim_start_matches(|character: char| matches!(character, '#' | '-' | '*' | '>'))
             .trim()

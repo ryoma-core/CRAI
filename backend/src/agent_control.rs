@@ -205,32 +205,32 @@ pub async fn record_event_in_transaction_as_owned(
     actor: String,
     details: Value,
 ) -> Result<(), sqlx::Error> {
-        let actor = actor.trim().to_owned();
-        if actor.is_empty() || actor.len() > 128 {
-            return Err(sqlx::Error::Protocol(
-                "Audit actor must contain 1..=128 bytes".to_string(),
-            ));
-        }
-        let previous: Option<String> = sqlx::query_scalar(
+    let actor = actor.trim().to_owned();
+    if actor.is_empty() || actor.len() > 128 {
+        return Err(sqlx::Error::Protocol(
+            "Audit actor must contain 1..=128 bytes".to_string(),
+        ));
+    }
+    let previous: Option<String> = sqlx::query_scalar(
             "SELECT event_hash FROM project_execution_audit WHERE project_id = ? ORDER BY rowid DESC LIMIT 1"
         )
         .bind(project_id.clone())
         .fetch_optional(&mut *conn)
         .await?;
-        let created_at = now();
-        let id = Uuid::new_v4().to_string();
-        let details_json = details.to_string();
-        let event_hash = audit_event_hash_v2(
-            &id,
-            &project_id,
-            &event_type,
-            resource_id.as_deref(),
-            &actor,
-            previous.as_deref(),
-            created_at,
-            &details_json,
-        );
-        sqlx::query(
+    let created_at = now();
+    let id = Uuid::new_v4().to_string();
+    let details_json = details.to_string();
+    let event_hash = audit_event_hash_v2(
+        &id,
+        &project_id,
+        &event_type,
+        resource_id.as_deref(),
+        &actor,
+        previous.as_deref(),
+        created_at,
+        &details_json,
+    );
+    sqlx::query(
             "INSERT INTO project_execution_audit(id,project_id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?)"
         )
         .bind(id)
@@ -244,7 +244,7 @@ pub async fn record_event_in_transaction_as_owned(
         .bind(created_at)
         .execute(&mut *conn)
         .await?;
-        Ok(())
+    Ok(())
 }
 
 pub fn record_event_in_transaction<'a>(
@@ -372,26 +372,26 @@ async fn append_audit_owned(
     actor: String,
     details: Value,
 ) -> Result<(), sqlx::Error> {
-        let previous: Option<String> = sqlx::query_scalar(
+    let previous: Option<String> = sqlx::query_scalar(
             "SELECT event_hash FROM project_execution_audit WHERE project_id = ? ORDER BY rowid DESC LIMIT 1"
         )
         .bind(project_id.clone())
         .fetch_optional(&mut *conn)
         .await?;
-        let created_at = now();
-        let id = Uuid::new_v4().to_string();
-        let details_json = details.to_string();
-        let event_hash = audit_event_hash_v2(
-            &id,
-            &project_id,
-            &event_type,
-            resource_id.as_deref(),
-            &actor,
-            previous.as_deref(),
-            created_at,
-            &details_json,
-        );
-        sqlx::query(
+    let created_at = now();
+    let id = Uuid::new_v4().to_string();
+    let details_json = details.to_string();
+    let event_hash = audit_event_hash_v2(
+        &id,
+        &project_id,
+        &event_type,
+        resource_id.as_deref(),
+        &actor,
+        previous.as_deref(),
+        created_at,
+        &details_json,
+    );
+    sqlx::query(
             "INSERT INTO project_execution_audit(id,project_id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?)"
         )
         .bind(id)
@@ -405,7 +405,7 @@ async fn append_audit_owned(
         .bind(created_at)
         .execute(&mut *conn)
         .await?;
-        Ok(())
+    Ok(())
 }
 
 #[cfg(test)]
