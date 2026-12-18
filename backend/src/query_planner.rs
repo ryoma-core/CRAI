@@ -425,7 +425,7 @@ fn extract_ordered_subgoals(question: &str) -> Vec<String> {
         clause = clause.trim_start_matches(|ch: char| {
             ch.is_whitespace() || matches!(ch, ':' | ',' | ';' | '.' | '-' | '>' | '→')
         });
-        clause = clause.trim_end_matches(|ch: char| matches!(ch, ',' | ';' | '.'));
+        clause = clause.trim_end_matches([',', ';', '.']);
         if clause.chars().count() >= 3 {
             clauses.push(clause.to_string());
         }
@@ -479,11 +479,7 @@ fn extract_list_item(line: &str) -> Option<String> {
         }
 
         let rest = &trimmed[digit_count..];
-        if let Some(rest) = rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") ")) {
-            rest
-        } else {
-            return None;
-        }
+        rest.strip_prefix(". ").or_else(|| rest.strip_prefix(") "))?
     };
 
     let item = without_marker.trim();

@@ -659,7 +659,7 @@ mod tests {
 
         let results = index.search("Windows kernel syscall", 10);
 
-        assert!(results.len() >= 1);
+        assert!(!results.is_empty());
 
         for pair in results.windows(2) {
             assert!(pair[0].score >= pair[1].score);

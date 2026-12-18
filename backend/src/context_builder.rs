@@ -886,7 +886,7 @@ pub fn validate_response(response: &mut Value, citations: &[CitationSource]) {
                 continue;
             };
             for sentence in answer
-                .split(|character| matches!(character, '.' | '!' | '?' | '\n' | '。' | '！' | '？'))
+                .split(['.', '!', '?', '\n', '。', '！', '？'])
             {
                 let cited = extract_citation_ids(sentence);
                 if cited.is_empty() {
