@@ -9,7 +9,7 @@ use crate::{
         GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
     },
     budget::ResourceBudget,
-    lifecycle::{LifecycleError, ModelLifecycle, ModelSnapshot, ModelState},
+    lifecycle::{LifecycleError, ModelLifecycle, ModelOperation, ModelOperationKind, ModelSnapshot, ModelState},
     scheduler::{
         RequestClass, RequestScheduler, RequestTicket, ScheduledRequest, SchedulerConfig,
         SchedulerError, SchedulerSnapshot,
@@ -96,11 +96,42 @@ pub struct RuntimeSnapshot {
 struct InFlightGuard {
     state: Arc<Mutex<RuntimeState>>,
     ticket: RequestTicket,
+    cancellation: CancellationFlag,
 }
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
+        // Dropping run_next must not silently abandon a backend request.
+        self.cancellation.cancel();
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         state.in_flight.remove(&self.ticket);
+    }
+}
+
+struct ModelOperationGuard {
+    lifecycle: ModelLifecycle,
+    operation: Option<ModelOperation>,
+}
+impl ModelOperationGuard {
+    fn new(lifecycle: ModelLifecycle, operation: ModelOperation) -> Self {
+        Self { lifecycle, operation: Some(operation) }
+    }
+
+    fn complete(mut self, result: Result<(), String>) -> Result<ModelSnapshot, LifecycleError> {
+        let operation = self.operation.take().expect("operation guard is active");
+        match operation.kind() {
+            ModelOperationKind::Load => self.lifecycle.complete_load(operation, result),
+            ModelOperationKind::Unload => self.lifecycle.complete_unload(operation, result),
+        }
+    }
+}
+impl Drop for ModelOperationGuard {
+    fn drop(&mut self) {
+        let Some(operation) = self.operation.take() else { return; };
+        let failure = Err("backend operation future was dropped; physical model residency is uncertain".to_owned());
+        match operation.kind() {
+            ModelOperationKind::Load => { let _ = self.lifecycle.complete_load(operation, failure); }
+            ModelOperationKind::Unload => { let _ = self.lifecycle.complete_unload(operation, failure); }
+        }
     }
 }
 
@@ -132,11 +163,12 @@ impl RuntimeCore {
             operation
         };
 
+        let operation = ModelOperationGuard::new(self.lifecycle.clone(), operation);
         match self.backend.load(&spec).await {
-            Ok(()) => Ok(self.lifecycle.complete_load(operation, Ok(()))?),
+            Ok(()) => Ok(operation.complete(Ok(()))?),
             Err(error) => {
                 let message = error.message().to_owned();
-                let _ = self.lifecycle.complete_load(operation, Err(message));
+                let _ = operation.complete(Err(message));
                 Err(RuntimeError::Backend(error))
             }
         }
@@ -153,16 +185,17 @@ impl RuntimeCore {
             self.lifecycle.begin_unload(model_id)?
         };
 
+        let operation = ModelOperationGuard::new(self.lifecycle.clone(), operation);
         match self.backend.unload(model_id).await {
             Ok(()) => {
                 let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
-                let snapshot = self.lifecycle.complete_unload(operation, Ok(()))?;
+                let snapshot = operation.complete(Ok(()))?;
                 state.models.remove(model_id);
                 Ok(snapshot)
             }
             Err(error) => {
                 let message = error.message().to_owned();
-                let _ = self.lifecycle.complete_unload(operation, Err(message));
+                let _ = operation.complete(Err(message));
                 Err(RuntimeError::Backend(error))
             }
         }
@@ -232,7 +265,11 @@ impl RuntimeCore {
             (scheduled, queued, cancellation)
         };
 
-        let _guard = InFlightGuard { state: self.gate.clone(), ticket: scheduled.ticket };
+        let _guard = InFlightGuard {
+            state: self.gate.clone(),
+            ticket: scheduled.ticket,
+            cancellation: cancellation.clone(),
+        };
         let stats = self.backend.generate(queued.request, cancellation, sink).await?;
         Ok(Some((scheduled, stats)))
     }
