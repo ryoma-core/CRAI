@@ -117,11 +117,13 @@ See [log.txt](./log.txt) for the current implementation and verification record.
 - A fake provider exercises ownership and accounting contracts only; actual CUDA pinning, DMA, event polling, and D2H support remain unimplemented.
 
 
-### CUDA H2D adapter contract
+### CUDA context, device allocation, and H2D lifetime contract
 
-- Added `CudaTransferAdapter`, opaque device/event tokens, and `TrackedCudaTransfer`. The adapter boundary describes asynchronous Host-to-Device submission plus event query/wait without linking a CUDA runtime into the core.
-- Submission first reserves bounded transfer capacity and retains the pinned source. The transfer is marked submitted only after the adapter returns a completion event. Polling or waiting releases the retained source only after completion is confirmed.
-- Dropping a tracked submitted transfer intentionally leaves its coordinator record detached and its memory retained. An owner that abandons tracking must retain the transfer ID and explicitly reconcile completion through the coordinator; never free the source based only on host-side scope exit.
-- This is a contract and fake-adapter test only. No concrete CUDA API calls, device allocation, stream, DMA, or CUDA event implementation exists yet.
+- Added `CudaContextOwner` / `CudaContext` and `CudaDeviceAllocationOwner` / `CudaDeviceBuffer`. A device allocation is bound to one stable context identity, and construction rejects mismatched context ownership.
+- `CudaDeviceBuffer` owns both the backend allocation and its context. Its field drop order releases the allocation before the context, so a native free operation can still use the live context.
+- `CudaTransferAdapter` validates that it is operating on the destination's context. The transfer coordinator retains both the pinned Host source and the destination allocation/context until the completion event confirms that DMA no longer accesses either endpoint.
+- Submission ownership is marked before entering the backend. An adapter error must guarantee that no DMA was queued; otherwise it must drain/reconcile before returning. If bookkeeping reconciliation fails, the submitted record remains detached and retains both endpoints rather than risking early release.
+- Dropping a tracked submitted transfer leaves its coordinator record and both endpoints retained. The owner must preserve the transfer ID and explicitly reconcile completion.
+- This is still an ownership contract plus fake-adapter tests only. No concrete CUDA API calls, allocation, stream, DMA, event, device reset, or backend integration exists yet.
 
-The process-level `PinnedHostMemoryManager` now owns the shared `ResourceBudget` and provider, while each allocation remains an independently reference-counted buffer so asynchronous transfer ownership can outlive its originating request.
+The process-level `PinnedHostMemoryManager` owns the shared `ResourceBudget` and provider. Each pinned allocation remains independently reference-counted and can outlive its originating request while an asynchronous transfer owns it.
