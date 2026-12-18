@@ -422,7 +422,7 @@ async fn shared_resource_admission_limit(pool: &SqlitePool, configured: usize) -
     }
     let adaptive = match severity {
         "critical" => 1,
-        "warning" => ((configured + 1) / 2).max(1),
+        "warning" => configured.div_ceil(2).max(1),
         _ => configured,
     };
     adaptive.min(configured).max(1)
@@ -1173,7 +1173,7 @@ impl RuntimeManager {
     pub fn set_resource_pressure(&self, severity: &str) {
         let (severity_rank, limit) = match severity {
             "critical" => (2, 1),
-            "warning" => (1, ((self.max_in_flight + 1) / 2).max(1)),
+            "warning" => (1, self.max_in_flight.div_ceil(2).max(1)),
             "normal" => (0, self.max_in_flight),
             // Partial telemetry must not clear a known pressure state, nor
             // extend it forever. The previous decision expires on its own.
@@ -3292,12 +3292,12 @@ mod resource_admission_tests {
         manager.set_resource_pressure("warning");
         assert_eq!(
             manager.effective_in_flight_limit(),
-            ((maximum + 1) / 2).max(1)
+            maximum.div_ceil(2).max(1)
         );
         manager.set_resource_pressure("normal");
         assert_eq!(
             manager.effective_in_flight_limit(),
-            ((maximum + 1) / 2).max(1),
+            maximum.div_ceil(2).max(1),
             "warning-to-normal transition is held during cooldown"
         );
         manager
