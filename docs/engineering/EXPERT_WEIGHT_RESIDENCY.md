@@ -110,7 +110,7 @@ The dispatch contract explicitly separates execution availability from hot-cache
 - A large high-priority request that cannot fit the current in-flight byte budget does not block smaller requests that can fit. Queue heap storage is compacted on priority upgrades and cancellation so stale nodes cannot grow without bound.
 - Added Windows-only `runtime-core/src/host_staging.rs` with `HostStagingBuffer`. It allocates pageable `Vec<u8>` storage only after reserving the shared Host RAM budget, supports copying a mapped Expert tensor, and releases the reservation with the final owner.
 - `HostStagingBuffer::retain_for_host_to_device` hands an `Arc<HostStagingBuffer>` to `TransferCoordinator`. The transfer lease therefore retains the actual staging allocation and its budget lease until completion is reported. This method reserves lifetime/accounting only; it does not pin pages or submit a CUDA transfer.
-- Pinned Host RAM remains deliberately unimplemented until a backend-specific allocator and unpin/completion contract are selected. Ordinary pageable staging is not mislabeled as pinned memory.
+- The backend-neutral pinned-memory ownership contract now exists, but a concrete backend allocator, unregister/free implementation, and measured pinning policy remain unimplemented. Ordinary pageable staging is not mislabeled as pinned memory.
 - Source-level tests cover queue bounds, priority/FIFO, queued and in-flight deduplication, head-of-line avoidance, lease cleanup, Host RAM quotas, and transfer-retained staging. Tests are authored but not run.
 
 
