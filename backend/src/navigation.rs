@@ -73,11 +73,10 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     {
         eprintln!("Legacy Navigation FTS cleanup deferred: {error}");
     }
-    if let Err(error) = sqlx::query(
-        "DELETE FROM navigation_source_catalog WHERE source_kind='knowledge_chunk'",
-    )
-    .execute(pool)
-    .await
+    if let Err(error) =
+        sqlx::query("DELETE FROM navigation_source_catalog WHERE source_kind='knowledge_chunk'")
+            .execute(pool)
+            .await
     {
         eprintln!("Legacy per-Chunk Navigation catalog cleanup deferred: {error}");
     }
@@ -904,9 +903,7 @@ pub async fn search_knowledge_chunk_refs(
         let document_id: String = row
             .try_get("native_id")
             .map_err(|error| error.to_string())?;
-        let source_path: String = row
-            .try_get("display_label")
-            .unwrap_or_default();
+        let source_path: String = row.try_get("display_label").unwrap_or_default();
         let metadata_raw: String = row
             .try_get("metadata_json")
             .map_err(|error| error.to_string())?;
@@ -932,14 +929,16 @@ pub async fn search_knowledge_chunk_refs(
             if total_bytes_read >= MAX_TOTAL_ITEM_SEARCH_BYTES {
                 break;
             }
-            if document_id.len() != 64
-                || !document_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+            if document_id.len() != 64 || !document_id.bytes().all(|byte| byte.is_ascii_hexdigit())
             {
                 continue;
             }
-            if !generation_id.strip_prefix("generation-").is_some_and(|suffix| {
-                suffix.len() == 64 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
-            }) {
+            if !generation_id
+                .strip_prefix("generation-")
+                .is_some_and(|suffix| {
+                    suffix.len() == 64 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+            {
                 continue;
             }
             let artifact_path = root
@@ -988,9 +987,7 @@ pub async fn search_knowledge_chunk_refs(
                     .get("chunk_index")
                     .and_then(Value::as_u64)
                     .unwrap_or(u64::MAX);
-                if chunk_id.is_empty()
-                    || chunk_id != format!("{document_id}:{chunk_index}")
-                {
+                if chunk_id.is_empty() || chunk_id != format!("{document_id}:{chunk_index}") {
                     continue;
                 }
                 let content = chunk
@@ -1036,9 +1033,7 @@ pub async fn search_knowledge_chunk_refs(
 
 fn parse_knowledge_chunk_reference(chunk_id: &str) -> Option<(String, usize)> {
     let (document_id, chunk_index) = chunk_id.rsplit_once(':')?;
-    if document_id.len() != 64
-        || !document_id.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
+    if document_id.len() != 64 || !document_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
     Some((document_id.to_string(), chunk_index.parse().ok()?))
@@ -1052,8 +1047,7 @@ pub async fn load_knowledge_chunk_batch_bounded(
 ) -> Result<Vec<crate::retriever::RetrievedChunk>, String> {
     let mut selected = Vec::with_capacity(refs.len());
     for reference in refs {
-        let Some((document_id, chunk_index)) =
-            parse_knowledge_chunk_reference(&reference.chunk_id)
+        let Some((document_id, chunk_index)) = parse_knowledge_chunk_reference(&reference.chunk_id)
         else {
             continue;
         };
@@ -1088,12 +1082,7 @@ pub async fn load_knowledge_chunk_batch_bounded(
         if chunk_index >= chunk_count {
             continue;
         }
-        selected.push((
-            reference.clone(),
-            document_id,
-            generation_id,
-            chunk_index,
-        ));
+        selected.push((reference.clone(), document_id, generation_id, chunk_index));
     }
 
     let root = knowledge_root.to_path_buf();
@@ -1397,12 +1386,8 @@ pub async fn search(
             let Some(row) = row else {
                 continue;
             };
-            let generation_id: String = row
-                .try_get("namespace")
-                .unwrap_or_default();
-            let source_path: String = row
-                .try_get("display_label")
-                .unwrap_or_default();
+            let generation_id: String = row.try_get("namespace").unwrap_or_default();
+            let source_path: String = row.try_get("display_label").unwrap_or_default();
             hits.push(json!({
                 "source_kind":"knowledge_chunk",
                 "source_id":reference.chunk_id,
@@ -1878,7 +1863,9 @@ fn load_generation_chunk_by_index(
     // generation and artifact fields are the authority for this bounded read.
     // Avoid reopening/parsing the full Generation manifest for every Chunk.
     let generation_dir = knowledge_root.join("Generations").join(generation_id);
-    let artifact_path = generation_dir.join("documents").join(format!("{document_id}.jsonl"));
+    let artifact_path = generation_dir
+        .join("documents")
+        .join(format!("{document_id}.jsonl"));
     let file = fs::File::open(&artifact_path)
         .map_err(|error| format!("Knowledge Item artifact open failed: {error}"))?;
     let mut reader = BufReader::new(file);
@@ -2123,7 +2110,8 @@ pub async fn resolve(
             let metadata: Value = serde_json::from_str(&metadata_json)
                 .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
             let expected_artifact = format!("documents/{document_id}.jsonl");
-            if metadata.get("artifact").and_then(Value::as_str) != Some(expected_artifact.as_str()) {
+            if metadata.get("artifact").and_then(Value::as_str) != Some(expected_artifact.as_str())
+            {
                 return Err(error(
                     StatusCode::CONFLICT,
                     "Knowledge Item artifact locator mismatch",
@@ -2134,7 +2122,10 @@ pub async fn resolve(
                 .and_then(Value::as_u64)
                 .unwrap_or(0) as usize;
             if chunk_index >= chunk_count {
-                return Err(error(StatusCode::NOT_FOUND, "Knowledge Chunk index is outside the Item"));
+                return Err(error(
+                    StatusCode::NOT_FOUND,
+                    "Knowledge Chunk index is outside the Item",
+                ));
             }
             load_generation_chunk_by_index(
                 &state.knowledge_root,
@@ -2529,7 +2520,11 @@ mod tests {
         });
         let item_dir = generation_dir.join("documents");
         fs::create_dir_all(&item_dir).unwrap();
-        fs::write(item_dir.join(format!("{document_id}.jsonl")), format!("{chunk}\n")).unwrap();
+        fs::write(
+            item_dir.join(format!("{document_id}.jsonl")),
+            format!("{chunk}\n"),
+        )
+        .unwrap();
 
         let resolved = load_generation_chunk_by_index(
             &root,
@@ -2752,7 +2747,9 @@ mod tests {
         });
         fs::create_dir_all(generation_dir.join("documents")).unwrap();
         fs::write(
-            generation_dir.join("documents").join(format!("{document_id}.jsonl")),
+            generation_dir
+                .join("documents")
+                .join(format!("{document_id}.jsonl")),
             format!("{chunk}\n"),
         )
         .unwrap();
@@ -2786,14 +2783,10 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(legacy_chunk_rows, 0);
-        let ranked = search_knowledge_chunk_refs(
-            &pool,
-            &root,
-            vec!["docs Navigation fixture".into()],
-            5,
-        )
-            .await
-            .unwrap();
+        let ranked =
+            search_knowledge_chunk_refs(&pool, &root, vec!["docs Navigation fixture".into()], 5)
+                .await
+                .unwrap();
         assert_eq!(ranked.len(), 1);
         assert_eq!(ranked[0].chunk_id, format!("{document_id}:0"));
         let loaded = load_knowledge_chunk_batch_bounded(

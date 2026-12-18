@@ -11883,7 +11883,9 @@ async fn search_knowledge(
     .map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"Navigation Item catalog count failed","details":error.to_string()})),
+            Json(
+                json!({"error":"Navigation Item catalog count failed","details":error.to_string()}),
+            ),
         )
     })?;
     let ranked = navigation::search_knowledge_chunk_refs(
