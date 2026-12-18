@@ -1419,3 +1419,15 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Added an integration assertion to the Navigation catalog synchronization test: verify persisted byte offset/length, FTS search by Chunk body text, and bounded direct Chunk resolution.
 - Commits: `c7cb7a5bde0e184db8e58c944320f7abf909e948` (FTS5 index), `f8db39b8ea09f6d9450f2652c3f0d210027e82ea` (FTS5/locator integration test), `1cd071e5ca6904ce160870e9bf54d901bf7b26c8` and `4e90e076fa4c6c6126226db1a6ee3069cd8e22a4` (Chat no longer uses Retriever telemetry), `324139f2b13733cac4a2458c4cbd7f07d0886e6b` (public Knowledge search API migration), `431a4b477b88b602a11b6062a52ee58e9075440e` (status APIs), `a5eaf83402206e0a38bab2d1c5cafda7b2d66449` (Sync monitor stage).
 - Verification is not complete: no matching GitHub Actions run has been returned for the migration commits. The only status check returned for the test commit is a Vercel failure caused by its reported build-rate limit; it is not a Backend Rust test result. Windows `cargo fmt`, `cargo check`, Clippy, tests, and Release build remain required before deployment.
+
+
+## Retriever-free AppState and explicit offline evaluation isolation (2026-12-18)
+
+- Removed the process-wide Retriever field from AppState, its startup initialization, and its test fixtures. Backend runtime handlers no longer access state.retriever.
+- Chat uses SQLite FTS5 candidate search and Navigation byte-range Chunk reads. Chat's retrieval trace and vector-channel metadata explicitly report the Navigation/FTS5 path.
+- The general Knowledge Search API shares the Navigation FTS5 + bounded direct-read implementation. The legacy vector-only search endpoint returns HTTP 410 rather than querying an in-memory ANN Retriever.
+- Legacy Intent Top-K and retrieval-evaluation endpoints use an explicit on-demand evaluation loader. A Retriever is constructed only when an operator invokes those offline evaluation APIs; this path is not used by startup, Chat, Navigation, Sync, or normal Knowledge Search.
+- Embedding status and Knowledge index status report Generation artifact readiness, Catalog Chunk count, and FTS searchable Chunk count without a runtime Retriever.
+- Added a 4 MiB hard upper bound to direct Chunk locator reads, including Navigation resolve, preventing malformed locator metadata from causing unbounded allocations.
+- FTS5 indexes Chunk content in bounded batches (100 rows or approximately 4 MiB content per batch); Chunk bodies remain in immutable Generation JSONL and are loaded only by byte-range locator.
+- Windows format/check/Clippy/tests/Release build remain required before deployment.
