@@ -8347,7 +8347,7 @@ async fn chat(
     if let Some(query) = user_query.clone() {
         query_execution_id = Some(Uuid::new_v4().to_string());
         retrieval_run_id = Some(Uuid::new_v4().to_string());
-        let retriever = state.retriever.read().await.clone();
+        let retriever = retriever::Retriever::new();
         // Translate Korean once with the already-loaded General model before
         // planning/retrieval. Keep the original query untouched for conversation
         // history and final response language.
