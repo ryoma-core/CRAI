@@ -97,7 +97,8 @@ async fn flush_navigation_chunk_batch(
           updated_at=CURRENT_TIMESTAMP",
     );
     let mut statement = sqlx::query(&query);
-    for (document_id, chunk_id, source_path, generation, byte_offset, byte_length, _) in rows.iter() {
+    for (document_id, chunk_id, source_path, generation, byte_offset, byte_length, _) in rows.iter()
+    {
         statement = statement
             .bind(document_id)
             .bind(chunk_id)
@@ -140,7 +141,9 @@ async fn flush_navigation_chunk_batch(
          (generation_id,document_id,chunk_id,source_path,content) VALUES ",
     );
     for index in 0..rows.len() {
-        if index > 0 { fts_query.push(','); }
+        if index > 0 {
+            fts_query.push(',');
+        }
         fts_query.push_str("(?,?,?,?,?)");
     }
     let mut fts_statement = sqlx::query(&fts_query);
@@ -152,7 +155,9 @@ async fn flush_navigation_chunk_batch(
             .bind(source_path)
             .bind(content);
     }
-    fts_statement.execute(&mut *tx).await
+    fts_statement
+        .execute(&mut *tx)
+        .await
         .map_err(|error| format!("Navigation Knowledge FTS batch failed: {error}"))?;
     rows.clear();
     Ok(())
@@ -301,27 +306,44 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
         .execute(&mut *connection)
         .await
         .map_err(|error| format!("Navigation Knowledge FTS reset failed: {error}"))?;
-    let mut batch: Vec<(String, String, String, String, u64, u64, String)> = Vec::with_capacity(100);
+    let mut batch: Vec<(String, String, String, String, u64, u64, String)> =
+        Vec::with_capacity(100);
     let mut batch_content_bytes = 0usize;
     let mut line_buffer = Vec::new();
     let mut line_number = 0usize;
     loop {
-        let byte_offset = reader.stream_position()
+        let byte_offset = reader
+            .stream_position()
             .map_err(|error| format!("Knowledge chunks position read failed: {error}"))?;
         line_buffer.clear();
-        let bytes_read = reader.read_until(b'\n', &mut line_buffer)
-            .map_err(|error| format!("Knowledge chunks read failed at line {}: {error}", line_number + 1))?;
-        if bytes_read == 0 { break; }
+        let bytes_read = reader
+            .read_until(b'\n', &mut line_buffer)
+            .map_err(|error| {
+                format!(
+                    "Knowledge chunks read failed at line {}: {error}",
+                    line_number + 1
+                )
+            })?;
+        if bytes_read == 0 {
+            break;
+        }
         line_number += 1;
-        let byte_length = line_buffer.iter().rev()
+        let byte_length = line_buffer
+            .iter()
+            .rev()
             .skip_while(|byte| **byte == b'\n' || **byte == b'\r')
             .count() as u64;
-        if line_buffer.iter().all(u8::is_ascii_whitespace) { continue; }
+        if line_buffer.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
         let line = std::str::from_utf8(&line_buffer)
-            .map_err(|error| format!("Knowledge chunks UTF-8 decode failed at line {line_number}: {error}"))?
+            .map_err(|error| {
+                format!("Knowledge chunks UTF-8 decode failed at line {line_number}: {error}")
+            })?
             .trim_end_matches(['\r', '\n']);
-        let chunk: Value = serde_json::from_str(line)
-            .map_err(|error| format!("Knowledge chunk parse failed at line {line_number}: {error}"))?;
+        let chunk: Value = serde_json::from_str(line).map_err(|error| {
+            format!("Knowledge chunk parse failed at line {line_number}: {error}")
+        })?;
         let chunk_id = chunk.get("chunk_id").and_then(Value::as_str).unwrap_or("");
         let document_id = chunk
             .get("document_id")
@@ -344,10 +366,18 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
             generation_id.clone(),
             byte_offset,
             byte_length,
-            chunk.get("content").and_then(Value::as_str).unwrap_or("").to_string(),
+            chunk
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
         ));
         batch_content_bytes = batch_content_bytes.saturating_add(
-            chunk.get("content").and_then(Value::as_str).map(str::len).unwrap_or(0)
+            chunk
+                .get("content")
+                .and_then(Value::as_str)
+                .map(str::len)
+                .unwrap_or(0),
         );
         if batch.len() >= 100 || batch_content_bytes >= 4 * 1024 * 1024 {
             let flushed = batch.len();
@@ -978,13 +1008,22 @@ pub async fn search_knowledge_chunk_refs(
 ) -> Result<Vec<crate::retriever::RankedChunkRef>, String> {
     let mut ranked = std::collections::HashMap::<String, f64>::new();
     for query in queries {
-        let terms = query.split_whitespace()
-            .map(|token| token.chars().filter(|character| character.is_alphanumeric()).collect::<String>())
+        let terms = query
+            .split_whitespace()
+            .map(|token| {
+                token
+                    .chars()
+                    .filter(|character| character.is_alphanumeric())
+                    .collect::<String>()
+            })
             .filter(|token| token.chars().count() > 1)
             .take(16)
             .collect::<Vec<_>>();
-        if terms.is_empty() { continue; }
-        let match_query = terms.iter()
+        if terms.is_empty() {
+            continue;
+        }
+        let match_query = terms
+            .iter()
             .map(|term| format!("\"{}\"", term.replace('"', "")))
             .collect::<Vec<_>>()
             .join(" OR ");
@@ -996,18 +1035,29 @@ pub async fn search_knowledge_chunk_refs(
         )
         .bind(match_query)
         .bind(limit.min(MAX_LIMIT) as i64)
-        .fetch_all(pool).await.map_err(|error| error.to_string())?;
+        .fetch_all(pool)
+        .await
+        .map_err(|error| error.to_string())?;
         for row in rows {
             let chunk_id: String = row.try_get("chunk_id").map_err(|error| error.to_string())?;
             let rank: f64 = row.try_get("rank").unwrap_or(0.0);
             let score = 1.0 / (1.0 + rank.abs());
-            ranked.entry(chunk_id).and_modify(|value| *value = value.max(score)).or_insert(score);
+            ranked
+                .entry(chunk_id)
+                .and_modify(|value| *value = value.max(score))
+                .or_insert(score);
         }
     }
-    let mut results = ranked.into_iter()
+    let mut results = ranked
+        .into_iter()
         .map(|(chunk_id, score)| crate::retriever::RankedChunkRef { chunk_id, score })
         .collect::<Vec<_>>();
-    results.sort_by(|left, right| right.score.total_cmp(&left.score).then_with(|| left.chunk_id.cmp(&right.chunk_id)));
+    results.sort_by(|left, right| {
+        right
+            .score
+            .total_cmp(&left.score)
+            .then_with(|| left.chunk_id.cmp(&right.chunk_id))
+    });
     results.truncate(limit.min(MAX_LIMIT));
     Ok(results)
 }
@@ -1025,42 +1075,106 @@ pub async fn load_knowledge_chunk_batch_bounded(
              WHERE source_kind='knowledge_chunk' AND native_id=? ORDER BY updated_at DESC LIMIT 1",
         )
         .bind(&reference.chunk_id)
-        .fetch_optional(pool).await.map_err(|error| error.to_string())?;
-        let Some(row) = row else { continue; };
-        let document_id: String = row.try_get("namespace").map_err(|error| error.to_string())?;
-        let raw: String = row.try_get("metadata_json").map_err(|error| error.to_string())?;
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| error.to_string())?;
+        let Some(row) = row else {
+            continue;
+        };
+        let document_id: String = row
+            .try_get("namespace")
+            .map_err(|error| error.to_string())?;
+        let raw: String = row
+            .try_get("metadata_json")
+            .map_err(|error| error.to_string())?;
         let metadata: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
         let locator = metadata.get("locator").ok_or("Chunk locator missing")?;
-        let generation_id = locator.get("generation_id").and_then(Value::as_str).ok_or("Chunk Generation ID missing")?.to_string();
-        let byte_offset = locator.get("byte_offset").and_then(Value::as_u64).ok_or("Chunk byte offset missing")?;
-        let byte_length = locator.get("byte_length").and_then(Value::as_u64).ok_or("Chunk byte length missing")?;
-        if byte_length as usize > max_source_bytes { continue; }
-        selected.push((reference.clone(), document_id, generation_id, byte_offset, byte_length));
+        let generation_id = locator
+            .get("generation_id")
+            .and_then(Value::as_str)
+            .ok_or("Chunk Generation ID missing")?
+            .to_string();
+        let byte_offset = locator
+            .get("byte_offset")
+            .and_then(Value::as_u64)
+            .ok_or("Chunk byte offset missing")?;
+        let byte_length = locator
+            .get("byte_length")
+            .and_then(Value::as_u64)
+            .ok_or("Chunk byte length missing")?;
+        if byte_length as usize > max_source_bytes {
+            continue;
+        }
+        selected.push((
+            reference.clone(),
+            document_id,
+            generation_id,
+            byte_offset,
+            byte_length,
+        ));
     }
     let root = knowledge_root.to_path_buf();
     tokio::task::spawn_blocking(move || {
         let mut chunks = Vec::with_capacity(selected.len());
         for (reference, document_id, generation_id, offset, length) in selected {
-            if let Some(value) = load_generation_chunk(&root, &generation_id, &document_id, &reference.chunk_id, offset, length)? {
-                let content = value.get("content").and_then(Value::as_str).unwrap_or_default().to_string();
+            if let Some(value) = load_generation_chunk(
+                &root,
+                &generation_id,
+                &document_id,
+                &reference.chunk_id,
+                offset,
+                length,
+            )? {
+                let content = value
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
                 chunks.push(crate::retriever::RetrievedChunk {
                     chunk_id: reference.chunk_id,
                     document_id,
-                    source_path: value.get("source_path").and_then(Value::as_str).unwrap_or_default().to_string(),
-                    extension: value.get("extension").and_then(Value::as_str).unwrap_or_default().to_string(),
-                    category: value.get("category").and_then(Value::as_str).unwrap_or("General").to_string(),
-                    subcategory: value.get("subcategory").and_then(Value::as_str).unwrap_or("Unclassified").to_string(),
-                    source_size_bytes: value.get("source_size_bytes").and_then(Value::as_u64).unwrap_or(content.len() as u64),
-                    chunk_index: value.get("chunk_index").and_then(Value::as_u64).unwrap_or(0) as usize,
+                    source_path: value
+                        .get("source_path")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    extension: value
+                        .get("extension")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    category: value
+                        .get("category")
+                        .and_then(Value::as_str)
+                        .unwrap_or("General")
+                        .to_string(),
+                    subcategory: value
+                        .get("subcategory")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Unclassified")
+                        .to_string(),
+                    source_size_bytes: value
+                        .get("source_size_bytes")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(content.len() as u64),
+                    chunk_index: value
+                        .get("chunk_index")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as usize,
                     content,
                     score: reference.score,
                     generation_id: Some(generation_id),
-                    source_sha256: value.get("source_sha256").and_then(Value::as_str).map(str::to_owned),
+                    source_sha256: value
+                        .get("source_sha256")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
                 });
             }
         }
         Ok::<_, String>(chunks)
-    }).await.map_err(|error| format!("Chunk batch reader task failed: {error}"))?
+    })
+    .await
+    .map_err(|error| format!("Chunk batch reader task failed: {error}"))?
 }
 
 pub async fn search_for_agent(
@@ -1771,17 +1885,27 @@ fn load_generation_chunk(
     let artifact_path = generation_dir.join("chunks.jsonl");
     let mut file = fs::File::open(&artifact_path)
         .map_err(|error| format!("Knowledge chunks artifact open failed: {error}"))?;
-    let file_length = file.metadata()
-        .map_err(|error| format!("Knowledge chunks artifact metadata failed: {error}"))?.len();
-    let end = byte_offset.checked_add(byte_length)
+    let file_length = file
+        .metadata()
+        .map_err(|error| format!("Knowledge chunks artifact metadata failed: {error}"))?
+        .len();
+    let end = byte_offset
+        .checked_add(byte_length)
         .ok_or_else(|| "Knowledge Chunk locator range overflow".to_string())?;
     if byte_length == 0 || byte_length > MAX_CHUNK_LOCATOR_BYTES || end > file_length {
-        return Err("Knowledge Chunk locator is outside the Generation artifact or exceeds the read budget".into());
+        return Err(
+            "Knowledge Chunk locator is outside the Generation artifact or exceeds the read budget"
+                .into(),
+        );
     }
     file.seek(SeekFrom::Start(byte_offset))
         .map_err(|error| format!("Knowledge Chunk seek failed: {error}"))?;
-    let mut bytes = vec![0u8; usize::try_from(byte_length)
-        .map_err(|_| "Knowledge Chunk locator length exceeds addressable memory".to_string())?];
+    let mut bytes = vec![
+        0u8;
+        usize::try_from(byte_length).map_err(|_| {
+            "Knowledge Chunk locator length exceeds addressable memory".to_string()
+        })?
+    ];
     file.read_exact(&mut bytes)
         .map_err(|error| format!("Knowledge Chunk read failed: {error}"))?;
     let chunk: Value = serde_json::from_slice(&bytes)
@@ -1981,25 +2105,53 @@ pub async fn resolve(
             .fetch_optional(&state.agent_db)
             .await
             .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?
-            .ok_or_else(|| error(StatusCode::NOT_FOUND, "Knowledge Chunk is not in the Navigation catalog"))?;
-            let metadata_json: String = catalog_row.try_get("metadata_json")
+            .ok_or_else(|| {
+                error(
+                    StatusCode::NOT_FOUND,
+                    "Knowledge Chunk is not in the Navigation catalog",
+                )
+            })?;
+            let metadata_json: String = catalog_row
+                .try_get("metadata_json")
                 .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
             let metadata: Value = serde_json::from_str(&metadata_json)
                 .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            let locator = metadata.get("locator")
+            let locator = metadata
+                .get("locator")
                 .ok_or_else(|| error(StatusCode::CONFLICT, "Knowledge Chunk locator is missing"))?;
             if locator.get("generation_id").and_then(Value::as_str) != Some(generation_id)
                 || locator.get("artifact").and_then(Value::as_str) != Some("chunks.jsonl")
             {
-                return Err(error(StatusCode::CONFLICT, "Knowledge Chunk locator generation mismatch"));
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "Knowledge Chunk locator generation mismatch",
+                ));
             }
-            let byte_offset = locator.get("byte_offset").and_then(Value::as_u64)
-                .ok_or_else(|| error(StatusCode::CONFLICT, "Knowledge Chunk byte offset is missing"))?;
-            let byte_length = locator.get("byte_length").and_then(Value::as_u64)
-                .ok_or_else(|| error(StatusCode::CONFLICT, "Knowledge Chunk byte length is missing"))?;
+            let byte_offset = locator
+                .get("byte_offset")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| {
+                    error(
+                        StatusCode::CONFLICT,
+                        "Knowledge Chunk byte offset is missing",
+                    )
+                })?;
+            let byte_length = locator
+                .get("byte_length")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| {
+                    error(
+                        StatusCode::CONFLICT,
+                        "Knowledge Chunk byte length is missing",
+                    )
+                })?;
             load_generation_chunk(
-                &state.knowledge_root, generation_id, document_id, &request.source_id,
-                byte_offset, byte_length,
+                &state.knowledge_root,
+                generation_id,
+                document_id,
+                &request.source_id,
+                byte_offset,
+                byte_length,
             )
             .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?
             .map(|chunk| {
@@ -2388,17 +2540,38 @@ mod tests {
         fs::write(generation_dir.join("chunks.jsonl"), &chunk_line).unwrap();
 
         let resolved = load_generation_chunk(
-            &root, &generation_id, &document_id, &chunk_id, 0, chunk_line.len() as u64,
+            &root,
+            &generation_id,
+            &document_id,
+            &chunk_id,
+            0,
+            chunk_line.len() as u64,
         )
         .unwrap()
         .unwrap();
         assert_eq!(resolved["content"], "fn main() {}");
+        assert!(load_generation_chunk(
+            &root,
+            &generation_id,
+            &"c".repeat(64),
+            &chunk_id,
+            0,
+            chunk_line.len() as u64
+        )
+        .is_err());
+        assert!(load_generation_chunk(
+            &root,
+            "../outside",
+            &document_id,
+            &chunk_id,
+            0,
+            chunk_line.len() as u64
+        )
+        .is_err());
         assert!(
-            load_generation_chunk(&root, &generation_id, &"c".repeat(64), &chunk_id, 0, chunk_line.len() as u64)
+            load_generation_chunk(&root, &generation_id, &document_id, &chunk_id, u64::MAX, 8)
                 .is_err()
         );
-        assert!(load_generation_chunk(&root, "../outside", &document_id, &chunk_id, 0, chunk_line.len() as u64).is_err());
-        assert!(load_generation_chunk(&root, &generation_id, &document_id, &chunk_id, u64::MAX, 8).is_err());
         let _ = fs::remove_dir_all(root);
     }
 
@@ -2598,7 +2771,8 @@ mod tests {
         let offset = locator["byte_offset"].as_u64().unwrap() as usize;
         let length = locator["byte_length"].as_u64().unwrap() as usize;
         let artifact = fs::read(generation_dir.join("chunks.jsonl")).unwrap();
-        let located_chunk: Value = serde_json::from_slice(&artifact[offset..offset + length]).unwrap();
+        let located_chunk: Value =
+            serde_json::from_slice(&artifact[offset..offset + length]).unwrap();
         assert_eq!(located_chunk["chunk_id"], format!("{document_id}:0"));
         assert_eq!(located_chunk["content"], "Navigation fixture content");
         let ranked = search_knowledge_chunk_refs(&pool, vec!["Navigation fixture".into()], 5)
@@ -2607,7 +2781,10 @@ mod tests {
         assert_eq!(ranked.len(), 1);
         assert_eq!(ranked[0].chunk_id, format!("{document_id}:0"));
         let loaded = load_knowledge_chunk_batch_bounded(
-            &pool, &root, &ranked, crate::retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
+            &pool,
+            &root,
+            &ranked,
+            crate::retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
         )
         .await
         .unwrap();

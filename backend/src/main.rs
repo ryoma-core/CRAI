@@ -1614,15 +1614,29 @@ struct EmbeddingTestRequest {
 async fn embedding_status(State(state): State<Arc<AppState>>) -> Json<Value> {
     let provider = state.embedding_provider.as_ref();
     let generation_id = tokio::fs::read_to_string(
-        state.knowledge_root.join("State").join("active-generation.txt"),
-    ).await.ok().map(|value| value.trim().to_string()).filter(|value| !value.is_empty());
-    let generation_dir = generation_id.as_ref().map(|id| state.knowledge_root.join("Generations").join(id));
-    let primary_artifact_ready = generation_dir.as_ref().is_some_and(|path| path.join("embeddings.jsonl").is_file());
-    let secondary_artifact_ready = generation_dir.as_ref().is_some_and(|path| path.join("embeddings.secondary.jsonl").is_file());
+        state
+            .knowledge_root
+            .join("State")
+            .join("active-generation.txt"),
+    )
+    .await
+    .ok()
+    .map(|value| value.trim().to_string())
+    .filter(|value| !value.is_empty());
+    let generation_dir = generation_id
+        .as_ref()
+        .map(|id| state.knowledge_root.join("Generations").join(id));
+    let primary_artifact_ready = generation_dir
+        .as_ref()
+        .is_some_and(|path| path.join("embeddings.jsonl").is_file());
+    let secondary_artifact_ready = generation_dir
+        .as_ref()
+        .is_some_and(|path| path.join("embeddings.secondary.jsonl").is_file());
     let secondary_url_configured = env::var_os("CRAI_EMBEDDING_SECONDARY_URL").is_some();
     let secondary_model = env::var("CRAI_EMBEDDING_SECONDARY_MODEL").ok();
     let secondary_embedding_configured = secondary_url_configured && secondary_model.is_some();
-    let secondary_embedding_configuration_valid = secondary_url_configured == secondary_model.is_some();
+    let secondary_embedding_configuration_valid =
+        secondary_url_configured == secondary_model.is_some();
     Json(json!({
         "provider_configured":provider.is_some(),
         "provider_model":provider.map(|value| value.model_id()),
@@ -1809,10 +1823,15 @@ async fn knowledge_index_status(State(state): State<Arc<AppState>>) -> Json<Valu
     let status = state.knowledge_status.read().await.clone();
     let indexed_chunks: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM navigation_source_catalog WHERE source_kind='knowledge_chunk'",
-    ).fetch_one(&state.agent_db).await.unwrap_or(0);
-    let searchable_chunks: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM navigation_knowledge_fts",
-    ).fetch_one(&state.agent_db).await.unwrap_or(0);
+    )
+    .fetch_one(&state.agent_db)
+    .await
+    .unwrap_or(0);
+    let searchable_chunks: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM navigation_knowledge_fts")
+            .fetch_one(&state.agent_db)
+            .await
+            .unwrap_or(0);
     Json(json!({
         "status":status,
         "indexed_chunks":indexed_chunks,
@@ -4315,8 +4334,13 @@ async fn load_retriever_for_offline_evaluation(
     state: &AppState,
 ) -> Result<retriever::Retriever, String> {
     let generation_id = tokio::fs::read_to_string(
-        state.knowledge_root.join("State").join("active-generation.txt"),
-    ).await.map_err(|error| format!("Active Generation pointer unavailable: {error}"))?;
+        state
+            .knowledge_root
+            .join("State")
+            .join("active-generation.txt"),
+    )
+    .await
+    .map_err(|error| format!("Active Generation pointer unavailable: {error}"))?;
     let generation_id = generation_id.trim().to_string();
     if generation_id.is_empty()
         || generation_id.contains('/')
@@ -4326,7 +4350,10 @@ async fn load_retriever_for_offline_evaluation(
     {
         return Err("Active Generation ID is invalid".into());
     }
-    let generation_dir = state.knowledge_root.join("Generations").join(&generation_id);
+    let generation_dir = state
+        .knowledge_root
+        .join("Generations")
+        .join(&generation_id);
     let chunks_path = generation_dir.join("chunks.jsonl");
     let embeddings_path = generation_dir.join("embeddings.jsonl");
     let primary_provider = configured_embedding_provider();
@@ -4335,19 +4362,29 @@ async fn load_retriever_for_offline_evaluation(
         .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"));
     tokio::task::spawn_blocking(move || {
         retriever::Retriever::load_generation_with_providers(
-            &chunks_path, &embeddings_path, primary_provider, secondary_provider, ann_enabled,
+            &chunks_path,
+            &embeddings_path,
+            primary_provider,
+            secondary_provider,
+            ann_enabled,
         )
-    }).await.map_err(|error| format!("Offline evaluation Retriever task failed: {error}"))?
+    })
+    .await
+    .map_err(|error| format!("Offline evaluation Retriever task failed: {error}"))?
 }
 
 async fn run_intent_top_k_evaluation(
     State(state): State<Arc<AppState>>,
     Json(request): Json<IntentTopKEvaluationRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let retriever = load_retriever_for_offline_evaluation(&state).await.map_err(|error| (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(json!({"error":"Offline evaluation index unavailable","details":error})),
-    ))?;
+    let retriever = load_retriever_for_offline_evaluation(&state)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error":"Offline evaluation index unavailable","details":error})),
+            )
+        })?;
     let report = intent_evaluation::run_profiles(&retriever, request.dataset, request.profiles)
         .await
         .map_err(|error| {
@@ -4587,10 +4624,14 @@ async fn run_evaluation(
             ))?
     };
 
-    let retriever = load_retriever_for_offline_evaluation(&state).await.map_err(|error| (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(json!({"error":"Offline evaluation index unavailable","details":error})),
-    ))?;
+    let retriever = load_retriever_for_offline_evaluation(&state)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error":"Offline evaluation index unavailable","details":error})),
+            )
+        })?;
     let top_k = request.top_k;
     let retrieval_mode = request.retrieval_mode;
 
@@ -8351,8 +8392,15 @@ async fn chat(
         query_execution_id = Some(Uuid::new_v4().to_string());
         retrieval_run_id = Some(Uuid::new_v4().to_string());
         let active_generation_id = tokio::fs::read_to_string(
-            state.knowledge_root.join("State").join("active-generation.txt"),
-        ).await.ok().map(|value| value.trim().to_string()).filter(|value| !value.is_empty());
+            state
+                .knowledge_root
+                .join("State")
+                .join("active-generation.txt"),
+        )
+        .await
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
         // Translate Korean once with the already-loaded General model before
         // planning/retrieval. Keep the original query untouched for conversation
         // history and final response language.
@@ -8678,11 +8726,17 @@ async fn chat(
 
         // SQLite FTS5 ranks Chunk identities; bodies are loaded only after selection.
         let ranked_chunk_refs = navigation::search_knowledge_chunk_refs(
-            &state.agent_db, queries.clone(), retrieval_top_k,
-        ).await.map_err(|error| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"Navigation catalog search failed","details":error})),
-        ))?;
+            &state.agent_db,
+            queries.clone(),
+            retrieval_top_k,
+        )
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"Navigation catalog search failed","details":error})),
+            )
+        })?;
         let retrieval_trace = retriever::RetrievalRunTrace {
             channel_hits: Vec::new(),
             channel_metrics: Vec::new(),
@@ -8754,12 +8808,18 @@ async fn chat(
                 .enumerate()
             {
                 let chunk_batch = navigation::load_knowledge_chunk_batch_bounded(
-                    &state.agent_db, &state.knowledge_root, ranked_batch,
+                    &state.agent_db,
+                    &state.knowledge_root,
+                    ranked_batch,
                     retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
-                ).await.map_err(|error| (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error":"Navigation Chunk batch read failed","details":error})),
-                ))?;
+                )
+                .await
+                .map_err(|error| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error":"Navigation Chunk batch read failed","details":error})),
+                    )
+                })?;
                 if chunk_batch.len() != ranked_batch.len() {
                     eprintln!(
                         "Cognitive Workspace batch {} skipped {} unavailable/oversized Chunk body record(s).",
@@ -9009,17 +9069,18 @@ async fn chat(
         // When the Workspace is ready, do not re-read source Chunk bodies
         // from SQLite for selection. Evidence is materialized from Elasticsearch
         // below; local bounded loading remains the optional-mode fallback.
-        let mut chunks = if workspace_evidence_ready {
-            Vec::<retriever::RetrievedChunk>::new()
-        } else {
-            navigation::load_knowledge_chunk_batch_bounded(
+        let mut chunks =
+            if workspace_evidence_ready {
+                Vec::<retriever::RetrievedChunk>::new()
+            } else {
+                navigation::load_knowledge_chunk_batch_bounded(
                 &state.agent_db, &state.knowledge_root, &selected_ranked_refs,
                 retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
             ).await.map_err(|error| (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({"error":"Navigation selected Chunk read failed","details":error})),
             ))?
-        };
+            };
         if !workspace_evidence_ready {
             for candidate_id in &candidate_ids {
                 if let Some(archive) = archive_chunks
@@ -9127,18 +9188,17 @@ async fn chat(
                 "retrieval_route_plan": retrieval_route_plan.as_json()
             }),
         );
-        let retrieval_status =
-            if knowledge_candidate_count == 0 && active_generation_id.is_none() {
-                "failed"
-            } else if knowledge_candidate_count == 0 && archive_fallback_count > 0 {
-                "partial"
-            } else if knowledge_candidate_count == 0 {
-                "no_results"
-            } else if !retrieval_trace.fallback_reasons.is_empty() {
-                "partial"
-            } else {
-                "complete"
-            };
+        let retrieval_status = if knowledge_candidate_count == 0 && active_generation_id.is_none() {
+            "failed"
+        } else if knowledge_candidate_count == 0 && archive_fallback_count > 0 {
+            "partial"
+        } else if knowledge_candidate_count == 0 {
+            "no_results"
+        } else if !retrieval_trace.fallback_reasons.is_empty() {
+            "partial"
+        } else {
+            "complete"
+        };
         retrieval_run_metadata = Some(json!({
             "status": retrieval_status,
             "knowledge_candidate_count": knowledge_candidate_count,
@@ -11132,8 +11192,7 @@ async fn run_knowledge_pipeline(
     );
     if stats.reused_active_generation {
         let active_pointer = knowledge_root.join("State").join("active-generation.txt");
-        let active_generation = std::fs::read_to_string(&active_pointer)
-            .unwrap_or_default();
+        let active_generation = std::fs::read_to_string(&active_pointer).unwrap_or_default();
         let active_generation_matches = active_generation.trim() == stats.generation_id;
         if active_generation_matches {
             if track_sync_job {
@@ -11793,29 +11852,50 @@ async fn search_knowledge(
     let indexed_chunks: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM navigation_source_catalog WHERE source_kind='knowledge_chunk'",
     )
-    .fetch_one(&state.agent_db).await.map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({"error":"Navigation catalog count failed","details":error.to_string()})),
-    ))?;
+    .fetch_one(&state.agent_db)
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"Navigation catalog count failed","details":error.to_string()})),
+        )
+    })?;
     let ranked = navigation::search_knowledge_chunk_refs(
-        &state.agent_db, vec![query.clone()], request.top_k,
-    ).await.map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({"error":"Navigation FTS search failed","details":error})),
-    ))?;
+        &state.agent_db,
+        vec![query.clone()],
+        request.top_k,
+    )
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"Navigation FTS search failed","details":error})),
+        )
+    })?;
     let results = navigation::load_knowledge_chunk_batch_bounded(
-        &state.agent_db, &state.knowledge_root, &ranked,
+        &state.agent_db,
+        &state.knowledge_root,
+        &ranked,
         retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
-    ).await.map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({"error":"Navigation Chunk read failed","details":error})),
-    ))?;
-    let response_results: Vec<Value> = results.into_iter().map(|result| json!({
-        "chunk_id":result.chunk_id,"document_id":result.document_id,
-        "source_path":result.source_path,"extension":result.extension,
-        "source_size_bytes":result.source_size_bytes,"chunk_index":result.chunk_index,
-        "score":result.score,"content":result.content
-    })).collect();
+    )
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"Navigation Chunk read failed","details":error})),
+        )
+    })?;
+    let response_results: Vec<Value> = results
+        .into_iter()
+        .map(|result| {
+            json!({
+                "chunk_id":result.chunk_id,"document_id":result.document_id,
+                "source_path":result.source_path,"extension":result.extension,
+                "source_size_bytes":result.source_size_bytes,"chunk_index":result.chunk_index,
+                "score":result.score,"content":result.content
+            })
+        })
+        .collect();
     Ok(Json(json!({
         "query":query,"retrieval_mode":"sqlite_fts5_navigation_catalog",
         "indexed_chunks":indexed_chunks,"total_results":response_results.len(),
@@ -11823,7 +11903,6 @@ async fn search_knowledge(
         "results":response_results
     })))
 }
-
 
 async fn search_knowledge_vector_only(
     State(_state): State<Arc<AppState>>,
@@ -11844,7 +11923,6 @@ async fn search_knowledge_vector_only(
         })),
     ))
 }
-
 
 #[cfg(test)]
 mod refresh_schedule_tests {
