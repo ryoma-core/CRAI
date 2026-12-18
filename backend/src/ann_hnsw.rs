@@ -842,14 +842,14 @@ pub fn paired_search_after_reload(
 ) -> Result<Vec<crate::ann_evaluation::AnnQueryMeasurement>, String> {
     let ef_search = HNSW_EF_SEARCH.max(k.saturating_add(1));
     paired_search_after_reload_with_ef(PairedAnnSearchWithEf {
-        artifact_path: artifact_path,
-        embeddings_path: embeddings_path,
-        generation_id: generation_id,
-        embedding_model_id: embedding_model_id,
-        query_ids: query_ids,
-        query_vectors: query_vectors,
-        k: k,
-        ef_search: ef_search,
+        artifact_path,
+        embeddings_path,
+        generation_id,
+        embedding_model_id,
+        query_ids,
+        query_vectors,
+        k,
+        ef_search,
     })
 }
 
@@ -1146,14 +1146,14 @@ pub async fn run_query_set_benchmark_with_ef(
         return Err("Query embedding count/dimensions do not match Query Set".into());
     }
     let mut measurements = paired_search_after_reload_with_ef(PairedAnnSearchWithEf {
-        artifact_path: artifact_path,
-        embeddings_path: embeddings_path,
-        generation_id: generation_id,
+        artifact_path,
+        embeddings_path,
+        generation_id,
         embedding_model_id: provider.model_id(),
         query_ids: &query_ids,
         query_vectors: &query_vectors,
         k: query_set.k,
-        ef_search: ef_search,
+        ef_search,
     })?;
     for (measurement, case) in measurements.iter_mut().zip(query_set.cases.iter()) {
         if case.label_status == crate::ann_dataset::RelevanceLabelStatus::Reviewed {
@@ -1235,14 +1235,14 @@ pub async fn run_hnsw_ef_sweep(
         return Err("HNSW ef sweep query embedding count/dimensions mismatch".into());
     }
     let paired_sweep = paired_search_after_reload_ef_sweep(PairedAnnEfSweep {
-        artifact_path: artifact_path,
-        embeddings_path: embeddings_path,
-        generation_id: generation_id,
+        artifact_path,
+        embeddings_path,
+        generation_id,
         embedding_model_id: provider.model_id(),
         query_ids: &query_ids,
         query_vectors: &query_vectors,
         k: query_set.k,
-        ef_search_values: ef_search_values,
+        ef_search_values,
     })?;
     let mut entries = Vec::with_capacity(paired_sweep.len());
     for (ef_search, mut measurements) in paired_sweep {
