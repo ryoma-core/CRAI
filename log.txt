@@ -1619,3 +1619,5 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - These are syntax-only Rust struct initializer simplifications. No values, evaluation order, ownership, or runtime behavior were changed.
 - The warning locations originate from CI #1005's pre-refactor source snapshot. The current source was edited by matching the compiler-suggested `field: field` initializer form, not by blindly editing stale line numbers.
 - Validation is pending on the current master tree. CI #1005 is historical and does not validate these changes. No runtime startup, Knowledge Sync, or persistent Knowledge data mutation was performed.
+
+- Validation trigger for the shorthand batch: this non-`[skip ci]` log-only commit is intended to start the Windows workflow against the exact current `master` tree. It does not alter source or runtime data.
