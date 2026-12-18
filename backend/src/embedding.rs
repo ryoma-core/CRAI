@@ -598,7 +598,7 @@ impl EmbeddingStore {
             })?;
             loaded_records += 1;
 
-            if report_progress && loaded_records % 100_000 == 0 {
+            if report_progress && loaded_records.is_multiple_of(100_000) {
                 eprintln!(
                     "Embedding store load progress: path={}, records={}, bytes={}, elapsed_secs={:.1}",
                     path.display(),
