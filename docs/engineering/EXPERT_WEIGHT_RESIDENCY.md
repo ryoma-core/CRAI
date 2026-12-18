@@ -37,14 +37,14 @@ The runtime must not count mapped virtual bytes as resident RAM. Telemetry must 
 - `ExpertWeightManifest` stores a model-adapter-supplied inventory of expert tensor names and absolute file byte ranges.
 - Manifest registration rejects empty/unknown extents, duplicate tensor names, duplicate expert descriptors, overflow, and ranges outside the declared file size.
 - The manifest does not guess model tensor naming conventions. A Nemotron-specific adapter must be based on the actual model architecture and inspected model metadata.
-- Existing Windows `WeightManager` provides read-only whole-file mapping and bounded zero-copy regions. It is not yet connected to the manifest or expert cache.
+- Existing Windows `WeightManager` provides read-only section handles and bounded, zero-copy windowed regions. Each requested file range is aligned to the OS allocation granularity; only that view is mapped, and clones retain the view/section/file lifetime. It is not yet connected to the manifest or expert cache.
 
 ## Explicit non-claims
 
 This is not yet a working Nemotron Expert Offload engine. The following are not implemented:
 - Nemotron-specific tensor-name-to-layer/expert mapping.
 - Router output integration and expert prefetch prediction.
-- Partial/windowed file mapping and page-residency feedback.
+- Page-residency feedback and measured working-set/page-fault telemetry.
 - Host expert execution, pinned staging allocation, CUDA DMA, kernels, and event-driven GPU cache eviction.
 - Real hardware telemetry and measured latency/throughput.
 - llama.cpp or native backend integration for this expert path.
@@ -58,3 +58,13 @@ Do not put Expert tensors in Set Database. Keep model tensors in a dedicated imm
 ## Open design choice
 
 The initial file-backed policy can use Windows demand-paged mmap as the canonical cold tier, with bounded pinned staging only for transfers. An explicit pageable Host RAM expert cache may be added if measurements show it improves reuse enough to justify duplicate memory. Keep this choice measurement-driven; do not duplicate mmap-backed pages preemptively.
+
+
+## Windowed mapping implementation update
+
+- Replaced whole-file `MapViewOfFile` with a read-only section handle plus per-region views.
+- `WeightManager::region` validates the requested file range, aligns the underlying view offset to the allocation granularity returned by `GetSystemInfo`, and maps only the requested range plus its alignment prefix.
+- `MappedRegion` exposes the exact requested byte slice, not the aligned prefix. Cloned regions share one RAII view; the view retains the section/file owner and is unmapped after the final clone drops.
+- The file length is tracked as `u64`, so the entire model no longer needs to fit in one process-sized slice. Individual windows remain bounded by Rust's slice/address-space limits.
+- This reduces the runtime's mapped virtual view to the ranges it actually requests. It does not guarantee those pages are resident in RAM, eliminate OS page faults, or provide page-residency telemetry.
+- Source-level Windows tests cover unaligned ranges, exact byte exposure, bounds, zero-length rejection, read sharing, and lifetime. They were authored but not executed.
