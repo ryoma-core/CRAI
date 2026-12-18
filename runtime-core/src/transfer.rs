@@ -70,6 +70,10 @@ struct TransferRecord {
     detached: bool,
     // Retains staging/pinned-buffer ownership until completion is confirmed.
     _resource: Arc<dyn Any + Send + Sync>,
+    // Self-keepalive: if every external coordinator owner disappears while DMA
+    // is submitted, preserve State and its resources rather than freeing them.
+    // Removing the record on completion breaks this intentional cycle.
+    _keepalive: Arc<Mutex<State>>,
 }
 #[derive(Default)]
 struct State {
@@ -130,7 +134,14 @@ impl TransferCoordinator {
         state.next_id = raw_id.checked_add(1).unwrap_or(0);
         let id = TransferId(raw_id);
         let resource: Arc<dyn Any + Send + Sync> = resource;
-        state.records.insert(id, TransferRecord { direction, bytes, submitted: false, detached: false, _resource: resource });
+        state.records.insert(id, TransferRecord {
+            direction,
+            bytes,
+            submitted: false,
+            detached: false,
+            _resource: resource,
+            _keepalive: self.state.clone(),
+        });
         state.in_flight_bytes = next_bytes;
         Ok(TransferLease { coordinator: self.clone(), id, active: true })
     }
@@ -280,6 +291,33 @@ impl Drop for TransferLease {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn submitted_resources_survive_loss_of_all_but_one_coordinator_owner() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct DropCounter(Arc<AtomicUsize>);
+        impl Drop for DropCounter {
+            fn drop(&mut self) { self.0.fetch_add(1, Ordering::SeqCst); }
+        }
+
+        let drops = Arc::new(AtomicUsize::new(0));
+        let coordinator = TransferCoordinator::default();
+        let watcher = coordinator.clone();
+        let lease = coordinator.begin(
+            TransferDirection::HostToDevice,
+            8,
+            Arc::new(DropCounter(drops.clone())),
+        ).unwrap();
+        let id = lease.id();
+        lease.mark_submitted().unwrap();
+        drop(lease);
+        drop(coordinator);
+
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+        watcher.complete(id).unwrap();
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+    }
 
     #[test]
     fn shutdown_closes_admission_and_waits_for_detached_submissions() {
