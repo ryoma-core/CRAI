@@ -587,6 +587,7 @@ pub enum CudaTransferError {
     ContextShuttingDown,
     ContextShutdownTimeout { live_allocations: usize },
     ShutdownNotStarted,
+    ShutdownAlreadyStarted,
     Transfer(TransferError),
     Backend(String),
 }
@@ -600,6 +601,7 @@ impl std::fmt::Display for CudaTransferError {
             Self::ContextShuttingDown => f.write_str("CUDA context is shutting down and rejects new device allocations"),
             Self::ContextShutdownTimeout { live_allocations } => write!(f, "CUDA context shutdown timed out with {live_allocations} live device allocations"),
             Self::ShutdownNotStarted => f.write_str("CUDA shutdown must be started before it can be finished"),
+            Self::ShutdownAlreadyStarted => f.write_str("CUDA shutdown has already been started"),
             Self::Transfer(error) => write!(f, "transfer coordinator error: {error}"),
             Self::Backend(message) => write!(f, "CUDA transfer backend error: {message}"),
         }
@@ -669,6 +671,77 @@ impl TrackedCudaTransfer {
         self.adapter.wait(self.event)?;
         if let Some(lease) = self.lease.take() { lease.complete()?; }
         Ok(())
+    }
+}
+
+/// Readiness report returned after submissions, transfers, allocations, and
+/// native context work have been drained. The caller must then drop all remaining
+/// CudaContext/adapter owners; native destruction occurs with the final owner.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CudaShutdownReport {
+    pub transfers: crate::transfer::TransferSnapshot,
+    pub context: CudaContextSnapshot,
+}
+
+/// Coordinates the ordered shutdown barrier for one CUDA context.
+///
+/// A completion watcher must continue polling tracked events and reconciling
+/// detached transfer IDs while finish() waits. The coordinator never guesses
+/// that a timed-out or abandoned transfer is safe to free.
+pub struct CudaShutdownCoordinator {
+    context: CudaContext,
+    transfers: TransferCoordinator,
+    adapter: Arc<dyn CudaTransferAdapter>,
+    started: bool,
+}
+impl std::fmt::Debug for CudaShutdownCoordinator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CudaShutdownCoordinator")
+            .field("context_id", &self.context.context_id())
+            .field("started", &self.started)
+            .field("transfers", &self.transfers.snapshot())
+            .field("context", &self.context.snapshot())
+            .finish()
+    }
+}
+impl CudaShutdownCoordinator {
+    pub fn new(
+        context: CudaContext,
+        transfers: TransferCoordinator,
+        adapter: Arc<dyn CudaTransferAdapter>,
+    ) -> Result<Self, CudaTransferError> {
+        if context.context_id() != adapter.context_id() {
+            return Err(CudaTransferError::DeviceContextMismatch {
+                expected: context.context_id(),
+                actual: adapter.context_id(),
+            });
+        }
+        Ok(Self { context, transfers, adapter, started: false })
+    }
+
+    /// Closes transfer admission, device-allocation admission, and backend work.
+    /// The adapter must serialize this with submissions already in progress.
+    pub fn begin_shutdown(&mut self) -> Result<crate::transfer::TransferSnapshot, CudaTransferError> {
+        if self.started { return Err(CudaTransferError::ShutdownAlreadyStarted); }
+        self.transfers.begin_shutdown();
+        self.context.begin_shutdown();
+        self.adapter.begin_shutdown()?;
+        self.started = true;
+        Ok(self.transfers.snapshot())
+    }
+
+    /// Waits for event reconciliation, then all device buffers to drop, and only
+    /// then synchronizes the native context. On timeout, ownership is preserved
+    /// and the caller may retry after the outstanding work is resolved.
+    pub fn finish(&self, timeout: Duration) -> Result<CudaShutdownReport, CudaTransferError> {
+        if !self.started { return Err(CudaTransferError::ShutdownNotStarted); }
+        self.transfers.wait_until_drained(timeout)?;
+        self.context.wait_for_allocations(timeout)?;
+        self.adapter.synchronize()?;
+        Ok(CudaShutdownReport {
+            transfers: self.transfers.snapshot(),
+            context: self.context.snapshot(),
+        })
     }
 }
 
