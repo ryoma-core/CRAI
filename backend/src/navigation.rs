@@ -1142,22 +1142,34 @@ pub async fn search(
     }
 
     if source_enabled(&request, "knowledge") {
-        let retriever = state.retriever.read().await.clone();
-        let knowledge_hits = retriever
-            .search_hybrid_queries(vec![query.to_string()], limit)
-            .await;
+        // Navigation selects candidate Chunk references from its SQLite catalog.
+        // Chunk bodies are loaded only by /resolve through the byte-range locator.
+        let rows = sqlx::query(
+            "SELECT namespace,native_id,display_label,metadata_json
+             FROM navigation_source_catalog
+             WHERE source_kind='knowledge_chunk'
+               AND lower(display_label) LIKE ?
+             ORDER BY display_label,native_id
+             LIMIT ?",
+        )
+        .bind(&pattern)
+        .bind(limit as i64)
+        .fetch_all(&state.agent_db)
+        .await
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         searched.push("knowledge".into());
-        for chunk in knowledge_hits {
+        for row in rows {
+            let metadata_json: String = row.try_get("metadata_json").unwrap_or_default();
+            let metadata = serde_json::from_str::<Value>(&metadata_json).unwrap_or(Value::Null);
+            let locator = metadata.get("locator").cloned().unwrap_or(Value::Null);
             hits.push(json!({
                 "source_kind":"knowledge_chunk",
-                "source_id":chunk.chunk_id,
-                "namespace":chunk.document_id,
-                "generation_id":chunk.generation_id,
-                "source_path":chunk.source_path,
-                "category":chunk.category,
-                "subcategory":chunk.subcategory,
-                "score":chunk.score,
-                "snippet":chunk.content.chars().take(1200).collect::<String>()
+                "source_id":row.try_get::<String,_>("native_id").unwrap_or_default(),
+                "namespace":row.try_get::<String,_>("namespace").unwrap_or_default(),
+                "generation_id":locator.get("generation_id"),
+                "source_path":row.try_get::<String,_>("display_label").unwrap_or_default(),
+                "locator":locator,
+                "snippet":metadata.get("source_path")
             }));
         }
     }
