@@ -1041,60 +1041,60 @@ pub async fn load_knowledge_chunk_batch_bounded(
 ) -> Result<Vec<crate::retriever::RetrievedChunk>, String> {
     let mut selected = Vec::with_capacity(refs.len());
     for reference in refs {
+        let Some((document_id, chunk_index)) =
+            parse_knowledge_chunk_reference(&reference.chunk_id)
+        else {
+            continue;
+        };
         let row = sqlx::query(
             "SELECT namespace,metadata_json FROM navigation_source_catalog
-             WHERE source_kind='knowledge_chunk' AND native_id=? ORDER BY updated_at DESC LIMIT 1",
+             WHERE source_kind='knowledge_item' AND native_id=?
+             ORDER BY updated_at DESC LIMIT 1",
         )
-        .bind(&reference.chunk_id)
+        .bind(&document_id)
         .fetch_optional(pool)
         .await
         .map_err(|error| error.to_string())?;
         let Some(row) = row else {
             continue;
         };
-        let document_id: String = row
+        let generation_id: String = row
             .try_get("namespace")
             .map_err(|error| error.to_string())?;
-        let raw: String = row
+        let metadata_raw: String = row
             .try_get("metadata_json")
             .map_err(|error| error.to_string())?;
-        let metadata: Value = serde_json::from_str(&raw).map_err(|error| error.to_string())?;
-        let locator = metadata.get("locator").ok_or("Chunk locator missing")?;
-        let generation_id = locator
-            .get("generation_id")
-            .and_then(Value::as_str)
-            .ok_or("Chunk Generation ID missing")?
-            .to_string();
-        let byte_offset = locator
-            .get("byte_offset")
+        let metadata: Value = serde_json::from_str(&metadata_raw)
+            .map_err(|error| format!("Knowledge Item metadata is invalid: {error}"))?;
+        let expected_artifact = format!("documents/{document_id}.jsonl");
+        if metadata.get("artifact").and_then(Value::as_str) != Some(expected_artifact.as_str()) {
+            continue;
+        }
+        let chunk_count = metadata
+            .get("chunk_count")
             .and_then(Value::as_u64)
-            .ok_or("Chunk byte offset missing")?;
-        let byte_length = locator
-            .get("byte_length")
-            .and_then(Value::as_u64)
-            .ok_or("Chunk byte length missing")?;
-        if byte_length as usize > max_source_bytes {
+            .unwrap_or(0) as usize;
+        if chunk_index >= chunk_count {
             continue;
         }
         selected.push((
             reference.clone(),
             document_id,
             generation_id,
-            byte_offset,
-            byte_length,
+            chunk_index,
         ));
     }
+
     let root = knowledge_root.to_path_buf();
     tokio::task::spawn_blocking(move || {
         let mut chunks = Vec::with_capacity(selected.len());
-        for (reference, document_id, generation_id, offset, length) in selected {
-            if let Some(value) = load_generation_chunk(
+        for (reference, document_id, generation_id, chunk_index) in selected {
+            if let Some(value) = load_generation_chunk_by_index(
                 &root,
                 &generation_id,
                 &document_id,
-                &reference.chunk_id,
-                offset,
-                length,
+                chunk_index,
+                max_source_bytes,
             )? {
                 let content = value
                     .get("content")
