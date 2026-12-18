@@ -1309,16 +1309,18 @@ pub(crate) async fn persist_agent_role_state_in_writer_transaction(
     {
         publish_terminal_role_message(
             connection,
-            command.project_id.clone(),
-            command.run_id.clone(),
-            task_id,
-            dispatch_id,
-            lease_epoch,
-            role,
-            command.stage.clone(),
-            command.cycle,
-            command.status.clone(),
-            command.output.clone(),
+            TerminalRoleMessage {
+                project_id: command.project_id.clone(),
+                run_id: command.run_id.clone(),
+                task_id,
+                dispatch_id,
+                lease_epoch,
+                role,
+                stage: command.stage.clone(),
+                cycle: command.cycle,
+                status: command.status.clone(),
+                output: command.output.clone(),
+            },
         )
         .await?;
     }
@@ -1858,8 +1860,7 @@ fn terminal_role_recipients(
     })
 }
 
-async fn publish_terminal_role_message(
-    tx: &mut sqlx::SqliteConnection,
+struct TerminalRoleMessage {
     project_id: String,
     run_id: String,
     task_id: String,
@@ -1870,7 +1871,24 @@ async fn publish_terminal_role_message(
     cycle: usize,
     status: String,
     output: Value,
+}
+
+async fn publish_terminal_role_message(
+    tx: &mut sqlx::SqliteConnection,
+    message: TerminalRoleMessage,
 ) -> Result<(), String> {
+    let TerminalRoleMessage {
+        project_id,
+        run_id,
+        task_id,
+        dispatch_id,
+        lease_epoch,
+        role,
+        stage,
+        cycle,
+        status,
+        output,
+    } = message;
     if !matches!(status.as_str(), "completed" | "warning" | "failed") {
         return Ok(());
     }
@@ -2705,16 +2723,18 @@ async fn persist_agent_role_state_fenced(
     }
     publish_terminal_role_message(
         &mut tx,
-        project_id.clone(),
-        run_id.clone(),
-        task_id.clone(),
-        dispatch_id.clone(),
-        lease_epoch,
-        role,
-        stage.clone(),
-        cycle,
-        status.clone(),
-        output.clone(),
+        TerminalRoleMessage {
+            project_id: project_id.clone(),
+            run_id: run_id.clone(),
+            task_id: task_id.clone(),
+            dispatch_id: dispatch_id.clone(),
+            lease_epoch,
+            role,
+            stage: stage.clone(),
+            cycle,
+            status: status.clone(),
+            output: output.clone(),
+        },
     )
     .await?;
     tx.commit().await.map_err(|error| error.to_string())?;
@@ -20720,16 +20740,18 @@ mod inter_agent_delivery_tests {
             let mut tx = pool.begin().await.unwrap();
             publish_terminal_role_message(
                 &mut tx,
-                "project-1".to_owned(),
-                "run-1".to_owned(),
-                "task-1".to_owned(),
-                "dispatch-1".to_owned(),
-                3,
-                AgentRole::Developer,
-                "implementation".to_owned(),
-                0,
-                "completed".to_owned(),
-                output.clone(),
+                TerminalRoleMessage {
+                    project_id: "project-1".to_owned(),
+                    run_id: "run-1".to_owned(),
+                    task_id: "task-1".to_owned(),
+                    dispatch_id: "dispatch-1".to_owned(),
+                    lease_epoch: 3,
+                    role: AgentRole::Developer,
+                    stage: "implementation".to_owned(),
+                    cycle: 0,
+                    status: "completed".to_owned(),
+                    output: output.clone(),
+                },
             )
             .await
             .unwrap();
@@ -20836,16 +20858,18 @@ mod inter_agent_delivery_tests {
         let mut tx = pool.begin().await.unwrap();
         publish_terminal_role_message(
             &mut tx,
-            "project-1".to_owned(),
-            "run-1".to_owned(),
-            "task-1".to_owned(),
-            "dispatch-2".to_owned(),
-            4,
-            AgentRole::Developer,
-            "implementation".to_owned(),
-            1,
-            "completed".to_owned(),
-            output.clone(),
+            TerminalRoleMessage {
+                project_id: "project-1".to_owned(),
+                run_id: "run-1".to_owned(),
+                task_id: "task-1".to_owned(),
+                dispatch_id: "dispatch-2".to_owned(),
+                lease_epoch: 4,
+                role: AgentRole::Developer,
+                stage: "implementation".to_owned(),
+                cycle: 1,
+                status: "completed".to_owned(),
+                output: output.clone(),
+            },
         )
         .await
         .unwrap();
