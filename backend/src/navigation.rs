@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use sqlx::{Row, SqlitePool};
 use std::{
     fs,
-    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    io::{BufRead, BufReader},
     sync::Arc,
 };
 use uuid::Uuid;
@@ -146,7 +146,6 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
     }
 
     let generation_dir = knowledge_root.join("Generations").join(&generation_id);
-    let chunks_path = generation_dir.join("chunks.jsonl");
     let manifest_path = generation_dir.join("manifest.json");
     let manifest: Value = serde_json::from_slice(
         &fs::read(&manifest_path)
@@ -2520,52 +2519,56 @@ mod tests {
         let generation_dir = root.join("Generations").join(&generation_id);
         fs::create_dir_all(&generation_dir).unwrap();
         let manifest_json = format!(
-            r#"{{"generation_id":"{generation_id}","documents":{{"{document_id}":{{"artifact":"documents/{document_id}.jsonl"}}}}}}"#
+            r#"{{"generation_id":"{generation_id}","documents":{{"{document_id}":{{"artifact":"documents/{document_id}.jsonl","chunk_count":1}}}}}}"#
         );
         fs::write(generation_dir.join("manifest.json"), manifest_json).unwrap();
         let chunk_id = format!("{document_id}:0");
         let chunk = json!({
             "chunk_id":chunk_id,
             "document_id":document_id,
+            "chunk_index":0,
             "source_path":"src/lib.rs",
             "content":"fn main() {}"
         });
-        let chunk_line = chunk.to_string();
-        fs::write(generation_dir.join("chunks.jsonl"), &chunk_line).unwrap();
+        let item_dir = generation_dir.join("documents");
+        fs::create_dir_all(&item_dir).unwrap();
+        fs::write(item_dir.join(format!("{document_id}.jsonl")), format!("{chunk}\\n")).unwrap();
 
-        let resolved = load_generation_chunk(
+        let resolved = load_generation_chunk_by_index(
             &root,
             &generation_id,
             &document_id,
-            &chunk_id,
             0,
-            chunk_line.len() as u64,
+            MAX_CHUNK_LOCATOR_BYTES as usize,
         )
         .unwrap()
         .unwrap();
         assert_eq!(resolved["content"], "fn main() {}");
-        assert!(load_generation_chunk(
+        assert!(load_generation_chunk_by_index(
             &root,
             &generation_id,
             &"c".repeat(64),
-            &chunk_id,
             0,
-            chunk_line.len() as u64
+            MAX_CHUNK_LOCATOR_BYTES as usize
         )
         .is_err());
-        assert!(load_generation_chunk(
+        assert!(load_generation_chunk_by_index(
             &root,
             "../outside",
             &document_id,
-            &chunk_id,
             0,
-            chunk_line.len() as u64
+            MAX_CHUNK_LOCATOR_BYTES as usize
         )
         .is_err());
-        assert!(
-            load_generation_chunk(&root, &generation_id, &document_id, &chunk_id, u64::MAX, 8)
-                .is_err()
-        );
+        assert!(load_generation_chunk_by_index(
+            &root,
+            &generation_id,
+            &document_id,
+            1,
+            MAX_CHUNK_LOCATOR_BYTES as usize
+        )
+        .unwrap()
+        .is_none());
         let _ = fs::remove_dir_all(root);
     }
 
@@ -2725,7 +2728,10 @@ mod tests {
             json!({
                 "source_path":"docs/readme.md",
                 "chunk_count":1,
-                "source_version":"source-v1"
+                "source_version":"source-v1",
+                "artifact":format!("documents/{document_id}.jsonl"),
+                "artifact_size_bytes":0,
+                "size_bytes":24
             }),
         );
         fs::write(
@@ -2739,7 +2745,12 @@ mod tests {
             "source_path":"docs/readme.md",
             "content":"Navigation fixture content"
         });
-        fs::write(generation_dir.join("chunks.jsonl"), format!("{chunk}\n")).unwrap();
+        fs::create_dir_all(generation_dir.join("documents")).unwrap();
+        fs::write(
+            generation_dir.join("documents").join(format!("{document_id}.jsonl")),
+            format!("{chunk}\\n"),
+        )
+        .unwrap();
         fs::write(
             root.join("State").join("active-generation.txt"),
             &generation_id,
@@ -2749,27 +2760,33 @@ mod tests {
         let first = synchronize_catalog(&pool, &root).await.unwrap();
         assert_eq!(first["projects_indexed"], 1);
         assert_eq!(first["knowledge_items_indexed"], 1);
-        assert_eq!(first["knowledge_chunks_indexed"], 1);
-        let locator_json: String = sqlx::query_scalar(
+        assert_eq!(first["knowledge_chunks_available"], 1);
+        let item_metadata: String = sqlx::query_scalar(
             "SELECT metadata_json FROM navigation_source_catalog
-             WHERE source_kind='knowledge_chunk' AND native_id=?",
+             WHERE source_kind='knowledge_item' AND native_id=?",
         )
-        .bind(format!("{document_id}:0"))
+        .bind(&document_id)
         .fetch_one(&pool)
         .await
         .unwrap();
-        let locator_metadata: Value = serde_json::from_str(&locator_json).unwrap();
-        let locator = &locator_metadata["locator"];
-        assert_eq!(locator["artifact"], "chunks.jsonl");
-        assert_eq!(locator["generation_id"], generation_id);
-        let offset = locator["byte_offset"].as_u64().unwrap() as usize;
-        let length = locator["byte_length"].as_u64().unwrap() as usize;
-        let artifact = fs::read(generation_dir.join("chunks.jsonl")).unwrap();
-        let located_chunk: Value =
-            serde_json::from_slice(&artifact[offset..offset + length]).unwrap();
-        assert_eq!(located_chunk["chunk_id"], format!("{document_id}:0"));
-        assert_eq!(located_chunk["content"], "Navigation fixture content");
-        let ranked = search_knowledge_chunk_refs(&pool, vec!["Navigation fixture".into()], 5)
+        let item_metadata: Value = serde_json::from_str(&item_metadata).unwrap();
+        assert_eq!(
+            item_metadata["artifact"],
+            format!("documents/{document_id}.jsonl")
+        );
+        let legacy_chunk_rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM navigation_source_catalog WHERE source_kind='knowledge_chunk'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(legacy_chunk_rows, 0);
+        let ranked = search_knowledge_chunk_refs(
+            &pool,
+            &root,
+            vec!["docs Navigation fixture".into()],
+            5,
+        )
             .await
             .unwrap();
         assert_eq!(ranked.len(), 1);
@@ -2792,13 +2809,13 @@ mod tests {
         assert_eq!(first["asset_research_jobs_indexed"], 1);
 
         let repeated = synchronize_catalog(&pool, &root).await.unwrap();
-        assert_eq!(repeated["knowledge_chunks_indexed"], 1);
+        assert_eq!(repeated["knowledge_chunks_available"], 1);
         let catalog_count: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM navigation_source_catalog")
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        assert_eq!(catalog_count, 9);
+        assert_eq!(catalog_count, 8);
 
         // A newer Workspace scan replaces the previous file/symbol projection,
         // while deleted Asset Artifacts disappear from the catalog.
@@ -2863,7 +2880,6 @@ mod tests {
             json!({"generation_id":next_generation,"documents":{}}).to_string(),
         )
         .unwrap();
-        fs::write(next_generation_dir.join("chunks.jsonl"), "").unwrap();
         fs::write(
             root.join("State").join("active-generation.txt"),
             &next_generation,
@@ -2872,7 +2888,7 @@ mod tests {
 
         let reconciled = synchronize_catalog(&pool, &root).await.unwrap();
         assert_eq!(reconciled["knowledge_items_indexed"], 0);
-        assert_eq!(reconciled["knowledge_chunks_indexed"], 0);
+        assert_eq!(reconciled["knowledge_chunks_available"], 0);
         let stale_knowledge_refs: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM navigation_source_catalog
              WHERE source_kind IN ('knowledge_item','knowledge_chunk')",
