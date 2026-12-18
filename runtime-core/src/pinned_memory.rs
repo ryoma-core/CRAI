@@ -285,6 +285,54 @@ mod tests {
         assert_eq!(transfers.snapshot().active_transfers, 0);
     }
 
+    struct RejectingCudaAdapter { context: u64 }
+    impl CudaTransferAdapter for RejectingCudaAdapter {
+        fn context_id(&self) -> u64 { self.context }
+        fn submit_host_to_device(
+            &self,
+            _source: *const u8,
+            _destination: &CudaDeviceBuffer,
+            _bytes: u64,
+        ) -> Result<CudaTransferEvent, CudaTransferError> {
+            // Contract: this failure occurs before any DMA is queued.
+            Err(CudaTransferError::Backend("rejected before enqueue".into()))
+        }
+        fn is_complete(&self, _event: CudaTransferEvent) -> Result<bool, CudaTransferError> { Ok(false) }
+        fn wait(&self, _event: CudaTransferEvent) -> Result<(), CudaTransferError> { Ok(()) }
+    }
+
+    #[test]
+    fn rejected_submission_releases_unqueued_transfer_resources() {
+        let budget = ResourceBudget::new(128, 64, 96);
+        let host_drops = Arc::new(AtomicUsize::new(0));
+        let provider = FakeProvider { drops: host_drops.clone() };
+        let source = PinnedHostBuffer::allocate(&budget, &provider, 32).unwrap();
+
+        let context_drops = Arc::new(AtomicUsize::new(0));
+        let device_drops = Arc::new(AtomicUsize::new(0));
+        let context = CudaContext::new(Arc::new(FakeContextOwner {
+            id: 41, device: 0, drops: context_drops.clone(),
+        }));
+        let destination = Arc::new(CudaDeviceBuffer::new(
+            context,
+            Box::new(FakeDeviceAllocationOwner {
+                context_id: 41, bytes: 32, handle: 11, drops: device_drops.clone(),
+            }),
+        ).unwrap());
+
+        let transfers = TransferCoordinator::default();
+        let adapter = RejectingCudaAdapter { context: 41 };
+        assert!(matches!(
+            PinnedHostBuffer::submit_host_to_device(source, destination, 16, &transfers, &adapter),
+            Err(CudaTransferError::Backend(_))
+        ));
+        assert_eq!(transfers.snapshot().active_transfers, 0);
+        assert_eq!(host_drops.load(Ordering::SeqCst), 1);
+        assert_eq!(device_drops.load(Ordering::SeqCst), 1);
+        assert_eq!(context_drops.load(Ordering::SeqCst), 1);
+        assert_eq!(budget.snapshot().pinned_host_ram_reserved_bytes, 0);
+    }
+
     #[test]
     fn cuda_event_controls_pinned_source_lifetime() {
         let budget = ResourceBudget::new(128, 64, 96);
@@ -446,9 +494,10 @@ pub trait CudaTransferAdapter: Send + Sync {
     fn wait(&self, event: CudaTransferEvent) -> Result<(), CudaTransferError>;
 }
 
-/// Couples a backend event with the coordinator lease retaining its pinned
-/// source. Dropping this value before completion deliberately leaves the
-/// submitted record detached in TransferCoordinator, preserving memory safety.
+/// Couples a backend event with the coordinator lease retaining both
+/// transfer endpoints and the destination context. Dropping this value before
+/// completion deliberately leaves the submitted record detached in
+/// TransferCoordinator, preserving memory safety.
 pub struct TrackedCudaTransfer {
     event: CudaTransferEvent,
     lease: Option<TransferLease>,
