@@ -279,13 +279,17 @@ impl RequestWorkingSet {
             .checked_add(1)
             .ok_or(WorkingSetError::ArithmeticOverflow)?;
 
-        if self.try_reserve_memory(len).is_ok() {
-            let descriptor = BufferDescriptor { id, len_bytes: len, storage: BufferStorage::Memory };
-            self.buffers.push(StoredBuffer {
-                descriptor,
-                data: BufferData::Memory(bytes.to_vec()),
-            });
-            return Ok(descriptor);
+        match self.try_reserve_memory(len) {
+            Ok(()) => {
+                let descriptor = BufferDescriptor { id, len_bytes: len, storage: BufferStorage::Memory };
+                self.buffers.push(StoredBuffer {
+                    descriptor,
+                    data: BufferData::Memory(bytes.to_vec()),
+                });
+                return Ok(descriptor);
+            }
+            Err(WorkingSetError::CapacityExceeded { .. }) => {}
+            Err(error) => return Err(error),
         }
 
         self.store_spill(id, bytes, len)
@@ -349,14 +353,16 @@ impl RequestWorkingSet {
                 available_bytes: available,
             });
         }
-        state.memory_reserved_bytes = state
+        let next_global = state
             .memory_reserved_bytes
             .checked_add(bytes)
             .ok_or(WorkingSetError::ArithmeticOverflow)?;
-        self.memory_used_bytes = self
+        let next_request = self
             .memory_used_bytes
             .checked_add(bytes)
             .ok_or(WorkingSetError::ArithmeticOverflow)?;
+        state.memory_reserved_bytes = next_global;
+        self.memory_used_bytes = next_request;
         Ok(())
     }
 
