@@ -4,6 +4,23 @@
 
 The goal is not to wrap a model server and call it a runtime. CRazy AI will own the execution control plane, memory and weight placement policy, scheduling, KV lifecycle, observability, and eventually the database that coordinates its Agents and knowledge workspace.
 
+## Model assignments
+
+The model used for inference and the model used to embed the existing Knowledge Base are separate choices with separate compatibility requirements.
+
+| Responsibility | Selected model | Policy |
+|---|---|---|
+| CRazy AI Runtime Core inference | **NVIDIA Nemotron 3.5 Bolt 74B-A9B** | Primary runtime model target for `crazy-ai/runtime-core`. Backend integration, model-format compatibility, memory placement, and hardware feasibility must be validated independently. |
+| Existing CRAI Knowledge Base embeddings | **Existing Qwen embedding model (Qwen3-Embedding-0.6B)** | Keep using the embedding model that produced the current KB vectors. Do not replace it as a side effect of changing the Runtime Core inference model. |
+
+### Model separation and KB compatibility
+
+- Nemotron 3.5 Bolt 74B-A9B is the selected inference target for the `crazy-ai/runtime-core` branch. This is a model-selection decision, not a claim that backend integration or local execution has already been completed.
+- The existing KB continues to use its established Qwen embedding model and current embedding pipeline.
+- Do not regenerate, re-embed, normalize differently, or rebuild existing KB vectors merely because the inference model changes.
+- Preserve the current embedding model revision/configuration, vector dimensions, preprocessing, and index compatibility as part of the existing KB contract.
+- Inference-model changes and embedding-model/index changes are independent operations. Any future embedding migration requires a separately reviewed compatibility and migration plan.
+
 ## What we are building
 
 ### Inference Runtime
