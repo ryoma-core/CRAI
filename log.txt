@@ -3,100 +3,64 @@
 Date: 2026-12-18
 Branch: crazy-ai/runtime-core
 Project: CRazy AI
-Status: Repository cleanup complete; first isolated Runtime core slice added; no Windows build/test executed yet.
+Status: Strata review incorporated; scheduler source repaired; expert residency and batching policy primitives added. CI is manual-only and was not run.
 
-## Approved project direction
+## User direction
 
-Build a Windows-native, Rust-first AI platform consisting of:
+Build a Runtime that earns the CRazy name through engineering quality, not indiscriminate feature accumulation. Review relevant upstream engines, select valuable designs, and implement them in a Windows-native Rust architecture. The user identified Niko1221/Strata and explicitly requested that CI not be run while implementation continues.
 
-1. A CRazy AI Inference Runtime with model lifecycle, Weight Manager, Memory Manager, CPU/GPU placement, request scheduling, streaming, cancellation, and telemetry.
-2. A purpose-built persistent Set Database with Set algebra, compact ID sets, relationships, indexes, transactions, WAL, recovery, and bounded I/O.
-3. A compatibility and migration layer that ultimately replaces the current SQLite and Elasticsearch data responsibilities after correctness and performance parity are demonstrated.
+## Constraints
 
-## Non-negotiable constraints
+- Windows 11 x64 native execution only; Rust-first.
+- Target: Ryzen 9 7950X3D, RTX 4070 SUPER 12 GB, 64 GB RAM.
+- No Docker, Linux, WSL, shell scripts, or PowerShell installer/bootstrap/build/test scripts.
+- Preserve bin/crai.ps1 as the existing CRAI compatibility launcher.
+- Do not run CRAI, start services, sync Knowledge, or modify databases/model files.
+- Do not modify master.
+- Preserve Item/Chunk/Generation identities, embeddings, BM25/HNSW artifacts, Navigation semantics, and existing data. No re-embedding.
+- Do not retire SQLite/Elasticsearch before Set Database parity and rollback acceptance.
 
-- Windows 11 x64 native execution only.
-- Rust is the primary implementation language.
-- No Docker, Linux, WSL, shell scripts, or container runtime requirements.
-- Do not add PowerShell installer/bootstrap/build/test scripts.
-- Retain `bin/crai.ps1` as the established Windows CRAI command compatibility entry for `crai start`, `stop`, `status`, `logs`, and related operations. Do not casually rewrite its behavior.
-- Do not commit model weights, downloaded Knowledge corpora, generated indexes, or machine-specific runtime data.
-- Do not modify or regenerate existing Knowledge Item, Chunk, Generation, embedding, BM25, HNSW, or Navigation data during initial development.
-- Existing embedding model and vectors are fixed compatibility inputs. No full re-embedding.
-- Do not retire SQLite or Elasticsearch until Set Database feature coverage, migration, shadow-read parity, recovery, rollback, and workload acceptance tests pass.
-- Tensor payloads are not ordinary Set records. Keep tensor storage/access optimized for aligned contiguous reads; Set structures manage IDs, membership, relationships, and metadata.
+## Strata review
 
-## Hardware baseline
+Reviewed Niko1221/Strata public repository and selected docs on 2026-12-18: README, AGENTS, HOW_IT_WORKS, DETAILS, MODELS, plus the public engine source tree layout under core, qwen35, prefill, spec, mgpu, split, ngram, platform, and kernels.
 
-- CPU: AMD Ryzen 9 7950X3D (Zen 4, 16C/32T).
-- GPU: NVIDIA GeForce RTX 4070 SUPER, 12 GB VRAM.
-- RAM: 64 GB.
-- OS: Windows 11 x64.
+Findings:
+- Strata is a specialized C++ inference engine with CUDA/HIP/SYCL/Metal paths and ggml-derived components, not a generic Rust runtime library.
+- The most valuable design is heterogeneous MoE execution: host-resident experts, a hot VRAM expert cache, CPU execution for non-resident experts, and CPU/GPU overlap.
+- Other valuable patterns include chunked prefill, MTP/draft-verify, long-context quantized/tiered KV, prefix/conversation state reuse, low-RAM file-backed modes, hardware-specific dispatch, and extensive kernel parity testing.
+- Model-specific measurements and Qwen3.8 layouts are not generalized to arbitrary GGUFs or this hardware.
+- No Strata source code was copied. Future code reuse requires license/provenance/security review.
+- Detailed adoption boundaries are in docs/engineering/CRAZY_AI_RUNTIME_REFERENCE_MATRIX.md.
 
-## Repository cleanup completed
+## CI handling
 
-- Replaced the old CRAI README with the CRazy AI Runtime + Set Database project README.
-- Reset this log to a clean CRazy AI work record.
-- Removed Dockerfile, Docker ignore/configuration, OCI compose, Nginx configuration, and the old GitLab CI file.
-- Removed all repository PowerShell scripts except `bin/crai.ps1`.
-- Removed all shell scripts.
-- Removed the Linux-only resource telemetry helper.
-- Kept Rust application source, frontend source, Asset Agent source helpers, Game E2E SDK, documentation, Cargo lockfiles, and reviewed third-party metadata as the starting compatibility baseline.
-- No model files or Knowledge corpus files were migrated or modified.
-- No CRAI services were started and no database/Knowledge data was touched.
+The latest prior Windows run (50235076958) failed at Rust compilation after formatting passed. It exposed a source defect in scheduler.rs: scheduler methods were placed under impl RequestClass and referenced missing scheduler state/config/types. Clippy was skipped.
+Per user instruction, the Runtime workflow has been changed to workflow_dispatch only. Future pushes do not automatically launch this workflow. No CI was run in this work batch.
 
-### Cleanup caution
+## Runtime changes
 
-Some removed PowerShell helpers may still be referenced by legacy Asset Agent, AppContainer, validation, or maintenance paths. Their call sites must be audited. Any required behavior should be ported to Rust or replaced with a native Windows implementation; do not silently restore a new PowerShell dependency.
+- Rebuilt scheduler.rs with the missing RequestScheduler, SchedulerConfig, SchedulerError, SchedulerSnapshot, RequestTicket, ScheduledRequest, internal queue state, bounded admission, duplicate-ID rejection, FIFO tie-breaking, bounded aging, cancellation, and per-class queue telemetry.
+- Added ExpertCachePlanner: deterministic frequency/recency hot-set selection under a strict byte budget. It is a policy recommendation only and does not claim physical GPU residency.
+- Added BatchPlanner: bounded iteration-level decode admission and chunked prefill token budgets with active-sequence limits and deferred work. It is not a continuous-batching tensor executor.
+- Exported new modules and public types from lib.rs.
+- Added unit tests for the scheduler, expert cache planner, and batch planner. Tests are authored but not executed.
+- Expanded README and the Strata reference matrix.
 
-## Work plan
+## Verification truth
 
-1. Repository cleanup and retained-source inventory.
-2. Baseline build/test and workload measurement on Windows.
-3. Runtime interfaces and lifecycle design.
-4. Weight Manager and memory/resource accounting.
-5. Set Database format, transaction model, indexes, and recovery.
-6. CRAI compatibility adapters and data import/export.
-7. Shadow-read comparisons and controlled migration.
-8. Database cutover, rollback validation, and retirement of replaced dependencies.
-9. Runtime + database co-optimization using end-to-end CRAI workloads.
+- Last known CI remains failed; no green status is claimed.
+- The scheduler compile failure has been corrected in source but is not yet verified.
+- No cargo fmt, cargo test, Clippy, or CI was run in this batch.
+- No CRAI services were started; no database, Knowledge corpus, embedding, model weight, or master branch was touched.
 
-## Work entries
+## Next engineering work
 
-### 2026-12-18 - Initial branch scope reset
-
-- Confirmed the target branch is `crazy-ai/runtime-core`; master is not the target for this work.
-- Replaced the root README with the CRazy AI Runtime + Set Database direction.
-- Kept only `bin/crai.ps1` from the repository's PowerShell scripts.
-- Removed shell and Docker/OCI deployment artifacts.
-- Removed Linux-only telemetry helper.
-- No application runtime was started and no existing Knowledge/database data was touched.
-- Pending: inspect retained source references, identify broken legacy helper call sites, establish Windows-native build/test entry points, and define baseline verification commands.
-
-### 2026-12-18 - Runtime reference study and first Rust core slice
-
-- Re-inspected the current branch before editing. Existing CRAI already contains a substantial llama.cpp-oriented RuntimeManager: model status/load/unload, request admission, priority aging, distributed admission leases, failover, resource-pressure admission, RuntimeBudget, tiered-memory planning, and native KV/MoE telemetry ingestion.
-- Avoided duplicating that existing production path. The new runtime-core library is isolated and has no external dependencies; it is not wired into the backend yet.
-- Added an object-safe InferenceBackend contract, explicit backend capability flags, generation request/event/statistics types, and shared cancellation flag.
-- Added RAII resource reservations for Host RAM, Device VRAM, and pinned Host RAM with bounded capacity checks.
-- Added a fixed-capacity paged-KV metadata allocator with sequence ownership, atomic capacity checks, block-aligned shared-prefix references, and RAII release.
-- Added docs/engineering/CRAZY_AI_RUNTIME_REFERENCE_MATRIX.md describing what to adopt from llama.cpp, vLLM, SGLang, TensorRT-LLM, ExLlamaV3, and KTransformers, and what must remain backend-specific.
-- Kept llama.cpp as the first execution adapter candidate because the existing workload is GGUF and Windows-native. vLLM/SGLang/TensorRT-LLM techniques are design references, not new runtime dependencies.
-- Important boundary: KV blocks currently track metadata/ownership only. No CUDA allocation, PagedAttention kernel, real prefix tensor sharing, GGUF mmap, or GPU transfer was implemented.
-- Added 10 unit tests across the new core modules. Tests were authored but NOT executed because this work session has GitHub repository access only, not the target Windows toolchain.
-- No existing CRAI backend code, SQLite/Elasticsearch data, Knowledge artifacts, model files, or master branch were modified. No services were started.
-- Next: inspect/fix compile and test results on Windows; then implement a llama.cpp adapter against the existing RuntimeManager contract, consuming actual /props telemetry and preserving current model lifecycle semantics. After that, implement real Weight Manager observations and a backend-confirmed KV allocation bridge.
-
-- CI audit note: the retained backend-ci workflow is Windows-based but its current triggers target master, and it still references scripts/Install-CraiElasticsearch.ps1, which was removed during the branch cleanup. Do not treat that workflow as validation for this branch until its full dependency and trigger audit is complete.
-
-- Added .github/workflows/crazy-ai-runtime-core.yml. It runs on changes to runtime-core on the Crazy branch and checks rustfmt, unit tests, and Clippy on Windows. This workflow is intentionally isolated from the legacy CRAI backend/Elasticsearch workflow.
-
-### 2026-12-18 - Runtime Core CI pass 1: formatting correction
-
-- The new Windows-only Runtime Core workflow started on the Crazy branch.
-- First run failed at rustfmt check because the initial runtime-core files had not yet been normalized by rustfmt. Unit tests and Clippy were correctly skipped by the fail-fast workflow; this was not a Rust compile/test failure.
-- Applied the exact rustfmt diff reported by the Windows runner to backend.rs, budget.rs, kv_cache.rs, lib.rs, lifecycle.rs, and scheduler.rs.
-- No behavior changes were intended in this formatting-only correction.
-- CI rerun is expected from the formatting commit; test and Clippy results remain pending.
-
-- Formatting correction committed as 19f9146. GitHub did not publish a second push run immediately, so the workflow definition was touched to ensure a fresh branch-specific Windows validation run. The initial formatting failure remains the only observed CI result so far.
+1. Integrate scheduler, lifecycle, resource budgets, KV ownership, expert planning, and batch planning into a race-safe RuntimeCore.
+2. Add a bounded GGUF metadata parser and tensor inventory with checked offsets and adversarial-input limits.
+3. Add Windows file mapping with mapping lifetime ownership; avoid whole-file copies.
+4. Add actual host/VRAM/pinned memory telemetry and distinguish planned from observed residency.
+5. Add a llama.cpp adapter with lifecycle, generation, streaming, cancellation, and telemetry parity.
+6. Add backend-confirmed KV allocation, prefix reuse, eviction, and spill.
+7. Add model-capability-gated MTP/speculative decoding and CPU/GPU overlap.
+8. Design and implement Set Database core: page format, stable IDs, WAL, transactions, recovery, indexes, bounded I/O, and CRAI compatibility mapping.
+9. Keep existing stores untouched until shadow-read parity and rollback acceptance pass.

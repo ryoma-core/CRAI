@@ -3,68 +3,142 @@
 Date: 2026-12-18  
 Target: Windows 11 x64, Rust-first, Ryzen 9 7950X3D, RTX 4070 SUPER 12 GB, 64 GB RAM
 
-## Decision
+## Executive decision
 
-CRazy AI owns the runtime control plane, resource accounting, request policy, and compatibility contracts. It will not copy an entire upstream runtime or claim that a metadata allocator executes GPU kernels.
+CRazy AI should learn from complete inference systems, not become a thin wrapper around one of them. It will own the control plane, memory and weight placement policy, scheduling, model lifecycle, KV ownership, telemetry normalization, and eventually its own Windows-native execution path.
 
-The first execution backend remains llama.cpp because the current deployment is GGUF-based and Windows-native. Other engines are architectural references and possible future adapters, not dependencies in the initial Windows build.
+The first execution path remains llama.cpp because the current workload is GGUF-based and Windows-native. Strata is now the primary specialized reference for large MoE models on consumer hardware. Strata is not a generic drop-in runtime: its documented engine is a specialized C++ implementation with CUDA/HIP/SYCL/Metal paths and ggml-derived components, focused on particular model families.
 
-## Reference adoption
+No upstream source code has been copied. This review extracts architecture and algorithms. Any future source reuse requires separate license, provenance, security, and maintenance review.
 
-| Reference | Proven design area | CRazy AI adoption | Boundary |
+## Strata: Niko1221/Strata
+
+Repository: https://github.com/Niko1221/Strata
+
+Reviewed public documentation and repository structure on 2026-12-18:
+- README.md, AGENTS.md, docs/HOW_IT_WORKS.md, docs/DETAILS.md, docs/MODELS.md.
+- Engine source areas: core, qwen35, prefill, spec, mgpu, split, ngram, platform, and kernels.
+
+### Valuable design patterns
+
+1. **Heterogeneous MoE execution.** Keep experts in host memory where possible, cache frequently routed experts in VRAM, and compute non-resident experts on CPU while GPU work continues.
+2. **Adaptive expert residency.** Select a bounded hot-expert set from routing observations. A production policy must consider expert byte size, route frequency, transfer cost, cache churn, and memory headroom, not frequency alone.
+3. **CPU/GPU overlap.** Pipeline transfers and CPU expert work against GPU attention/compute with explicit completion dependencies. Measure whether PCIe, CPU memory bandwidth, or GPU kernels are the bottleneck.
+4. **Long-context KV.** Quantized KV, host/device tiers, streaming, bounded windows, and residency-aware prefetch are valuable directions. Preserve attention semantics and compare against a reference implementation.
+5. **Model-native speculative decoding.** MTP/draft-verify and prompt/suffix lookup can reduce serial decode steps. Gate them by exact architecture and draft-weight support; measure acceptance rate and output parity.
+6. **Chunked prefill.** Process long prompts in bounded chunks so prefill yields to decode work.
+7. **Conversation and prefix reuse.** Reuse immutable prompt/KV prefixes with explicit ownership, lifetime, invalidation, and copy-on-write.
+8. **Memory-pressure modes.** Treat full host residency, hybrid host/device residency, and file-backed low-RAM fallback as distinct plans. Never label file-backed weights as resident RAM.
+9. **Hardware-specific dispatch.** Keep CPU ISA, GPU architecture, driver, backend, and model capability checks explicit.
+10. **Parity-first kernels.** Strata's engine tree contains extensive kernel parity tests and microbenchmarks. CRazy AI must require correctness fixtures before accepting optimized kernels.
+
+### Boundaries and cautions
+
+- Strata's public measurements describe specific models, quantizations, builds, and hardware. They are not performance predictions for arbitrary GGUFs or CRazy AI.
+- The documented Qwen3.8 Flash-Next expert layout is not a universal MoE layout. Model metadata must drive execution planning.
+- CPU/GPU overlap can regress performance when it saturates memory bandwidth or PCIe.
+- Pinning all host experts is unsafe without strict budgets and OS headroom on a 64 GB machine already running Windows and other services.
+- Expert-cache frequency alone is insufficient. Cache admission needs byte-aware scoring, transfer cost, and churn controls.
+- MTP requires the correct draft head/weights and exact architecture support. A model family label is not proof.
+- Strata's custom quantization packs are not interchangeable with arbitrary GGUF quantizations.
+- A Rust policy layer does not reproduce native kernels, CUDA memory management, or asynchronous DMA.
+
+## Adoption matrix
+
+| Reference | Valuable design | CRazy AI adoption | Boundary |
 |---|---|---|---|
-| llama.cpp | GGUF loading, mmap, CPU/GPU layer placement, quantized kernels, Windows CUDA build, server/router API | First execution adapter; preserve current GGUF and server integration | Do not duplicate GGUF parsing or tensor kernels before profiling |
-| vLLM | PagedAttention, continuous batching, chunked prefill, prefix caching | Paged KV ownership, capacity-aware admission, later continuous scheduler | Python/PyTorch/CUDA serving stack is not a Windows-native Rust dependency |
-| SGLang | RadixAttention and reusable prefix state for agentic request patterns | Prefix identity and shared immutable KV-prefix contract | Metadata alone cannot share backend KV tensors |
-| TensorRT-LLM | In-flight batching, paged KV pools, cross-request reuse, prioritized eviction/offload | Block accounting, explicit eviction policy, later prefill/decode scheduling | TensorRT engine and kernels remain NVIDIA-specific |
-| ExLlamaV3 | Consumer GPU quantization, CPU offload, dynamic batching, speculative decoding | Benchmark target for local GPU workloads and optional adapter | EXL3 is not interchangeable with GGUF |
-| KTransformers | Heterogeneous CPU/GPU execution and MoE expert placement | Expert residency and transfer accounting as later Weight Manager work | Research kernels are not a drop-in Rust/Windows runtime |
+| Strata | MoE host/GPU split, expert cache, CPU/GPU overlap, MTP, long-context KV, chunked prefill, parity tests | Expert residency policy, heterogeneous placement, transfer/compute coordinator, capability manifest, parity harness | Specialized engine; no blind kernel or quantization copy |
+| llama.cpp | GGUF, mmap, quantized kernels, CPU/GPU placement, server API | First execution adapter and compatibility baseline | Do not reimplement mature kernels before profiling |
+| vLLM | PagedAttention, continuous batching, chunked prefill, prefix caching | Paged KV ownership, iteration batch planner, later backend-backed KV allocation | Python/PyTorch/CUDA serving stack is not a Windows-native Rust dependency |
+| SGLang | RadixAttention and prefix reuse for agentic patterns | Prefix identity, immutable prefix graph, copy-on-write contract | Metadata alone cannot share backend KV tensors |
+| TensorRT-LLM | In-flight batching, KV pools, cross-request reuse, eviction | KV block policy and eviction decisions | NVIDIA-specific engine and build constraints |
+| ExLlamaV3 | Consumer GPU quantization, CPU offload, dynamic batching, speculative decoding | Benchmark candidate for compatible model formats | EXL3 is not interchangeable with GGUF |
+| KTransformers | Heterogeneous CPU/GPU execution and MoE placement | Expert residency and transfer accounting | Research kernels are not a drop-in Windows/Rust runtime |
 
-## Layer ownership
+## Target architecture
 
-1. Runtime control plane (CRazy AI): lifecycle, backend selection, request identity, admission, cancellation, queue policy, normalized telemetry.
-2. Resource manager (CRazy AI): explicit RAM/VRAM/pinned-memory reservations and pressure policy. Reservations are budgets, not proof of physical allocation.
-3. KV policy (CRazy AI): block ownership, sequence lifetime, shared-prefix metadata, capacity accounting, future eviction decisions.
-4. Execution backend: tokenization, tensor allocation, attention, sampling, GPU transfers, kernels. Backend telemetry is authoritative for physical allocations.
-5. Weight manager (staged): GGUF shard inventory, mmap lifecycle, residency observations, prefetch policy. Page locking and CUDA placement require native backend integration.
+~~~text
+Request / Agent
+     |
+Admission + Backpressure
+     |
+Priority Scheduler ---- Model Lifecycle
+     |                         |
+Iteration Batch Planner    Model Capability Manifest
+     |                         |
+Prefill / Decode Planner   GGUF Metadata + Tensor Inventory
+     |                         |
+KV Policy <------------> Weight / Residency Manager
+     |                         |
+Prefix Cache              Host RAM / VRAM / File-backed tiers
+     |                         |
+Execution Adapter <---- Transfer + CPU/GPU Work Coordinator
+     |
+llama.cpp first, native kernels only after measured need
+     |
+Normalized Telemetry + Quality / Parity Harness
+~~~
 
-## Initial implementation boundary
+## Required engineering layers
 
-The runtime-core Rust library introduces:
-- Backend-neutral object-safe execution contract and explicit capability flags.
-- Shared cancellation and streaming event contracts.
-- RAII reservations for Host RAM, Device VRAM, and pinned Host RAM.
-- Bounded paged-KV metadata allocator with sequence ownership and aligned shared-prefix references.
-- Bounded priority scheduler with aging, FIFO tie-breaking, cancellation, and per-class telemetry.
-- Model lifecycle state machine with operation IDs, stale completion protection, and generation tracking.
+### Control plane
+- Model registry, generation-safe lifecycle, backend capability negotiation.
+- Bounded admission, cancellation, priority aging, per-class fairness.
+- Separate queued, admitted, running, cancelling, and completed states.
+- Unload waits for request, KV lease, and weight mapping ownership to drain.
 
-The KV allocator is metadata/ownership only. It does not allocate CUDA memory, mutate llama.cpp KV tensors, or claim PagedAttention compatibility. An adapter may map these operations to real backend allocations only after safe ownership integration.
+### Weight and memory plane
+- Bounded GGUF metadata parser and tensor inventory with checked offsets.
+- File-backed mappings with explicit lifetime; never copy a whole model into a temporary Vec.
+- Host RAM, pinned host RAM, VRAM, and file-backed residency tracked separately.
+- Reservations are budgets, not proof of physical allocation.
+- Expert placement considers route frequency, bytes, transfer latency, and headroom.
+- Prefetch is bounded, cancellable, and demand-aware.
 
-## Integration sequence
+### Execution plane
+- Separate prefill and decode queues. Chunked prefill yields to decode under pressure.
+- Continuous batching only when the backend exposes safe dynamic batch operations.
+- CPU/GPU overlap uses explicit completion events and bounded in-flight buffers.
+- MTP and prompt lookup are opt-in per model/backend capability.
+- Kernel specialization is capability-gated and parity-tested.
 
-1. Keep the existing CRAI RuntimeManager as the production admission/model-router path while the new library is developed independently.
-2. Add a llama.cpp adapter over the existing local endpoint; compare lifecycle and generation behavior against the current manager.
-3. Feed actual backend memory/KV telemetry into resource accounting. Never substitute planned bytes for observed bytes.
-4. Benchmark the current llama.cpp build against ExLlamaV3 only after exact model architecture and quantization support are confirmed.
-5. Implement prefill/decode scheduling and cache reuse only when the backend exposes the required primitives.
-6. Consider native CUDA execution only after end-to-end profiles show the adapter boundary is the measured bottleneck.
+### KV and conversation plane
+- Paged block ownership, sequence leases, prefix sharing, copy-on-write, and bounded eviction.
+- KV quantization is model/backend-specific and validated for quality regression.
+- Host spill and streaming are explicit states with measured transfer costs.
+- Conversation persistence and execution-prefix reuse are separate concepts.
 
-## Correctness gates
+### Observability
+- TTFT, prefill tok/s, decode tok/s, inter-token latency, queue wait, batch occupancy.
+- Host committed/working-set/pinned bytes, VRAM used/free, KV bytes by tier, expert hit/miss and transfer bytes.
+- CPU utilization by worker pool, GPU utilization, PCIe throughput, page faults, SSD read latency.
+- Every optimization records baseline, workload, hardware, output parity, and regressions.
+- Never publish benchmark claims from estimates or synthetic-only tests.
 
-- Resource reservations never exceed configured capacities and release on all exit paths.
-- KV blocks are not reused while referenced by any sequence.
-- Prefix sharing is block-aligned and immutable; mutation requires backend copy-on-write.
-- Cancellation is propagated and observed by adapters.
-- Backend capability claims are explicit and tested.
-- Physical memory/KV metrics come from live backend telemetry.
-- Windows-native CI and target-hardware inference tests pass before production integration.
+## Implementation order
 
-## Primary upstream references
+1. Repair and complete runtime-core contracts. The last Windows CI run exposed missing scheduler declarations and methods attached to the wrong impl.
+2. Integrate scheduler, lifecycle, budgets, KV ownership, and execution adapter into RuntimeCore.
+3. Add GGUF metadata parsing and tensor inventory with adversarial-input limits.
+4. Add Windows file mapping and observed residency telemetry.
+5. Add byte-aware expert-cache and host/VRAM placement policies.
+6. Add prefill/decode iteration planning and backpressure.
+7. Add llama.cpp adapter parity for lifecycle, generation, streaming, cancellation, and actual memory telemetry.
+8. Add backend-confirmed KV allocation, prefix reuse, eviction, and spill.
+9. Add model-gated MTP/speculative decoding.
+10. Prototype CPU/GPU overlap and custom CUDA kernels only after profiling.
+11. Build native execution only when measured end-to-end gains justify its maintenance cost.
 
-- llama.cpp server and router API: https://github.com/ggml-org/llama.cpp/tree/master/tools/server
-- vLLM architecture and feature documentation: https://docs.vllm.ai/en/latest/
-- SGLang runtime architecture: https://github.com/sgl-project/sglang
-- TensorRT-LLM KV cache system: https://nvidia.github.io/TensorRT-LLM/latest/features/kvcache.html
-- TensorRT-LLM in-flight batching and scheduler: https://nvidia.github.io/TensorRT-LLM/1.3.0/features/paged-attention-ifb-scheduler.html
+## Primary references
+
+- Strata: https://github.com/Niko1221/Strata
+- Strata architecture: https://github.com/Niko1221/Strata/blob/main/docs/HOW_IT_WORKS.md
+- Strata engine details: https://github.com/Niko1221/Strata/blob/main/docs/DETAILS.md
+- Strata batching: https://github.com/Niko1221/Strata/blob/main/docs/BATCHING.md
+- Strata KV prefetch: https://github.com/Niko1221/Strata/blob/main/docs/KV_PREFETCH.md
+- llama.cpp: https://github.com/ggml-org/llama.cpp
+- vLLM: https://docs.vllm.ai/en/latest/
+- SGLang: https://github.com/sgl-project/sglang
+- TensorRT-LLM KV cache: https://nvidia.github.io/TensorRT-LLM/latest/features/kvcache.html
 - ExLlamaV3: https://github.com/turboderp-org/exllamav3
 - KTransformers: https://github.com/kvcache-ai/ktransformers
