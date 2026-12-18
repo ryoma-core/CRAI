@@ -57,7 +57,7 @@ This document separates implementation defects from architectural choices. The r
 
 **Proposed rule:** separate virtual mapped bytes, resident working-set bytes, committed/private bytes, pinned bytes, and device allocations in telemetry. Do not claim mmap means the whole model is resident. Avoid duplicating mapped weight pages into an explicit host cache unless measurements justify it.
 
-**Owner decision required:** Should host-resident experts be demand-paged directly from mmap, or copied into an explicit managed host cache before CPU execution? This materially changes memory accounting and I/O scheduling.
+**Implementation direction:** use the immutable model file with Windows demand-paged mmap as the canonical cold tier, and bounded pinned staging for explicit device transfers. Do not duplicate mmap-backed pages into an explicit pageable Host RAM cache until measurements justify it. This is a provisional implementation direction, not a claim that page residency or latency is already measured.
 
 ### 7. Experience learning and Writer authority
 
@@ -110,7 +110,7 @@ The shallow taxonomy, Navigation Catalog generation, conflict scoring, monthly m
 
 1. **GGUF type coverage is intentionally incomplete.** Unknown GGML types have no trusted byte length. A model containing an unknown type cannot receive full tensor-range validation or safe tensor-region mapping until that type's layout is reviewed.
 2. **Tensor overlap validation now covers known extents only.** An unknown-sized tensor can still overlap a known tensor because its end offset is unknowable. This must remain a hard limitation, not silently treated as validated.
-3. **Expert IDs are not layer-scoped yet.** See decision 5.
+3. **Layer-scoped expert identity is implemented.** `ExpertCachePlanner` now uses `(layer_index, expert_index)` via `ExpertId`; `ExpertWeightManifest` provides validated file-range inventory. The model-specific tensor-name adapter and physical offload path remain unimplemented.
 4. **WeightManager maps the whole file.** It is not a windowed mapping system and has no page-fault/working-set feedback loop. Very large model files may reserve substantial virtual address space even when pages are not resident.
 5. **TransferCoordinator is bookkeeping only.** It does not submit CUDA work. Its coordinator and event watcher must outlive every submitted transfer until driver completion is observed.
 6. **KV cache is metadata ownership only.** No device allocation, paged attention kernel, prefix-cache backend bridge, or spill path exists yet.
@@ -124,7 +124,7 @@ The shallow taxonomy, Navigation Catalog generation, conflict scoring, monthly m
 
 - Complete static source review and reduce unsafe/unchecked boundaries.
 - Add model-independent GGUF descriptor/range APIs without guessing unknown quantization layouts.
-- Add layer-scoped expert identity types while retaining a compatibility adapter for the current planner API, if approved.
+- Implement the model-specific Nemotron tensor-name adapter only after inspecting the exact model metadata and supported backend layout.
 - Implement bounded/windowed Windows mapping with explicit alignment and view-lifetime rules.
 - Define backend conformance tests using a fake backend before integrating a real engine.
 - Specify Set Database invariants and crash-state diagrams, but defer on-disk format and transaction semantics until section A decisions are confirmed.
