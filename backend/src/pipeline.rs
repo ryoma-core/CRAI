@@ -1664,11 +1664,11 @@ pub fn build_generation(
                         break;
                     };
                     let result = process_source_document(ProcessSourceDocumentRequest {
-                        source: source,
-                        source_root: source_root,
-                        source_hash: source_hash,
-                        previous_docs: previous_docs,
-                        previous_dir: previous_dir,
+                        source,
+                        source_root,
+                        source_hash,
+                        previous_docs,
+                        previous_dir,
                         generation_dir: &generation_dir,
                         checkpoint_dir: &checkpoint_dir,
                         journal: &checkpoint_journal,
