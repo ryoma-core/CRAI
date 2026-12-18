@@ -173,12 +173,14 @@ mod windows {
 
         pub fn map_file(&self, path: impl AsRef<Path>) -> Result<Arc<MappedFile>, MappingError> {
             let canonical = path.as_ref().canonicalize()?;
-            if let Some(existing) = self.files.lock().unwrap_or_else(|p| p.into_inner()).get(&canonical).cloned() {
+            // Serialize creation because each mapping holds an exclusive file lock.
+            let mut files = self.files.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(existing) = files.get(&canonical).cloned() {
                 return Ok(existing);
             }
             let mapped = Arc::new(MappedFile::open(&canonical)?);
-            let mut files = self.files.lock().unwrap_or_else(|p| p.into_inner());
-            Ok(files.entry(canonical).or_insert_with(|| mapped.clone()).clone())
+            files.insert(canonical, mapped.clone());
+            Ok(mapped)
         }
 
         pub fn region(&self, path: impl AsRef<Path>, offset: u64, length: u64) -> Result<MappedRegion, MappingError> {
