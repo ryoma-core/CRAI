@@ -6487,7 +6487,6 @@ async fn probe_runtime_model_identity_owned(
 
 #[derive(Clone, Copy)]
 struct RuntimeProbeHealth {
-    consecutive_failures: u8,
     open_until: Option<std::time::Instant>,
 }
 
@@ -6495,26 +6494,6 @@ fn runtime_probe_should_skip(health: Option<RuntimeProbeHealth>, now: std::time:
     health
         .and_then(|state| state.open_until)
         .is_some_and(|open_until| open_until > now)
-}
-
-fn runtime_probe_next_health(
-    previous: Option<RuntimeProbeHealth>,
-    succeeded: bool,
-    now: std::time::Instant,
-) -> RuntimeProbeHealth {
-    if succeeded {
-        return RuntimeProbeHealth {
-            consecutive_failures: 0,
-            open_until: None,
-        };
-    }
-    let failures = previous
-        .map(|state| state.consecutive_failures.saturating_add(1))
-        .unwrap_or(1);
-    RuntimeProbeHealth {
-        consecutive_failures: failures,
-        open_until: (failures >= 3).then_some(now + Duration::from_secs(30)),
-    }
 }
 
 fn unix_now_seconds() -> i64 {
@@ -6687,7 +6666,7 @@ async fn runtime_probe_candidates_queued(
         .await
         .map_err(|error| format!("Acquire runtime probe connection: {error}"))?;
     let rows = sqlx::query(
-        "SELECT runtime_url,consecutive_failures,open_until_unix
+        "SELECT runtime_url,open_until_unix
          FROM agent_runtime_probe_health",
     )
     .fetch_all(&mut *connection)
@@ -6696,7 +6675,6 @@ async fn runtime_probe_candidates_queued(
     let mut health = std::collections::HashMap::with_capacity(rows.len());
     for row in rows {
         let runtime_url: String = row.get("runtime_url");
-        let failures: i64 = row.get("consecutive_failures");
         let open_until_unix: Option<i64> = row.get("open_until_unix");
         let open_until = open_until_unix
             .filter(|until| *until > now_unix)
@@ -6704,7 +6682,6 @@ async fn runtime_probe_candidates_queued(
         health.insert(
             runtime_url,
             RuntimeProbeHealth {
-                consecutive_failures: failures.clamp(0, u8::MAX as i64) as u8,
                 open_until,
             },
         );
@@ -16095,7 +16072,6 @@ mod tests {
     fn runtime_probe_filter_skips_open_candidates_but_keeps_one_recovery_probe() {
         let now = std::time::Instant::now();
         let open = super::RuntimeProbeHealth {
-            consecutive_failures: 3,
             open_until: Some(now + Duration::from_secs(30)),
         };
         let mut health = std::collections::HashMap::new();
@@ -16261,26 +16237,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn runtime_probe_circuit_opens_after_three_failures_and_recovers_on_success() {
-        let now = std::time::Instant::now();
-        let first = super::runtime_probe_next_health(None, false, now);
-        assert_eq!(first.consecutive_failures, 1);
-        assert!(first.open_until.is_none());
-        let second = super::runtime_probe_next_health(Some(first), false, now);
-        assert_eq!(second.consecutive_failures, 2);
-        assert!(second.open_until.is_none());
-        let third = super::runtime_probe_next_health(Some(second), false, now);
-        assert_eq!(third.consecutive_failures, 3);
-        assert!(super::runtime_probe_should_skip(Some(third), now));
-        assert!(!super::runtime_probe_should_skip(
-            Some(third),
-            now + Duration::from_secs(31)
-        ));
-        let recovered = super::runtime_probe_next_health(Some(third), true, now);
-        assert_eq!(recovered.consecutive_failures, 0);
-        assert!(recovered.open_until.is_none());
-    }
 
     #[test]
     fn isolated_runtime_candidates_reject_the_shared_endpoint() {
