@@ -901,7 +901,7 @@ impl CudaShutdownCoordinator {
             if !resource._adapter.wait(event, remaining)? {
                 return Err(CudaTransferError::EventWaitTimeout);
             }
-            self.transfers.complete(id)?;
+            self.transfers.complete_if_present(id)?;
         }
         let remaining = timeout.saturating_sub(started_at.elapsed());
         self.transfers.wait_until_drained(remaining)?;
