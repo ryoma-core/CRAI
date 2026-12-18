@@ -376,3 +376,16 @@ Date: 2026-12-18
 - The existing **Qwen3-Embedding-0.6B** embedding model, embedding vectors, preprocessing, vector dimensions, and existing KB/index compatibility remain unchanged. No re-embedding or index rebuild.
 - Earlier Nemotron planning entries above are historical records of the superseded decision, not the current model assignment.
 - No model download, model load, inference run, CRAI runtime start, Knowledge sync, database mutation, embedding rebuild, Cargo fmt/check/test, Clippy, CI, or master modification was performed.
+
+## CUDA context and device-allocation lifetime ownership
+
+- Replaced the copyable integer-only `CudaDeviceBuffer` token with a backend-owned allocation contract bound to a reference-counted `CudaContext`.
+- Added `CudaContextOwner` and `CudaDeviceAllocationOwner`. Construction validates that the allocation belongs to the supplied context and rejects empty allocations. The device buffer owns both resources; allocation ownership is declared before context ownership so allocation destruction occurs while the context owner is still alive.
+- Changed `CudaTransferAdapter` to expose its stable context identity and accept a borrowed destination buffer. H2D submission rejects adapter/context mismatches and destination-capacity overruns before reserving or submitting work.
+- Added a composite transfer resource containing both the pinned Host source and destination device allocation/context. `TransferCoordinator` retains both until the completion event is confirmed, including after the caller drops the tracked transfer handle.
+- Fixed the submission bookkeeping order: the transfer record is marked submitted before entering the backend adapter. This removes the previous fallible `mark_submitted` call after the adapter could already have queued DMA.
+- Tightened the adapter error contract: returning an error guarantees that no DMA was queued. If the backend cannot guarantee that, it must drain/reconcile before returning. If host-side abort reconciliation unexpectedly fails, the submitted record remains detached and conservatively retains both endpoints.
+- Added source-level tests for context/allocation mismatch, adapter/context mismatch, and pinned-source + device-allocation + context lifetime through event completion. Tests are authored but were not executed.
+- Exported the new context/allocation ownership contracts and updated README, Expert Weight Residency, and design review documentation.
+- This remains an ownership/control-plane contract. No concrete CUDA runtime, stream, event, allocator, device reset, kernel, model load, or inference integration was added.
+- No Cargo fmt/check/test, Clippy, CI, CRAI runtime, Knowledge sync, database mutation, embedding rebuild, or master modification was performed.
