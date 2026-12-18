@@ -353,6 +353,32 @@ mod tests {
     }
 
     #[test]
+    fn oversized_high_priority_item_does_not_block_smaller_prefetch() {
+        let s = scheduler();
+        let large = ExpertId::new(0, 8);
+        let small = ExpertId::new(0, 9);
+        s.enqueue(large, 80, PrefetchPriority::Imminent).unwrap();
+        s.enqueue(small, 24, PrefetchPriority::Predicted).unwrap();
+        let lease = s.take_next().unwrap().unwrap();
+        assert_eq!(lease.request().expert, small);
+        lease.complete().unwrap();
+        assert_eq!(s.snapshot().queued_items, 1);
+    }
+
+    #[test]
+    fn in_flight_expert_is_deduplicated() {
+        let s = scheduler();
+        let expert = ExpertId::new(4, 2);
+        let id = s.enqueue(expert, 16, PrefetchPriority::Predicted).unwrap();
+        let lease = s.take_next().unwrap().unwrap();
+        let duplicate = s.enqueue(expert, 16, PrefetchPriority::Imminent).unwrap();
+        assert_eq!(id, duplicate);
+        assert_eq!(s.snapshot().queued_items, 0);
+        assert_eq!(s.snapshot().in_flight_items, 1);
+        lease.complete().unwrap();
+    }
+
+    #[test]
     fn cancellation_and_completion_release_in_flight_bytes() {
         let s = scheduler();
         s.enqueue(first_id(), 32, PrefetchPriority::Predicted).unwrap();
