@@ -15,6 +15,7 @@ use crate::expert_store::{ExpertWeightReader, ExpertWeightStoreError, MappedExpe
 pub enum ExpertDispatchError {
     Cache(ExpertCacheError),
     Store(ExpertWeightStoreError),
+    Manifest(crate::expert_weights::ExpertWeightError),
     Poisoned,
     ExpertNotSelected(ExpertId),
 }
@@ -24,6 +25,7 @@ impl std::fmt::Display for ExpertDispatchError {
         match self {
             Self::Cache(error) => write!(f, "expert cache error: {error}"),
             Self::Store(error) => write!(f, "expert weight store error: {error}"),
+            Self::Manifest(error) => write!(f, "expert manifest error: {error}"),
             Self::Poisoned => f.write_str("expert dispatch state lock is poisoned"),
             Self::ExpertNotSelected(id) => write!(
                 f,
@@ -39,6 +41,7 @@ impl std::error::Error for ExpertDispatchError {
         match self {
             Self::Cache(error) => Some(error),
             Self::Store(error) => Some(error),
+            Self::Manifest(error) => Some(error),
             _ => None,
         }
     }
@@ -47,6 +50,12 @@ impl std::error::Error for ExpertDispatchError {
 impl From<ExpertCacheError> for ExpertDispatchError {
     fn from(value: ExpertCacheError) -> Self {
         Self::Cache(value)
+    }
+}
+
+impl From<crate::expert_weights::ExpertWeightError> for ExpertDispatchError {
+    fn from(value: crate::expert_weights::ExpertWeightError) -> Self {
+        Self::Manifest(value)
     }
 }
 
@@ -150,14 +159,19 @@ impl ExpertDispatchCoordinator {
             self.reader.manifest().expert(*expert)?;
         }
         let mut state = self.state.lock().map_err(|_| ExpertDispatchError::Poisoned)?;
-        for expert in distinct {
-            state.planner.record_access(expert)?;
-        }
-        state.observed_route_count = state
+        let next_route_count = state
             .observed_route_count
             .checked_add(1)
             .ok_or(ExpertCacheError::CounterExhausted)?;
-        state.latest_plan = state.planner.plan();
+        // Apply to a clone and publish only after every observation succeeds.
+        let mut next_planner = state.planner.clone();
+        for expert in distinct {
+            next_planner.record_access(expert)?;
+        }
+        let next_plan = next_planner.plan();
+        state.planner = next_planner;
+        state.observed_route_count = next_route_count;
+        state.latest_plan = next_plan;
         Ok(ExpertDispatchPlan {
             inner: state.latest_plan.clone(),
         })
