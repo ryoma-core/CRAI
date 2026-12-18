@@ -155,8 +155,8 @@ impl RuntimeCore {
 
         match self.backend.unload(model_id).await {
             Ok(()) => {
-                let snapshot = self.lifecycle.complete_unload(operation, Ok(()))?;
                 let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+                let snapshot = self.lifecycle.complete_unload(operation, Ok(()))?;
                 state.models.remove(model_id);
                 Ok(snapshot)
             }

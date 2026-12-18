@@ -189,7 +189,7 @@ impl GgufFile {
 
         let data_len = file_size - data_offset;
         for tensor in &mut tensors {
-            if tensor.relative_offset > data_len {
+            if tensor.relative_offset >= data_len {
                 return Err(GgufError::TensorOffsetOutOfBounds {
                     name: tensor.name.clone(),
                     offset: tensor.relative_offset,
@@ -263,7 +263,11 @@ fn read_value<R: Read + Seek>(reader: &mut R, kind: u32, limits: GgufLimits, dep
             let element_type = read_u32(reader)?;
             let count = read_u64(reader)?;
             if count > limits.max_array_items { return Err(GgufError::LimitExceeded("array item count")); }
-            for _ in 0..count { skip_value(reader, element_type, limits, depth + 1)?; }
+            let array_start = reader.stream_position().map_err(io_error)?;
+            for _ in 0..count {
+                skip_value(reader, element_type, limits, depth + 1)?;
+                check_header_limit(reader, array_start, limits.max_header_bytes)?;
+            }
             Ok(GgufValue::ArraySummary { element_type, count })
         }
         10 => Ok(GgufValue::U64(read_u64(reader)?)),
@@ -283,7 +287,11 @@ fn skip_value<R: Read + Seek>(reader: &mut R, kind: u32, limits: GgufLimits, dep
             let element_type = read_u32(reader)?;
             let count = read_u64(reader)?;
             if count > limits.max_array_items { return Err(GgufError::LimitExceeded("array item count")); }
-            for _ in 0..count { skip_value(reader, element_type, limits, depth + 1)?; }
+            let array_start = reader.stream_position().map_err(io_error)?;
+            for _ in 0..count {
+                skip_value(reader, element_type, limits, depth + 1)?;
+                check_header_limit(reader, array_start, limits.max_header_bytes)?;
+            }
         }
         10 | 11 | 12 => { read_u64(reader)?; }
         other => return Err(GgufError::InvalidValueType(other)),
