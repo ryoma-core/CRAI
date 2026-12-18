@@ -1171,7 +1171,7 @@ async fn persist_agent_role_state(
         .await
         .map_err(|error| error.to_string())?;
     match persist_agent_role_state_in_transaction(
-        &mut *tx,
+        &mut tx,
         project_id.to_owned(),
         run_id.to_owned(),
         role,
@@ -1475,7 +1475,7 @@ async fn persist_agent_role_state_in_transaction(
                 })?;
             let planned_recipients = terminal_role_recipients(role, details.as_ref())?;
             persist_shared_agent_workspace(
-                &mut *tx,
+                &mut tx,
                 project_id.clone(),
                 task_id.clone(),
                 role,
@@ -2744,7 +2744,7 @@ async fn persist_agent_role_state_fenced(
             .map_err(|error| format!("Decode shared Agent Workspace for {role_name}: {error}"))?;
         let planned_recipients = terminal_role_recipients(role, details.as_ref())?;
         persist_shared_agent_workspace(
-            &mut *tx,
+            &mut tx,
             project_id.clone(),
             task_id.clone(),
             role,
@@ -2758,7 +2758,7 @@ async fn persist_agent_role_state_fenced(
         .await?;
     }
     publish_terminal_role_message(
-        &mut *tx,
+        &mut tx,
         project_id.clone(),
         run_id.clone(),
         task_id.clone(),
@@ -3545,7 +3545,7 @@ pub(crate) async fn create_agent_run_asset_job_in_writer_transaction(
     .await
     .map_err(|error| error.to_string())?;
     agent_control::record_event_in_transaction_owned(
-        &mut *connection,
+        &mut connection,
         command.project_id.clone(),
         command.event_type,
         Some(command.run_id.clone()),
@@ -9569,7 +9569,7 @@ async fn persist_round_plan(
         .await
         .map_err(|error| error.to_string())?;
     guard_dispatch_lease_tx(
-        &mut *tx,
+        &mut tx,
         project_id.clone(),
         run_id.clone(),
         request_payload.clone(),
@@ -9625,7 +9625,7 @@ async fn append_round_two_actions(
         .await
         .map_err(|error| error.to_string())?;
     guard_dispatch_lease_tx(
-        &mut *tx,
+        &mut tx,
         project_id.clone(),
         run_id.clone(),
         request_payload.clone(),
@@ -10939,7 +10939,7 @@ async fn record_repair_strategy_outcomes(
         .await
         .map_err(|error| error.to_string())?;
     let result = record_repair_strategy_outcomes_in_transaction(
-        &mut *tx,
+        &mut tx,
         project_id,
         run_id,
         outcome,
@@ -11438,7 +11438,7 @@ async fn claim_repair_attempt(
      .bind(strategy_id.clone()).bind(strategy_text.clone()).bind(now)
      .execute(&mut *tx).await.map_err(|error|error.to_string())?;
     if let Err(error) = agent_control::record_event_in_transaction_owned(
-        &mut *tx,
+        &mut tx,
         project_id.clone(),
         "agent_run.repair_claimed".to_owned(),
         Some(run_id.clone()),
@@ -11640,7 +11640,7 @@ pub(crate) async fn finalize_agent_run_in_writer_transaction(
             completion_judge_required_for_run(dispatched_task_count, mapped_acceptance_count);
         let candidate_results = Value::Array(compact_action_results(&results));
         match crate::engineering_intelligence::record_completion_judgement_in_transaction(
-            &mut *connection,
+            &mut connection,
             project_id.clone(),
             run_id.clone(),
             "completed".to_owned(),
@@ -11789,7 +11789,7 @@ pub(crate) async fn finalize_agent_run_in_writer_transaction(
     .await
     .map_err(|error| error.to_string())?;
     if let Err(error) = agent_control::record_event_in_transaction_owned(
-        &mut *connection,
+        &mut connection,
         project_id.clone(),
         "agent_run.finalized".to_owned(),
         Some(run_id.clone()),
@@ -11988,7 +11988,7 @@ async fn assert_dispatch_lease(
         .await
         .map_err(|error| error.to_string())?;
     guard_dispatch_lease_tx(
-        &mut *tx,
+        &mut tx,
         project_id.clone(),
         run_id.clone(),
         request_payload.clone(),
@@ -12506,7 +12506,7 @@ pub(crate) async fn create_agent_run_in_writer_transaction(
         }
     }
     agent_control::record_event_in_transaction_owned(
-        &mut *connection,
+        &mut connection,
         command.project_id.clone(),
         "agent_run.started".to_owned(),
         Some(command.run_id.clone()),
@@ -13674,7 +13674,7 @@ pub(crate) async fn attach_agent_run_verification_in_writer_transaction(
         return Err("CONFLICT: Verification can only be attached after the Agent Run has stopped and all linked Patch Batches have left the approval state".into());
     }
     let has_pending_patch = agent_run_has_pending_patch(
-        &mut *connection,
+        &mut connection,
         command.project_id.clone(),
         command.run_id.clone(),
     )
@@ -13711,7 +13711,7 @@ pub(crate) async fn attach_agent_run_verification_in_writer_transaction(
         return Err("CONFLICT: Compiler Check started before the latest Agent Run or Patch Batch state change. Run a new check and attach that result.".into());
     }
     if !claim_verification_check(
-        &mut *connection,
+        &mut connection,
         command.project_id.clone(),
         command.run_id.clone(),
         command.check_id.clone(),
@@ -13805,7 +13805,7 @@ pub(crate) async fn attach_agent_run_verification_in_writer_transaction(
     .map_err(|error| format!("Could not load Patch Batches for verification lineage: {error}"))?;
     for batch_id in linked_batches {
         crate::semantic_repair_lineage::record_in_transaction(
-            &mut *connection,
+            &mut connection,
             &command.project_id,
             None,
             &batch_id,
@@ -13828,7 +13828,7 @@ pub(crate) async fn attach_agent_run_verification_in_writer_transaction(
         .map_err(|error| format!("Repair verification lineage recording failed: {error}"))?;
     }
     agent_control::record_event_in_transaction_owned(
-        &mut *connection,
+        &mut connection,
         command.project_id.clone(),
         "agent_run.verification_attached".to_owned(),
         Some(command.run_id.clone()),
@@ -14467,7 +14467,7 @@ async fn claim_agent_run_resume(
     .await
     .map_err(|error| error.to_string())?;
     if let Err(error) = agent_control::record_event_in_transaction_owned(
-        &mut *tx,
+        &mut tx,
         project_id.clone(),
         "agent_run.resumed".to_owned(),
         Some(run_id.clone()),
@@ -14575,7 +14575,7 @@ fn request_agent_run_cancel(
         .map_err(|error| error.to_string())?;
         if updated.rows_affected() == 1 {
             if let Err(error) = agent_control::record_event_in_transaction_owned(
-                &mut *tx,
+                &mut tx,
                 project_id.clone(),
                 "agent_run.cancel_requested".to_owned(),
                 Some(run_id.clone()),
@@ -19704,7 +19704,7 @@ mod tests {
 
         let mut tx = databases.agent.begin().await.unwrap();
         assert!(claim_verification_check(
-            &mut *tx,
+            &mut tx,
             "check-link-project".to_owned(),
             "check-link-run-a".to_owned(),
             "compiler-check-unique".to_owned(),
@@ -19713,7 +19713,7 @@ mod tests {
         .await
         .unwrap());
         assert!(!claim_verification_check(
-            &mut *tx,
+            &mut tx,
             "check-link-project".to_owned(),
             "check-link-run-b".to_owned(),
             "compiler-check-unique".to_owned(),
@@ -21034,7 +21034,7 @@ mod inter_agent_delivery_tests {
         for _ in 0..2 {
             let mut tx = pool.begin().await.unwrap();
             publish_terminal_role_message(
-                &mut *tx,
+                &mut tx,
                 "project-1".to_owned(),
                 "run-1".to_owned(),
                 "task-1".to_owned(),
@@ -21150,7 +21150,7 @@ mod inter_agent_delivery_tests {
         .unwrap();
         let mut tx = pool.begin().await.unwrap();
         publish_terminal_role_message(
-            &mut *tx,
+            &mut tx,
             "project-1".to_owned(),
             "run-1".to_owned(),
             "task-1".to_owned(),
@@ -22120,7 +22120,7 @@ pub(crate) async fn submit_agent_arbitration_label_in_writer_transaction(
     .await
     .map_err(|error| error.to_string())?;
     crate::cross_system_ledger::append_trusted_event_in_transaction(
-        &mut *connection,
+        &mut connection,
         &command.project_id,
         crate::cross_system_ledger::EventIngestRequest {
             source: "agent".into(),
@@ -23006,7 +23006,7 @@ mod dag_lease_identity_regression_tests {
         ] {
             let mut tx = pool.begin().await.unwrap();
             let error = guard_dispatch_lease_tx(
-                &mut *tx,
+                &mut tx,
                 "project-1".to_owned(),
                 run_id.to_owned(),
                 lease_payload(task_id),
@@ -23019,7 +23019,7 @@ mod dag_lease_identity_regression_tests {
 
         let mut tx = pool.begin().await.unwrap();
         let missing_dispatch = guard_dispatch_lease_tx(
-            &mut *tx,
+            &mut tx,
             "project-1".to_owned(),
             "run-expected".to_owned(),
             json!({"crai_active_task_id":"task-expected"}),
@@ -23172,7 +23172,7 @@ mod resumed_dispatch_identity_tests {
 
         let mut tx = pool.begin().await.unwrap();
         guard_dispatch_lease_tx(
-            &mut *tx,
+            &mut tx,
             "project-1".to_owned(),
             "run-1".to_owned(),
             payload.clone(),
