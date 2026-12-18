@@ -1342,3 +1342,13 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - GPU request batch sizing remains VRAM-governed and capped at 512 inputs; no forced CUDA allocation, model residency change, or unbounded request concurrency was introduced. This avoids guessing at the actual free VRAM and embedding server capacity.
 - Existing streaming, bounded queues, checkpoint validation, append-only journal, fsync/group-commit, resume behavior, and incremental generation identity remain intact. No SQLite, Knowledge, Item, Chunk, Generation, embedding checkpoint, BM25, ANN/HNSW, Navigation, or Elasticsearch data was deleted, reset, or rebuilt.
 - CI verification is pending for this commit. Do not launch the next Sync until the matching Windows CI run passes and the updated backend binary is deployed.
+
+
+### RAM batch governor test expectation correction (2026-12-18)
+
+- Investigated CI Run #938 (50298709425). Asset Agent, Frontend (including Vercel production build contracts), and Game E2E SDK all passed.
+- Backend formatting, cargo check, and Clippy passed. Elasticsearch 9.6.0 started successfully and reported green health; the failure was not Elasticsearch startup.
+- Backend tests reported 1,150 passed, 1 failed, 4 ignored. The sole failure was embedding_pipeline::tests::ram_batch_budget_respects_reserve_and_configured_ceiling: the assertions still expected the previous RAM governor scaling after the implementation changed from headroom/64 with an 8..512 MiB clamp to headroom/16 with a 32..2048 MiB clamp.
+- Updated only the test expectations to match the implemented governor outputs for the four fixtures: 64, 256, 64, and 32 MiB. No production logic or Knowledge data was changed.
+- Commit: c13dc62770263d20b867cf4139e87e122c626504.
+- CI verification for this correction is pending. Do not deploy or start Knowledge Sync until the new Windows backend test and release build pass.
