@@ -16,7 +16,6 @@ $StageProgress = @{
     "starting" = 0
     "inventory_and_extraction" = 20
     "embedding" = 55
-    "retriever_preparation" = 78
     "generation_activation" = 90
     "navigation_catalog" = 96
     "completed" = 100
