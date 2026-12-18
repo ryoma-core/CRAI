@@ -604,6 +604,7 @@ mod tests {
 /// Backend-owned CUDA context lifetime. The owner must keep the native context
 /// alive until its final Arc is dropped.
 pub trait CudaContextOwner: Send + Sync {
+    /// Stable identity unique among live CUDA contexts in this process.
     fn context_id(&self) -> u64;
     fn device_ordinal(&self) -> u32;
 }
@@ -627,6 +628,7 @@ pub struct CudaContextSnapshot {
 /// Backend-owned device allocation. Its Drop implementation must release the
 /// allocation while the associated context is still alive.
 pub trait CudaDeviceAllocationOwner: Send + Sync {
+    /// Must equal the unique identity reported by the allocation's context owner.
     fn context_id(&self) -> u64;
     fn len(&self) -> u64;
     fn handle(&self) -> u64;
@@ -806,7 +808,7 @@ impl From<TransferError> for CudaTransferError {
 /// longer reads the host source. Returning Err from submission guarantees that
 /// no DMA was queued. No CUDA runtime is linked by this trait.
 pub trait CudaTransferAdapter: Send + Sync {
-    /// Stable identity of the native context used by this adapter.
+    /// Must match the unique context identity used by its device allocations.
     fn context_id(&self) -> u64;
 
     /// Stops accepting backend work and serializes with in-progress submissions.
