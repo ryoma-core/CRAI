@@ -28,3 +28,59 @@ if ($PSCmdlet.ShouldProcess($target, "Deploy Git-tracked CRAI launcher")) {
     Write-Host "Preserved previous launcher: $legacy"
     Write-Host "SHA256: $targetHash"
 }
+
+
+# Route the interactive 'crai' command through the tracked launcher so that
+# 'crai sync' cannot bypass its dependency lifecycle orchestration.
+$profileCandidates = @()
+if ($PROFILE -and $PROFILE.CurrentUserCurrentHost) { $profileCandidates += [string]$PROFILE.CurrentUserCurrentHost }
+if ($PROFILE -and $PROFILE.CurrentUserAllHosts) { $profileCandidates += [string]$PROFILE.CurrentUserAllHosts }
+$profilePath = $profileCandidates |
+    Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+    Where-Object {
+        Select-String -LiteralPath $_ -Pattern '(?im)^\s*function\s+(global:)?crai\b' -Quiet
+    } |
+    Select-Object -First 1
+if (-not $profilePath) {
+    $profilePath = if ($PROFILE -and $PROFILE.CurrentUserAllHosts) {
+        [string]$PROFILE.CurrentUserAllHosts
+    } else {
+        Join-Path $HOME 'Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1'
+    }
+}
+$profileMarker = '# CRAI_TRACKED_LAUNCHER_DISPATCH'
+$profileBlock = @'
+
+# CRAI_TRACKED_LAUNCHER_DISPATCH
+function global:crai {
+    if ([string]::IsNullOrWhiteSpace($env:CRAI_HOME)) {
+        throw 'CRAI_HOME is not set. Set CRAI_HOME to the CRAI installation directory.'
+    }
+    $launcher = Join-Path $env:CRAI_HOME 'bin\crai.ps1'
+    if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
+        throw "Tracked CRAI launcher not found: $launcher. Run scripts\Install-CraiLauncher.ps1."
+    }
+    & $launcher @args
+}
+'@
+if ($PSCmdlet.ShouldProcess($profilePath, 'Back up and route crai command through tracked launcher')) {
+    $profileDirectory = Split-Path -Parent $profilePath
+    if (-not (Test-Path -LiteralPath $profileDirectory -PathType Container)) {
+        New-Item -ItemType Directory -Force -Path $profileDirectory | Out-Null
+    }
+    if (-not (Test-Path -LiteralPath $profilePath -PathType Leaf)) {
+        New-Item -ItemType File -Force -Path $profilePath | Out-Null
+    }
+    $profileContent = Get-Content -LiteralPath $profilePath -Raw
+    if ($profileContent -notmatch [regex]::Escape($profileMarker)) {
+        $backupPath = "$profilePath.pre-crai-launcher.bak"
+        if (-not (Test-Path -LiteralPath $backupPath -PathType Leaf)) {
+            Copy-Item -LiteralPath $profilePath -Destination $backupPath
+        }
+        Add-Content -LiteralPath $profilePath -Value $profileBlock -Encoding UTF8
+        Write-Host "PowerShell profile updated: $profilePath"
+        Write-Host "Profile backup: $backupPath"
+    } else {
+        Write-Host "PowerShell profile already routes crai through the tracked launcher."
+    }
+}
