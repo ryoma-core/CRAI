@@ -11,7 +11,7 @@ The current backend exposes two SQLite pools through `DatabasePools` and `AppSta
 - **User DB**: conversations, messages, QueryExecution/RetrievalRun records, and run-scoped Working Memory evidence.
 - **Agent DB**: projects, Agent runs and role states, DAG/task dispatch, inter-agent messages, project workspace indexes, execution/audit records, and project Experience Memory.
 
-Cognitive Memory and Cold Archive are implemented as modules with SQLite-backed schemas. Their physical database ownership must be traced from startup wiring before any migration. Knowledge Generation, BM25/ANN artifacts, and Cold Archive files/catalogs are additional storage surfaces, not automatically a third SQLite pool.
+Cognitive Memory and Cold Archive are implemented as modules with SQLite-backed schemas. Their physical database ownership must be traced from startup wiring before any migration. Knowledge Generation per-Item JSONL artifacts and optional offline Evaluation/ANN artifacts are additional storage surfaces, not automatically a third SQLite pool.
 
 Working Memory is query-scoped temporary evidence/context storage. It is not a global index and must not become the Navigation catalog.
 
@@ -73,7 +73,7 @@ Navigation does not make repository content trusted. File contents, Knowledge ch
 ## Retrieval policy
 
 - Search current/high-confidence sources first, then expand to adjacent source kinds when the query requires it.
-- Use active Knowledge BM25/ANN for document/chunk content; use the existing category/subcategory metadata as filters rather than creating a competing taxonomy.
+- Use the SQLite Navigation Item catalog to select candidate Items from their classified source paths and metadata. Read only the selected Item artifact, then resolve the requested `chunk_index` inside `documents/{document_id}.jsonl`. Do not build or query a corpus-wide BM25/FTS index in the interactive runtime.
 - Search Cold Archive only under explicit historical intent or a defined active-source insufficiency policy. Do not equate the UI `is_archived` flag with Cold Archive.
 - Deduplicate by source reference, not by content alone.
 - Return the retrieval strategy, source IDs, scores/score types, generation/version, and fallback reasons.
