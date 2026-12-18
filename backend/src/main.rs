@@ -7165,17 +7165,30 @@ fn extract_missing_knowledge_claims(response: &Value) -> Vec<Value> {
         .collect()
 }
 
+struct AnswerGateRequest<'a> {
+    request_payload: &'a Value,
+    chat_runtime_url: &'a str,
+    citations: &'a [context_builder::CitationSource],
+    acquisition_citations: &'a [Value],
+    project_evidence: Option<&'a Value>,
+    question: &'a str,
+    effective_tokens: u64,
+}
+
 async fn enforce_answer_gate(
     state: Arc<AppState>,
     response: &mut Value,
-    request_payload: &Value,
-    chat_runtime_url: &str,
-    citations: &[context_builder::CitationSource],
-    acquisition_citations: &[Value],
-    project_evidence: Option<&Value>,
-    question: &str,
-    effective_tokens: u64,
+    request: AnswerGateRequest<'_>,
 ) {
+    let AnswerGateRequest {
+        request_payload,
+        chat_runtime_url,
+        citations,
+        acquisition_citations,
+        project_evidence,
+        question,
+        effective_tokens,
+    } = request;
     let knowledge_gap_detected = response
         .pointer("/crai_knowledge_gap/detected")
         .and_then(Value::as_bool)
@@ -10782,13 +10795,15 @@ async fn chat(
     let answer_gate_future = enforce_answer_gate(
         state.clone(),
         &mut body,
-        &payload,
-        &chat_runtime_url,
-        &citation_sources,
-        &acquisition_citations,
-        project_evidence_metadata.as_ref(),
-        &question,
-        effective_tokens,
+        AnswerGateRequest {
+            request_payload: &payload,
+            chat_runtime_url: &chat_runtime_url,
+            citations: &citation_sources,
+            acquisition_citations: &acquisition_citations,
+            project_evidence: project_evidence_metadata.as_ref(),
+            question: &question,
+            effective_tokens: effective_tokens,
+        },
     );
     assert_send_future(&answer_gate_future);
     answer_gate_future.await;
