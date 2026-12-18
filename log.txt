@@ -1352,3 +1352,26 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Updated only the test expectations to match the implemented governor outputs for the four fixtures: 64, 256, 64, and 32 MiB. No production logic or Knowledge data was changed.
 - Commit: c13dc62770263d20b867cf4139e87e122c626504.
 - CI verification for this correction is pending. Do not deploy or start Knowledge Sync until the new Windows backend test and release build pass.
+
+
+## Backend cold-start HDD write amplification: Disk BM25 artifact build (2026-12-18)
+
+### Root-cause trace
+
+- User measured the D: physical disk at approximately 93-103% active time with sustained writes around 7.8-9.0 MB/s and almost no reads. The D: device is a 4TB SATA HDD (ST4000DM004-2U9104).
+- Windows process I/O counters identified crai-backend as the dominant process during the same interval (approximately 97.56 MB/s reported read I/O and 92.07 MB/s reported write I/O averaged by the process counter; these process counters are not identical to physical-device throughput).
+- Traced Backend startup in backend/src/main.rs: after binding the HTTP listener, deferred Knowledge Retriever initialization calls Retriever::load_generation_with_providers for the active Generation.
+- Retriever::load() unconditionally calls DiskBm25Index::build_for_chunks(). If the derived bm25-v4.sqlite artifact is absent or fails metadata validation, Backend scans the entire immutable chunks.jsonl and builds a SQLite BM25 artifact in the Generation directory. The build inserts Chunk offsets, normalized document content, term postings, and term statistics. This is a legacy Knowledge retrieval index build at Backend startup; it is not the new SQLite Item metadata lookup or Elasticsearch Cognitive Workspace evidence ingestion.
+- While that build is running, knowledge_status remains loading, explaining /ready = 503 and /api/knowledge/index/status = loading. Sync Job remains null because Sync has not started.
+- This code path explains the Backend-originated disk writes and startup delay. The precise target file can still be corroborated with Resource Monitor, but the implementation path is confirmed from source.
+
+### Implemented mitigation
+
+- Changed only the disposable BM25 staging-artifact builder in backend/src/disk_bm25.rs; existing published BM25 artifacts and all source Chunk/Item/Generation/Embedding/ANN/Elasticsearch data remain untouched.
+- Added a separate bounded build page-cache budget: default 512 MiB, configurable via CRAI_BM25_BUILD_CACHE_MIB, clamped to 128-2048 MiB. Query-time cache remains unchanged (64 MiB default, 8-256 MiB bounds).
+- Changed the private staging database to journal_mode=OFF, synchronous=OFF, and temp_store=MEMORY. The uniquely named staging file is not published until the complete transaction commits, the file is synced, and metadata validation succeeds. A crash can leave only an unpublished staging artifact; it cannot alter the active Generation or an already published BM25 database.
+- Deferred secondary B-tree creation until after the bulk row load instead of maintaining category and document indexes on every inserted row.
+- Replaced per-posting random term_stats upserts with one grouped INSERT ... SELECT term, COUNT(*) FROM postings GROUP BY term after the postings load. This preserves document-frequency semantics while reducing random write amplification.
+- Added a completion diagnostic with Chunk/document counts, source size, elapsed time, and configured build-cache budget, plus bounded-cache unit tests.
+- Commit: 1c11ec78ae8257f605888661dd0cdb23daa18a4c.
+- CI and local Windows runtime verification are pending. Do not start a new Knowledge Sync until CI passes and the updated Backend binary is deployed. The current running Backend is not changed by this source commit.
