@@ -338,7 +338,7 @@ mod tests {
         ).unwrap();
         let transfers = TransferCoordinator::default();
         let adapter = Arc::new(FakeCudaAdapter { complete: AtomicBool::new(false), context: 64 });
-        let mut tracked = PinnedHostBuffer::submit_host_to_device(
+        let tracked = PinnedHostBuffer::submit_host_to_device(
             source.clone(), destination.clone(), 32, &transfers, adapter.clone(),
         ).unwrap();
         drop(source);
