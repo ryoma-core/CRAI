@@ -124,7 +124,7 @@ The shallow taxonomy, Navigation Catalog generation, conflict scoring, monthly m
 
 - Complete static source review and reduce unsafe/unchecked boundaries.
 - Add model-independent GGUF descriptor/range APIs without guessing unknown quantization layouts.
-- Implement the model-specific Nemotron tensor-name adapter only after inspecting the exact model metadata and supported backend layout.
+- Implement the Qwen4-specific tensor-name adapter only after inspecting the exact GGUF metadata and supported backend layout.
 - Add Windows page-fault/working-set feedback and bounded telemetry for windowed mapping.
 - Define backend conformance tests using a fake backend before integrating a real engine.
 - Specify Set Database invariants and crash-state diagrams, but defer on-disk format and transaction semantics until section A decisions are confirmed.
