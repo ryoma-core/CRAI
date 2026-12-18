@@ -1685,3 +1685,21 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Workflow canonical rustfmt step created formatting-only commit `8161915734864121f5328c3e336d9027cbb87eb3` on master after checkout. This is the current master HEAD.
 - A fresh full CI run is requested for the exact post-rustfmt master HEAD. This log-only trigger changes no source or Knowledge data.
 - No CRAI runtime startup or Knowledge Sync was performed.
+
+
+## CI #1049 failure analysis, cleanup race fix, and startup memory audit (2026-12-19)
+
+- CI #1049: https://github.com/ryoma-core/CRAI/actions/runs/50407827197; tested HEAD `bdf44a5cf54cf33c9b52ef5b5908d9ed19b7353a`.
+- Frontend, Asset Agent, and Game E2E SDK jobs passed. Backend formatting, cargo check, and Clippy passed. Backend tests reported 1,150 passed, 1 failed, 4 ignored; Release Build was skipped because the test step failed.
+- Exact failure: `cognitive_workspace::elasticsearch_workspace_e2e_tests::elasticsearch_workspace_isolates_retrieves_and_cleans_execution_context`, at the expired-workspace reclaimer assertion. A stale Metadata search hit was followed by GET `/{metadata-index}/_doc/{id}` returning 404: `Workspace cleanup metadata lookup failed`.
+- Root cause: workspace cleanup is intentionally callable from delivery ACK, TTL recovery, and periodic maintenance. Those paths can race and both finalize the same deletion. The deferred-cleanup scan can hold a stale hit after another worker has removed its metadata document. The code treated this expected idempotency race as a fatal error.
+- Fix in `backend/src/cognitive_workspace.rs`: when the metadata GET returns 404 after the stale search hit, treat it as already finalized and run the idempotent workspace delete-by-query to remove any residual records. Non-404 HTTP and JSON errors still fail normally. Commit: `eec586e5f8bb5fa336693bce4ea17cb9b5d159cf`.
+- Startup memory audit:
+  - Backend startup calls `navigation::initialize` for SQLite schema/migration only. The current live startup path does not load the full Knowledge Retriever, aggregate `chunks.jsonl`, EmbeddingStore, or HNSW graph. Offline Retriever Evaluation loads those only when its evaluation endpoint is invoked.
+  - Navigation's full manifest parse occurs in the explicit catalog synchronization writer path, not in `main` startup. The live read path remains SQLite Item metadata -> bounded Item JSONL reads -> selected Chunk resolution.
+  - The model-router launcher sets `--no-models-autoload`, one loaded model maximum, one parallel slot, mmap, and lazy loading when supported. It does not intentionally load the 35B model merely to start the router. Model weights/KV cache still consume substantial memory when a model is actually loaded for inference.
+  - Confirmed avoidable startup-memory risk: the CRAI Elasticsearch installer preserved `elasticsearch.yml` but did not set a local JVM heap cap. Elasticsearch therefore used automatic heap sizing based on host memory; Elastic documents that this can reach 50% of system memory up to its heap sizing ceiling. On a 64 GiB workstation this can reserve a very large heap, competing with llama.cpp and the embedding service.
+- Fix in `scripts/Install-CraiElasticsearch.ps1`: create `config/jvm.options.d/crai.options` with equal `-Xms2g` / `-Xmx2g` by default, preserve an existing CRAI options file unless `-ForceHeapOptions` is explicitly passed, and back up that file before an explicit replacement. Heap can be selected as 1g/2g/4g/8g via `-HeapSize` or `CRAI_ELASTICSEARCH_HEAP_SIZE`. The Start action also ensures the options file exists. Commit: `aa5b91e0270e74315f725bad4ef8c3b4bf49f6a7`.
+- The 2 GiB setting caps JVM heap, not total Elasticsearch RSS; off-heap/native buffers and filesystem cache remain additional. Restart Elasticsearch after the option is created/changed for it to take effect. Existing custom `crai.options` files are preserved by default.
+- No CRAI Runtime startup, Knowledge Sync, model load, or persistent Knowledge data mutation was performed.
+- Validation pending: rerun full Windows Backend/Elasticsearch E2E, Release Build, Frontend, Asset Agent, and Game E2E CI against the resulting master HEAD. PowerShell syntax validation is part of the workflow.
