@@ -120,6 +120,7 @@ pub enum GgufError {
     HeaderOutOfBounds,
     TensorOffsetOutOfBounds { name: String, offset: u64 },
     TensorExtentOutOfBounds { name: String, offset: u64, length: u64 },
+    OverlappingTensorExtents { first: String, second: String },
     InvalidTensorAlignment { name: String, offset: u64, alignment: u32 },
     InvalidTensorShape { name: String, first_dimension: u64, block_size: u64 },
 }
@@ -142,6 +143,7 @@ impl std::fmt::Display for GgufError {
             Self::HeaderOutOfBounds => f.write_str("GGUF header or tensor directory exceeds file bounds"),
             Self::TensorOffsetOutOfBounds { name, offset } => write!(f, "tensor {name} offset {offset} is outside GGUF data section"),
             Self::TensorExtentOutOfBounds { name, offset, length } => write!(f, "tensor {name} range [{offset}, {}) exceeds GGUF data section", offset.saturating_add(*length)),
+            Self::OverlappingTensorExtents { first, second } => write!(f, "tensor payloads overlap: {first} and {second}"),
             Self::InvalidTensorAlignment { name, offset, alignment } => write!(f, "tensor {name} offset {offset} is not aligned to {alignment} bytes"),
             Self::InvalidTensorShape { name, first_dimension, block_size } => write!(f, "tensor {name} first dimension {first_dimension} is not divisible by quantization block size {block_size}"),
         }
@@ -331,6 +333,26 @@ impl GgufFile {
                 return Err(GgufError::TensorOffsetOutOfBounds {
                     name: tensor.name.clone(),
                     offset: tensor.relative_offset,
+                });
+            }
+        }
+
+        // Known tensor extents must not alias one another. GGUF offsets are
+        // relative to the data section, so compare ranges in that coordinate space.
+        let mut extents: Vec<(&str, u64, u64)> = tensors.iter()
+            .filter_map(|tensor| tensor.byte_len.map(|length| {
+                (tensor.name.as_str(), tensor.relative_offset, length)
+            }))
+            .collect();
+        extents.sort_unstable_by_key(|(_, offset, _)| *offset);
+        for pair in extents.windows(2) {
+            let (first_name, first_offset, first_len) = pair[0];
+            let (second_name, second_offset, _) = pair[1];
+            let first_end = first_offset.checked_add(first_len).ok_or(GgufError::ArithmeticOverflow)?;
+            if first_end > second_offset {
+                return Err(GgufError::OverlappingTensorExtents {
+                    first: first_name.to_owned(),
+                    second: second_name.to_owned(),
                 });
             }
         }
@@ -609,6 +631,27 @@ mod tests {
         assert_eq!(parsed.tensors[0].byte_len, Some(18));
     }
 
+
+    #[test]
+    fn rejects_overlapping_known_tensor_payloads() {
+        let mut data = b"GGUF".to_vec();
+        push_u32(&mut data, 3);
+        push_u64(&mut data, 2);
+        push_u64(&mut data, 0);
+        for name in ["tensor_a", "tensor_b"] {
+            push_string(&mut data, name);
+            push_u32(&mut data, 1);
+            push_u64(&mut data, 32);
+            push_u32(&mut data, 2);
+            push_u64(&mut data, 0);
+        }
+        while data.len() % 32 != 0 { data.push(0); }
+        data.extend_from_slice(&[0u8; 18]);
+        assert!(matches!(
+            GgufFile::parse(&mut Cursor::new(data), GgufLimits::default()),
+            Err(GgufError::OverlappingTensorExtents { .. })
+        ));
+    }
 
     #[test]
     fn rejects_tensor_payload_shorter_than_quantized_extent() {
