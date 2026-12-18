@@ -130,3 +130,5 @@ Added a CUDA-facing contract without adding a CUDA dependency: `CudaTransferAdap
 Dropping a tracked transfer while it is still in flight intentionally detaches the submitted record in `TransferCoordinator`; the record and pinned source remain retained. The caller should retain the transfer ID and reconcile it after backend completion. This avoids use-after-free at the cost of an explicit recovery obligation.
 
 The interface does not implement CUDA. A concrete adapter still needs real device allocation ownership, stream selection, async copy submission, event query/wait, error/drain handling, and device-context lifetime management. D2H is not yet supported by this adapter.
+
+The process-level `PinnedHostMemoryManager` now owns the shared `ResourceBudget` and provider, while each allocation remains an independently reference-counted buffer so asynchronous transfer ownership can outlive its originating request.
