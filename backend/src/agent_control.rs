@@ -364,15 +364,14 @@ fn append_audit_as<'a>(
 }
 
 #[cfg(test)]
-fn append_audit_owned<'a>(
-    conn: &'a mut SqliteConnection,
+async fn append_audit_owned(
+    conn: &mut SqliteConnection,
     project_id: String,
     event_type: String,
     resource_id: Option<String>,
     actor: String,
     details: Value,
-) -> impl std::future::Future<Output = Result<(), sqlx::Error>> + Send + 'a {
-    async move {
+) -> Result<(), sqlx::Error> {
         let previous: Option<String> = sqlx::query_scalar(
             "SELECT event_hash FROM project_execution_audit WHERE project_id = ? ORDER BY rowid DESC LIMIT 1"
         )
@@ -407,7 +406,6 @@ fn append_audit_owned<'a>(
         .execute(&mut *conn)
         .await?;
         Ok(())
-    }
 }
 
 #[cfg(test)]
