@@ -11116,23 +11116,8 @@ pub(crate) async fn claim_agent_repair_attempt_in_writer_transaction(
 
 async fn claim_repair_attempt_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
-    project_id: String,
-    run_id: String,
-    error_fingerprint: String,
-    error_summary: String,
-    failure_class: String,
-    strategy_id: String,
-    strategy_text: String,
+    command: ClaimAgentRepairAttemptCommand,
 ) -> Result<bool, String> {
-    let command = ClaimAgentRepairAttemptCommand {
-        project_id,
-        run_id,
-        error_fingerprint,
-        error_summary,
-        failure_class,
-        strategy_id,
-        strategy_text,
-    };
     let task = crate::workspace::workspace_writer_task("agent.repair.attempt.claim");
     let ticket = writer
         .submit_claim_agent_repair_attempt_task(&task, command)
@@ -15366,13 +15351,15 @@ pub(crate) async fn resume_run_impl(
             .await;
             let claimed = claim_repair_attempt_queued(
                 &state.agent_writer,
-                project_id.clone(),
-                run_id.clone(),
-                fingerprint.clone(),
-                summary.clone(),
-                failure_class.to_owned(),
-                strategy_id.to_owned(),
-                strategy_text.to_owned(),
+                ClaimAgentRepairAttemptCommand {
+                    project_id: project_id.clone(),
+                    run_id: run_id.clone(),
+                    error_fingerprint: fingerprint.clone(),
+                    error_summary: summary.clone(),
+                    failure_class: failure_class.to_owned(),
+                    strategy_id: strategy_id.to_owned(),
+                    strategy_text: strategy_text.to_owned(),
+                },
             )
             .await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
