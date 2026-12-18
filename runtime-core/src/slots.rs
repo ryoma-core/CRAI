@@ -10,9 +10,10 @@ pub enum ConversationClass { InteractiveChat, SideRequest, AgentTask }
 pub struct ConversationSlotConfig {
     pub capacity: usize,
     pub keep_interactive_for: Duration,
+    pub minimum_cached_tokens_to_protect: u64,
 }
 impl Default for ConversationSlotConfig {
-    fn default() -> Self { Self { capacity: 2, keep_interactive_for: Duration::from_secs(600) } }
+    fn default() -> Self { Self { capacity: 2, keep_interactive_for: Duration::from_secs(600), minimum_cached_tokens_to_protect: 2048 } }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -100,6 +101,7 @@ impl ConversationSlotManager {
                     if record.active { return None; }
                     let recently_used_chat = class == ConversationClass::SideRequest
                         && record.class == ConversationClass::InteractiveChat
+                        && record.cached_tokens >= self.config.minimum_cached_tokens_to_protect
                         && now.saturating_duration_since(record.last_used) < self.config.keep_interactive_for;
                     if recently_used_chat { return None; }
                     Some((index, record.last_used))
@@ -176,6 +178,7 @@ mod tests {
     fn manager(capacity: usize) -> ConversationSlotManager {
         ConversationSlotManager::new(ConversationSlotConfig {
             capacity, keep_interactive_for: Duration::from_secs(600),
+            minimum_cached_tokens_to_protect: 2048,
         }).unwrap()
     }
 
@@ -192,7 +195,9 @@ mod tests {
     #[test]
     fn side_request_does_not_evict_recent_interactive_chat() {
         let m = manager(1); let now = Instant::now();
-        m.acquire("chat", ConversationClass::InteractiveChat, now).unwrap().release_at(now);
+        let chat = m.acquire("chat", ConversationClass::InteractiveChat, now).unwrap();
+        chat.set_cached_tokens(2048).unwrap();
+        chat.release_at(now);
         assert_eq!(
             m.acquire("title", ConversationClass::SideRequest, now + Duration::from_secs(2)).unwrap_err(),
             ConversationSlotError::NoEvictableSlot
@@ -202,7 +207,9 @@ mod tests {
     #[test]
     fn side_request_can_reuse_expired_chat_slot() {
         let m = manager(1); let now = Instant::now();
-        m.acquire("chat", ConversationClass::InteractiveChat, now).unwrap().release_at(now);
+        let chat = m.acquire("chat", ConversationClass::InteractiveChat, now).unwrap();
+        chat.set_cached_tokens(2048).unwrap();
+        chat.release_at(now);
         let title = m.acquire("title", ConversationClass::SideRequest, now + Duration::from_secs(601)).unwrap();
         assert_eq!(title.session_id(), "title");
     }

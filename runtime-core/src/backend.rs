@@ -33,6 +33,7 @@ pub struct BackendCapabilities {
     pub cpu_offload: bool,
     pub gpu_offload: bool,
     pub speculative_decoding: bool,
+    pub batched_speculative_decoding: bool,
     pub structured_output: bool,
 }
 
