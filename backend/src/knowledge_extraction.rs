@@ -33,7 +33,7 @@ fn bomless_utf16_hint(bytes: &[u8]) -> Option<&'static str> {
             }
         }
     }
-    let even_count = (bytes.len() + 1) / 2;
+    let even_count = bytes.len().div_ceil(2);
     let odd_count = bytes.len() / 2;
     let even_ratio = even_zero as f64 / even_count.max(1) as f64;
     let odd_ratio = odd_zero as f64 / odd_count.max(1) as f64;
