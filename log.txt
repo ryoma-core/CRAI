@@ -1497,3 +1497,25 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - The CI log also reports numerous non-fatal Clippy warnings (including too-many-arguments and dead-code diagnostics). They are not the immediate cause of this run's failure; the test-target compile errors are. Continue with a fresh CI run before addressing warning cleanup.
 - No Knowledge Sync, Elasticsearch data mutation, Generation/Chunk/Embedding modification, or runtime startup was performed.
 - Verification after the correction is pending; do not claim Backend Clippy/tests/Release pass until a workflow for this exact commit completes.
+
+### Clippy/API refactor and dead-code audit batch (2026-12-19)
+
+- CI #999 (50325994937, source SHA `0d827412586c85de2c7c83a96da01d78f4fc78bd`) completed successfully across all four Windows jobs:
+  - Backend: Rust formatting PASS, `cargo check` PASS, Clippy diagnostics PASS, Elasticsearch 9.6.0 E2E PASS, Backend tests PASS, Release build PASS.
+  - Frontend install/lint/contracts/production build/Vercel path checks PASS.
+  - Asset Agent Windows format/check/Clippy/tests/Release PASS.
+  - Game E2E SDK format/check/Clippy/tests/Release PASS.
+- CI #998's immediate Backend failure was a test-only integer-domain mismatch in `runtime_budget.rs` (`u64` actual versus `u128` expected). Converted the expected MiB result with `u64::try_from(...)`; this is included in the validated #999 source SHA above.
+- Prepared the next Clippy cleanup batch directly on top of the validated code, without starting a new Knowledge Sync or changing persistent Knowledge artifacts. Current prepared code commit: `01e16e29cff57ef91999e034b4178fb9d50a8e36`.
+- Replaced high-arity argument lists with typed request/command structures across shared Agent Workspace writes, audit hashing, action dispatch, tool follow-up, finalization, role-state persistence, round planning, action checkpoints, repair claims/outcomes, resumable rounds, additional action cycles, asset job creation, ANN paired-search evaluation, claim relation classification, cognitive experience scoring, compiler-check persistence, engineering observability events, answer gating, source-document processing, and QueryExecution/RetrievalRun writes.
+- Converted additional manually boxed `async move` wrappers to `async fn`, simplified iterator/Option/string/range/arithmetic patterns, introduced type aliases for complex types, and corrected unnecessary borrow/clone patterns where ownership was verified.
+- Dead-code audit:
+  - Removed the unused blocking project-search path and its private limits; active Chat/Knowledge retrieval remains on SQLite FTS5 + bounded direct Chunk locator reads.
+  - Removed unused legacy BM25/category-scoring and Project Evidence query-term helpers, unused Cognitive Workspace wrapper/response helpers, and duplicate in-memory runtime-probe health logic. Runtime probe failure counters remain persisted in the database for the active SQL circuit-breaker policy.
+  - Removed unused runtime convenience methods that had no production call sites; the active request-scoped runtime lease path remains.
+  - Removed obsolete test-only Agent Execution helper functions. Moved memory lifecycle helpers that are only exercised by tests behind `#[cfg(test)]`; removed unreferenced legacy wrappers.
+  - Preserved the on-demand Retriever loading/search path used by offline evaluation. No Retriever was reintroduced into normal startup, Chat, Navigation, or Sync.
+  - Preserved Task Protocol envelope/state semantics. The live writer-dispatch path now validates the TaskEnvelope before enqueueing it; the protocol transition model was not deleted merely because its future lifecycle hooks are not yet wired into the dispatcher.
+  - Preserved Cognitive Workspace execution-scoped search/relationship APIs and Agent IPC transport contracts rather than deleting capabilities that are not currently on the primary Chat call path.
+- No existing Item, Chunk, Generation, Embedding, BM25, ANN/HNSW, SQLite, or Elasticsearch persistent data was deleted, rewritten, migrated, or reset. No CRAI runtime startup or Knowledge Sync was performed.
+- Verification boundary: CI #999 validates the preceding source SHA, not this prepared batch. A fresh full Windows CI run is required for the prepared code SHA before deployment or local Knowledge Sync. The next push will trigger that validation.
