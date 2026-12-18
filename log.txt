@@ -1621,3 +1621,15 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Validation is pending on the current master tree. CI #1005 is historical and does not validate these changes. No runtime startup, Knowledge Sync, or persistent Knowledge data mutation was performed.
 
 - Validation trigger for the shorthand batch: this non-`[skip ci]` log-only commit is intended to start the Windows workflow against the exact current `master` tree. It does not alter source or runtime data.
+
+
+### Master Clippy follow-up: idiomatic Rust warnings (2026-12-19)
+
+- Applied low-risk compiler-suggested cleanups from the historical CI #1005 Clippy output:
+  - Elided the explicit lifetime in the private `unique_prefix` helper.
+  - Replaced the `Command::spawn` error match with `?`, preserving the same `io::Error` propagation.
+  - Replaced `if let Err(_)` with `.is_err()` for the queued compiler-result persistence failure path; the existing permit release and HTTP error response remain unchanged.
+  - Replaced fixed-width UTF-16 `chunks_exact(2)` iteration with `as_chunks::<2>()`; the existing odd-byte-length detection and lossy-decoding behavior remain unchanged.
+- Commits on `master`: `63d79408` (`ann_evaluation.rs`), `df319533` (`compiler_check.rs`), and `9be560de` (`pipeline.rs`).
+- Deliberately did not apply stale Clippy suggestions that conflict with later compiler fixes or require ownership/API changes. In particular, the deterministic vector-search tie-break keeps its required borrow; process-tree attachment retains its fail-closed Windows behavior.
+- These changes are not yet verified by a workflow on the current HEAD. No runtime startup, Knowledge Sync, or persistent Knowledge data mutation was performed.
