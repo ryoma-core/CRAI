@@ -242,9 +242,8 @@ mod tests {
         fn is_complete(&self, _event: CudaTransferEvent) -> Result<bool, CudaTransferError> {
             Ok(self.complete.load(Ordering::SeqCst))
         }
-        fn wait(&self, _event: CudaTransferEvent) -> Result<(), CudaTransferError> {
-            self.complete.store(true, Ordering::SeqCst);
-            Ok(())
+        fn wait(&self, _event: CudaTransferEvent, _timeout: Duration) -> Result<bool, CudaTransferError> {
+            Ok(self.complete.load(Ordering::SeqCst))
         }
     }
 
@@ -358,7 +357,7 @@ mod tests {
 
         // The event watcher confirms completion and releases the transfer lease.
         adapter.complete.store(true, Ordering::SeqCst);
-        tracked.wait_complete().unwrap();
+        tracked.wait_complete(Duration::from_millis(20)).unwrap();
         drop(tracked);
 
         let report = shutdown.finish(Duration::from_millis(20)).unwrap();
@@ -439,7 +438,7 @@ mod tests {
             Err(CudaTransferError::Backend("rejected before enqueue".into()))
         }
         fn is_complete(&self, _event: CudaTransferEvent) -> Result<bool, CudaTransferError> { Ok(false) }
-        fn wait(&self, _event: CudaTransferEvent) -> Result<(), CudaTransferError> { Ok(()) }
+        fn wait(&self, _event: CudaTransferEvent, _timeout: Duration) -> Result<bool, CudaTransferError> { Ok(false) }
     }
 
     #[test]
@@ -491,7 +490,7 @@ mod tests {
             Ok(CudaTransferEvent(99))
         }
         fn is_complete(&self, _event: CudaTransferEvent) -> Result<bool, CudaTransferError> { Ok(false) }
-        fn wait(&self, _event: CudaTransferEvent) -> Result<(), CudaTransferError> { Ok(()) }
+        fn wait(&self, _event: CudaTransferEvent, _timeout: Duration) -> Result<bool, CudaTransferError> { Ok(false) }
     }
     impl Drop for DropObservedCudaAdapter {
         fn drop(&mut self) { self.drops.fetch_add(1, Ordering::SeqCst); }
@@ -726,6 +725,7 @@ pub enum CudaTransferError {
     DeviceContextMismatch { expected: u64, actual: u64 },
     ContextShuttingDown,
     ContextShutdownTimeout { live_allocations: usize },
+    EventWaitTimeout,
     ShutdownNotStarted,
     ShutdownAlreadyStarted,
     Transfer(TransferError),
@@ -740,6 +740,7 @@ impl std::fmt::Display for CudaTransferError {
             Self::DeviceContextMismatch { expected, actual } => write!(f, "CUDA context mismatch: expected context {expected}, got context {actual}"),
             Self::ContextShuttingDown => f.write_str("CUDA context is shutting down and rejects new device allocations"),
             Self::ContextShutdownTimeout { live_allocations } => write!(f, "CUDA context shutdown timed out with {live_allocations} live device allocations"),
+            Self::EventWaitTimeout => f.write_str("CUDA completion event did not finish before the shutdown deadline"),
             Self::ShutdownNotStarted => f.write_str("CUDA shutdown must be started before it can be finished"),
             Self::ShutdownAlreadyStarted => f.write_str("CUDA shutdown has already been started"),
             Self::Transfer(error) => write!(f, "transfer coordinator error: {error}"),
@@ -779,7 +780,9 @@ pub trait CudaTransferAdapter: Send + Sync {
     ) -> Result<CudaTransferEvent, CudaTransferError>;
 
     fn is_complete(&self, event: CudaTransferEvent) -> Result<bool, CudaTransferError>;
-    fn wait(&self, event: CudaTransferEvent) -> Result<(), CudaTransferError>;
+    /// Waits at most timeout for one event. Returns false when the deadline
+    /// expires without completion; it must never release transfer resources.
+    fn wait(&self, event: CudaTransferEvent, timeout: Duration) -> Result<bool, CudaTransferError>;
 }
 
 /// Couples a backend event with the coordinator lease retaining both
@@ -802,16 +805,26 @@ impl std::fmt::Debug for TrackedCudaTransfer {
 }
 impl TrackedCudaTransfer {
     pub fn event(&self) -> CudaTransferEvent { self.event }
-    pub fn transfer_id(&self) -> Option<crate::transfer::TransferId> { self.lease.as_ref().map(TransferLease::id) }
+    pub fn transfer_id(&self) -> Option<crate::transfer::TransferId> {
+        self.lease.as_ref().filter(|lease| lease.is_active()).map(TransferLease::id)
+    }
 
     pub fn poll_complete(&mut self) -> Result<bool, CudaTransferError> {
+        if self.lease.as_ref().map(|lease| !lease.is_active()).unwrap_or(true) {
+            self.lease.take();
+            return Ok(true);
+        }
         if !self.adapter.is_complete(self.event)? { return Ok(false); }
         if let Some(lease) = self.lease.take() { lease.complete()?; }
         Ok(true)
     }
 
-    pub fn wait_complete(&mut self) -> Result<(), CudaTransferError> {
-        self.adapter.wait(self.event)?;
+    pub fn wait_complete(&mut self, timeout: Duration) -> Result<(), CudaTransferError> {
+        if self.lease.as_ref().map(|lease| !lease.is_active()).unwrap_or(true) {
+            self.lease.take();
+            return Ok(());
+        }
+        if !self.adapter.wait(self.event, timeout)? { return Err(CudaTransferError::EventWaitTimeout); }
         if let Some(lease) = self.lease.take() { lease.complete()?; }
         Ok(())
     }
@@ -828,9 +841,9 @@ pub struct CudaShutdownReport {
 
 /// Coordinates the ordered shutdown barrier for one CUDA context.
 ///
-/// A completion watcher must continue polling tracked events and reconciling
-/// detached transfer IDs while finish() waits. The coordinator never guesses
-/// that a timed-out or abandoned transfer is safe to free.
+/// The coordinator drains every submitted CudaTransferResources event itself,
+/// including detached transfers. Other transfer-resource types still require
+/// their own completion watcher to reconcile them while finish() waits.
 pub struct CudaShutdownCoordinator {
     // Drop order: backend adapter/event resources, coordinator clone, then context.
     adapter: Arc<dyn CudaTransferAdapter>,
@@ -880,7 +893,17 @@ impl CudaShutdownCoordinator {
     pub fn finish(&self, timeout: Duration) -> Result<CudaShutdownReport, CudaTransferError> {
         if !self.started { return Err(CudaTransferError::ShutdownNotStarted); }
         let started_at = Instant::now();
-        self.transfers.wait_until_drained(timeout)?;
+        for (id, resource) in self.transfers.submitted_resources::<CudaTransferResources>() {
+            let remaining = timeout.saturating_sub(started_at.elapsed());
+            let event = resource.wait_for_event(remaining)?;
+            let remaining = timeout.saturating_sub(started_at.elapsed());
+            if !resource._adapter.wait(event, remaining)? {
+                return Err(CudaTransferError::EventWaitTimeout);
+            }
+            self.transfers.complete(id)?;
+        }
+        let remaining = timeout.saturating_sub(started_at.elapsed());
+        self.transfers.wait_until_drained(remaining)?;
         let remaining = timeout.saturating_sub(started_at.elapsed());
         self.context.wait_for_allocations(remaining)?;
         let remaining = timeout.saturating_sub(started_at.elapsed());
@@ -898,6 +921,22 @@ struct CudaTransferResources {
     _adapter: Arc<dyn CudaTransferAdapter>,
     _destination: Arc<CudaDeviceBuffer>,
     _source: Arc<PinnedHostBuffer>,
+    event: Mutex<Option<CudaTransferEvent>>,
+    event_ready: Condvar,
+}
+impl CudaTransferResources {
+    fn publish_event(&self, event: CudaTransferEvent) {
+        let mut slot = self.event.lock().unwrap_or_else(|p| p.into_inner());
+        *slot = Some(event);
+        self.event_ready.notify_all();
+    }
+
+    fn wait_for_event(&self, timeout: Duration) -> Result<CudaTransferEvent, CudaTransferError> {
+        let slot = self.event.lock().unwrap_or_else(|p| p.into_inner());
+        let (slot, _wait) = self.event_ready.wait_timeout_while(slot, timeout, |event| event.is_none())
+            .unwrap_or_else(|p| p.into_inner());
+        slot.ok_or(CudaTransferError::EventWaitTimeout)
+    }
 }
 
 impl PinnedHostBuffer {
@@ -931,13 +970,18 @@ impl PinnedHostBuffer {
             _adapter: adapter.clone(),
             _destination: destination.clone(),
             _source: buffer.clone(),
+            event: Mutex::new(None),
+            event_ready: Condvar::new(),
         });
         let lease = transfers.begin(TransferDirection::HostToDevice, bytes, resources)?;
         // Publish submitted ownership before entering the backend. This removes
         // a fallible bookkeeping step after DMA may already have been queued.
         lease.mark_submitted()?;
         let event = match adapter.submit_host_to_device(buffer.as_ptr(), destination.as_ref(), bytes) {
-            Ok(event) => event,
+            Ok(event) => {
+                resources.publish_event(event);
+                event
+            },
             Err(error) => {
                 // The adapter guarantees no DMA was queued on Err. If this
                 // reconciliation unexpectedly fails, Drop detaches the
