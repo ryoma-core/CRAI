@@ -70,7 +70,7 @@ mod windows {
 
     pub struct MappedFile {
         path: PathBuf,
-        file: File,
+        _file: File,
         mapping: NonNull<c_void>,
         view: NonNull<u8>,
         len: usize,
@@ -115,7 +115,7 @@ mod windows {
                 return Err(MappingError::ApiFailure { operation: "MapViewOfFile", code });
             };
 
-            Ok(Self { path, file, mapping, view, len })
+            Ok(Self { path, _file: file, mapping, view, len })
         }
 
         pub fn path(&self) -> &Path { &self.path }
@@ -136,7 +136,7 @@ mod windows {
                 UnmapViewOfFile(self.view.as_ptr().cast::<c_void>());
                 CloseHandle(self.mapping.as_ptr());
             }
-            let _ = &self.file;
+
         }
     }
 

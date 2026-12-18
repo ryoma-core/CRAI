@@ -104,7 +104,7 @@ impl MemoryPlacementPlanner {
             let mut selected = None;
             for tier in tiers {
                 if tier == MemoryTier::FileBacked && !self.config.allow_file_backed { continue; }
-                if self.can_fit(tier, request.bytes, usage)? {
+                if self.can_fit(tier, request.bytes, usage) {
                     self.charge(tier, request.bytes, &mut usage)?;
                     selected = Some(tier);
                     break;
@@ -121,7 +121,7 @@ impl MemoryPlacementPlanner {
         Ok(MemoryPlacementPlan { placements, usage })
     }
 
-    fn can_fit(&self, tier: MemoryTier, bytes: u64, usage: MemoryPlacementUsage) -> Result<bool, PlacementError> {
+    fn can_fit(&self, tier: MemoryTier, bytes: u64, usage: MemoryPlacementUsage) -> bool {
         let available = match tier {
             MemoryTier::DeviceVram => self.config.device_vram_capacity_bytes
                 .saturating_sub(self.config.device_vram_reserve_bytes)
@@ -141,7 +141,7 @@ impl MemoryPlacementPlanner {
             MemoryTier::FileBacked => self.config.file_backed_capacity_bytes
                 .saturating_sub(usage.file_backed_bytes),
         };
-        Ok(bytes <= available)
+        bytes <= available
     }
 
     fn charge(&self, tier: MemoryTier, bytes: u64, usage: &mut MemoryPlacementUsage) -> Result<(), PlacementError> {
