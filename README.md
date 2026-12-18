@@ -124,3 +124,5 @@ See [log.txt](./log.txt) for the current implementation and verification record.
 - Submission first reserves bounded transfer capacity and retains the pinned source. The transfer is marked submitted only after the adapter returns a completion event. Polling or waiting releases the retained source only after completion is confirmed.
 - Dropping a tracked submitted transfer intentionally leaves its coordinator record detached and its memory retained. An owner that abandons tracking must retain the transfer ID and explicitly reconcile completion through the coordinator; never free the source based only on host-side scope exit.
 - This is a contract and fake-adapter test only. No concrete CUDA API calls, device allocation, stream, DMA, or CUDA event implementation exists yet.
+
+The process-level `PinnedHostMemoryManager` now owns the shared `ResourceBudget` and provider, while each allocation remains an independently reference-counted buffer so asynchronous transfer ownership can outlive its originating request.
