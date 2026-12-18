@@ -153,6 +153,7 @@ impl GgufFile {
     /// Extracts architecture-specific metadata without guessing missing fields from model names.
     pub fn model_descriptor(&self) -> Result<GgufModelDescriptor, GgufDescriptorError> {
         let architecture = metadata_string(&self.metadata, "general.architecture")?
+            .filter(|value| !value.trim().is_empty())
             .ok_or(GgufDescriptorError::MissingArchitecture)?;
         let key = |suffix: &str| format!("{architecture}.{suffix}");
         let context_length = metadata_u64(&self.metadata, &key("context_length"))?;
@@ -550,7 +551,7 @@ mod tests {
         let mut data = b"GGUF".to_vec();
         push_u32(&mut data, 3);
         push_u64(&mut data, 1);
-        push_u64(&mut data, 8);
+        push_u64(&mut data, 9);
         push_string(&mut data, "general.alignment");
         push_u32(&mut data, 4);
         push_u32(&mut data, 32);
