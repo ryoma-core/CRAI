@@ -288,7 +288,7 @@ mod tests {
         let unknown = ExpertId::new(9, 9);
         assert!(matches!(
             coordinator.observe_routes(&[hot, unknown]),
-            Err(ExpertDispatchError::Cache(ExpertCacheError::UnknownExpert(id))) if id == unknown
+            Err(ExpertDispatchError::Manifest(crate::expert_weights::ExpertWeightError::UnknownExpert(id))) if id == unknown
         ));
         assert_eq!(coordinator.snapshot().unwrap().observed_route_count, 0);
         coordinator.reader.release_file_mapping().unwrap();
