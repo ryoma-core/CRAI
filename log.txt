@@ -1453,3 +1453,13 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Game E2E SDK format/check/tests/Release build: PASS.
 - The prior cross-index Cognitive Workspace E2E failure is resolved by restricting the shared multi-index query to stable `title`/`content` fields; per-index fixture checks and the cross-index retrieval test now pass.
 - This verifies the committed code in GitHub Actions. It does not execute a full local `crai sync` against the user's Knowledge root. No local Sync, Generation rebuild, or data reset was initiated; preserve that final operational validation for the user after updating/deploying the verified Backend binary.
+
+### Clippy cleanup pass (2026-12-18)
+
+- User-provided Windows backend validation log reported `cargo clippy --workspace --all-targets --locked -- -D warnings` failing with 369 previous errors under local Rust/Clippy 1.100.0. The same local log showed format/check/tests/Release build passing; Clippy is a separate lint gate.
+- Began behavior-preserving Clippy cleanup directly on `master`: corrected orphaned doc-comment placement in `ann_hnsw.rs`, `cross_system_policy.rs`, and `project_evidence.rs`; removed an unused test import; aligned `AgentAction` visibility with crate-visible command structs; removed an unnecessary `mut` and an overwritten test assignment.
+- Applied Clippy's redundant mutable auto-deref suggestions in `sqlite_writer.rs`, `agent_execution.rs`, `engineering_intelligence.rs`, `asset.rs`, `compiler_check.rs`, and `semantic_repair_lineage.rs`.
+- Applied behavior-preserving idiom fixes for boolean assertions, `repeat_n`, and several arithmetic/string/map idioms where the current master source still contained the reported pattern. Some diagnostics from the supplied local log were already fixed on current master and were not changed again.
+- Latest code commit at the time of this entry: `6207fec1fd019306460e0e1a640ee882c9d68bce`.
+- GitHub Actions run #981 (`50323676506`) is running against the updated master. Backend format/check and component CI are in progress; Backend Clippy step has not completed yet. Do not mark Clippy cleanup complete until the workflow and a fresh local Windows Clippy run are both verified.
+- Remaining work: inspect the current CI Clippy result, continue addressing real diagnostics (especially argument-count/API-shape and remaining borrow/dead-code findings) without suppressing lints or removing active functionality, then rerun tests and Release build. No Knowledge Sync, Generation rebuild, or persistent data mutation was performed.
