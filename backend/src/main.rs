@@ -2459,8 +2459,7 @@ fn spawn_knowledge_refresh_scheduler(state: Arc<AppState>) {
         // Knowledge refresh. Scheduled refresh remains enabled; only its
         // first poll is deferred by the normal one-minute cadence.
         let first_tick = tokio::time::Instant::now() + Duration::from_secs(60);
-        let mut ticker =
-            tokio::time::interval_at(first_tick, Duration::from_secs(60));
+        let mut ticker = tokio::time::interval_at(first_tick, Duration::from_secs(60));
 
         loop {
             ticker.tick().await;
