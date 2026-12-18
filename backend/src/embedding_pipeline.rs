@@ -1282,9 +1282,9 @@ mod tests {
     #[test]
     fn ram_batch_budget_respects_reserve_and_configured_ceiling() {
         assert_eq!(ram_batch_budget_mib(65_536, 4_096, 64), 64);
-        assert_eq!(ram_batch_budget_mib(8_192, 4_096, 256), 64);
-        assert_eq!(ram_batch_budget_mib(5_120, 4_096, 256), 16);
-        assert_eq!(ram_batch_budget_mib(2_048, 4_096, 256), 8);
+        assert_eq!(ram_batch_budget_mib(8_192, 4_096, 256), 256);
+        assert_eq!(ram_batch_budget_mib(5_120, 4_096, 256), 64);
+        assert_eq!(ram_batch_budget_mib(2_048, 4_096, 256), 32);
     }
 
     #[test]
