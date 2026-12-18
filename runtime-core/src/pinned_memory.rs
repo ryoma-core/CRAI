@@ -347,19 +347,20 @@ mod tests {
         let mut shutdown = CudaShutdownCoordinator::new(
             context.clone(), transfers.clone(), adapter.clone(),
         ).unwrap();
+        // Drop the request-side handle. The coordinator must still find and
+        // drain the detached event through its retained transfer resource.
+        drop(tracked);
         shutdown.begin_shutdown().unwrap();
         assert!(matches!(
             shutdown.finish(Duration::from_millis(1)),
-            Err(CudaTransferError::Transfer(TransferError::ShutdownTimeout { active_transfers: 1 }))
+            Err(CudaTransferError::EventWaitTimeout)
         ));
         assert_eq!(host_drops.load(Ordering::SeqCst), 0);
         assert_eq!(device_drops.load(Ordering::SeqCst), 0);
 
-        // The event watcher confirms completion and releases the transfer lease.
+        // The shutdown coordinator retries the same retained event after the
+        // backend reports completion, then releases both transfer endpoints.
         adapter.complete.store(true, Ordering::SeqCst);
-        tracked.wait_complete(Duration::from_millis(20)).unwrap();
-        drop(tracked);
-
         let report = shutdown.finish(Duration::from_millis(20)).unwrap();
         assert_eq!(report.transfers.active_transfers, 0);
         assert_eq!(report.context.live_allocations, 0);
