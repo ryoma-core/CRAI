@@ -144,6 +144,11 @@ impl ExpertDispatchCoordinator {
         routed_experts: &[ExpertId],
     ) -> Result<ExpertDispatchPlan, ExpertDispatchError> {
         let distinct: HashSet<_> = routed_experts.iter().copied().collect();
+        // Validate the complete router batch before mutating planner observations.
+        // A malformed batch must not leave a partially applied route update.
+        for expert in &distinct {
+            self.reader.manifest().expert(*expert)?;
+        }
         let mut state = self.state.lock().map_err(|_| ExpertDispatchError::Poisoned)?;
         for expert in distinct {
             state.planner.record_access(expert)?;
@@ -236,6 +241,7 @@ mod tests {
         assert!(!plan.contains(cold));
         assert_eq!(plan.selected_bytes(), 12);
         assert_eq!(coordinator.snapshot().unwrap().observed_route_count, 2);
+        coordinator.reader.release_file_mapping().unwrap();
         fs::remove_file(path).unwrap();
     }
 
@@ -254,6 +260,7 @@ mod tests {
             Err(ExpertDispatchError::ExpertNotSelected(id)) if id == cold
         ));
         drop(tensor);
+        coordinator.reader.release_file_mapping().unwrap();
         fs::remove_file(path).unwrap();
     }
 
@@ -270,6 +277,7 @@ mod tests {
             Err(ExpertDispatchError::Cache(ExpertCacheError::UnknownExpert(id))) if id == unknown
         ));
         assert_eq!(coordinator.snapshot().unwrap().observed_route_count, 0);
+        coordinator.reader.release_file_mapping().unwrap();
         fs::remove_file(path).unwrap();
     }
 }
