@@ -1,4 +1,4 @@
-name: CRazy AI Runtime Core CI
+name: CRazy AI Runtime Core CI - Windows
 
 on:
   push:

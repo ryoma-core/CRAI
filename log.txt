@@ -98,3 +98,5 @@ Some removed PowerShell helpers may still be referenced by legacy Asset Agent, A
 - Applied the exact rustfmt diff reported by the Windows runner to backend.rs, budget.rs, kv_cache.rs, lib.rs, lifecycle.rs, and scheduler.rs.
 - No behavior changes were intended in this formatting-only correction.
 - CI rerun is expected from the formatting commit; test and Clippy results remain pending.
+
+- Formatting correction committed as 19f9146. GitHub did not publish a second push run immediately, so the workflow definition was touched to ensure a fresh branch-specific Windows validation run. The initial formatting failure remains the only observed CI result so far.
