@@ -7,6 +7,7 @@ pub mod cognitive;
 pub mod budget;
 pub mod expert_cache;
 pub mod expert_weights;
+#[cfg(windows)]
 pub mod expert_dispatch;
 #[cfg(windows)]
 pub mod expert_store;
@@ -28,6 +29,7 @@ pub use batching::{BatchAssignment, BatchCandidate, BatchPlan, BatchPlanner, Bat
 pub use budget::{BudgetError, BudgetKind, BudgetLease, BudgetSnapshot, ResourceBudget};
 pub use gguf::{ggml_type_layout, GgufDescriptorError, GgufError, GgufFile, GgufLimits, GgufModelDescriptor, GgufTensorInfo, GgufValue};
 pub use expert_weights::{ExpertTensorRange, ExpertWeightDescriptor, ExpertWeightError, ExpertWeightManifest};
+#[cfg(windows)]
 pub use expert_dispatch::{ExpertDispatchCoordinator, ExpertDispatchError, ExpertDispatchPlan, ExpertDispatchSnapshot};
 #[cfg(windows)]
 pub use expert_store::{ExpertWeightReader, ExpertWeightStoreError, MappedExpertTensor};
