@@ -108,6 +108,37 @@ impl PinnedHostBuffer {
     }
 }
 
+
+/// Owns the process-level pinned-memory provider and shared resource budget.
+/// Individual buffers remain independently reference-counted so transfer leases
+/// can outlive the request that created them.
+#[derive(Clone)]
+pub struct PinnedHostMemoryManager {
+    budget: ResourceBudget,
+    provider: Arc<dyn PinnedHostMemoryProvider>,
+}
+impl std::fmt::Debug for PinnedHostMemoryManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PinnedHostMemoryManager")
+            .field("budget", &self.budget.snapshot())
+            .finish_non_exhaustive()
+    }
+}
+impl PinnedHostMemoryManager {
+    pub fn new(budget: ResourceBudget, provider: Arc<dyn PinnedHostMemoryProvider>) -> Self {
+        Self { budget, provider }
+    }
+    pub fn allocate(&self, bytes: u64) -> Result<Arc<PinnedHostBuffer>, PinnedMemoryError> {
+        PinnedHostBuffer::allocate(&self.budget, self.provider.as_ref(), bytes)
+    }
+    pub fn from_bytes(&self, source: &[u8]) -> Result<Arc<PinnedHostBuffer>, PinnedMemoryError> {
+        PinnedHostBuffer::from_bytes(&self.budget, self.provider.as_ref(), source)
+    }
+    pub fn budget_snapshot(&self) -> crate::budget::BudgetSnapshot {
+        self.budget.snapshot()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,7 +251,6 @@ pub enum CudaTransferError {
     InvalidByteCount,
     Transfer(TransferError),
     Backend(String),
-    NotComplete,
 }
 impl std::fmt::Display for CudaTransferError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -228,7 +258,6 @@ impl std::fmt::Display for CudaTransferError {
             Self::InvalidByteCount => f.write_str("CUDA transfer byte count exceeds pinned source"),
             Self::Transfer(error) => write!(f, "transfer coordinator error: {error}"),
             Self::Backend(message) => write!(f, "CUDA transfer backend error: {message}"),
-            Self::NotComplete => f.write_str("CUDA transfer has not completed"),
         }
     }
 }
@@ -281,10 +310,10 @@ impl TrackedCudaTransfer {
     pub fn wait_complete(
         &mut self,
         adapter: &dyn CudaTransferAdapter,
-    ) -> Result<bool, CudaTransferError> {
+    ) -> Result<(), CudaTransferError> {
         adapter.wait(self.event)?;
         if let Some(lease) = self.lease.take() { lease.complete()?; }
-        Ok(true)
+        Ok(())
     }
 }
 
