@@ -1331,3 +1331,14 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - If the status endpoint is unavailable, the launcher now warns and leaves services started by this invocation online. This deliberately favors avoiding Sync interruption over automatic cleanup.
 - No durable data, indexes, checkpoints, or existing service states are modified by this code change.
 - GitHub Actions validation is pending for this correction; do not run `crai sync` until the matching Windows CI run completes successfully.
+
+
+## Dedicated Knowledge Sync throughput tuning and Asset Agent CI parser fix (2026-12-18)
+
+- Confirmed the latest CRAI CI run (#934, head SHA d0ec1e4726d59b36d055dbfca3ecf77c3e473adc): Backend Windows, Frontend, and Game E2E SDK passed. Asset Agent alone failed before Rust checks, in repository-wide PowerShell parser validation.
+- Identified the parser defect in `bin/crai.ps1`: the interpolated string `$serviceName:` was parsed as an invalid scoped-variable reference. Changed it to `${serviceName}:`; no runtime behavior or service lifecycle semantics changed.
+- Tuned Knowledge extraction for a dedicated workstation Sync run: default extraction workers increased from 2 to 16, with an operator override capped at 32 and always bounded by the available logical CPU count. The per-document checkpoint and journal synchronization semantics are unchanged.
+- Increased the default embedding batch payload memory budget from 64 MiB to 1024 MiB, with a hard configurable ceiling of 2048 MiB. The RAM governor now allocates at most one-sixteenth of memory above the configured reserve, clamped to 32..2048 MiB. The default OS reserve remains 4096 MiB; operators can raise it with `CRAI_EMBEDDING_RAM_RESERVE_MIB`.
+- GPU request batch sizing remains VRAM-governed and capped at 512 inputs; no forced CUDA allocation, model residency change, or unbounded request concurrency was introduced. This avoids guessing at the actual free VRAM and embedding server capacity.
+- Existing streaming, bounded queues, checkpoint validation, append-only journal, fsync/group-commit, resume behavior, and incremental generation identity remain intact. No SQLite, Knowledge, Item, Chunk, Generation, embedding checkpoint, BM25, ANN/HNSW, Navigation, or Elasticsearch data was deleted, reset, or rebuilt.
+- CI verification is pending for this commit. Do not launch the next Sync until the matching Windows CI run passes and the updated backend binary is deployed.
