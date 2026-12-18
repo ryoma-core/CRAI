@@ -160,7 +160,7 @@ impl TransferCoordinator {
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let (state, wait) = self.drained.wait_timeout_while(state, timeout, |s| !s.records.is_empty())
             .unwrap_or_else(|p| p.into_inner());
-        if !state.records.is_empty() || wait.timed_out() {
+        if !state.records.is_empty() {
             return Err(TransferError::ShutdownTimeout { active_transfers: state.records.len() });
         }
         Ok(())
