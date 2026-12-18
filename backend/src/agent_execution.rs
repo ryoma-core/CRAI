@@ -19500,9 +19500,9 @@ mod tests {
 
     #[test]
     fn repair_attempt_budget_is_fingerprint_aware_and_bounded() {
-        assert_eq!(repair_budget_exhausted(3), true);
-        assert_eq!(repair_budget_exhausted(2), false);
-        assert_eq!(repair_budget_exhausted(0), false);
+        assert!(repair_budget_exhausted(3));
+        assert!(!repair_budget_exhausted(2));
+        assert!(!repair_budget_exhausted(0));
         let results =
             vec![json!({"type":"run_compiler_check","status":"failed","error":"missing type"})];
         let (fingerprint_a, _) = repair_error_fingerprint(&results, false);
