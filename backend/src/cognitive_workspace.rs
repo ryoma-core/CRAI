@@ -2757,7 +2757,7 @@ mod elasticsearch_workspace_e2e_tests {
             (WorkspaceIndex::Relationships, "e2e-trace-1"),
         ] {
             let indexed = manager
-                .search(kind, &workspace_id, "navigation workspace evidence", 10)
+                .search(kind, lease.id(), "navigation workspace evidence", 10)
                 .await
                 .unwrap();
             assert!(
