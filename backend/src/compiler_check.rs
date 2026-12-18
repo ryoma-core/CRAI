@@ -2467,7 +2467,7 @@ mod tests {
 
 #[cfg(test)]
 mod acceptance_auto_link_tests {
-    use super::{auto_attach_acceptance_evidence, ExecutionOutput};
+    use super::{auto_attach_acceptance_evidence, AcceptanceEvidenceAttachment, ExecutionOutput};
     use sqlx::sqlite::SqlitePoolOptions;
 
     #[tokio::test]
