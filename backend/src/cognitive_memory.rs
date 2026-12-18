@@ -424,33 +424,33 @@ pub async fn consolidate_memories_in_transaction(
         let tags: String = row.get("tags_json");
         let confidence: f64 = normalize_memory_confidence(row.get("confidence"));
         let age_days: f64 = row.try_get("age_days").unwrap_or(3650.0);
-        let outcome_class = experience_outcome_class_with_provenance(
-            &outcome,
-            row.try_get::<Option<String>, _>("source_run_id")
+        let outcome_class = experience_outcome_class_with_provenance( ExperienceOutcomeProvenance {
+            outcome: &outcome,
+            source_run_id: row.try_get::<Option<String>, _>("source_run_id")
                 .ok()
                 .flatten()
                 .as_deref(),
-            row.try_get::<Option<String>, _>("verification_run_id")
+            verification_run_id: row.try_get::<Option<String>, _>("verification_run_id")
                 .ok()
                 .flatten()
                 .as_deref(),
-            row.try_get::<Option<String>, _>("artifact_path")
+            artifact_path: row.try_get::<Option<String>, _>("artifact_path")
                 .ok()
                 .flatten()
                 .as_deref(),
-            row.try_get::<String, _>("artifact_sha256")
+            artifact_sha256: row.try_get::<String, _>("artifact_sha256")
                 .unwrap_or_default()
                 .as_str(),
-            row.try_get::<String, _>("verifier_identity")
+            verifier_identity: row.try_get::<String, _>("verifier_identity")
                 .unwrap_or_default()
                 .as_str(),
-            row.try_get::<Option<i64>, _>("verified_at_unix")
+            verified_at_unix: row.try_get::<Option<i64>, _>("verified_at_unix")
                 .ok()
                 .flatten(),
-            row.try_get::<String, _>("verification_status")
+            verification_status: row.try_get::<String, _>("verification_status")
                 .unwrap_or_else(|_| "unverified".into())
                 .as_str(),
-        );
+        });
         let lifecycle_state: String = row.get("lifecycle_state");
         let tier = memory_tier_for_lifecycle(
             &lifecycle_state,
@@ -1494,40 +1494,47 @@ pub async fn list_experiences(
         let tags: String = row.get("tags_json");
         let confidence: f64 = normalize_memory_confidence(row.get("confidence"));
         let age_days: f64 = row.try_get("age_days").unwrap_or(3650.0);
-        let outcome_class = experience_outcome_class_with_provenance(
-            &outcome,
-            row.try_get::<Option<String>, _>("source_run_id")
+        let outcome_class = experience_outcome_class_with_provenance( ExperienceOutcomeProvenance {
+            outcome: &outcome,
+            source_run_id: row.try_get::<Option<String>, _>("source_run_id")
                 .ok()
                 .flatten()
                 .as_deref(),
-            row.try_get::<Option<String>, _>("verification_run_id")
+            verification_run_id: row.try_get::<Option<String>, _>("verification_run_id")
                 .ok()
                 .flatten()
                 .as_deref(),
-            row.try_get::<Option<String>, _>("artifact_path")
+            artifact_path: row.try_get::<Option<String>, _>("artifact_path")
                 .ok()
                 .flatten()
                 .as_deref(),
-            row.try_get::<String, _>("artifact_sha256")
+            artifact_sha256: row.try_get::<String, _>("artifact_sha256")
                 .unwrap_or_default()
                 .as_str(),
-            row.try_get::<String, _>("verifier_identity")
+            verifier_identity: row.try_get::<String, _>("verifier_identity")
                 .unwrap_or_default()
                 .as_str(),
-            row.try_get::<Option<i64>, _>("verified_at_unix")
+            verified_at_unix: row.try_get::<Option<i64>, _>("verified_at_unix")
                 .ok()
                 .flatten(),
-            row.try_get::<String, _>("verification_status")
+            verification_status: row.try_get::<String, _>("verification_status")
                 .unwrap_or_else(|_| "unverified".into())
                 .as_str(),
-        );
+        });
         let base_score = if terms.is_empty() {
             0.0
         } else {
-            experience_relevance_score(
-                &terms, &category, &situation, &decision, &rationale, &outcome, &tags, confidence,
-                age_days,
-            )
+            experience_relevance_score( ExperienceRelevanceInput {
+                terms: &terms,
+                category: &category,
+                situation: &situation,
+                decision: &decision,
+                rationale: &rationale,
+                outcome: &outcome,
+                tags: &tags,
+                confidence: confidence,
+                age_days: age_days,
+            })
         };
         let tier = memory_tier(&category, &tags, confidence, outcome_class, age_days);
         let score = apply_experience_verification_weight(base_score, outcome_class)
@@ -1955,16 +1962,30 @@ fn is_safe_portable_path_component(component: &str) -> bool {
         )
 }
 
-pub(crate) fn experience_outcome_class_with_provenance(
-    outcome: &str,
-    source_run_id: Option<&str>,
-    verification_run_id: Option<&str>,
-    artifact_path: Option<&str>,
-    artifact_sha256: &str,
-    verifier_identity: &str,
+pub(crate) struct ExperienceOutcomeProvenance<'a> {
+    outcome: &'a str,
+    source_run_id: Option<&'a str>,
+    verification_run_id: Option<&'a str>,
+    artifact_path: Option<&'a str>,
+    artifact_sha256: &'a str,
+    verifier_identity: &'a str,
     verified_at_unix: Option<i64>,
-    verification_status: &str,
+    verification_status: &'a str,
+}
+
+pub(crate) fn experience_outcome_class_with_provenance(
+    provenance: ExperienceOutcomeProvenance<'_>,
 ) -> &'static str {
+    let ExperienceOutcomeProvenance {
+        outcome,
+        source_run_id,
+        verification_run_id,
+        artifact_path,
+        artifact_sha256,
+        verifier_identity,
+        verified_at_unix,
+        verification_status,
+    } = provenance;
     let valid_provenance = experience_provenance_is_valid(
         source_run_id,
         verification_run_id,
@@ -2330,17 +2351,30 @@ fn count_lexical_term_matches(text: &str, term: &str) -> usize {
         .count()
 }
 
-fn experience_relevance_score(
-    terms: &[String],
-    category: &str,
-    situation: &str,
-    decision: &str,
-    rationale: &str,
-    outcome: &str,
-    tags: &str,
+struct ExperienceRelevanceInput<'a> {
+    terms: &'a [String],
+    category: &'a str,
+    situation: &'a str,
+    decision: &'a str,
+    rationale: &'a str,
+    outcome: &'a str,
+    tags: &'a str,
     confidence: f64,
     age_days: f64,
-) -> f64 {
+}
+
+fn experience_relevance_score(input: ExperienceRelevanceInput<'_>) -> f64 {
+    let ExperienceRelevanceInput {
+        terms,
+        category,
+        situation,
+        decision,
+        rationale,
+        outcome,
+        tags,
+        confidence,
+        age_days,
+    } = input;
     let mut score = 0.0;
     for term in terms {
         score += count_lexical_term_matches(category, term) as f64 * 1.5;
@@ -2970,37 +3004,44 @@ pub async fn build_context(pool: sqlx::SqlitePool, question: String) -> String {
                 let tags: String = row.get("tags_json");
                 let confidence: f64 = normalize_memory_confidence(row.get("confidence"));
                 let age_days: f64 = row.try_get("age_days").unwrap_or(3650.0);
-                let outcome_class = experience_outcome_class_with_provenance(
-                    &outcome,
-                    row.try_get::<Option<String>, _>("source_run_id")
+                let outcome_class = experience_outcome_class_with_provenance( ExperienceOutcomeProvenance {
+                    outcome: &outcome,
+                    source_run_id: row.try_get::<Option<String>, _>("source_run_id")
                         .ok()
                         .flatten()
                         .as_deref(),
-                    row.try_get::<Option<String>, _>("verification_run_id")
+                    verification_run_id: row.try_get::<Option<String>, _>("verification_run_id")
                         .ok()
                         .flatten()
                         .as_deref(),
-                    row.try_get::<Option<String>, _>("artifact_path")
+                    artifact_path: row.try_get::<Option<String>, _>("artifact_path")
                         .ok()
                         .flatten()
                         .as_deref(),
-                    row.try_get::<String, _>("artifact_sha256")
+                    artifact_sha256: row.try_get::<String, _>("artifact_sha256")
                         .unwrap_or_default()
                         .as_str(),
-                    row.try_get::<String, _>("verifier_identity")
+                    verifier_identity: row.try_get::<String, _>("verifier_identity")
                         .unwrap_or_default()
                         .as_str(),
-                    row.try_get::<Option<i64>, _>("verified_at_unix")
+                    verified_at_unix: row.try_get::<Option<i64>, _>("verified_at_unix")
                         .ok()
                         .flatten(),
-                    row.try_get::<String, _>("verification_status")
+                    verification_status: row.try_get::<String, _>("verification_status")
                         .unwrap_or_else(|_| "unverified".into())
                         .as_str(),
-                );
-                let base_score = experience_relevance_score(
-                    &terms, &category, &situation, &decision, &rationale, &outcome, &tags,
-                    confidence, age_days,
-                );
+                });
+                let base_score = experience_relevance_score( ExperienceRelevanceInput {
+                    terms: &terms,
+                    category: &category,
+                    situation: &situation,
+                    decision: &decision,
+                    rationale: &rationale,
+                    outcome: &outcome,
+                    tags: &tags,
+                    confidence: confidence,
+                    age_days: age_days,
+                });
                 let tier = memory_tier(&category, &tags, confidence, outcome_class, age_days);
                 let retention_score =
                     memory_retention_score(tier, confidence, outcome_class, age_days);
@@ -3089,33 +3130,33 @@ pub async fn build_context(pool: sqlx::SqlitePool, question: String) -> String {
                     let tier: String = row.get("tier");
                     let similarity: f64 = row.get("similarity");
                     let age_days: f64 = row.try_get("age_days").unwrap_or(3650.0);
-                    let outcome_class = experience_outcome_class_with_provenance(
-                        &outcome,
-                        row.try_get::<Option<String>, _>("source_run_id")
+                    let outcome_class = experience_outcome_class_with_provenance( ExperienceOutcomeProvenance {
+                        outcome: &outcome,
+                        source_run_id: row.try_get::<Option<String>, _>("source_run_id")
                             .ok()
                             .flatten()
                             .as_deref(),
-                        row.try_get::<Option<String>, _>("verification_run_id")
+                        verification_run_id: row.try_get::<Option<String>, _>("verification_run_id")
                             .ok()
                             .flatten()
                             .as_deref(),
-                        row.try_get::<Option<String>, _>("artifact_path")
+                        artifact_path: row.try_get::<Option<String>, _>("artifact_path")
                             .ok()
                             .flatten()
                             .as_deref(),
-                        row.try_get::<String, _>("artifact_sha256")
+                        artifact_sha256: row.try_get::<String, _>("artifact_sha256")
                             .unwrap_or_default()
                             .as_str(),
-                        row.try_get::<String, _>("verifier_identity")
+                        verifier_identity: row.try_get::<String, _>("verifier_identity")
                             .unwrap_or_default()
                             .as_str(),
-                        row.try_get::<Option<i64>, _>("verified_at_unix")
+                        verified_at_unix: row.try_get::<Option<i64>, _>("verified_at_unix")
                             .ok()
                             .flatten(),
-                        row.try_get::<String, _>("verification_status")
+                        verification_status: row.try_get::<String, _>("verification_status")
                             .unwrap_or_else(|_| "unverified".into())
                             .as_str(),
-                    );
+                    });
                     if confidence < 0.2 {
                         continue;
                     }
@@ -3386,80 +3427,80 @@ mod context_tests {
     #[test]
     fn experience_relevance_weights_tags_confidence_and_recency() {
         let terms = vec!["rust".to_string(), "ownership".to_string()];
-        let recent = super::experience_relevance_score(
-            &terms,
-            "engineering",
-            "Rust ownership",
-            "use borrowing",
-            "avoid clones",
-            "passed",
-            "rust ownership",
-            0.9,
-            2.0,
-        );
-        let old = super::experience_relevance_score(
-            &terms,
-            "engineering",
-            "Rust ownership",
-            "use borrowing",
-            "avoid clones",
-            "passed",
-            "rust ownership",
-            0.9,
-            365.0,
-        );
-        let weak = super::experience_relevance_score(
-            &terms,
-            "misc",
-            "unrelated",
-            "unrelated",
-            "",
-            "",
-            "[]",
-            0.2,
-            1.0,
-        );
+        let recent = super::experience_relevance_score( ExperienceRelevanceInput {
+            terms: &terms,
+            category: "engineering",
+            situation: "Rust ownership",
+            decision: "use borrowing",
+            rationale: "avoid clones",
+            outcome: "passed",
+            tags: "rust ownership",
+            confidence: 0.9,
+            age_days: 2.0,
+        });
+        let old = super::experience_relevance_score( ExperienceRelevanceInput {
+            terms: &terms,
+            category: "engineering",
+            situation: "Rust ownership",
+            decision: "use borrowing",
+            rationale: "avoid clones",
+            outcome: "passed",
+            tags: "rust ownership",
+            confidence: 0.9,
+            age_days: 365.0,
+        });
+        let weak = super::experience_relevance_score( ExperienceRelevanceInput {
+            terms: &terms,
+            category: "misc",
+            situation: "unrelated",
+            decision: "unrelated",
+            rationale: "",
+            outcome: "",
+            tags: "[]",
+            confidence: 0.2,
+            age_days: 1.0,
+        });
         assert!(recent > old);
         assert!(recent > weak);
 
-        let conservative = super::experience_relevance_score(
-            &terms,
-            "engineering",
-            "Rust ownership",
-            "use borrowing",
-            "avoid clones",
-            "passed",
-            "rust ownership",
-            0.0,
-            2.0,
-        );
+        let conservative = super::experience_relevance_score( ExperienceRelevanceInput {
+            terms: &terms,
+            category: "engineering",
+            situation: "Rust ownership",
+            decision: "use borrowing",
+            rationale: "avoid clones",
+            outcome: "passed",
+            tags: "rust ownership",
+            confidence: 0.0,
+            age_days: 2.0,
+        });
         for confidence in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            let score = super::experience_relevance_score(
-                &terms,
-                "engineering",
-                "Rust ownership",
-                "use borrowing",
-                "avoid clones",
-                "passed",
-                "rust ownership",
-                confidence,
-                2.0,
-            );
+            let score = super::experience_relevance_score( ExperienceRelevanceInput {
+                terms: &terms,
+                category: "engineering",
+                situation: "Rust ownership",
+                decision: "use borrowing",
+                rationale: "avoid clones",
+                outcome: "passed",
+                tags: "rust ownership",
+                confidence: confidence,
+                age_days: 2.0,
+            });
             assert!(score.is_finite());
             assert_eq!(score, conservative);
         }
         assert_eq!(
-            super::experience_relevance_score(
-                &terms,
-                "misc",
-                "unrelated",
-                "unrelated",
-                "",
-                "",
-                "[]",
-                0.8,
-                1.0
-            ),
+            super::experience_relevance_score( ExperienceRelevanceInput {
+                terms: &terms,
+                category: "misc",
+                situation: "unrelated",
+                decision: "unrelated",
+                rationale: "",
+                outcome: "",
+                tags: "[]",
+                confidence: 0.8,
+                age_days: 1.0,
+            }),
             0.0
         );
     }
@@ -3467,39 +3508,39 @@ mod context_tests {
     #[test]
     fn experience_ranking_prefers_verified_outcomes_without_hiding_failures() {
         let terms = vec!["rust".to_string()];
-        let success = super::experience_relevance_score(
-            &terms,
-            "engineering",
-            "Rust build",
-            "cargo test",
-            "fix linker",
-            "verified success",
-            "rust",
-            0.8,
-            1.0,
-        );
-        let failure = super::experience_relevance_score(
-            &terms,
-            "engineering",
-            "Rust build",
-            "cargo test",
-            "fix linker",
-            "failed with linker error",
-            "rust",
-            0.8,
-            1.0,
-        );
-        let unknown = super::experience_relevance_score(
-            &terms,
-            "engineering",
-            "Rust build",
-            "cargo test",
-            "fix linker",
-            "investigation ongoing",
-            "rust",
-            0.8,
-            1.0,
-        );
+        let success = super::experience_relevance_score( ExperienceRelevanceInput {
+            terms: &terms,
+            category: "engineering",
+            situation: "Rust build",
+            decision: "cargo test",
+            rationale: "fix linker",
+            outcome: "verified success",
+            tags: "rust",
+            confidence: 0.8,
+            age_days: 1.0,
+        });
+        let failure = super::experience_relevance_score( ExperienceRelevanceInput {
+            terms: &terms,
+            category: "engineering",
+            situation: "Rust build",
+            decision: "cargo test",
+            rationale: "fix linker",
+            outcome: "failed with linker error",
+            tags: "rust",
+            confidence: 0.8,
+            age_days: 1.0,
+        });
+        let unknown = super::experience_relevance_score( ExperienceRelevanceInput {
+            terms: &terms,
+            category: "engineering",
+            situation: "Rust build",
+            decision: "cargo test",
+            rationale: "fix linker",
+            outcome: "investigation ongoing",
+            tags: "rust",
+            confidence: 0.8,
+            age_days: 1.0,
+        });
         assert!(
             failure > success,
             "free-text success claims must not receive verified-success ranking weight"
@@ -3541,76 +3582,76 @@ mod context_tests {
     #[test]
     fn verified_success_requires_complete_distinct_run_artifact_provenance() {
         let hash = "a".repeat(64);
-        let valid = super::experience_outcome_class_with_provenance(
-            "Build passed",
-            Some("source-run"),
-            Some("verification-run"),
-            Some("artifacts/test-report.json"),
-            &hash,
-            "reviewer+tester",
-            Some(1_800_000_000),
-            "verified",
-        );
+        let valid = super::experience_outcome_class_with_provenance( ExperienceOutcomeProvenance {
+            outcome: "Build passed",
+            source_run_id: Some("source-run"),
+            verification_run_id: Some("verification-run"),
+            artifact_path: Some("artifacts/test-report.json"),
+            artifact_sha256: &hash,
+            verifier_identity: "reviewer+tester",
+            verified_at_unix: Some(1_800_000_000),
+            verification_status: "verified",
+        });
         assert_eq!(valid, "verified_success");
 
-        let missing_hash = super::experience_outcome_class_with_provenance(
-            "Build passed",
-            Some("source-run"),
-            Some("verification-run"),
-            Some("artifacts/test-report.json"),
-            "",
-            "reviewer+tester",
-            Some(1_800_000_000),
-            "verified",
-        );
+        let missing_hash = super::experience_outcome_class_with_provenance( ExperienceOutcomeProvenance {
+            outcome: "Build passed",
+            source_run_id: Some("source-run"),
+            verification_run_id: Some("verification-run"),
+            artifact_path: Some("artifacts/test-report.json"),
+            artifact_sha256: "",
+            verifier_identity: "reviewer+tester",
+            verified_at_unix: Some(1_800_000_000),
+            verification_status: "verified",
+        });
         assert_eq!(missing_hash, "reported_success_unverified");
 
-        let path_traversal = super::experience_outcome_class_with_provenance(
-            "Build passed",
-            Some("source-run"),
-            Some("verification-run"),
-            Some("../outside/report.json"),
-            &hash,
-            "reviewer+tester",
-            Some(1_800_000_000),
-            "verified",
-        );
+        let path_traversal = super::experience_outcome_class_with_provenance( ExperienceOutcomeProvenance {
+            outcome: "Build passed",
+            source_run_id: Some("source-run"),
+            verification_run_id: Some("verification-run"),
+            artifact_path: Some("../outside/report.json"),
+            artifact_sha256: &hash,
+            verifier_identity: "reviewer+tester",
+            verified_at_unix: Some(1_800_000_000),
+            verification_status: "verified",
+        });
         assert_eq!(path_traversal, "reported_success_unverified");
 
-        let same_run = super::experience_outcome_class_with_provenance(
-            "Build passed",
-            Some("same-run"),
-            Some("same-run"),
-            Some("artifacts/test-report.json"),
-            &hash,
-            "reviewer+tester",
-            Some(1_800_000_000),
-            "verified",
-        );
+        let same_run = super::experience_outcome_class_with_provenance( ExperienceOutcomeProvenance {
+            outcome: "Build passed",
+            source_run_id: Some("same-run"),
+            verification_run_id: Some("same-run"),
+            artifact_path: Some("artifacts/test-report.json"),
+            artifact_sha256: &hash,
+            verifier_identity: "reviewer+tester",
+            verified_at_unix: Some(1_800_000_000),
+            verification_status: "verified",
+        });
         assert_eq!(same_run, "reported_success_unverified");
 
-        let legacy = super::experience_outcome_class_with_provenance(
-            "Build passed",
-            None,
-            None,
-            None,
-            "",
-            "",
-            None,
-            "unverified",
-        );
+        let legacy = super::experience_outcome_class_with_provenance( ExperienceOutcomeProvenance {
+            outcome: "Build passed",
+            source_run_id: None,
+            verification_run_id: None,
+            artifact_path: None,
+            artifact_sha256: "",
+            verifier_identity: "",
+            verified_at_unix: None,
+            verification_status: "unverified",
+        });
         assert_eq!(legacy, "reported_success_unverified");
 
-        let failed = super::experience_outcome_class_with_provenance(
-            "Build failed",
-            Some("source-run"),
-            Some("verification-run"),
-            Some("artifacts/test-report.json"),
-            &hash,
-            "reviewer+tester",
-            Some(1_800_000_000),
-            "verified",
-        );
+        let failed = super::experience_outcome_class_with_provenance( ExperienceOutcomeProvenance {
+            outcome: "Build failed",
+            source_run_id: Some("source-run"),
+            verification_run_id: Some("verification-run"),
+            artifact_path: Some("artifacts/test-report.json"),
+            artifact_sha256: &hash,
+            verifier_identity: "reviewer+tester",
+            verified_at_unix: Some(1_800_000_000),
+            verification_status: "verified",
+        });
         assert_eq!(failed, "failure_or_unresolved");
     }
 
@@ -3627,32 +3668,32 @@ mod context_tests {
     #[test]
     fn experience_relevance_uses_token_boundaries_instead_of_substrings() {
         let terms = vec!["rust".to_string(), "인증".to_string()];
-        let false_positive = super::experience_relevance_score(
-            &terms,
-            "engineering",
-            "Trust the system",
-            "trusted path",
-            "",
-            "",
-            "[]",
-            0.8,
-            1.0,
-        );
+        let false_positive = super::experience_relevance_score( ExperienceRelevanceInput {
+            terms: &terms,
+            category: "engineering",
+            situation: "Trust the system",
+            decision: "trusted path",
+            rationale: "",
+            outcome: "",
+            tags: "[]",
+            confidence: 0.8,
+            age_days: 1.0,
+        });
         assert_eq!(
             false_positive, 0.0,
             "rust must not match the substring in trust/trusted"
         );
-        let exact = super::experience_relevance_score(
-            &terms,
-            "engineering",
-            "Rust 인증 정책",
-            "Use Rust ownership",
-            "",
-            "",
-            "[]",
-            0.8,
-            1.0,
-        );
+        let exact = super::experience_relevance_score( ExperienceRelevanceInput {
+            terms: &terms,
+            category: "engineering",
+            situation: "Rust 인증 정책",
+            decision: "Use Rust ownership",
+            rationale: "",
+            outcome: "",
+            tags: "[]",
+            confidence: 0.8,
+            age_days: 1.0,
+        });
         assert!(
             exact > 0.0,
             "Unicode and ASCII lexical tokens should both match exactly"
