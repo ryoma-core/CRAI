@@ -126,7 +126,7 @@ async fn sample_windows_disk() -> Result<(f64, f64), String> {
             .map_err(|error| format!("Windows disk counter JSON was invalid: {error}"))?;
         Ok((
             (counters.average_seconds_per_transfer.max(0.0) * 1_000.0).min(60_000.0),
-            counters.current_queue_length.max(0.0).min(100_000.0),
+            counters.current_queue_length.clamp(0.0, 100_000.0),
         ))
     })
     .await

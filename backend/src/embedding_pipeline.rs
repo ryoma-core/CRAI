@@ -100,7 +100,7 @@ fn query_available_ram_mib() -> Option<u64> {
         }
         let mut output = String::new();
         child.stdout.take()?.read_to_string(&mut output).ok()?;
-        return output.trim().parse::<u64>().ok();
+        output.trim().parse::<u64>().ok()
     }
 
     #[cfg(not(target_os = "windows"))]
