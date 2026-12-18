@@ -291,3 +291,120 @@ impl RuntimeCore {
         }
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::{BackendFuture, GenerationEvent};
+    use std::{
+        future::Future,
+        sync::Arc,
+        task::{Context, Poll, Wake, Waker},
+    };
+
+    struct NoopWake;
+    impl Wake for NoopWake { fn wake(self: Arc<Self>) {} }
+
+    fn block_on<F: Future>(future: F) -> F::Output {
+        let waker = Waker::from(Arc::new(NoopWake));
+        let mut context = Context::from_waker(&waker);
+        let mut future = Box::pin(future);
+        loop {
+            match future.as_mut().poll(&mut context) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    struct FakeBackend;
+    impl InferenceBackend for FakeBackend {
+        fn kind(&self) -> BackendKind { BackendKind::Custom }
+        fn capabilities(&self) -> BackendCapabilities {
+            BackendCapabilities { streaming: true, cancellation: true, ..Default::default() }
+        }
+        fn load<'a>(&'a self, _model: &'a ModelSpec) -> crate::backend::BackendFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn unload<'a>(&'a self, _model_id: &'a str) -> crate::backend::BackendFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn generate<'a>(
+            &'a self,
+            _request: GenerationRequest,
+            _cancellation: CancellationFlag,
+            sink: &'a mut dyn TokenSink,
+        ) -> BackendFuture<'a, ExecutionStats> {
+            Box::pin(async move {
+                sink.push(GenerationEvent::Token("generated".into()))?;
+                sink.push(GenerationEvent::Finished)?;
+                Ok(ExecutionStats { generated_tokens: 1, ..Default::default() })
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct VecSink(Vec<GenerationEvent>);
+    impl TokenSink for VecSink {
+        fn push(&mut self, event: GenerationEvent) -> Result<(), BackendError> {
+            self.0.push(event);
+            Ok(())
+        }
+    }
+
+    fn runtime() -> RuntimeCore {
+        RuntimeCore::new(
+            Arc::new(FakeBackend),
+            SchedulerConfig { max_queued_requests: 8, ..Default::default() },
+            ResourceBudget::new(8 * 1024 * 1024, 4 * 1024 * 1024, 1024 * 1024),
+        ).unwrap()
+    }
+
+    fn model() -> ModelSpec {
+        ModelSpec { model_id: "test-model".into(), model_path: "test.gguf".into(), context_tokens: 4096 }
+    }
+
+    fn request(id: &str) -> GenerationRequest {
+        GenerationRequest { request_id: id.into(), prompt: "hello".into(), max_new_tokens: 8, temperature: 0.7 }
+    }
+
+    #[test]
+    fn unload_is_blocked_until_queued_and_running_requests_finish() {
+        let runtime = runtime();
+        block_on(runtime.load_model(model())).unwrap();
+        let ticket = runtime.submit("test-model", request("r1"), RequestClass::InteractiveChat).unwrap();
+        assert!(matches!(block_on(runtime.unload_model("test-model")), Err(RuntimeError::ModelBusy(_))));
+
+        let mut sink = VecSink::default();
+        let (scheduled, stats) = block_on(runtime.run_next(&mut sink)).unwrap().unwrap();
+        assert_eq!(scheduled.ticket, ticket);
+        assert_eq!(stats.generated_tokens, 1);
+        assert_eq!(sink.0, vec![GenerationEvent::Token("generated".into()), GenerationEvent::Finished]);
+        assert_eq!(runtime.snapshot().in_flight_requests, 0);
+        block_on(runtime.unload_model("test-model")).unwrap();
+        assert_eq!(runtime.snapshot().loaded_models, 0);
+    }
+
+    #[test]
+    fn queued_cancellation_removes_payload_and_scheduler_ticket() {
+        let runtime = runtime();
+        block_on(runtime.load_model(model())).unwrap();
+        let ticket = runtime.submit("test-model", request("r1"), RequestClass::AgentExecution).unwrap();
+        assert!(runtime.cancel(ticket).unwrap());
+        assert!(!runtime.cancel(ticket).unwrap());
+        assert_eq!(runtime.snapshot().pending_requests, 0);
+        assert!(block_on(runtime.run_next(&mut VecSink::default())).unwrap().is_none());
+    }
+
+    #[test]
+    fn duplicate_request_ids_are_rejected_across_pending_requests() {
+        let runtime = runtime();
+        block_on(runtime.load_model(model())).unwrap();
+        runtime.submit("test-model", request("same"), RequestClass::AgentExecution).unwrap();
+        assert_eq!(
+            runtime.submit("test-model", request("same"), RequestClass::InteractiveChat).unwrap_err(),
+            RuntimeError::DuplicateRequestId("same".into())
+        );
+    }
+}
