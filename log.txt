@@ -252,3 +252,14 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 - Existing Qwen3-Embedding-0.6B vectors and the current KB retrieval contract remain unchanged.
 - This is an orchestration-contract slice only. Concrete Set/KB readers, Elasticsearch adapter, tokenizer-backed ContextAssembler, WorkingSetManager lifetime integration, Nemotron backend integration, and Validator/Writer flow remain incomplete.
 - No Cargo fmt/check/test, Clippy, CI, CRAI runtime, Elasticsearch request, Knowledge sync, database mutation, model load, embedding rebuild, or master modification was performed. Code and source-level tests remain unverified.
+
+
+## Hierarchical MoE Expert Weight Residency foundation
+
+- Implemented canonical `ExpertId { layer_index, expert_index }`. Expert cache registration, access observations, snapshots, deterministic plans, and peer-residency exclusion now use layer-scoped identity; equal local expert indices in different layers no longer collide.
+- Added `runtime-core/src/expert_weights.rs` with `ExpertWeightManifest` and `ExpertTensorRange`. The manifest accepts exact absolute tensor byte ranges supplied by a verified model adapter and validates non-empty descriptors, known non-zero extents, unique tensor names, arithmetic overflow, and file bounds.
+- Exported the new expert identity and manifest contracts from `lib.rs`.
+- Added `docs/engineering/EXPERT_WEIGHT_RESIDENCY.md` describing the VRAM -> bounded Host/pinned staging -> file-backed weight hierarchy and the strict separation between executable model tensors, Set Database knowledge, and existing CRAI KB content.
+- Updated README and design review. The provisional cold-tier direction is read-only Windows mmap with OS demand paging; do not add a duplicate pageable Host RAM expert cache unless measured results justify it.
+- This is a metadata/control-plane foundation, not a functioning Nemotron offload engine. Model-specific tensor-name mapping, Router integration, prefetch, windowed mapping, actual pinned allocation, CUDA DMA/events, host expert execution, and GPU cache lease-aware eviction remain incomplete.
+- No Nemotron model file was inspected or loaded. No CRAI runtime, Knowledge sync, database mutation, embedding rebuild, CI, Cargo fmt/check/test, or Clippy was run. Source-level tests are authored but unexecuted; master remains untouched.
