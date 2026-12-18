@@ -19,6 +19,14 @@ Reviewed public documentation and repository structure on 2026-12-18:
 - README.md, AGENTS.md, docs/HOW_IT_WORKS.md, docs/DETAILS.md, docs/MODELS.md.
 - Engine source areas: core, qwen35, prefill, spec, mgpu, split, ngram, platform, and kernels.
 
+### Strata's documented execution shape (model-specific)
+
+For the documented Qwen3.8-Flash-Next path, Strata describes 24,576 routed experts with a small active subset per token. It keeps the full expert set in host RAM, keeps hot experts in VRAM, and lets CPU workers compute non-resident experts while the GPU continues dense/shared work. It also documents an SSD-resident n-gram lookup table, model-native MTP drafting, prompt lookup, chunked prefill up to 8,192 tokens, and long-context KV streaming/quantization. These are Strata's model-specific choices, not universal constants for every MoE architecture.
+
+Strata's batching notes add a useful session policy: keep recently used, sufficiently large interactive chats in slots for a keep-alive window; route side requests to an empty or least-recently-used slot. Each additional slot costs memory. Batched MTP is separately capability-gated and can be disabled by some pipelined multi-GPU topologies. Its KV-prefetch notes require a copy-stream completion/release event before staging buffers are reused, including on early return and teardown. The disjoint-cache notes query peer ownership live so a helper GPU and primary GPU do not cache the same expert.
+
+Strata is MIT-licensed. CRazy AI has adopted design patterns, not copied source. Any future code reuse must retain required notices and be reviewed for the licenses of Strata's bundled third-party components and model files.
+
 ### Valuable design patterns
 
 1. **Heterogeneous MoE execution.** Keep experts in host memory where possible, cache frequently routed experts in VRAM, and compute non-resident experts on CPU while GPU work continues.
@@ -100,7 +108,7 @@ Normalized Telemetry + Quality / Parity Harness
 - Windows read-only mappings own their file/section/view lifetimes; mapped regions retain the mapping until the last owner releases it.
 - Asynchronous transfer staging leases retain their backing resource until a completion event is confirmed; dropping a submitted lease must not free the staging buffer.
 - Reservations are budgets, not proof of physical allocation.
-- Expert placement considers route frequency, bytes, transfer latency, and headroom.
+- Expert placement considers route frequency, bytes, transfer latency, and headroom. Peer-resident IDs are refreshed for each promotion plan, not cached once at model load.
 - Prefetch is bounded, cancellable, and demand-aware.
 - Peer GPU expert ownership is consulted live to avoid duplicate cache residency.
 - Async transfer staging buffers are not reused until their completion events have fired; cancellation and teardown drain outstanding work.
@@ -108,10 +116,10 @@ Normalized Telemetry + Quality / Parity Harness
 
 ### Execution plane
 - Separate prefill and decode queues. Chunked prefill yields to decode under pressure.
-- Conversation slots preserve session state; side requests must not evict a recently active main chat unnecessarily.
+- Conversation slots preserve session state; side requests must not evict a recently active main chat unnecessarily. The initial policy protects only interactive sessions with at least 2,048 cached tokens during a 10-minute keep-alive window; both thresholds are configurable.
 - Reserve bounded prefill capacity while decode streams are active so decode-first policy cannot starve new prompts indefinitely.
 - Continuous batching only when the backend exposes safe dynamic batch operations.
-- Batched MTP is negotiated per model/backend and per batch topology; never assume it composes with every multi-GPU pipeline.
+- Batched MTP is negotiated per model/backend and per batch topology using a distinct capability flag; never assume it composes with every multi-GPU pipeline.
 - CPU/GPU overlap uses explicit completion events and bounded in-flight buffers.
 - MTP and prompt lookup are opt-in per model/backend capability.
 - Kernel specialization is capability-gated and parity-tested.

@@ -30,7 +30,7 @@ The Set Database will ultimately replace SQLite and Elasticsearch responsibiliti
 ## Reference engineering
 
 We selectively study and adopt ideas from:
-- **Strata**: MoE host/GPU split, adaptive expert residency, CPU/GPU overlap, MTP, long-context KV, chunked prefill, and kernel parity discipline.
+- **Strata**: MoE host/GPU split, adaptive expert residency, CPU/GPU overlap, conversation-slot retention, MTP, long-context KV, chunked prefill, and kernel parity discipline.
 - **llama.cpp**: GGUF compatibility, mmap, quantized execution, and first backend integration.
 - **vLLM**: PagedAttention, continuous batching, prefix caching, and chunked prefill.
 - **SGLang**: RadixAttention and reusable prefix state for agentic workloads.

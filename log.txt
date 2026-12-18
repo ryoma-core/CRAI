@@ -139,3 +139,11 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 - GGUF tensor metadata now includes optional exact byte length. Row block divisibility, offset alignment, arithmetic overflow, and known payload extents are validated against the data section.
 - Unknown/newer GGML types, including types not represented in the pinned table, retain byte_len=None. The parser does not guess their size and cannot create a bounded tensor region for them until a reviewed layout is added.
 - Updated mapping safety: the Windows mapping opens the model file read-only with exclusive sharing, preventing concurrent file handles from changing or truncating the mapped view. It intentionally cannot coexist with another process reopening the same file while mapped; this is a native WeightManager path, not the current llama.cpp server path.
+
+
+## Strata policy refinements
+
+- Confirmed Strata is MIT-licensed. No source code has been copied; any later reuse must retain notices and account for bundled third-party/model licenses.
+- Refined conversation retention to protect only interactive sessions with at least 2,048 cached tokens during a configurable 10-minute keep-alive window. Short/empty chats remain evictable for side requests.
+- Added a separate backend capability flag for batched speculative decoding. Ordinary speculative decoding does not imply batch-MTP support.
+- Re-reviewed Strata's documented Qwen3.8-specific architecture: 24,576 experts, a small active expert subset, host-resident experts, hot VRAM cache, CPU/GPU overlap, SSD n-gram lookup, MTP, prompt lookup, 8,192-token chunked prefill, and long-context KV streaming. These constants remain model-specific and are not copied into generic defaults.
