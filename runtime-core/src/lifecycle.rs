@@ -274,7 +274,7 @@ impl ModelLifecycle {
             .models
             .get_mut(model_id)
             .ok_or_else(|| LifecycleError::UnknownModel(model_id.to_owned()))?;
-        match record.state {
+        match &record.state {
             ModelState::Ready { .. } => {
                 record.state = ModelState::Failed { message: message.into() };
             }
