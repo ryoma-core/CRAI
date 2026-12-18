@@ -1703,3 +1703,7 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - The 2 GiB setting caps JVM heap, not total Elasticsearch RSS; off-heap/native buffers and filesystem cache remain additional. Restart Elasticsearch after the option is created/changed for it to take effect. Existing custom `crai.options` files are preserved by default.
 - No CRAI Runtime startup, Knowledge Sync, model load, or persistent Knowledge data mutation was performed.
 - Validation pending: rerun full Windows Backend/Elasticsearch E2E, Release Build, Frontend, Asset Agent, and Game E2E CI against the resulting master HEAD. PowerShell syntax validation is part of the workflow.
+
+
+- Launcher follow-up: `crai start` starts Elasticsearch directly from `bin/crai.ps1` and does not invoke the installer script. To ensure the heap cap also applies to the normal CRAI startup path, `bin/crai.ps1` now creates `config/jvm.options.d/crai.options` with the default 2 GiB heap before starting Elasticsearch, while preserving an existing file. `CRAI_ELASTICSEARCH_HEAP_SIZE` can select 1g/2g/4g/8g. Commit: `cf7ad874eaac3b7eafc2702d41a6ea625967e9cf`.
+- This launcher change is part of the next full CI validation. Existing running Elasticsearch processes are not forcibly restarted; the JVM heap option takes effect on the next Elasticsearch process start.
