@@ -155,4 +155,4 @@ The runtime now has an explicit shutdown contract spanning transfer admission, d
 5. `CudaContext::wait_for_allocations` waits until every registered device allocation has dropped.
 6. Only after transfer and allocation drain does `CudaTransferAdapter::synchronize` synchronize the native context. A successful `CudaShutdownReport` means the caller can drop all remaining context/adapter owners; native context destruction occurs when the final backend owner is dropped.
 
-`CudaShutdownCoordinator::finish` is retryable after timeout. The event watcher must remain active concurrently with `finish`; a detached transfer without a live reconciliation owner intentionally causes a timeout rather than unsafe cleanup. This is lifecycle orchestration and fake-adapter coverage only, not a concrete CUDA runtime implementation.
+`CudaShutdownCoordinator::finish` is retryable after timeout. CUDA events are drained by the coordinator itself; non-CUDA transfer backends still require their own live reconciliation owners. This is lifecycle orchestration and fake-adapter coverage only, not a concrete CUDA runtime implementation.
