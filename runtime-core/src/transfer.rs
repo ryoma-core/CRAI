@@ -346,6 +346,18 @@ mod tests {
     }
 
     #[test]
+    fn lease_completion_is_idempotent_after_shutdown_reconciliation() {
+        let c = TransferCoordinator::default();
+        let lease = c.begin(TransferDirection::HostToDevice, 8, Arc::new(vec![0u8; 8])).unwrap();
+        let id = lease.id();
+        lease.mark_submitted().unwrap();
+        assert!(c.complete_if_present(id).unwrap());
+        assert!(!c.complete_if_present(id).unwrap());
+        lease.complete().unwrap();
+        assert_eq!(c.snapshot().active_transfers, 0);
+    }
+
+    #[test]
     fn completion_before_submission_is_rejected() {
         let c = TransferCoordinator::new(TransferConfig::default()).unwrap();
         let lease = c.begin(TransferDirection::HostToDevice, 8, Arc::new(vec![0u8; 8])).unwrap();
