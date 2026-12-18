@@ -18,7 +18,7 @@ const CHUNK_SIZE: usize = 800;
 const CHUNK_OVERLAP: usize = 100;
 const MIN_CHUNK_SIZE: usize = 100;
 const MANIFEST_VERSION: u32 = 1;
-const CHECKPOINT_JOURNAL_BATCH_SIZE: usize = 32;
+const CHECKPOINT_JOURNAL_BATCH_SIZE: usize = 256;
 
 // Serializes active-pointer replacement within this process. Generation builds
 // remain concurrent; only the short publication critical section is guarded.
@@ -1252,16 +1252,16 @@ fn knowledge_worker_count() -> usize {
         .map(|value| value.get())
         .unwrap_or(4);
 
-    // Extraction performs file decoding, chunk construction and durable writes
-    // concurrently. Keep the default deliberately bounded to avoid multiplying
-    // per-document peak memory and random disk I/O across every logical CPU.
-    // Operators may tune this up to 8 after measuring the target storage/RAM.
-    const MAX_KNOWLEDGE_WORKERS: usize = 8;
+    // Knowledge extraction is storage-bound on large Windows corpora.
+    // Keep the default at two workers and cap operator overrides at four so
+    // document reads, artifact writes and metadata traffic do not saturate the
+    // same volume. Increase only after measuring the target storage.
+    const MAX_KNOWLEDGE_WORKERS: usize = 4;
     std::env::var("CRAI_KNOWLEDGE_WORKERS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|value| *value > 0)
-        .unwrap_or(4)
+        .unwrap_or(2)
         .min(available)
         .min(MAX_KNOWLEDGE_WORKERS)
 }
