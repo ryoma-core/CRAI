@@ -154,3 +154,11 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 - Corrected ResourceBudget so pinned-host reservations atomically consume both the pinned-host sub-budget and total host RAM budget.
 - BudgetLease releases both counters together on explicit release or Drop. This prevents pinned buffers from exceeding total host RAM while the host-RAM budget appears available.
 - Added tests for host-capacity and pinned-capacity limits and paired release. Tests remain unexecuted.
+
+
+## GGUF architecture descriptor
+
+- Added GgufModelDescriptor extraction from general.architecture and architecture-prefixed metadata keys.
+- Descriptor captures model name, context length, block count, embedding width, attention/KV head counts, expert count, experts used per token, expert FFN width, MTP prediction layers, file type, quantization version, known tensor bytes, and unknown GGML types.
+- MoE/MTP capability flags are derived only from explicit metadata. The parser does not infer architecture features from model filenames or marketing names.
+- Added a Qwen3-style synthetic metadata fixture for descriptor extraction. Tests remain unexecuted.
