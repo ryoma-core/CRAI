@@ -217,8 +217,9 @@ impl DiskBm25Index {
         connection
             .pragma_update(None, "cache_size", -configured_bm25_build_cache_kib())
             .map_err(|e| format!("BM25 cache limit failed: {e}"))?;
-        connection.execute_batch(
-            "CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        connection
+            .execute_batch(
+                "CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);
              CREATE TABLE chunks(
                chunk_id TEXT PRIMARY KEY,
                source_offset INTEGER NOT NULL,
@@ -243,8 +244,9 @@ impl DiskBm25Index {
                PRIMARY KEY(term, document_id)
              ) WITHOUT ROWID;
              CREATE TABLE term_stats(term TEXT PRIMARY KEY, document_frequency INTEGER NOT NULL);
-"
-        ).map_err(|e| format!("BM25 schema creation failed: {e}"))?;
+",
+            )
+            .map_err(|e| format!("BM25 schema creation failed: {e}"))?;
 
         let transaction = connection
             .transaction()
@@ -1152,7 +1154,10 @@ mod tests {
         assert_eq!(super::bm25_build_cache_kib_from(Some("1")), 128 * 1024);
         assert_eq!(super::bm25_build_cache_kib_from(Some("1024")), 1024 * 1024);
         assert_eq!(super::bm25_build_cache_kib_from(Some("8192")), 2048 * 1024);
-        assert_eq!(super::bm25_build_cache_kib_from(Some("invalid")), 512 * 1024);
+        assert_eq!(
+            super::bm25_build_cache_kib_from(Some("invalid")),
+            512 * 1024
+        );
     }
     use super::*;
     use crate::bm25::{Bm25Document, Bm25Index};
