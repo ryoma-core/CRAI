@@ -1585,3 +1585,15 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Updated `compiler_check.rs` acceptance auto-link test module to import the existing `AcceptanceEvidenceAttachment` used by its test.
 - Production APIs, hash-chain behavior, acceptance evidence behavior, and persistent data semantics are unchanged. No Knowledge Sync, runtime startup, or persistent Knowledge mutation was performed.
 - Source corrections were committed directly to `master` with `[skip ci]` while preparing one validation run against the complete corrected source tree. Full Windows CI is the next gate; do not claim Backend Clippy/tests/Release pass until it completes.
+
+
+### Master follow-up: CI #1005 test import and warning cleanup (2026-12-19)
+
+- Applied the two test-scope import corrections identified from the CI #1005 Windows Backend job:
+  - `agent_control.rs`: imported the existing parent-module `AuditEventHashInput` into `audit_order_tests`.
+  - `compiler_check.rs`: imported the existing parent-module `AcceptanceEvidenceAttachment` into `acceptance_auto_link_tests`.
+- Follow-up source commits on `master`: `b2f0827619d46f1081fcc51b55716572185a7fc2` and `9d1ff48117044e58020e8d1831162a17cf805be0`.
+- Applied seven behavior-preserving Rust struct-field shorthand cleanups in the audit test module to address Clippy's redundant-field-name diagnostics. Commit: `939f24fa81f694447a5144247aea4e16a623385b`.
+- The original CI #1005 log also showed 104 Clippy warnings in the production backend target and 67 warnings in the test target. These warnings were not the immediate job failure; the test-target compile errors were. The most notable remaining lint is `publish_terminal_role_message` with 11 arguments. Other warnings include unused APIs/imports, redundant field names, collapsible conditions, and borrow/iterator idioms. Continue auditing live callers before removing any API; preserve offline Retriever Evaluation and Task Protocol/Cognitive Workspace contracts.
+- The GitHub Actions lookup currently returns no push workflow run for the new correction commits. Therefore the fixes are committed but not yet validated by a new CI run. Do not claim Clippy, Backend tests, Elasticsearch E2E, or Release Build pass until a workflow runs against the corrected HEAD.
+- No existing Item, Chunk, Generation, Embedding, BM25, ANN/HNSW, SQLite, or Elasticsearch persistent data was changed. No CRAI runtime startup or Knowledge Sync was performed.
