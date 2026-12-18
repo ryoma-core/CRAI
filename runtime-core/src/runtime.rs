@@ -144,7 +144,7 @@ impl RuntimeCore {
 
     pub async fn unload_model(&self, model_id: &str) -> Result<ModelSnapshot, RuntimeError> {
         let operation = {
-            let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+            let state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
             let pending = state.pending.values().any(|request| request.model_id == model_id);
             let running = state.in_flight.values().any(|request| request.model_id == model_id);
             if pending || running {
