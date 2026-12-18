@@ -7620,17 +7620,17 @@ impl StreamingLlmMetricsGuard {
             if let Err(error) = engineering_intelligence::record_llm_runtime_metrics_queued(
                 writer,
                 engineering_intelligence::LlmRuntimeMetricsInput {
-                    project_id: project_id,
-                    model_id: model_id,
+                    project_id,
+                    model_id,
                     request_latency_ms: Some(latency_ms),
                     inference_latency_ms: None,
-                    ttft_ms: ttft_ms,
+                    ttft_ms,
                     tokens_per_second: None,
                     completion_tokens: None,
-                    queue_wait_ms: queue_wait_ms,
-                    agent_role: agent_role,
-                    task_id: task_id,
-                    dispatch_id: dispatch_id,
+                    queue_wait_ms,
+                    agent_role,
+                    task_id,
+                    dispatch_id,
                 },
             )
             .await
@@ -8038,7 +8038,7 @@ async fn chat(
                     span_kind: "agent_llm_invocation".to_owned(),
                     agent_role: dispatch_agent_role.clone(),
                     lease_owner: lease_owner.clone(),
-                    lease_epoch: lease_epoch,
+                    lease_epoch,
                 },
             )
             .await
@@ -10624,7 +10624,7 @@ async fn chat(
                 inference_latency_ms: llm_inference_latency_ms,
                 ttft_ms: None,
                 tokens_per_second: llm_tokens_per_second,
-                completion_tokens: completion_tokens,
+                completion_tokens,
                 queue_wait_ms: runtime_lease
                     .as_ref()
                     .map(|lease| lease.queue_wait_ms() as f64),
@@ -10806,7 +10806,7 @@ async fn chat(
             acquisition_citations: &acquisition_citations,
             project_evidence: project_evidence_metadata.as_ref(),
             question: &question,
-            effective_tokens: effective_tokens,
+            effective_tokens,
         },
     );
     assert_send_future(&answer_gate_future);
