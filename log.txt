@@ -297,3 +297,16 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 - Added source-level Windows tests for exact byte resolution, file-size mismatch, unknown tensor name, and unknown Expert identity. Tests are authored but not executed.
 - This bridges verified manifest metadata to read-only file-backed tensor bytes only. Router integration, Nemotron-specific tensor-name extraction, Host/pinned staging, CUDA DMA/events, GPU cache eviction, and backend inference remain incomplete.
 - No Cargo fmt/check/test, Clippy, CI, model download/load, CRAI runtime, Knowledge sync, database mutation, embedding rebuild, or master modification was performed. Windows compilation and runtime behavior remain unverified.
+
+
+## Router-to-Expert cache and mapped-weight dispatch contract
+
+- Added model-independent `runtime-core/src/expert_dispatch.rs` with `ExpertDispatchCoordinator`, opaque `ExpertDispatchPlan`, `ExpertDispatchSnapshot`, and typed errors.
+- Coordinator construction enumerates the verified `ExpertWeightManifest` and registers each layer-scoped `ExpertId` in `ExpertCachePlanner`, using the sum of validated tensor byte ranges as the Expert residency cost.
+- Added `observe_routes(&[ExpertId])` as the backend adapter boundary. Router IDs are layer-scoped; duplicate IDs within one dispatch batch count once. The complete batch is validated against the manifest before any mutation.
+- Route observations are applied to a cloned planner and published only after all updates succeed, preventing partial hotness state if a route batch contains an unknown Expert or a counter error.
+- Added opaque `ExpertDispatchPlan` values and `map_selected_tensor`, which only maps an Expert present in the supplied coordinator-generated plan. The exact tensor range is still resolved by `ExpertWeightReader` and mapped through `WeightManager`.
+- Exported the dispatch coordinator API from `runtime-core/src/lib.rs`; updated README, Expert Weight Residency documentation, and design review.
+- Added source-level tests for duplicate route IDs, hot-set promotion, capacity exclusion, selected tensor mapping, and atomic rejection of unknown Router IDs. Tests are authored but were not run.
+- This provides a concrete interface for a future llama.cpp/native adapter to pass real Router decisions into the residency planner. It does not implement model Router/logit parsing, Nemotron tensor-name extraction, prefetch, Host/pinned staging, CUDA DMA/events, GPU cache eviction, or inference backend integration.
+- No model download or installation was performed or required. No Cargo fmt/check/test, Clippy, CI, runtime, Knowledge sync, database mutation, embedding rebuild, or master modification was performed. Windows compilation and runtime behavior remain unverified.
