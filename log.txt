@@ -310,3 +310,13 @@ Reviewed the Strata batching, disjoint expert cache, and KV prefetch design note
 - Added source-level tests for duplicate route IDs, hot-set promotion, capacity exclusion, selected tensor mapping, and atomic rejection of unknown Router IDs. Tests are authored but were not run.
 - This provides a concrete interface for a future llama.cpp/native adapter to pass real Router decisions into the residency planner. It does not implement model Router/logit parsing, Nemotron tensor-name extraction, prefetch, Host/pinned staging, CUDA DMA/events, GPU cache eviction, or inference backend integration.
 - No model download or installation was performed or required. No Cargo fmt/check/test, Clippy, CI, runtime, Knowledge sync, database mutation, embedding rebuild, or master modification was performed. Windows compilation and runtime behavior remain unverified.
+
+
+## Active routed Expert availability independent of cache promotion
+
+- Corrected the dispatch semantics to distinguish the Experts selected by the current Router batch from Experts selected for hot-cache residency.
+- `ExpertDispatchPlan` now retains both sets. `map_routed_tensor` permits a currently routed Expert to be read from the file-backed weight tier even on its first observation or when it is excluded by the cache capacity/observation threshold.
+- Added a separate `map_cached_tensor` API for the residency-gated path. The legacy `map_selected_tensor` remains an alias for cache-residency-gated mapping.
+- Added a regression case proving a cold Expert selected by the current route batch remains readable even though it is not included in the hot-cache plan.
+- This invariant prevents a cache policy from accidentally becoming an execution-availability gate. Actual execution still requires a future backend to consume the mapped bytes and stage or process them.
+- Source-level test added but not run; no model download or installation was needed.
