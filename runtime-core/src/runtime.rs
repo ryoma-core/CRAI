@@ -105,14 +105,31 @@ pub struct RuntimeSnapshot {
 
 struct InFlightGuard {
     state: Arc<Mutex<RuntimeState>>,
+    lifecycle: ModelLifecycle,
     ticket: RequestTicket,
+    model_id: String,
     cancellation: CancellationFlag,
+    active: bool,
+}
+impl InFlightGuard {
+    fn complete(mut self) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.in_flight.remove(&self.ticket);
+        self.active = false;
+    }
 }
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
-        // Dropping run_next must not silently abandon a backend request.
+        if !self.active { return; }
+        // A dropped Rust future does not prove that a native backend stopped
+        // using the model. Cancel cooperatively, then quarantine the model until
+        // an explicit backend unload/reconciliation confirms residency is safe.
         self.cancellation.cancel();
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let _ = self.lifecycle.mark_residency_uncertain(
+            &self.model_id,
+            "generation future was dropped before backend completion was confirmed",
+        );
         state.in_flight.remove(&self.ticket);
     }
 }
@@ -262,7 +279,8 @@ impl RuntimeCore {
     }
 
     /// Executes one queued request. Returns None when the queue is empty.
-    /// The in-flight guard removes ownership even if this future is dropped.
+    /// If this future is dropped before backend completion, the model is quarantined
+    /// until unload/reconciliation confirms that native execution has stopped.
     pub async fn run_next(
         &self,
         sink: &mut dyn TokenSink,
@@ -286,12 +304,19 @@ impl RuntimeCore {
             (scheduled, queued, cancellation)
         };
 
-        let _guard = InFlightGuard {
+        let guard = InFlightGuard {
             state: self.gate.clone(),
+            lifecycle: self.lifecycle.clone(),
             ticket: scheduled.ticket,
+            model_id: queued.model_id,
             cancellation: cancellation.clone(),
+            active: true,
         };
-        let stats = self.backend.generate(queued.request, cancellation, sink).await?;
+        let generation = self.backend.generate(queued.request, cancellation, sink).await;
+        // The backend future returned, so its execution contract has completed.
+        // Disarm before propagating a normal backend error.
+        guard.complete();
+        let stats = generation?;
         self.telemetry.record_request(RequestObservation {
             queue_wait: scheduled.waited,
             time_to_first_token: stats.time_to_first_token,
@@ -417,6 +442,58 @@ mod tests {
         assert_eq!(runtime.snapshot().in_flight_requests, 0);
         block_on(runtime.unload_model("test-model")).unwrap();
         assert_eq!(runtime.snapshot().loaded_models, 0);
+    }
+
+    struct PendingBackend;
+    impl InferenceBackend for PendingBackend {
+        fn kind(&self) -> BackendKind { BackendKind::Custom }
+        fn capabilities(&self) -> BackendCapabilities {
+            BackendCapabilities { streaming: true, cancellation: true, ..Default::default() }
+        }
+        fn load<'a>(&'a self, _model: &'a ModelSpec) -> BackendFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn unload<'a>(&'a self, _model_id: &'a str) -> BackendFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn generate<'a>(
+            &'a self,
+            _request: GenerationRequest,
+            _cancellation: CancellationFlag,
+            _sink: &'a mut dyn TokenSink,
+        ) -> BackendFuture<'a, ExecutionStats> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    #[test]
+    fn dropping_run_next_quarantines_model_until_backend_unload_reconciles_it() {
+        let runtime = RuntimeCore::new(
+            Arc::new(PendingBackend),
+            SchedulerConfig { max_queued_requests: 8, ..Default::default() },
+            ResourceBudget::new(8 * 1024 * 1024, 4 * 1024 * 1024, 1024 * 1024),
+        ).unwrap();
+        block_on(runtime.load_model(model())).unwrap();
+        runtime.submit("test-model", request("abandoned"), RequestClass::InteractiveChat).unwrap();
+
+        let mut sink = VecSink::default();
+        let mut execution = Box::pin(runtime.run_next(&mut sink));
+        let waker = Waker::from(Arc::new(NoopWake));
+        let mut context = Context::from_waker(&waker);
+        assert!(matches!(execution.as_mut().poll(&mut context), Poll::Pending));
+        drop(execution);
+
+        assert_eq!(runtime.snapshot().in_flight_requests, 0);
+        assert_eq!(runtime.snapshot().loaded_models, 0);
+        assert!(matches!(
+            runtime.submit("test-model", request("retry"), RequestClass::InteractiveChat),
+            Err(RuntimeError::ModelNotReady(_))
+        ));
+
+        let reconciled = block_on(runtime.unload_model("test-model")).unwrap();
+        assert_eq!(reconciled.state, ModelState::Unloaded);
+        block_on(runtime.load_model(model())).unwrap();
+        assert_eq!(runtime.snapshot().loaded_models, 1);
     }
 
     #[test]
