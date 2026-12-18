@@ -77,6 +77,7 @@ pub struct ExpertDispatchSnapshot {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExpertDispatchPlan {
     inner: ExpertCachePlan,
+    routed_experts: HashSet<ExpertId>,
 }
 
 impl ExpertDispatchPlan {
@@ -92,8 +93,15 @@ impl ExpertDispatchPlan {
         &self.inner.placements
     }
 
+    /// True when the Expert was selected for cache residency in this plan.
     pub fn contains(&self, expert: ExpertId) -> bool {
         self.inner.placements.iter().any(|placement| placement.expert == expert)
+    }
+
+    /// True when the backend Router selected this Expert for the dispatch batch.
+    /// Routed Experts remain executable from the file-backed tier even when cold.
+    pub fn was_routed(&self, expert: ExpertId) -> bool {
+        self.routed_experts.contains(&expert)
     }
 
     pub fn excluded_experts(&self) -> usize {
@@ -105,6 +113,7 @@ struct DispatchState {
     planner: ExpertCachePlanner,
     observed_route_count: u64,
     latest_plan: ExpertCachePlan,
+    latest_routed_experts: HashSet<ExpertId>,
 }
 
 /// Connects actual backend-provided route decisions to residency planning and exact
@@ -141,6 +150,7 @@ impl ExpertDispatchCoordinator {
                 planner,
                 observed_route_count: 0,
                 latest_plan,
+                latest_routed_experts: HashSet::new(),
             }),
         })
     }
@@ -172,8 +182,10 @@ impl ExpertDispatchCoordinator {
         state.planner = next_planner;
         state.observed_route_count = next_route_count;
         state.latest_plan = next_plan;
+        state.latest_routed_experts = routed_experts.iter().copied().collect();
         Ok(ExpertDispatchPlan {
             inner: state.latest_plan.clone(),
+            routed_experts: state.latest_routed_experts.clone(),
         })
     }
 
@@ -183,12 +195,27 @@ impl ExpertDispatchCoordinator {
         state.latest_plan = state.planner.plan();
         Ok(ExpertDispatchPlan {
             inner: state.latest_plan.clone(),
+            routed_experts: state.latest_routed_experts.clone(),
         })
     }
 
-    /// Maps one tensor only when its Expert is selected in the supplied plan.
-    /// The returned view owns its mapping lifetime independently of this coordinator.
-    pub fn map_selected_tensor(
+    /// Maps a tensor for an Expert selected by the backend Router in this dispatch
+    /// batch. This path remains available even when the Expert is not in the hot cache.
+    pub fn map_routed_tensor(
+        &self,
+        plan: &ExpertDispatchPlan,
+        expert: ExpertId,
+        tensor_name: &str,
+    ) -> Result<MappedExpertTensor, ExpertDispatchError> {
+        if !plan.was_routed(expert) {
+            return Err(ExpertDispatchError::ExpertNotSelected(expert));
+        }
+        Ok(self.reader.map_tensor(expert, tensor_name)?)
+    }
+
+    /// Maps a tensor only when its Expert is selected for cache residency.
+    /// Use map_routed_tensor for the active dispatch path.
+    pub fn map_cached_tensor(
         &self,
         plan: &ExpertDispatchPlan,
         expert: ExpertId,
@@ -198,6 +225,16 @@ impl ExpertDispatchCoordinator {
             return Err(ExpertDispatchError::ExpertNotSelected(expert));
         }
         Ok(self.reader.map_tensor(expert, tensor_name)?)
+    }
+
+    /// Backward-compatible name for the cache-residency-gated mapping path.
+    pub fn map_selected_tensor(
+        &self,
+        plan: &ExpertDispatchPlan,
+        expert: ExpertId,
+        tensor_name: &str,
+    ) -> Result<MappedExpertTensor, ExpertDispatchError> {
+        self.map_cached_tensor(plan, expert, tensor_name)
     }
 
     pub fn snapshot(&self) -> Result<ExpertDispatchSnapshot, ExpertDispatchError> {
@@ -267,10 +304,13 @@ mod tests {
             ExpertCacheConfig { capacity_bytes: 12, minimum_observations: 1 },
         ).unwrap();
         let plan = coordinator.observe_routes(&[hot]).unwrap();
-        let tensor = coordinator.map_selected_tensor(&plan, hot, "layer0.expert3.weight").unwrap();
+        let tensor = coordinator.map_routed_tensor(&plan, hot, "layer0.expert3.weight").unwrap();
         assert_eq!(tensor.as_bytes(), b"abcdefghijkl");
+        assert!(plan.contains(hot));
+        assert!(!plan.contains(cold));
+        assert!(!plan.was_routed(cold));
         assert!(matches!(
-            coordinator.map_selected_tensor(&plan, cold, "layer1.expert3.weight"),
+            coordinator.map_routed_tensor(&plan, cold, "layer1.expert3.weight"),
             Err(ExpertDispatchError::ExpertNotSelected(id)) if id == cold
         ));
         drop(tensor);
