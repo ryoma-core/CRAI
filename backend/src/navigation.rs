@@ -1876,9 +1876,9 @@ fn load_generation_chunk_by_index(
             .read_until(b'\n', &mut line)
             .map_err(|error| format!("Knowledge Item Chunk read failed: {error}"))?;
         if bytes_read == 0 {
-            return Err(format!(
-                "Knowledge Item artifact ended before Chunk index {chunk_index}"
-            ));
+            // A missing line is an absent Chunk, not a corrupt artifact.
+            // The SQLite Item metadata bounds valid indices before batch loading.
+            return Ok(None);
         }
         if bytes_read > max_source_bytes.min(MAX_CHUNK_LOCATOR_BYTES as usize) {
             return Err("Knowledge Chunk exceeds the bounded read budget".into());

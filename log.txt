@@ -1660,3 +1660,11 @@ All ceilings above are implementation bounds, not measured performance claims. F
 
 
 - Validation trigger: this log-only master commit intentionally omits `[skip ci]` so the Windows Backend, Frontend, Asset Agent, and Game E2E workflows validate the complete Item-first Navigation implementation at the resulting exact HEAD. No runtime startup or Knowledge Sync is part of this validation.
+
+
+## CI #1046 failure fixes
+- Reproduced the two Windows Backend test failures from workflow run 50396766127 (HEAD c5cfc18a127c26e224dc1a108f103364665de63e).
+- Fixed Item Chunk resolver EOF semantics: a requested line beyond the JSONL artifact now returns `Ok(None)`; malformed/read failures remain errors. SQLite Item metadata still bounds valid indices in the production batch loader.
+- Updated the Full Chat HTTP E2E Knowledge fixture to publish the Item artifact at `Generations/{generation_id}/documents/{document_id}.jsonl`, include the artifact locator in the manifest, and use the canonical `{document_id}:0` Chunk identity. The test now validates staging of the canonical Chunk ID.
+- No existing Knowledge Item, Chunk, Generation, aggregate Chunk, Embedding, or ANN data was modified. No CRAI runtime startup or Knowledge Sync was performed.
+- Pending validation: Windows Backend tests and complete CI for the exact commit created from these fixes.

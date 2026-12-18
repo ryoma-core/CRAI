@@ -160,7 +160,7 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
     let generation_dir = knowledge_root.join("Generations").join(&generation_id);
     std::fs::create_dir_all(&generation_dir).unwrap();
     let chunk = json!({
-        "chunk_id": "chat-e2e-kerberos-001",
+        "chunk_id": format!("{document_id}:0"),
         "document_id": document_id,
         "source_path": "ActiveDirectory/Kerberos-Troubleshooting.md",
         "extension": "md",
@@ -168,7 +168,13 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
         "chunk_index": 0,
         "content": "Kerberos authentication troubleshooting: verify client and domain controller time synchronization, inspect Service Principal Name (SPN) uniqueness, validate DNS resolution, and confirm domain controller connectivity."
     });
-    std::fs::write(generation_dir.join("chunks.jsonl"), format!("{}\n", chunk)).unwrap();
+    let item_dir = generation_dir.join("documents");
+    std::fs::create_dir_all(&item_dir).unwrap();
+    std::fs::write(
+        item_dir.join(format!("{document_id}.jsonl")),
+        format!("{}\n", chunk),
+    )
+    .unwrap();
     std::fs::write(
         generation_dir.join("manifest.json"),
         json!({
@@ -176,6 +182,7 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
             "documents":{
                 (document_id.clone()):{
                     "source_path":"ActiveDirectory/Kerberos-Troubleshooting.md",
+                    "artifact":format!("documents/{document_id}.jsonl"),
                     "chunk_count":1,
                     "source_version":"chat-e2e-fixture-v1"
                 }
@@ -397,7 +404,7 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
         .unwrap();
     assert!(
         staged_documents.iter().any(|record| {
-            record.get("source_id").and_then(Value::as_str) == Some("chat-e2e-kerberos-001")
+            record.get("source_id").and_then(Value::as_str) == Some(format!("{document_id}:0").as_str())
         }),
         "the bounded Chunk staging path must index the retrieved source into the execution workspace"
     );
@@ -413,7 +420,7 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
         .unwrap();
     assert!(
         evidence_records.iter().any(|record| {
-            record.get("source_id").and_then(Value::as_str) == Some("chat-e2e-kerberos-001")
+            record.get("source_id").and_then(Value::as_str) == Some(format!("{document_id}:0").as_str())
         }),
         "the chat path must read and retain selected evidence from Elasticsearch"
     );
