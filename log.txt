@@ -1487,3 +1487,13 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Restored the valid chain as `.create(true).truncate(false).read(true).write(true).open(path)` in commit `24ee22d8db16f3c6a042a9d1abc96b70a77e1dde`. The explicit `.truncate(false)` preserves existing append-only journal contents and prevents accidental truncation.
 - CI #998 (`50325141040`) has been queued/running against the corrected code SHA. Its final Windows format/check/Clippy/tests/Release results are still pending.
 - The Clippy cleanup is not complete until Backend Clippy diagnostics and the complete Windows suite pass. Continue using CI #998 as the next validation gate before making additional code pushes, so active runs are not needlessly cancelled.
+
+
+### Backend CI #998 Clippy test-compilation failure and correction (2026-12-19)
+
+- CI #998 (`50325141040`) completed: Frontend, Asset Agent, and Game E2E SDK all PASS. Backend Rust formatting and `cargo check` PASS; Backend Clippy diagnostics failed while compiling the test target, so Elasticsearch E2E, Backend tests, and Release build were skipped.
+- Exact compiler errors were in `backend/src/runtime_budget.rs` test `kv_cache_estimate_accounts_for_key_and_value_tensors`: `actual` is `u64`, while `expected_bytes.div_ceil(...)` inferred `u128`; `assert_eq!` therefore failed with E0308/E0277. This is a test-only type mismatch, not a production KV-cache calculation failure.
+- Corrected the expected test value with checked-domain conversion: `u64::try_from(expected_bytes.div_ceil(1024 * 1024)).unwrap()`, matching the production function's `Option<u64>` result type. Commit: `0d827412586c85de2c7c83a96da01d78f4fc78bd`.
+- The CI log also reports numerous non-fatal Clippy warnings (including too-many-arguments and dead-code diagnostics). They are not the immediate cause of this run's failure; the test-target compile errors are. Continue with a fresh CI run before addressing warning cleanup.
+- No Knowledge Sync, Elasticsearch data mutation, Generation/Chunk/Embedding modification, or runtime startup was performed.
+- Verification after the correction is pending; do not claim Backend Clippy/tests/Release pass until a workflow for this exact commit completes.
