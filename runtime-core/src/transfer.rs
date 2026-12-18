@@ -174,6 +174,20 @@ impl TransferCoordinator {
         let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         snapshot_state(&state)
     }
+
+    /// Returns retained resources for submitted records of one concrete type.
+    /// The returned Arcs keep each resource alive while a backend drains it.
+    pub fn submitted_resources<T: Any + Send + Sync>(&self) -> Vec<(TransferId, Arc<T>)> {
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.records.iter().filter_map(|(id, record)| {
+            if !record.submitted { return None; }
+            Arc::downcast::<T>(record._resource.clone()).ok().map(|resource| (*id, resource))
+        }).collect()
+    }
+
+    pub fn contains(&self, id: TransferId) -> bool {
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).records.contains_key(&id)
+    }
 }
 
 fn snapshot_state(state: &State) -> TransferSnapshot {
@@ -208,6 +222,8 @@ impl std::fmt::Debug for TransferLease {
 }
 impl TransferLease {
     pub fn id(&self) -> TransferId { self.id }
+
+    pub fn is_active(&self) -> bool { self.coordinator.contains(self.id) }
 
     pub fn mark_submitted(&self) -> Result<(), TransferError> {
         let mut state = self.coordinator.state.lock().unwrap_or_else(|p| p.into_inner());
