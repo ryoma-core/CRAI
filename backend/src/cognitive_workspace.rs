@@ -1603,16 +1603,22 @@ impl WorkspaceManager {
                             "minimum_should_match": 1
                         }
                     },
-                    "_source": true
+                    "_source": [
+                        "workspace_id", "execution_id", "record_kind", "title", "content",
+                        "source_id", "project_id", "metadata", "created_at_unix",
+                        "lease_expires_at_unix"
+                    ]
                 }))
                 .send()
                 .await
                 .map_err(|error| format!("Relationship traversal search failed: {error}"))?;
             let status = response.status();
-            let payload: Value = response
-                .json()
-                .await
-                .map_err(|error| format!("Relationship traversal response was invalid: {error}"))?;
+            let payload = read_json_response_limited(
+                response,
+                MAX_WORKSPACE_RESPONSE_BYTES,
+                "Relationship traversal",
+            )
+            .await?;
             if !status.is_success() {
                 return Err(format!(
                     "Relationship traversal failed: HTTP {status}: {payload}"
@@ -2056,6 +2062,42 @@ impl Drop for WorkspaceLease {
             task.abort();
         }
     }
+}
+
+async fn read_json_response_limited(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    context: &str,
+) -> Result<Value, String> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes as u64)
+    {
+        return Err(format!(
+            "Elasticsearch {context} response exceeds {max_bytes} bytes"
+        ));
+    }
+
+    let mut bytes = Vec::with_capacity(
+        response
+            .content_length()
+            .unwrap_or(0)
+            .min(max_bytes as u64) as usize,
+    );
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| format!("Elasticsearch {context} response read failed: {error}"))?
+    {
+        if !append_bounded_response_chunk(&mut bytes, &chunk, max_bytes) {
+            return Err(format!(
+                "Elasticsearch {context} response exceeds {max_bytes} bytes"
+            ));
+        }
+    }
+
+    serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Elasticsearch {context} response was invalid: {error}"))
 }
 
 async fn read_response_prefix_limited(mut response: reqwest::Response, max_bytes: usize) -> String {
