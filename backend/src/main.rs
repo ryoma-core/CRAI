@@ -11124,13 +11124,11 @@ async fn run_knowledge_pipeline(
         pipeline_started.elapsed().as_secs_f64()
     );
     if stats.reused_active_generation {
-        let expected_chunks = generation_dir.join("chunks.jsonl");
-        let active_retriever = state.retriever.read().await;
-        let retriever_matches = active_retriever
-            .source_path()
-            .is_some_and(|path| path == expected_chunks.as_path());
-        drop(active_retriever);
-        if retriever_matches {
+        let active_pointer = knowledge_root.join("State").join("active-generation.txt");
+        let active_generation = std::fs::read_to_string(&active_pointer)
+            .unwrap_or_default();
+        let active_generation_matches = active_generation.trim() == stats.generation_id;
+        if active_generation_matches {
             if track_sync_job {
                 let _ = state.sync_jobs.set_stage("navigation_catalog");
             }
