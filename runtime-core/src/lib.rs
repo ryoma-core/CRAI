@@ -4,6 +4,7 @@
 pub mod backend;
 pub mod batching;
 pub mod cognitive;
+pub mod context_assembler;
 pub mod budget;
 pub mod expert_cache;
 pub mod expert_weights;
@@ -28,6 +29,7 @@ pub mod telemetry;
 pub mod working_set;
 
 pub use backend::{BackendCapabilities, BackendError, BackendFuture, BackendKind, CancellationFlag, ExecutionStats, GenerationEvent, GenerationRequest, InferenceBackend, ModelSpec, TokenSink};
+pub use context_assembler::{ContextAssembler, ContextAssemblyConfig, ContextAssemblyError, ContextAssemblySummary, RequestContext, TokenEstimator, Utf8ByteUpperBound};
 pub use cognitive::{CognitiveError, CognitiveFuture, CognitiveRetrievalCoordinator, CognitiveRetrievalResult, CognitiveWorkspace, EvidenceRecord, EvidenceSource, EvidenceSourceKind, RetrievalRequest, RetrievalSummary};
 pub use batching::{BatchAssignment, BatchCandidate, BatchPlan, BatchPlanner, BatchPlannerConfig, BatchPlannerError, WorkPhase};
 pub use budget::{BudgetError, BudgetKind, BudgetLease, BudgetSnapshot, ResourceBudget};
