@@ -121,6 +121,10 @@ impl ContextAssembler {
         if user.trim().is_empty() { return Err(ContextAssemblyError::InvalidInput("user prompt is empty")); }
         let mut prompt = format!("### SYSTEM INSTRUCTIONS\n{system}\n\n### USER REQUEST\n{user}\n\n### RETRIEVED EVIDENCE\n");
         let budget = self.config.prompt_token_budget();
+        let base_bytes = u64::try_from(prompt.len()).map_err(|_| ContextAssemblyError::ArithmeticOverflow)?;
+        if base_bytes > self.config.max_prompt_bytes {
+            return Err(ContextAssemblyError::InvalidInput("base prompt exceeds byte limit"));
+        }
         let base_tokens = estimator.estimate_tokens(&prompt)?;
         if base_tokens > budget { return Err(ContextAssemblyError::TokenBudgetExceeded { estimated: base_tokens, budget }); }
         let mut summary = ContextAssemblySummary {
