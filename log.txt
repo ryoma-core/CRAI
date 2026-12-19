@@ -438,3 +438,14 @@ Date: 2026-12-18
 - Added lifecycle and RuntimeCore regression tests using a deliberately pending backend future. The test verifies future-drop quarantine, request rejection, successful unload reconciliation, and subsequent reload.
 - Lock ordering remains Runtime gate -> lifecycle registry, matching admission/unload paths.
 - Tests are authored but not yet executed. No model load, inference run, CRAI runtime start, Knowledge sync, database mutation, embedding rebuild, or master modification was performed.
+
+## Bounded ContextAssembler and WorkingSet integration
+
+- Added `runtime-core/src/context_assembler.rs` and exported its public API.
+- Combines system instructions, user request, and ranked Set/CRAI KB evidence while preserving source identity, category, score, and provenance.
+- Enforces the context-window budget with an explicit generation-token reserve, per-evidence byte ceiling, total prompt byte ceiling, and maximum evidence count.
+- Deduplicates by (source, source_record_id); oversized and over-budget evidence is skipped whole, never silently truncated.
+- Added a model-tokenizer adapter contract. The UTF-8 byte upper-bound estimator is a conservative fallback, not a Qwen tokenizer; exact token accounting still requires the selected backend tokenizer.
+- Moves the final prompt allocation into a request-scoped WorkingSet buffer. `RequestContext` retains its RAM/spill quota until dropped and supports writer-based streaming plus a compatibility String conversion.
+- Added unit tests for provenance retention, request-scope cleanup, duplicate suppression, oversized evidence handling, generation reserve enforcement, and spill lifetime. Tests are authored but not executed; Runtime CI remains deferred while implementation continues.
+- No model load/inference, CRAI service start, Knowledge sync, database/index mutation, embedding rebuild, master modification, or branch merge was performed.
