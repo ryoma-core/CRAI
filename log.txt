@@ -1734,3 +1734,12 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Asset Agent PowerShell syntax validation, formatting, check, Clippy, tests, and Release Build passed. Frontend lint/contracts/production builds passed. Game E2E SDK formatting/check/Clippy/tests/Release Build passed.
 - This validates the current Elasticsearch heap cap, launcher integration, delayed first scheduled-refresh poll, and idempotent Workspace cleanup race fix.
 - Log-only follow-up commit is marked [skip ci]; no source code changed after the tested HEAD. No CRAI runtime startup, Knowledge Sync, model load, or persistent Knowledge data mutation was performed.
+
+
+## Local Windows Incremental Sync launcher correction (2026-12-20)
+
+- Local checkout: `D:\\SaveProject\\AI\\CRAI`; master was fast-forwarded to the then-current origin/master and the Backend workspace passed `cargo fmt --all -- --check`, `cargo check --workspace`, and `cargo build --workspace --release` (exit code 0). The build emitted 21 dead_code warnings; no compile errors.
+- Initial `crai sync` failed during preflight because the launcher queried `http://127.0.0.1:8081`. Process and listener inspection established that port 8081 belongs to the Qwen4 llama-server, while the current `crai-backend.exe` from `D:\\SaveProject\\AI\\CRAI\\backend\\target\\release` listens on 127.0.0.1:8080.
+- Direct API checks on port 8080 succeeded: `/health` returned CRAI Backend OK; `/api/embedding/status` returned `provider_configured=true`; `/api/knowledge/sync/status` returned `job=null`. No Sync job was started by the failed preflight.
+- Corrected `bin/crai.ps1` Sync base URL from port 8081 to port 8080. Commit: `858ea16a7144b4fb714a5b6ecae034203ae4d7e1`.
+- Elasticsearch was already running with `-Xms31744m -Xmx31744m`; the configured 2g option was not applied to that existing process. No process was forcibly restarted and no Knowledge data was modified. The corrected launcher has not yet been locally pulled or re-tested; CI validation is pending.
