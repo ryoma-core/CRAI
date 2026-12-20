@@ -1743,3 +1743,12 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Direct API checks on port 8080 succeeded: `/health` returned CRAI Backend OK; `/api/embedding/status` returned `provider_configured=true`; `/api/knowledge/sync/status` returned `job=null`. No Sync job was started by the failed preflight.
 - Corrected `bin/crai.ps1` Sync base URL from port 8081 to port 8080. Commit: `858ea16a7144b4fb714a5b6ecae034203ae4d7e1`.
 - Elasticsearch was already running with `-Xms31744m -Xmx31744m`; the configured 2g option was not applied to that existing process. No process was forcibly restarted and no Knowledge data was modified. The corrected launcher has not yet been locally pulled or re-tested; CI validation is pending.
+
+
+## PowerShell launcher legacy-path correction (2026-12-21)
+
+- Root cause: the tracked launcher is invoked from the repository checkout, so its default legacy path was resolved relative to `$PSScriptRoot` (for example, `D:\\SaveProject\\AI\\CRAI\\bin\\crai-legacy.ps1`). However, `scripts/Install-CraiLauncher.ps1` preserves the user's existing launcher under `$CraiHome\\bin\\crai-legacy.ps1` (normally `D:\\RYOMA-AI\\bin\\crai-legacy.ps1`). The installer and runtime launcher therefore disagreed about the legacy launcher's location, causing `crai stop`, `start`, `restart`, `status`, and other delegated actions to fail after routing the command to the repository launcher.
+- Fixed `bin/crai.ps1` so the legacy launcher path resolves in this order: explicit `CRAI_LEGACY_LAUNCHER`, then `$env:CRAI_HOME\\bin\\crai-legacy.ps1`, then a same-directory fallback beside the tracked launcher. This aligns runtime lookup with the installer while retaining an explicit override and standalone fallback.
+- Direct-to-master source commit: `a4c31bd02d9c8c1c1020fc97ad5437b4748385eb`.
+- Deployment note: the user must run `scripts\\Install-CraiLauncher.ps1 -CraiHome D:\\RYOMA-AI` from the updated repository to preserve the existing global launcher and deploy the tracked launcher. Because the user's interactive `crai` function currently points directly at the repository checkout, its `CRAI_HOME` environment variable must remain set to `D:\\RYOMA-AI` for delegated legacy commands.
+- Validation: source-level path resolution was checked against the install script's preservation destination. PowerShell 5.1 parser validation and full launcher lifecycle checks are pending CI and local deployment. No services were stopped or restarted; no Knowledge Sync or persistent Knowledge data was modified.
