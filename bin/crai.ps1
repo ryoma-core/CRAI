@@ -16,7 +16,7 @@ param(
     [int]$ElasticsearchStartupTimeoutSec = 180,
     [ValidateSet("1g", "2g", "4g", "8g")]
     [string]$ElasticsearchHeapSize = $(if ($env:CRAI_ELASTICSEARCH_HEAP_SIZE) { $env:CRAI_ELASTICSEARCH_HEAP_SIZE } else { "2g" }),
-    [string]$LegacyLauncher = (Join-Path $PSScriptRoot "crai-legacy.ps1")
+    [string]$LegacyLauncher = $(if ($env:CRAI_LEGACY_LAUNCHER) { $env:CRAI_LEGACY_LAUNCHER } elseif ($env:CRAI_HOME) { Join-Path $env:CRAI_HOME "bin\crai-legacy.ps1" } else { Join-Path $PSScriptRoot "crai-legacy.ps1" })
 )
 
 $ErrorActionPreference = "Stop"
