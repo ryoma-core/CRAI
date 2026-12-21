@@ -140,6 +140,8 @@ function Get-CraiSyncJob {
     try {
         $state = Invoke-RestMethod -Method Get -Uri ($BackendUrl.TrimEnd('/') + '/api/knowledge/sync/status') -TimeoutSec 3 -ErrorAction Stop
         return $state.job
+    } catch {
+        throw "Unable to verify Knowledge Sync state at $BackendUrl. Refusing lifecycle operation to protect Knowledge data. $($_.Exception.Message)"
     }
 }
 
