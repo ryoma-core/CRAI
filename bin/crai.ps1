@@ -16,7 +16,7 @@ param(
     [int]$ElasticsearchStartupTimeoutSec = 180,
     [ValidateSet("1g", "2g", "4g", "8g")]
     [string]$ElasticsearchHeapSize = $(if ($env:CRAI_ELASTICSEARCH_HEAP_SIZE) { $env:CRAI_ELASTICSEARCH_HEAP_SIZE } else { "2g" }),
-    [string]$LegacyLauncher = $(if ($env:CRAI_LEGACY_LAUNCHER) { $env:CRAI_LEGACY_LAUNCHER } elseif ($env:CRAI_HOME) { Join-Path $env:CRAI_HOME "bin\crai-legacy.ps1" } elseif (Test-Path -LiteralPath (Join-Path $PSScriptRoot "crai-legacy.ps1") -PathType Leaf) { Join-Path $PSScriptRoot "crai-legacy.ps1" } else { Join-Path "D:\RYOMA-AI" "bin\crai-legacy.ps1" })
+    [string]$BackendUrl = $(if ($env:CRAI_BACKEND_URL) { $env:CRAI_BACKEND_URL } else { "http://127.0.0.1:8080" })
 )
 
 $ErrorActionPreference = "Stop"
@@ -128,14 +128,73 @@ function Start-CraiElasticsearch {
     throw "Elasticsearch did not become healthy within $ElasticsearchStartupTimeoutSec seconds. Last health=$($lastHealth.status). Logs: $ElasticsearchStdout ; $ElasticsearchStderr"
 }
 
-function Invoke-LegacyLauncher {
-    param([string[]]$Arguments)
-    if (-not (Test-Path -LiteralPath $LegacyLauncher -PathType Leaf)) {
-        throw "Legacy CRAI launcher not found: $LegacyLauncher. Run scripts\Install-CraiLauncher.ps1 to preserve and register the existing launcher."
+function Get-CraiServiceNames {
+    param([ValidateSet('runtime', 'backend', 'web', 'all')][string]$Target = 'all')
+    $runtime = @($(if ($env:CRAI_RUNTIME_SERVICE) { $env:CRAI_RUNTIME_SERVICE } else { 'CRAI-Runtime' }), $(if ($env:CRAI_EMBEDDING_SERVICE) { $env:CRAI_EMBEDDING_SERVICE } else { 'CRAI-Embedding' }))
+    $backend = @($(if ($env:CRAI_BACKEND_SERVICE) { $env:CRAI_BACKEND_SERVICE } else { 'CRAI-Backend' }))
+    $web = @($(if ($env:CRAI_WEB_SERVICE) { $env:CRAI_WEB_SERVICE } else { 'CRAI-Web' }))
+    switch ($Target) { 'runtime' { return $runtime } 'backend' { return $backend } 'web' { return $web } default { return @($runtime + $backend + $web) } }
+}
+
+function Get-CraiSyncJob {
+    try {
+        $state = Invoke-RestMethod -Method Get -Uri ($BackendUrl.TrimEnd('/') + '/api/knowledge/sync/status') -TimeoutSec 3 -ErrorAction Stop
+        return $state.job
+    } catch { return $null }
+}
+
+function Start-CraiServices {
+    param([string]$Target)
+    Start-CraiElasticsearch
+    foreach ($name in (Get-CraiServiceNames -Target $Target)) {
+        $service = Get-Service -Name $name -ErrorAction SilentlyContinue
+        if (-not $service) { throw "Required CRAI service '$name' is not installed." }
+        if ($service.Status -ne 'Running') {
+            Write-Host "[CRAI] Starting $name..." -ForegroundColor Cyan
+            Start-Service -Name $name -ErrorAction Stop
+            (Get-Service -Name $name).WaitForStatus('Running', [TimeSpan]::FromSeconds(60))
+        } else { Write-Host "[CRAI] $name already running." -ForegroundColor DarkGray }
     }
-    & $LegacyLauncher @Arguments
-    if (-not $?) {
-        throw "Legacy CRAI launcher reported a failure."
+}
+
+function Stop-CraiServices {
+    param([string]$Target)
+    $names = @(Get-CraiServiceNames -Target $Target)
+    if ($names -contains 'CRAI-Backend') {
+        $job = Get-CraiSyncJob
+        if ($job -and $job.status -eq 'running') {
+            throw "Knowledge Sync job $($job.job_id) is still running at stage '$($job.stage)'. Stop refused to protect active Knowledge writes."
+        }
+    }
+    [array]::Reverse($names)
+    foreach ($name in $names) {
+        $service = Get-Service -Name $name -ErrorAction SilentlyContinue
+        if (-not $service) { Write-Warning "CRAI service '$name' is not installed; skipping."; continue }
+        if ($service.Status -ne 'Stopped') {
+            Write-Host "[CRAI] Stopping $name..." -ForegroundColor Yellow
+            Stop-Service -Name $name -ErrorAction Stop
+            (Get-Service -Name $name).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(60))
+        } else { Write-Host "[CRAI] $name already stopped." -ForegroundColor DarkGray }
+    }
+}
+
+function Show-CraiStatus {
+    foreach ($name in (Get-CraiServiceNames -Target 'all')) {
+        $service = Get-Service -Name $name -ErrorAction SilentlyContinue
+        [pscustomobject]@{ Service = $name; Status = if ($service) { [string]$service.Status } else { 'NotInstalled' } }
+    }
+    $root = Test-ElasticsearchIdentity
+    $health = Get-ElasticsearchHealth
+    [pscustomobject]@{ Service = 'Elasticsearch'; Status = if ($root -and $health) { [string]$health.status } else { 'NotReady' }; Endpoint = $ElasticsearchUrl; Version = if ($root) { [string]$root.version.number } else { $null } }
+    $job = Get-CraiSyncJob
+    if ($job) { [pscustomobject]@{ Service = 'KnowledgeSync'; Status = [string]$job.status; Stage = [string]$job.stage; JobId = [string]$job.job_id } }
+}
+
+function Show-CraiLogs {
+    $paths = @((Join-Path $RuntimeRoot 'crai-backend.log'), (Join-Path $RuntimeRoot 'crai-backend-error.log'), (Join-Path $RuntimeRoot 'crai-embedding.log'), (Join-Path $RuntimeRoot 'crai-web.log'))
+    foreach ($path in $paths) {
+        if (Test-Path -LiteralPath $path -PathType Leaf) { Write-Host "`n===== $path =====" -ForegroundColor Cyan; Get-Content -LiteralPath $path -Tail 80 }
+        else { Write-Host "[CRAI] Log not found: $path" -ForegroundColor DarkGray }
     }
 }
 
@@ -148,39 +207,15 @@ switch ($Action) {
         Write-Host "  crai status"
         Write-Host "  crai logs"
         Write-Host "  crai sync"
-        Write-Host "  crai git_status | git_log | git_diff | git_fetch | git_pull | git_push"
+        Write-Host "  CRAI services are managed directly by this repository launcher."
         Write-Host "Elasticsearch 9.6.0 is started and health-checked before CRAI services."
         return
     }
-    "start" {
-        Start-CraiElasticsearch
-        Invoke-LegacyLauncher -Arguments @("start", $Service)
-        return
-    }
-    "restart" {
-        Invoke-LegacyLauncher -Arguments @("stop", $Service)
-        Start-CraiElasticsearch
-        Invoke-LegacyLauncher -Arguments @("start", $Service)
-        return
-    }
-    "status" {
-        Invoke-LegacyLauncher -Arguments @("status", $Service)
-        $root = Test-ElasticsearchIdentity
-        $health = Get-ElasticsearchHealth
-        if ($root -and $health) {
-            [pscustomobject]@{
-                Service = "Elasticsearch"
-                Version = $root.version.number
-                Endpoint = $ElasticsearchUrl
-                Health = $health.status
-                Nodes = $health.number_of_nodes
-                ActiveShards = $health.active_shards
-            } | Format-List
-        } else {
-            Write-Host "Elasticsearch: NOT READY ($ElasticsearchUrl)" -ForegroundColor Yellow
-        }
-        return
-    }
+    "start" { Start-CraiServices -Target $Service; return }
+    "stop" { Stop-CraiServices -Target $Service; return }
+    "restart" { Stop-CraiServices -Target $Service; Start-CraiServices -Target $Service; return }
+    "status" { Show-CraiStatus | Format-Table -AutoSize; return }
+    "logs" { Show-CraiLogs; return }
     "sync" {
         # Sync owns only the services it starts. Existing user sessions are never stopped.
         $startedServices = [Collections.Generic.List[string]]::new()
@@ -286,9 +321,5 @@ switch ($Action) {
         }
         return
     }
-    default {
-        # Preserve all established stop/log/Git command behavior in the existing launcher.
-        Invoke-LegacyLauncher -Arguments @($Action, $Service)
-        return
-    }
+    default { throw "Unsupported CRAI action: $Action" }
 }
