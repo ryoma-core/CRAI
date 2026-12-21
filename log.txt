@@ -1769,3 +1769,12 @@ All ceilings above are implementation bounds, not measured performance claims. F
 
 
 - Safety follow-up: launcher Sync API base now reads `CRAI_BACKEND_URL` rather than a duplicated hard-coded URL. Service stop/restart now fail closed if the Backend Sync status endpoint cannot be reached, instead of interpreting an unavailable status as no active job. Status reports Sync as `Unavailable` when the endpoint cannot be queried. Commit: `51b03f667af1316cc40ff75278e13166b0dd4e58`.
+
+
+## PowerShell 5.1 launcher parser correction (2026-12-21)
+
+- User validation of the deployed launcher exposed a PowerShell parser error: `Get-CraiSyncJob` contained a `try` block without `catch` or `finally` after the fail-closed behavior was introduced.
+- Restored a catch handler that throws an explicit Sync-state verification error. This preserves the safety contract: stop/restart must not proceed when the Backend Sync status cannot be verified; status can report the unavailable state.
+- Direct-to-master fix commit: `e4ab8a3f101fbe2254586f2f87528812c89ebf25`.
+- User has not yet pulled this correction. No local services or Sync jobs were changed by this source correction.
+- Validation: source-level block inspection completed; PowerShell 5.1 parser validation and CI remain pending.
