@@ -1755,3 +1755,14 @@ All ceilings above are implementation bounds, not measured performance claims. F
 
 
 - Follow-up correction: the user's interactive shell may not define `CRAI_HOME` even though the Windows services do. The launcher fallback now matches the installer's documented default home, `D:\\RYOMA-AI`, when neither `CRAI_LEGACY_LAUNCHER` nor `CRAI_HOME` is set; it still prefers an existing same-directory legacy file before that installation default. This prevents the repository-dispatched command from incorrectly searching only under `D:\\SaveProject\\AI\\CRAI\\bin`. Follow-up commit: `9f627915b057caf200bb85b0d28d699586b8a366`.
+
+
+## Standalone Windows launcher and canonical environment (2026-12-21)
+
+- Corrected the launcher architecture after reproducing the recursive legacy-dispatch failure. The previous copy operation duplicated the tracked wrapper into `crai-legacy.ps1`, so delegated lifecycle commands recursively invoked the same wrapper until PowerShell's call-depth limit. The legacy-dispatch design is removed.
+- `bin/crai.ps1` now owns `start`, `stop`, `restart`, `status`, and `logs` directly through Windows service control and the configured Elasticsearch/Backend endpoints. Service names and Backend URL are configurable through environment variables. Stop/restart refuse to stop the Backend while the Sync status endpoint reports an active job.
+- Updated `scripts/Install-CraiLauncher.ps1` to deploy the standalone tracked launcher without requiring or creating a legacy launcher. It preserves the prior target as `crai.ps1.pre-repository.bak` once, then verifies the deployed SHA256.
+- Added `scripts/Set-CraiEnvironment.ps1` to configure the canonical per-user environment: CRAI_HOME/CRAI_REPO, Backend 8080, Runtime 8081, Embedding 8082, Elasticsearch 9200, service names, and Knowledge paths.
+- Direct-to-master commits: launcher `c945e6a03dd5a2657519baf6dcfa61d79752f04f`; installer `50bc73858f4b4824b1cf65acbb817490674359ad`; environment script `662d7bc0a6d9d1644a92a1ef694fb391a54b3dbb`.
+- Validation limitation: GitHub source updates completed. Windows PowerShell 5.1 parser validation and live service lifecycle tests have not yet run. CI is expected to validate PowerShell syntax. No user services were started/stopped, no active Sync was interrupted, and no Knowledge data was modified.
+- Important deployment note: per-user environment variables do not override the separate `AppEnvironmentExtra` values already stored in NSSM service configuration. This change configures the interactive launcher environment only; service-level environment reconciliation must be handled explicitly and verified before changing any running service.
