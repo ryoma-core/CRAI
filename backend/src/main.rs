@@ -11540,30 +11540,53 @@ async fn start_knowledge_sync(
     })?;
     let job_id = job.job_id.clone();
     let worker_state = state.clone();
+    // Run the actual Sync worker as a child task so this supervisor can
+    // observe panics/cancellation through JoinError. Without this boundary,
+    // a worker panic bypasses the Result handling below and can leave the
+    // durable job record reporting "running" until the next Backend restart.
     tokio::spawn(async move {
-        loop {
-            let backoff = worker_state.disk_io_pressure.background_backoff().await;
-            if backoff.is_zero() {
-                break;
+        let task_state = worker_state.clone();
+        let worker = tokio::spawn(async move {
+            loop {
+                let backoff = task_state.disk_io_pressure.background_backoff().await;
+                if backoff.is_zero() {
+                    break;
+                }
+                eprintln!("Knowledge Sync deferred for {backoff:?} due to disk I/O pressure.");
+                tokio::time::sleep(backoff).await;
             }
-            eprintln!("Knowledge Sync deferred for {backoff:?} due to disk I/O pressure.");
-            tokio::time::sleep(backoff).await;
-        }
-        match run_knowledge_pipeline(worker_state.clone(), pipeline::BuildMode::Incremental).await {
-            Ok(response) if response.0.get("paused").and_then(Value::as_bool) == Some(true) => {}
-            Ok(response) if response.0.get("success").and_then(Value::as_bool) == Some(true) => {
-                if let Err(error) = worker_state.sync_jobs.complete() {
-                    eprintln!("Knowledge Sync completion state persistence failed: {error}");
+            match run_knowledge_pipeline(task_state.clone(), pipeline::BuildMode::Incremental).await {
+                Ok(response) if response.0.get("paused").and_then(Value::as_bool) == Some(true) => {}
+                Ok(response) if response.0.get("success").and_then(Value::as_bool) == Some(true) => {
+                    if let Err(error) = task_state.sync_jobs.complete() {
+                        eprintln!("Knowledge Sync completion state persistence failed: {error}");
+                    }
+                }
+                Ok(response) => {
+                    let error = format!("Sync returned without success: {}", response.0);
+                    if let Err(state_error) = task_state.sync_jobs.fail(&error) {
+                        eprintln!("Knowledge Sync failure state persistence failed: {state_error}");
+                    }
+                }
+                Err(error) => {
+                    let message = error.1 .0.to_string();
+                    eprintln!("Knowledge Sync job failed: {message}");
+                    if let Err(state_error) = task_state.sync_jobs.fail(&message) {
+                        eprintln!("Knowledge Sync failure state persistence failed: {state_error}");
+                    }
                 }
             }
-            Ok(response) => {
-                let error = format!("Sync returned without success: {}", response.0);
-                let _ = worker_state.sync_jobs.fail(&error);
-            }
-            Err(error) => {
-                let message = error.1 .0.to_string();
-                eprintln!("Knowledge Sync job failed: {message}");
-                let _ = worker_state.sync_jobs.fail(&message);
+        });
+
+        if let Err(join_error) = worker.await {
+            let message = if join_error.is_panic() {
+                format!("Knowledge Sync worker panicked: {join_error}")
+            } else {
+                format!("Knowledge Sync worker was cancelled: {join_error}")
+            };
+            eprintln!("{message}");
+            if let Err(state_error) = worker_state.sync_jobs.fail(&message) {
+                eprintln!("Knowledge Sync worker termination state persistence failed: {state_error}");
             }
         }
     });
