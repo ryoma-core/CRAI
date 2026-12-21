@@ -1778,3 +1778,14 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Direct-to-master fix commit: `e4ab8a3f101fbe2254586f2f87528812c89ebf25`.
 - User has not yet pulled this correction. No local services or Sync jobs were changed by this source correction.
 - Validation: source-level block inspection completed; PowerShell 5.1 parser validation and CI remain pending.
+
+
+## Knowledge Sync worker panic supervision (2026-12-21)
+
+- Source review found a concrete lifecycle gap in `start_knowledge_sync`: the detached Tokio task handled pipeline `Result` failures, but its own panic/cancellation was not observed. A panic bypassed the `match` branches and could leave `State/SyncJobs/current.json` at `status=running` while the Backend process remained alive.
+- Wrapped the pipeline worker in a child Tokio task and retained the outer task as a supervisor. The supervisor now awaits the worker `JoinHandle`, distinguishes panic from cancellation, logs the termination, and persists the Sync job as `failed` with the JoinError detail. Normal success, pause, and pipeline-error handling remain unchanged. Failure-state persistence errors are now logged instead of silently discarded.
+- Direct-to-master source commit: `9475ad8cefec59c1bba3889057c29ad70e5bdf19`.
+- Scope: this handles worker-task panic/cancellation while the Backend supervisor remains alive. It cannot persist a failure after the entire Backend process or OS is forcibly terminated; existing startup recovery still marks a persisted running job as interrupted on the next Backend start.
+- The supplied diagnostic showed the embedding checkpoint scan completed (100,366 files) and embedding resumed with 3,528,633 cached vectors; SQLite writer error counters were zero in the captured interval. Those observations do not establish the cause of the reported sudden exit. No OOM, GPU fault, or Windows process-termination event has been confirmed.
+- No local CRAI service, Sync job, model, or persistent Knowledge data was started, stopped, or modified.
+- Validation pending: Rust formatting, Backend tests, Windows CI, and exact-HEAD workflow result.
