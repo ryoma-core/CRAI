@@ -11555,9 +11555,13 @@ async fn start_knowledge_sync(
                 eprintln!("Knowledge Sync deferred for {backoff:?} due to disk I/O pressure.");
                 tokio::time::sleep(backoff).await;
             }
-            match run_knowledge_pipeline(task_state.clone(), pipeline::BuildMode::Incremental).await {
-                Ok(response) if response.0.get("paused").and_then(Value::as_bool) == Some(true) => {}
-                Ok(response) if response.0.get("success").and_then(Value::as_bool) == Some(true) => {
+            match run_knowledge_pipeline(task_state.clone(), pipeline::BuildMode::Incremental).await
+            {
+                Ok(response) if response.0.get("paused").and_then(Value::as_bool) == Some(true) => {
+                }
+                Ok(response)
+                    if response.0.get("success").and_then(Value::as_bool) == Some(true) =>
+                {
                     if let Err(error) = task_state.sync_jobs.complete() {
                         eprintln!("Knowledge Sync completion state persistence failed: {error}");
                     }
@@ -11586,7 +11590,9 @@ async fn start_knowledge_sync(
             };
             eprintln!("{message}");
             if let Err(state_error) = worker_state.sync_jobs.fail(&message) {
-                eprintln!("Knowledge Sync worker termination state persistence failed: {state_error}");
+                eprintln!(
+                    "Knowledge Sync worker termination state persistence failed: {state_error}"
+                );
             }
         }
     });
