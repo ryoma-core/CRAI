@@ -1766,3 +1766,6 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Direct-to-master commits: launcher `c945e6a03dd5a2657519baf6dcfa61d79752f04f`; installer `50bc73858f4b4824b1cf65acbb817490674359ad`; environment script `662d7bc0a6d9d1644a92a1ef694fb391a54b3dbb`.
 - Validation limitation: GitHub source updates completed. Windows PowerShell 5.1 parser validation and live service lifecycle tests have not yet run. CI is expected to validate PowerShell syntax. No user services were started/stopped, no active Sync was interrupted, and no Knowledge data was modified.
 - Important deployment note: per-user environment variables do not override the separate `AppEnvironmentExtra` values already stored in NSSM service configuration. This change configures the interactive launcher environment only; service-level environment reconciliation must be handled explicitly and verified before changing any running service.
+
+
+- Safety follow-up: launcher Sync API base now reads `CRAI_BACKEND_URL` rather than a duplicated hard-coded URL. Service stop/restart now fail closed if the Backend Sync status endpoint cannot be reached, instead of interpreting an unavailable status as no active job. Status reports Sync as `Unavailable` when the endpoint cannot be queried. Commit: `51b03f667af1316cc40ff75278e13166b0dd4e58`.
