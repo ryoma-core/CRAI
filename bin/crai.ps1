@@ -140,7 +140,7 @@ function Get-CraiSyncJob {
     try {
         $state = Invoke-RestMethod -Method Get -Uri ($BackendUrl.TrimEnd('/') + '/api/knowledge/sync/status') -TimeoutSec 3 -ErrorAction Stop
         return $state.job
-    } catch { return $null }
+    }
 }
 
 function Start-CraiServices {
@@ -186,8 +186,12 @@ function Show-CraiStatus {
     $root = Test-ElasticsearchIdentity
     $health = Get-ElasticsearchHealth
     [pscustomobject]@{ Service = 'Elasticsearch'; Status = if ($root -and $health) { [string]$health.status } else { 'NotReady' }; Endpoint = $ElasticsearchUrl; Version = if ($root) { [string]$root.version.number } else { $null } }
-    $job = Get-CraiSyncJob
-    if ($job) { [pscustomobject]@{ Service = 'KnowledgeSync'; Status = [string]$job.status; Stage = [string]$job.stage; JobId = [string]$job.job_id } }
+    try {
+        $job = Get-CraiSyncJob
+        if ($job) { [pscustomobject]@{ Service = 'KnowledgeSync'; Status = [string]$job.status; Stage = [string]$job.stage; JobId = [string]$job.job_id } }
+    } catch {
+        [pscustomobject]@{ Service = 'KnowledgeSync'; Status = 'Unavailable'; Stage = $null; JobId = $null }
+    }
 }
 
 function Show-CraiLogs {
@@ -219,7 +223,7 @@ switch ($Action) {
     "sync" {
         # Sync owns only the services it starts. Existing user sessions are never stopped.
         $startedServices = [Collections.Generic.List[string]]::new()
-        $syncBase = "http://127.0.0.1:8080"
+        $syncBase = $BackendUrl.TrimEnd("/")
         try {
             Start-CraiElasticsearch
 
