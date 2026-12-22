@@ -839,7 +839,7 @@ impl RuntimeCore {
                 let remaining_tokens = queued
                     .context
                     .as_ref()
-                    .map(|context| context.summary().prompt_tokens_estimated as usize)
+                    .map(|context| (context.summary().prompt_tokens_estimated as usize).max(1))
                     .unwrap_or_else(|| {
                         let bytes = if queued.request.messages.is_empty() {
                             queued.request.prompt.len()
