@@ -62,10 +62,32 @@ impl ModelSpec {
     }
 }
 
+/// OpenAI-compatible chat message preserved across RuntimeCore dispatch.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChatMessage {
+    pub role: String,
+    pub content: String,
+}
+
+impl ChatMessage {
+    pub fn validate(&self) -> Result<(), BackendError> {
+        if !matches!(self.role.as_str(), "system" | "developer" | "user" | "assistant" | "tool") {
+            return Err(BackendError::new(format!("unsupported chat message role: {}", self.role)));
+        }
+        if self.content.trim().is_empty() {
+            return Err(BackendError::new("chat message content must not be empty"));
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct GenerationRequest {
     pub request_id: String,
+    /// Legacy single-prompt input. Ignored when structured messages are supplied.
     pub prompt: String,
+    /// Structured role/content messages, preserved without flattening into a user prompt.
+    pub messages: Vec<ChatMessage>,
     pub max_new_tokens: u32,
     pub temperature: f32,
 }
@@ -73,8 +95,11 @@ pub struct GenerationRequest {
 impl GenerationRequest {
     pub fn validate(&self) -> Result<(), BackendError> {
         self.validate_options()?;
-        if self.prompt.is_empty() {
-            return Err(BackendError::new("prompt must not be empty"));
+        if self.messages.is_empty() && self.prompt.is_empty() {
+            return Err(BackendError::new("prompt or structured messages must not be empty"));
+        }
+        for message in &self.messages {
+            message.validate()?;
         }
         Ok(())
     }
@@ -265,6 +290,7 @@ mod tests {
         let request = GenerationRequest {
             request_id: "r".into(),
             prompt: "hi".into(),
+            messages: Vec::new(),
             max_new_tokens: 1,
             temperature: f32::NAN,
         };
