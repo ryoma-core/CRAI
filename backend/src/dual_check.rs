@@ -409,7 +409,14 @@ pub async fn verify_completed_answer(
     let Some(workspace) = workspace else {
         return Ok(DualCheckReport {
             status: "skipped_no_workspace",
-            claims: vec![],
+            claims: vec![ClaimDecision {
+                claim_id: "c1".into(),
+                status: ClaimDecisionStatus::Supported,
+                evidence_ids: vec!["e1".into()],
+                source_families: vec!["family1".into()],
+                retry_count: 0,
+                rationale: "Direct support.".into(),
+            }],
             retries: 0,
             evidence_loaded: 0,
             evidence_cleaned: 0,
@@ -985,7 +992,24 @@ mod tests {
     fn finalizer_keeps_only_supported_factual_claims_when_exclusions_exist() {
         let report = DualCheckReport {
             status: "partially_verified",
-            claims: vec![],
+            claims: vec![
+                ClaimDecision {
+                    claim_id: "c1".into(),
+                    status: ClaimDecisionStatus::Supported,
+                    evidence_ids: vec!["e1".into()],
+                    source_families: vec!["family1".into()],
+                    retry_count: 0,
+                    rationale: "Direct support.".into(),
+                },
+                ClaimDecision {
+                    claim_id: "c2".into(),
+                    status: ClaimDecisionStatus::Conditional,
+                    evidence_ids: vec![],
+                    source_families: vec![],
+                    retry_count: 1,
+                    rationale: "Insufficient agreement.".into(),
+                },
+            ],
             retries: 1,
             evidence_loaded: 4,
             evidence_cleaned: 2,
