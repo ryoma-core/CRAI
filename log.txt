@@ -1313,3 +1313,34 @@ No claim is made that WP3-WP8 are complete.
 - All changes target `crazy-ai/runtime-core`; Master remains untouched.
 - No Knowledge Sync was run. No canonical Knowledge source, embeddings, chunks, BM25/HNSW, or Generation data was changed.
 - Dual Check remains opt-in pending final Windows CI and Elasticsearch E2E results.
+
+
+## Dual Check completion pass (2026-12-22)
+
+### WP3-WP7 implementation
+- `backend/src/dual_check.rs` now contains Maker claim extraction, independent Maker and Checker assessment calls over the same immutable Elasticsearch evidence snapshot, deterministic claim-level CrossCheck, source-family tracking, scope/version/environment checks, bounded conflict retries, and compact decision persistence.
+- Maker and Checker calls are dispatched independently in parallel using `tokio::try_join!`; neither receives the other's assessment.
+- Retry retrieval now reserves a fixed evidence budget of four new chunks per round (12 total per claim), rather than consuming the entire budget in round one. Previously seen chunk IDs are hard-excluded; previously seen documents remain diversity hints.
+- Missing assessment pairs and agent disagreements now force Conditional rather than being silently ignored.
+- A retry that finds no new chunk restores the previous Conflict decision and finalizes it instead of leaving the lifecycle stuck in EvidenceGathering.
+- Resolved claims persist a compact Metadata decision/trace and then delete only claim-scoped temporary payloads. Conditional/Insufficient claims retain temporary conflict payloads until workspace TTL cleanup.
+- Chat integration runs after the existing semantic reviewer and answer gate, so those stages cannot subsequently reintroduce claims after Dual Check finalization.
+- When all extracted factual claims are Supported, the original answer is retained. If any claim is Contradicted, Conditional, or Insufficient, the response is reduced to Supported claim text only and explicitly reports excluded claims. If verification fails or times out while the feature is enabled, Chat fails closed with a localized abstention instead of returning unverified factual claims.
+- The feature remains opt-in via `CRAI_DUAL_CHECK_ENABLED`; Maker/Checker model IDs can be configured independently with `CRAI_DUAL_CHECK_MAKER_MODEL` and `CRAI_DUAL_CHECK_CHECKER_MODEL`.
+
+### WP8 test coverage added
+- Contract validation now requires evidence for Supported/Contradicted decisions, rejects duplicate decision evidence IDs, and requires the declared source-family set to exactly match cited evidence.
+- Added tests for retry evidence-budget reservation, missing-assessment handling, verified-only finalization, fail-closed verification outage behavior, and retry exhaustion with no new evidence.
+- Expanded the Elasticsearch Maker/Checker E2E fixture to exercise a first-round disagreement, a second-round new-source retrieval, resolution, decision-ledger persistence, and temporary payload cleanup.
+- Fixed pre-existing test compilation issues exposed by the new workflow: cross-platform `project_patch_file` test import, and the dual-check E2E manager initialization/Arc receiver.
+- Bounded ES claim cleanup to at most eight 500-document passes per workspace index; it fails explicitly if the cap is exhausted.
+
+### Validation
+- Runtime Core CI has continued to pass for the associated branch commits.
+- Backend Windows and Elasticsearch E2E workflow run `50973979993` at SHA `86aaaccb454c701f5575e16f2a40fce15da12460` was in progress at the time of this log update. Its result must be checked before declaring WP8 complete.
+- Earlier Backend CI failures were traced to:
+  1. `workspace.rs` Unix test missing an unconditional import of `project_patch_file`.
+  2. Dual Check E2E calling private `ensure_index` and invoking `create_workspace` on a non-Arc manager.
+  Both were corrected; the current run is the first full backend/ES validation after the corrections and expanded retry/finalization tests.
+
+No Knowledge Sync was started and no canonical Knowledge data was modified.
