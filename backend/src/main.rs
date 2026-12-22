@@ -9007,9 +9007,7 @@ async fn chat(
                                     }
                                 }))
                             })
-                            .collect::<Vec<_>>();
-                        match workspace
-                            .index_records(cognitive_workspace::WorkspaceIndex::Evidence, evidence)
+                            .collect::<Vec<_>>();                            .index_records(cognitive_workspace::WorkspaceIndex::Evidence, evidence)
                             .await
                         {
                             Ok(indexed) if indexed > 0 => {
