@@ -493,10 +493,12 @@ impl RuntimeCore {
             active: true,
         };
         let generation = match queued.context {
-            Some(context) => self.backend.generate_with_context(
-                queued.request, context, cancellation.clone(), sink
+            Some(context) => self.backend.generate_with_context_for_model(
+                &queued.model_id, queued.request, context, cancellation.clone(), sink
             ).await,
-            None => self.backend.generate(queued.request, cancellation.clone(), sink).await,
+            None => self.backend.generate_for_model(
+                &queued.model_id, queued.request, cancellation.clone(), sink
+            ).await,
         };
         // The backend future returned, so its execution contract has completed.
         // Disarm before propagating a normal backend error.
