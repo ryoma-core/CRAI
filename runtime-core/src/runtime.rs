@@ -9,16 +9,19 @@ use crate::{
         GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
     },
     batching::BatchPlanner,
-    context_assembler::RequestContext,
-    slots::{ConversationSlotManager, ConversationSlotSnapshot},
-    transfer::{TransferCoordinator, TransferSnapshot},
     budget::ResourceBudget,
-    lifecycle::{LifecycleError, ModelLifecycle, ModelOperation, ModelOperationKind, ModelSnapshot, ModelState},
+    context_assembler::RequestContext,
+    lifecycle::{
+        LifecycleError, ModelLifecycle, ModelOperation, ModelOperationKind, ModelSnapshot,
+        ModelState,
+    },
     scheduler::{
         RequestClass, RequestScheduler, RequestTicket, ScheduledRequest, SchedulerConfig,
         SchedulerError, SchedulerSnapshot,
     },
+    slots::{ConversationSlotManager, ConversationSlotSnapshot},
     telemetry::{BackendObservation, RequestObservation, RuntimeTelemetry, TelemetrySnapshot},
+    transfer::{TransferCoordinator, TransferSnapshot},
 };
 
 #[derive(Debug)]
