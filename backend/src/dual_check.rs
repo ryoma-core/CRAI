@@ -43,6 +43,9 @@ fn bounded_text(value: &str, max: usize) -> String {
 
 fn evidence_reference(record: &Value, index: usize) -> Option<(EvidenceReference, String)> {
     let source = record_source(record);
+    if source.get("temporary_payload").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
     let content = source.get("content").and_then(Value::as_str)?;
     if content.trim().is_empty() {
         return None;
