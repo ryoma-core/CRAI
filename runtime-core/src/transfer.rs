@@ -402,6 +402,12 @@ impl Drop for TransferLease {
     }
 }
 
+impl Default for TransferCoordinator {
+    fn default() -> Self {
+        Self::new(TransferConfig::default()).expect("default transfer config is valid")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -560,8 +566,3 @@ mod tests {
     }
 }
 
-impl Default for TransferCoordinator {
-    fn default() -> Self {
-        Self::new(TransferConfig::default()).expect("default transfer config is valid")
-    }
-}
