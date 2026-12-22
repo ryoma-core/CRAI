@@ -867,6 +867,18 @@ impl RuntimeCore {
                     .await
             }
         };
+        // Capture the backend's physical KV state while the model is still
+        // protected by the in-flight guard. Telemetry failure must not fail a
+        // completed generation request.
+        let kv_observation = if generation.is_ok() && self.backend.capabilities().kv_cache_telemetry {
+            self.backend
+                .kv_cache_snapshot(&queued.model_id)
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
         // The backend future returned, so its execution contract has completed.
         // Disarm before propagating a normal backend error.
         guard.complete();
@@ -881,6 +893,16 @@ impl RuntimeCore {
         if let Some(slot) = slot_lease {
             let cached_tokens = stats.prompt_tokens.saturating_add(stats.generated_tokens);
             slot.complete(cached_tokens);
+        }
+        if let Some(observed) = kv_observation {
+            let _ = self.record_kv_cache_observation(
+                observed.capacity_bytes,
+                observed.occupied_bytes_estimate,
+                observed.occupied_cells,
+                observed.total_cells,
+                observed.active_sequences,
+                observed.resident_sequences,
+            );
         }
         self.telemetry.record_request(RequestObservation {
             queue_wait: scheduled.waited,
