@@ -1027,3 +1027,11 @@ Date: 2026-12-18
 - The rustfmt output identifies formatting differences across 22 Runtime Core Rust source files: batching, budget, cognitive, context_assembler, expert_cache, expert_dispatch, expert_prefetch, expert_store, expert_weights, gguf, host_staging, lib, lifecycle, mapping, pinned_memory, placement, runtime, scheduler, slots, telemetry, transfer, and working_set.
 - This is a formatting gate failure, not evidence of a Rust compile or test failure. Compilation, unit tests, and Clippy remain unverified.
 - Remediation required: apply rustfmt output to the Runtime branch, then rerun Windows CI. Master remains untouched.
+
+
+## Runtime Core rustfmt remediation (2026-12-22)
+
+- Applied the exact rustfmt diff emitted by the Windows CI run to all 22 reported Runtime Core Rust source files: batching, budget, cognitive, context_assembler, expert_cache, expert_dispatch, expert_prefetch, expert_store, expert_weights, gguf, host_staging, lib, lifecycle, mapping, pinned_memory, placement, runtime, scheduler, slots, telemetry, transfer, and working_set.
+- The changes are formatting-only transformations reconstructed from the CI rustfmt diff; no intended runtime behavior changes were introduced.
+- Updated files directly on `crazy-ai/runtime-core`; master was not modified.
+- Formatting has been remediated in source, but a fresh Windows CI run is still required to confirm `cargo fmt --check` and proceed to compilation, tests, and Clippy. No test or Clippy success is claimed at this point.
