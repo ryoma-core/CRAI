@@ -3191,7 +3191,38 @@ mod elasticsearch_workspace_e2e_tests {
             "the compact unresolved decision ledger must survive delivery ACK"
         );
 
-        manager.delete_workspace(&workspace_id).await.unwrap();
+        let expire_url = manager
+            .url(&format!(
+                "{}/_update_by_query?refresh=true",
+                manager.index_name(WorkspaceIndex::Metadata)
+            ))
+            .unwrap();
+        let expire_response = manager
+            .authenticated(manager.client.post(&expire_url))
+            .json(&json!({
+                "query": {
+                    "bool": {
+                        "filter": [
+                            { "term": { "workspace_id": workspace_id } },
+                            { "term": { "record_kind": "workspace_created" } }
+                        ]
+                    }
+                },
+                "script": {
+                    "lang": "painless",
+                    "source": "ctx._source.lease_expires_at_unix = 0;"
+                }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert!(expire_response.status().is_success());
+        let _: Value = expire_response.json().await.unwrap();
+        manager.reclaim_expired().await.unwrap();
+        assert!(
+            manager.find_workspace_id(&execution_id).await.unwrap().is_none(),
+            "TTL reclamation must finally remove retained conflict payloads and ledger"
+        );
     }
 
     #[tokio::test]
