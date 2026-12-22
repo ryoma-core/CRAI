@@ -71,7 +71,7 @@ Runtime Core has a substantial backend-neutral control-plane and ownership-polic
 ### 1. Concrete inference adapter
 - The llama.cpp HTTP adapter foundation is implemented and now supports explicit model-aware dispatch for multiple loaded model IDs.
 - Load/unload are status-confirmed through `/models`; generation uses the model ID selected by RuntimeCore rather than mutable single-model global state.
-- Implemented OpenAI-compatible SSE streaming, bounded 1 MiB event-line buffering, observed first-content timing, usage extraction when provided, and cooperative cancellation by dropping the upstream response stream. The adapter advertises streaming/cancellation only; KV telemetry and batching remain unclaimed.
+- Implemented OpenAI-compatible SSE streaming, bounded 1 MiB event-line buffering, observed first-content timing, usage extraction when provided, and cooperative cancellation by dropping the upstream response stream. The adapter advertises streaming/cancellation; native KV telemetry and sequence ownership are available only with the pinned CRAI-instrumented llama.cpp server. Batch execution remains unclaimed.
 
 ### 2. Real KV execution
 - Implement a backend-specific allocator for the exact model's K/V layout and device.
