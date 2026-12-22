@@ -271,23 +271,27 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                 )));
             }
             let started = Instant::now();
+            let mut payload: Value = serde_json::from_str(&request.extra_json)
+                .map_err(|error| BackendError::new(format!("invalid generation options JSON: {error}")))?;
+            if !payload.is_object() {
+                return Err(BackendError::new("generation options must be a JSON object"));
+            }
+            payload["model"] = json!(model_id);
+            payload["messages"] = if request.messages.is_empty() {
+                json!([{ "role": "user", "content": request.prompt }])
+            } else {
+                json!(request.messages.iter().map(|message| json!({
+                    "role": message.role,
+                    "content": message.content
+                })).collect::<Vec<_>>())
+            };
+            payload["max_tokens"] = json!(request.max_new_tokens);
+            payload["temperature"] = json!(request.temperature);
+            payload["stream"] = json!(true);
             let response = self
                 .client
                 .post(self.endpoint_for_model(model_id, "/v1/chat/completions")?)
-                .json(&json!({
-                    "model": model_id,
-                    "messages": if request.messages.is_empty() {
-                        vec![json!({ "role": "user", "content": request.prompt })]
-                    } else {
-                        request.messages.iter().map(|message| json!({
-                            "role": message.role,
-                            "content": message.content
-                        })).collect::<Vec<_>>()
-                    },
-                    "max_tokens": request.max_new_tokens,
-                    "temperature": request.temperature,
-                    "stream": true
-                }))
+                .json(&payload)
                 .timeout(Duration::from_secs(300))
                 .send()
                 .await
