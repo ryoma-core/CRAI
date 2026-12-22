@@ -9070,6 +9070,80 @@ async fn chat(
         // Elasticsearch search has selected it. The complete retrieval result
         // remains IDs/scores; full top-K Chunk bodies are not retained.
         let mut retrieval_candidate_count = ranked_chunk_refs.len() + archive_chunks.len();
+        let candidate_ids = if workspace_evidence_candidate_ids.is_empty() {
+            let mut ids = ranked_chunk_refs
+                .iter()
+                .take(8)
+                .map(|reference| reference.chunk_id.clone())
+                .collect::<Vec<_>>();
+            for archive in &archive_chunks {
+                if ids.len() >= 8 {
+                    break;
+                }
+                ids.push(archive.chunk_id.clone());
+            }
+            ids
+        } else {
+            workspace_evidence_candidate_ids
+                .iter()
+                .take(8)
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+
+        // Shadow-only lifecycle inventory over the existing retrieval snapshot.
+        // This does not execute another retrieval or modify live chat selection.
+        if !candidate_ids.is_empty() {
+            let shadow_claim = evidence_contract::Claim {
+                claim_id: format!(
+                    "retrieval-{}",
+                    query_execution_id.as_deref().unwrap_or("unscoped")
+                ),
+                text: retrieval_query
+                    .chars()
+                    .take(evidence_contract::MAX_CLAIM_TEXT_CHARS)
+                    .collect(),
+                scope: active_generation_id.clone(),
+                required_conditions: Vec::new(),
+            };
+            if evidence_contract::validate_claims(&[shadow_claim.clone()]).is_ok() {
+                if let Ok(mut lifecycle) = evidence_lifecycle::EvidenceLifecycle::new(
+                    vec![shadow_claim.clone()],
+                    evidence_lifecycle::ClaimLifecycleConfig::default(),
+                ) {
+                    let mut staged = 0usize;
+                    for chunk_id in candidate_ids.iter().take(8) {
+                        if let Some(chunk) = archive_chunks.iter().find(|chunk| &chunk.chunk_id == chunk_id) {
+                            let reference = evidence_contract::EvidenceReference {
+                                evidence_id: format!("sha256:{}", chunk.chunk_id),
+                                chunk_id: chunk.chunk_id.clone(),
+                                document_id: chunk.document_id.clone(),
+                                source_family: chunk.document_id.clone(),
+                                content_hash: chunk.source_sha256.clone().unwrap_or_else(|| chunk.chunk_id.clone()),
+                                version: chunk.generation_id.clone(),
+                                environment: None,
+                                scope: active_generation_id.clone(),
+                                temporary_payload: true,
+                            };
+                            if lifecycle.add_evidence(&shadow_claim.claim_id, reference).unwrap_or(false) {
+                                staged += 1;
+                            }
+                        }
+                    }
+                    evidence_lifecycle_shadow_summary = Some(json!({
+                        "mode": "shadow_only",
+                        "claim_id": shadow_claim.claim_id,
+                        "candidate_count": candidate_ids.len(),
+                        "shadow_archive_evidence_count": staged,
+                        "knowledge_sync_triggered": false,
+                        "live_answer_modified": false,
+                        "state": "evidence_gathering"
+                    }));
+                    eprintln!("Evidence lifecycle shadow inventory staged {staged} existing archive references.");
+                }
+            }
+        }
+
         let selected_ranked_refs = candidate_ids
             .iter()
             .filter_map(|candidate_id| {
