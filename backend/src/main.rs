@@ -10873,28 +10873,57 @@ async fn chat(
                     });
                 }
                 Ok(Err(error)) => {
-                    eprintln!(
-                        "CRAI Dual Check failed without modifying the generated answer: {error}"
-                    );
+                    eprintln!("CRAI Dual Check failed; withholding unverified claims: {error}");
+                    if let Some(content) =
+                        body.pointer_mut("/choices/0/message/content")
+                    {
+                        *content = Value::String(
+                            dual_check::verification_unavailable_answer(&answer),
+                        );
+                    }
                     body["crai_verification"] = json!({
                         "status":"verification_error",
                         "error":error,
-                        "answer_modified":false
+                        "answer_modified":true,
+                        "fail_closed":true
                     });
                 }
                 Err(_) => {
-                    eprintln!("CRAI Dual Check exceeded its 90-second request budget.");
+                    eprintln!("CRAI Dual Check exceeded its 90-second request budget; withholding unverified claims.");
+                    if let Some(content) =
+                        body.pointer_mut("/choices/0/message/content")
+                    {
+                        *content = Value::String(
+                            dual_check::verification_unavailable_answer(&answer),
+                        );
+                    }
                     body["crai_verification"] = json!({
                         "status":"verification_timeout",
                         "timeout_seconds":90,
-                        "answer_modified":false
+                        "answer_modified":true,
+                        "fail_closed":true
                     });
                 }
             }
         } else {
+            if let Some(answer) = body
+                .pointer("/choices/0/message/content")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+            {
+                if let Some(content) =
+                    body.pointer_mut("/choices/0/message/content")
+                {
+                    *content = Value::String(
+                        dual_check::verification_unavailable_answer(&answer),
+                    );
+                }
+            }
             body["crai_verification"] = json!({
                 "status":"skipped",
-                "reason":"workspace or assistant message content unavailable"
+                "reason":"workspace or assistant message content unavailable",
+                "answer_modified":true,
+                "fail_closed":true
             });
         }
     }
