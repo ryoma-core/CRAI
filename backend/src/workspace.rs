@@ -2849,7 +2849,6 @@ pub async fn delete_archive(
 #[cfg(test)]
 mod tests {
 
-    #[cfg(windows)]
     use super::project_patch_file;
 
     use super::{
