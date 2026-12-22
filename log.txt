@@ -1187,3 +1187,46 @@ The Runtime Core implementation work is paused. This change is limited to the ex
 - Corrected the call to borrow `&result.rationale`, avoiding an unnecessary allocation and matching the method contract.
 - Fix commit: `e5b8565d1fc0caa999802bd295f5869962b2bebf`.
 - A fresh Windows workflow run is still required; no green CI result is claimed.
+
+
+## Evidence-Backed Dual Check implementation progress (2026-12-22)
+
+Target: `crazy-ai/runtime-core` only. Master remains untouched.
+
+### WP0: Baseline audit
+- Confirmed the branch's existing backend Cognitive Workspace and Chat retrieval files match the audited master baseline.
+- Existing workspace provides shared indices, workspace isolation, bounded Bulk ingestion/ACK, heartbeat/TTL, delivery ACK cleanup, and bounded retrieval.
+- Existing Chat flow stages source chunk content in Documents, projects those records into Evidence, reads Evidence back for selection/context, and performs up to three generic follow-up rounds.
+- Existing follow-up retrieval already deduplicates chunk IDs for the current accumulated `chunks` set, but lacks claim-level scope/source-family tracking and conflict-specific cleanup.
+
+### WP1: Evidence Contract
+- Added `backend/src/evidence_contract.rs`: bounded Claim, EvidenceReference, EvidenceAssessment, ClaimDecision, polarity/status enums, structured validation errors, and model-claim parsing.
+- Contract caps claims at 64, evidence at 32 per claim (global schema ceiling 2,048), assessments at 1,024, text/rationale/scope lengths, identifier lengths, and retries at two.
+- Assessments must refer to an existing claim and temporary workspace evidence, and duplicate claim/evidence assessments are rejected.
+- Decision validation checks cited evidence membership, source-family membership, retry budget, and rationale.
+- Registered module in backend main.
+
+### WP2: ES Lifecycle primitives
+- Added `WorkspaceLease::cleanup_claim_payload(claim_id)` backed by an execution-workspace-scoped delete-by-query on Documents, Evidence, Problems, AgentResults, Reasoning, and Relationships.
+- Deletion requires all three filters: workspace_id, claim_id, temporary_payload=true. Metadata is intentionally excluded so compact decisions/trace survive claim cleanup.
+- Deletion is bounded to 500 documents per index and detects Elasticsearch failures, version conflicts, and timeouts. This operation is idempotent for already-removed payloads.
+- Canonical Knowledge storage is not touched.
+- Registered `backend/src/evidence_lifecycle.rs`, a bounded state machine for Drafted, EvidenceGathering, CrossChecking, Conflict, Resolved, Finalized, and Expired.
+- Lifecycle tracks seen chunk IDs (hard exclusion), document IDs (diversity hints only), evidence per claim/total, retries (max two), terminal status, and structured trace events.
+- Added unit tests for duplicate chunk handling, same-document diversity, supported/conflict/retry transitions, retry/evidence limits, and incomplete finalization.
+
+### Important safety boundary
+- The new lifecycle/contract modules are not yet called from live Chat. Do not claim Maker/Checker or production conflict cleanup is operational until the adapter and Chat integration packages are completed.
+- Newly written ES claim cleanup is a primitive only: future ingestion must tag payloads with `claim_id` and `temporary_payload=true`; otherwise it correctly removes nothing.
+- No Knowledge Sync was started. No embedding, chunk, extractor, Knowledge DB, HNSW, or BM25 data was changed.
+
+### Commits
+- `c87d4bd26d918887a6fd5ae1f287f4f3d3ee7bda` feat(workspace): add claim-scoped evidence cleanup
+- `bea5d72e051f2aff9ea1fa605c57e060eeb91431` feat(workspace): expose claim payload cleanup on lease
+- `7cde32437fb4c3fd6599752978336939bc949ee3` fix(workspace): detect partial claim cleanup
+- `be97922af579553c19ed9cd58955f36a1295d168` feat(verification): add bounded claim evidence contracts
+- `bc21098dc67df262a7dfae5037babe76387baf76` feat(verification): register evidence contract module
+- `fa7eaae5bdcea07a962508ad3253d1f6fde97956` feat(verification): add bounded evidence lifecycle state machine
+- `3fdebec64e39b7e578bf5713d6116e1e89005bb1` feat(verification): register evidence lifecycle module
+
+Validation note: the existing Runtime Core workflow covers only `runtime-core`, not the backend crate. A backend Windows validation workflow/job must be added or an available Windows backend CI must be invoked before these new modules can be considered validated. The last known Runtime Core CI compile error was fixed at `e5b8565d1fc0caa999802bd295f5869962b2bebf`, but post-fix CI remains unverified.
