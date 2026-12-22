@@ -231,9 +231,9 @@ pub fn validate_decision(
     if decision.retry_count > 2 {
         return Err(ContractError::InvalidRetryCount);
     }
-    let claim = claims.iter().find(|claim| claim.claim_id == decision.claim_id)
-        .ok_or_else(|| ContractError::UnknownClaim(decision.claim_id.clone()))?;
-    let _ = claim;
+    if !claims.iter().any(|claim| claim.claim_id == decision.claim_id) {
+        return Err(ContractError::UnknownClaim(decision.claim_id.clone()));
+    }
     let by_id = evidence.iter().map(|item| (item.evidence_id.as_str(), item)).collect::<HashMap<_, _>>();
     if decision.evidence_ids.len() > MAX_EVIDENCE_PER_CLAIM {
         return Err(ContractError::TooManyEvidence);
