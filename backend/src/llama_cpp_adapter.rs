@@ -867,6 +867,86 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn batch_dispatch_runs_concurrently_and_keeps_cancellation_request_scoped() {
+        use axum::{http::header, routing::post, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let received = Arc::new(AtomicUsize::new(0));
+        let received_handler = Arc::clone(&received);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let received = Arc::clone(&received_handler);
+                async move {
+                    received.fetch_add(1, Ordering::SeqCst);
+                    (
+                        [(header::CONTENT_TYPE, "text/event-stream")],
+                        "data: {\\"id_slot\\":1,\\"choices\\":[{\\"delta\\":{\\"content\\":\\"ok\\"}}]}\\n\\ndata: [DONE]\\n\\n",
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let adapter = LlamaCppHttpAdapter::new(Client::new(), format!("http://{address}"))
+            .expect("valid test endpoint");
+        adapter
+            .loaded_models
+            .write()
+            .unwrap()
+            .insert("test-model".into());
+
+        #[derive(Default)]
+        struct Sink(Mutex<Vec<(String, GenerationEvent)>>);
+        impl BatchTokenSink for Sink {
+            fn push(&self, request_id: &str, event: GenerationEvent) -> Result<(), BackendError> {
+                self.0
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .push((request_id.to_owned(), event));
+                Ok(())
+            }
+        }
+        let cancelled = CancellationFlag::default();
+        cancelled.cancel();
+        let requests = ["cancelled", "active"]
+            .into_iter()
+            .map(|id| BatchGenerationRequest {
+                model_id: "test-model".into(),
+                request: GenerationRequest {
+                    request_id: id.into(),
+                    prompt: "hello".into(),
+                    messages: Vec::new(),
+                    extra_json: "{}".into(),
+                    max_new_tokens: 4,
+                    temperature: 0.0,
+                },
+                cancellation: if id == "cancelled" {
+                    cancelled.clone()
+                } else {
+                    CancellationFlag::default()
+                },
+                phase: crazy_ai_runtime_core::batching::WorkPhase::Prefill,
+                token_budget: 2,
+                context: None,
+            })
+            .collect();
+        let sink = Sink::default();
+        let results = adapter.generate_batch(requests, &sink).await.unwrap();
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().find(|item| item.request_id == "cancelled").unwrap().result.is_err());
+        assert!(results.iter().find(|item| item.request_id == "active").unwrap().result.is_ok());
+        assert_eq!(received.load(Ordering::SeqCst), 1);
+        let events = sink.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert!(events.iter().all(|(id, _)| id == "active"));
+        assert!(events.iter().any(|(_, event)| *event == GenerationEvent::Finished));
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn adapter_reads_native_kv_and_evicts_only_idle_backend_slots() {
         use axum::{
             http::header,
