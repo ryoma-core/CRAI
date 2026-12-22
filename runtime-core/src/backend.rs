@@ -171,6 +171,38 @@ pub trait InferenceBackend: Send + Sync {
         sink: &'a mut dyn TokenSink,
     ) -> BackendFuture<'a, ExecutionStats>;
 
+    /// Model-aware execution boundary. Multi-model backends should override this
+    /// method; the default preserves compatibility with single-model adapters.
+    fn generate_for_model<'a>(
+        &'a self,
+        _model_id: &'a str,
+        request: GenerationRequest,
+        cancellation: CancellationFlag,
+        sink: &'a mut dyn TokenSink,
+    ) -> BackendFuture<'a, ExecutionStats> {
+        self.generate(request, cancellation, sink)
+    }
+
+    /// Context-backed, model-aware execution. Keeps model routing explicit when
+    /// several models share one RuntimeCore.
+    fn generate_with_context_for_model<'a>(
+        &'a self,
+        model_id: &'a str,
+        mut request: GenerationRequest,
+        context: RequestContext,
+        cancellation: CancellationFlag,
+        sink: &'a mut dyn TokenSink,
+    ) -> BackendFuture<'a, ExecutionStats> {
+        Box::pin(async move {
+            request.prompt = context.to_prompt_string().map_err(|error| {
+                BackendError::new(format!("failed to materialize request context: {error}"))
+            })?;
+            let result = self.generate_for_model(model_id, request, cancellation, sink).await;
+            drop(context);
+            result
+        })
+    }
+
     /// Context-backed extension point. Existing adapters use the compatibility
     /// String path; native adapters can override and consume the bounded context.
     fn generate_with_context<'a>(
