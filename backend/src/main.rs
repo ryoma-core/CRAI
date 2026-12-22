@@ -57,6 +57,7 @@ mod knowledge_graph;
 mod knowledge_search;
 mod knowledge_sync_job;
 mod lock_order;
+pub mod llama_cpp_adapter;
 mod memory_lifecycle;
 mod native_runtime_telemetry;
 mod navigation;
