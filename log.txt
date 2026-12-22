@@ -1425,3 +1425,15 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Exported the new contracts from the crate root.
 - Commits: c5c95adebcc121b1163f1f9ce1a897c397d3bc4c, 07f7a9915edfcbcaab0ea09d5030b5a200172e72, 0c5584488c2af335b4be6c6fe888e253f9d7cffb.
 - Validation: pending Runtime Core CI. No concrete llama.cpp/CUDA KV allocator is claimed; that remains adapter work.
+
+
+## 2026-12-22 RuntimeCore KV lifecycle integration
+
+- Added per-model KV pool registration and sequence allocation APIs to RuntimeCore.
+- KV sequence allocation now runs under the same admission gate used by model unload, preventing new leases from racing teardown.
+- Model unload now fails closed while any KV blocks remain leased and removes the registered pool only after backend unload succeeds.
+- RuntimeSnapshot now reports per-model KV pool snapshots, including actual backing capacity when a backend allocator is provided.
+- Preserved typed KvCacheError values in RuntimeError rather than flattening them into generic backend errors.
+- Added tests for unload blocking until sequence release, pool removal after successful unload, registration readiness, and duplicate registration.
+- Commits: 6125bf257ac47b5c72a0249d59e60a2ae8a2550f, 369429b9f8b91533fdcf68ef9cb837845572066b, 9104ae4a96edd50281d1223ef04aad399776300e.
+- Validation: pending Runtime Core Windows CI. This integrates KV ownership into the control plane but does not claim a concrete llama.cpp KV allocator or tensor-layout adapter.
