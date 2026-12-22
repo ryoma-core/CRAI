@@ -1094,3 +1094,18 @@ Date: 2026-12-18
 - Used the exact Windows CI rustfmt diff output to apply formatter changes to the affected existing Runtime Core files. The remaining reported files are being corrected from the pinned formatter output rather than by changing runtime semantics.
 - Current follow-up Windows CI run: #64 (run ID `50954778626`), head commit `7711e8f607f2587b0d13f63b99821dc69b72ecb3`; status was in progress at the time of this log entry. Formatting/test/Clippy results are not yet confirmed.
 - No Linux build/test was run. Master remains the comparison base and has not been directly modified.
+
+
+## Runtime Core Clippy remediation (2026-12-22)
+
+- Windows Actions run #82 (run ID 50965689888, HEAD f1535c59895dd78d8db24d9d195fc0131625f7bc) completed formatting and all Runtime Core tests successfully. Clippy failed under `-D warnings`; the test gate is therefore green, but the full workflow is not.
+- Reviewed the Clippy diagnostics and corrected the source rather than suppressing lints:
+  - `gguf.rs`: converted contiguous OR patterns to ranges and alignment loops to `is_multiple_of`.
+  - `kv_cache.rs`: replaced manual modulo alignment check with `is_multiple_of`.
+  - `mapping.rs`: removed the redundant raw-handle pointer cast.
+  - `pinned_memory.rs`: added `is_empty` alongside public `len` APIs and simplified literal-boolean assertions.
+  - `batching.rs`, `slots.rs`, and `transfer.rs`: moved each `Default` implementation before its test module to satisfy `items_after_test_module`.
+  - `runtime.rs`: replaced the hand-built no-op Waker in the pending-future test with `Waker::noop()`. The existing test executor's custom Wake implementation remains because it is still used by `block_on`.
+- Changes were committed directly to `crazy-ai/runtime-core`; master was not modified.
+- Source commits: `25099f15`, `0990a4a2`, `409cd457`, `f5819f2a`, `55f8dd36`, `eaf1c655`, `164eaaa6`, `fe9bc957`.
+- Validation status: the above fixes are source changes only. A new Windows Actions run is required to confirm rustfmt, tests, and Clippy. No green result is claimed yet.
