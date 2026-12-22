@@ -2,10 +2,14 @@ use crazy_ai_runtime_core::{
     BackendCapabilities, BackendError, BackendFuture, BackendKind, CancellationFlag,
     ExecutionStats, GenerationEvent, GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
 };
-use reqwest::Client;
 use futures_util::StreamExt;
+use reqwest::Client;
 use serde_json::{json, Value};
-use std::{collections::{HashMap, HashSet}, sync::RwLock, time::{Duration, Instant}};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::RwLock,
+    time::{Duration, Instant},
+};
 
 const MAX_SSE_LINE_BYTES: usize = 1024 * 1024;
 
@@ -42,7 +46,9 @@ impl LlamaCppHttpAdapter {
     }
 
     fn endpoint_for_model(&self, model_id: &str, path: &str) -> Result<String, BackendError> {
-        let routes = self.model_endpoints.read()
+        let routes = self
+            .model_endpoints
+            .read()
             .map_err(|_| BackendError::new("model endpoint state lock poisoned"))?;
         let base_url = routes.get(model_id).unwrap_or(&self.base_url);
         Ok(format!("{}{path}", base_url))
@@ -62,9 +68,12 @@ impl LlamaCppHttpAdapter {
             return Err(BackendError::new("model_id must not be empty"));
         }
         if !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
-            return Err(BackendError::new("model endpoint must use http:// or https://"));
+            return Err(BackendError::new(
+                "model endpoint must use http:// or https://",
+            ));
         }
-        self.model_endpoints.write()
+        self.model_endpoints
+            .write()
             .map_err(|_| BackendError::new("model endpoint state lock poisoned"))?
             .insert(model_id, base_url);
         Ok(())
@@ -73,28 +82,58 @@ impl LlamaCppHttpAdapter {
     async fn wait_for_model_state(&self, model_id: &str, loaded: bool) -> Result<(), BackendError> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
         loop {
-            let response = self.client.get(self.endpoint_for_model(model_id, "/models")?)
-                .timeout(Duration::from_secs(10)).send().await
-                .map_err(|error| BackendError::new(format!("llama.cpp model status request failed: {error}")))?;
+            let response = self
+                .client
+                .get(self.endpoint_for_model(model_id, "/models")?)
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await
+                .map_err(|error| {
+                    BackendError::new(format!("llama.cpp model status request failed: {error}"))
+                })?;
             let response = Self::ensure_success(response, "model status").await?;
-            let body: Value = response.json().await
-                .map_err(|error| BackendError::new(format!("invalid llama.cpp /models response: {error}")))?;
-            let entry = body.get("data").and_then(Value::as_array)
-                .and_then(|models| models.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(model_id)))
-                .ok_or_else(|| BackendError::new(format!("model '{model_id}' was not discovered by llama.cpp /models")))?;
-            let status = entry.get("status").ok_or_else(|| BackendError::new(format!("model '{model_id}' has no status")))?;
+            let body: Value = response.json().await.map_err(|error| {
+                BackendError::new(format!("invalid llama.cpp /models response: {error}"))
+            })?;
+            let entry = body
+                .get("data")
+                .and_then(Value::as_array)
+                .and_then(|models| {
+                    models
+                        .iter()
+                        .find(|item| item.get("id").and_then(Value::as_str) == Some(model_id))
+                })
+                .ok_or_else(|| {
+                    BackendError::new(format!(
+                        "model '{model_id}' was not discovered by llama.cpp /models"
+                    ))
+                })?;
+            let status = entry
+                .get("status")
+                .ok_or_else(|| BackendError::new(format!("model '{model_id}' has no status")))?;
             if status.get("failed").and_then(Value::as_bool) == Some(true) {
-                return Err(BackendError::new(format!("llama.cpp model '{model_id}' entered failed state")));
+                return Err(BackendError::new(format!(
+                    "llama.cpp model '{model_id}' entered failed state"
+                )));
             }
-            let value = status.get("value").and_then(Value::as_str)
-                .ok_or_else(|| BackendError::new(format!("model '{model_id}' status has no value")))?;
-            if loaded && value == "loaded" { return Ok(()); }
-            if !loaded && matches!(value, "unloaded" | "sleeping") { return Ok(()); }
+            let value = status.get("value").and_then(Value::as_str).ok_or_else(|| {
+                BackendError::new(format!("model '{model_id}' status has no value"))
+            })?;
+            if loaded && value == "loaded" {
+                return Ok(());
+            }
+            if !loaded && matches!(value, "unloaded" | "sleeping") {
+                return Ok(());
+            }
             if matches!(value, "failed" | "incomplete") {
-                return Err(BackendError::new(format!("llama.cpp model '{model_id}' entered terminal state '{value}'")));
+                return Err(BackendError::new(format!(
+                    "llama.cpp model '{model_id}' entered terminal state '{value}'"
+                )));
             }
             if tokio::time::Instant::now() >= deadline {
-                return Err(BackendError::new(format!("timed out waiting for model '{model_id}' residency transition")));
+                return Err(BackendError::new(format!(
+                    "timed out waiting for model '{model_id}' residency transition"
+                )));
             }
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
@@ -122,14 +161,19 @@ impl InferenceBackend for LlamaCppHttpAdapter {
     }
 
     fn capabilities(&self) -> BackendCapabilities {
-        BackendCapabilities { streaming: true, cancellation: true, ..Default::default() }
+        BackendCapabilities {
+            streaming: true,
+            cancellation: true,
+            ..Default::default()
+        }
     }
 
     fn adopt_loaded_model<'a>(&'a self, model: &'a ModelSpec) -> BackendFuture<'a, ()> {
         Box::pin(async move {
             model.validate()?;
             self.wait_for_model_state(&model.model_id, true).await?;
-            self.loaded_models.write()
+            self.loaded_models
+                .write()
                 .map_err(|_| BackendError::new("loaded model state lock poisoned"))?
                 .insert(model.model_id.clone());
             Ok(())
@@ -146,10 +190,15 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                 .timeout(Duration::from_secs(180))
                 .send()
                 .await
-                .map_err(|error| BackendError::new(format!("llama.cpp model load failed: {error}")))?;
+                .map_err(|error| {
+                    BackendError::new(format!("llama.cpp model load failed: {error}"))
+                })?;
             Self::ensure_success(response, "model load").await?;
             self.wait_for_model_state(&model.model_id, true).await?;
-            self.loaded_models.write().map_err(|_| BackendError::new("loaded model state lock poisoned"))?.insert(model.model_id.clone());
+            self.loaded_models
+                .write()
+                .map_err(|_| BackendError::new("loaded model state lock poisoned"))?
+                .insert(model.model_id.clone());
             Ok(())
         })
     }
@@ -166,10 +215,15 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                 .timeout(Duration::from_secs(180))
                 .send()
                 .await
-                .map_err(|error| BackendError::new(format!("llama.cpp model unload failed: {error}")))?;
+                .map_err(|error| {
+                    BackendError::new(format!("llama.cpp model unload failed: {error}"))
+                })?;
             Self::ensure_success(response, "model unload").await?;
             self.wait_for_model_state(model_id, false).await?;
-            self.loaded_models.write().map_err(|_| BackendError::new("loaded model state lock poisoned"))?.remove(model_id);
+            self.loaded_models
+                .write()
+                .map_err(|_| BackendError::new("loaded model state lock poisoned"))?
+                .remove(model_id);
             Ok(())
         })
     }
@@ -182,7 +236,9 @@ impl InferenceBackend for LlamaCppHttpAdapter {
     ) -> BackendFuture<'a, ExecutionStats> {
         Box::pin(async move {
             let model_id = {
-                let loaded = self.loaded_models.read()
+                let loaded = self
+                    .loaded_models
+                    .read()
                     .map_err(|_| BackendError::new("loaded model state lock poisoned"))?;
                 if loaded.len() != 1 {
                     return Err(BackendError::new(
@@ -191,7 +247,8 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                 }
                 loaded.iter().next().cloned().expect("one loaded model")
             };
-            self.generate_for_model(&model_id, request, cancellation, sink).await
+            self.generate_for_model(&model_id, request, cancellation, sink)
+                .await
         })
     }
 
@@ -207,11 +264,15 @@ impl InferenceBackend for LlamaCppHttpAdapter {
             if cancellation.is_cancelled() {
                 return Err(BackendError::new("generation cancelled before dispatch"));
             }
-            let is_loaded = self.loaded_models.read()
+            let is_loaded = self
+                .loaded_models
+                .read()
                 .map_err(|_| BackendError::new("loaded model state lock poisoned"))?
                 .contains(model_id);
             if !is_loaded {
-                return Err(BackendError::new(format!("model '{model_id}' is not loaded in the llama.cpp adapter")));
+                return Err(BackendError::new(format!(
+                    "model '{model_id}' is not loaded in the llama.cpp adapter"
+                )));
             }
             let started = Instant::now();
             let response = self
@@ -227,7 +288,9 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                 .timeout(Duration::from_secs(300))
                 .send()
                 .await
-                .map_err(|error| BackendError::new(format!("llama.cpp generation failed: {error}")))?;
+                .map_err(|error| {
+                    BackendError::new(format!("llama.cpp generation failed: {error}"))
+                })?;
             let response = Self::ensure_success(response, "chat completion").await?;
             let mut stream = response.bytes_stream();
             let mut pending = Vec::<u8>::new();
@@ -246,47 +309,79 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                         continue;
                     }
                 };
-                let Some(chunk) = next_chunk else { break; };
-                let chunk = chunk.map_err(|error| BackendError::new(format!("llama.cpp response stream failed: {error}")))?;
+                let Some(chunk) = next_chunk else {
+                    break;
+                };
+                let chunk = chunk.map_err(|error| {
+                    BackendError::new(format!("llama.cpp response stream failed: {error}"))
+                })?;
                 pending.extend_from_slice(&chunk);
                 while let Some(newline) = pending.iter().position(|byte| *byte == b'\n') {
                     let mut line = pending.drain(..=newline).collect::<Vec<_>>();
-                    if line.last() == Some(&b'\n') { line.pop(); }
-                    if line.last() == Some(&b'\r') { line.pop(); }
+                    if line.last() == Some(&b'\n') {
+                        line.pop();
+                    }
+                    if line.last() == Some(&b'\r') {
+                        line.pop();
+                    }
                     let line = String::from_utf8_lossy(&line);
-                    let Some(data) = line.strip_prefix("data:") else { continue; };
+                    let Some(data) = line.strip_prefix("data:") else {
+                        continue;
+                    };
                     let data = data.trim();
-                    if data.is_empty() { continue; }
+                    if data.is_empty() {
+                        continue;
+                    }
                     if data == "[DONE]" {
                         saw_done = true;
                         break;
                     }
-                    let event: Value = serde_json::from_str(data)
-                        .map_err(|error| BackendError::new(format!("invalid llama.cpp SSE event: {error}")))?;
+                    let event: Value = serde_json::from_str(data).map_err(|error| {
+                        BackendError::new(format!("invalid llama.cpp SSE event: {error}"))
+                    })?;
                     if let Some(message) = event.get("error") {
-                        return Err(BackendError::new(format!("llama.cpp stream error: {message}")));
+                        return Err(BackendError::new(format!(
+                            "llama.cpp stream error: {message}"
+                        )));
                     }
-                    if let Some(content) = event.pointer("/choices/0/delta/content").and_then(Value::as_str) {
+                    if let Some(content) = event
+                        .pointer("/choices/0/delta/content")
+                        .and_then(Value::as_str)
+                    {
                         if !content.is_empty() {
                             first_token_at.get_or_insert_with(Instant::now);
                             sink.push(GenerationEvent::Token(content.to_owned()))?;
                         }
                     }
                     if let Some(usage) = event.get("usage") {
-                        prompt_tokens = usage.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(prompt_tokens);
-                        generated_tokens = usage.get("completion_tokens").and_then(Value::as_u64).unwrap_or(generated_tokens);
+                        prompt_tokens = usage
+                            .get("prompt_tokens")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(prompt_tokens);
+                        generated_tokens = usage
+                            .get("completion_tokens")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(generated_tokens);
                     }
                 }
-                if saw_done { break; }
+                if saw_done {
+                    break;
+                }
                 if pending.len() > MAX_SSE_LINE_BYTES {
-                    return Err(BackendError::new("llama.cpp SSE event exceeded the 1 MiB line limit"));
+                    return Err(BackendError::new(
+                        "llama.cpp SSE event exceeded the 1 MiB line limit",
+                    ));
                 }
                 if cancellation.is_cancelled() {
-                    return Err(BackendError::new("generation cancelled; upstream response stream dropped"));
+                    return Err(BackendError::new(
+                        "generation cancelled; upstream response stream dropped",
+                    ));
                 }
             }
             if !saw_done {
-                return Err(BackendError::new("llama.cpp response stream ended without [DONE]"));
+                return Err(BackendError::new(
+                    "llama.cpp response stream ended without [DONE]",
+                ));
             }
             sink.push(GenerationEvent::Finished)?;
             let first_token_duration = first_token_at.map(|at| at.duration_since(started));
@@ -313,9 +408,17 @@ mod tests {
         let adapter = LlamaCppHttpAdapter::new(client.clone(), "http://127.0.0.1:8080///")
             .expect("valid HTTP URL");
         assert_eq!(adapter.endpoint("/models"), "http://127.0.0.1:8080/models");
-        adapter.bind_model_endpoint("qwen", "http://127.0.0.1:8081///").unwrap();
-        assert_eq!(adapter.endpoint_for_model("qwen", "/models").unwrap(), "http://127.0.0.1:8081/models");
-        assert_eq!(adapter.endpoint_for_model("other", "/models").unwrap(), "http://127.0.0.1:8080/models");
+        adapter
+            .bind_model_endpoint("qwen", "http://127.0.0.1:8081///")
+            .unwrap();
+        assert_eq!(
+            adapter.endpoint_for_model("qwen", "/models").unwrap(),
+            "http://127.0.0.1:8081/models"
+        );
+        assert_eq!(
+            adapter.endpoint_for_model("other", "/models").unwrap(),
+            "http://127.0.0.1:8080/models"
+        );
         assert!(LlamaCppHttpAdapter::new(client, "127.0.0.1:8080").is_err());
     }
 
