@@ -6,8 +6,7 @@ use std::{
 use crate::{
     backend::{
         BackendCapabilities, BackendError, BackendKind, BackendKvCacheSnapshot, CancellationFlag,
-        ExecutionStats,
-        GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
+        ExecutionStats, GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
     },
     batching::BatchPlanner,
     budget::ResourceBudget,
@@ -317,7 +316,10 @@ impl RuntimeCore {
         model_id: &str,
     ) -> Result<Option<BackendKvCacheSnapshot>, RuntimeError> {
         {
-            let _state = self.gate.lock().unwrap_or_else(|poison| poison.into_inner());
+            let _state = self
+                .gate
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
             let model = self.lifecycle.snapshot(model_id)?;
             if !matches!(model.state, ModelState::Ready { .. }) {
                 return Err(RuntimeError::ModelNotReady(model_id.to_owned()));
@@ -336,7 +338,10 @@ impl RuntimeCore {
         sequence_id: u64,
     ) -> Result<u64, RuntimeError> {
         {
-            let _state = self.gate.lock().unwrap_or_else(|poison| poison.into_inner());
+            let _state = self
+                .gate
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
             let model = self.lifecycle.snapshot(model_id)?;
             if !matches!(model.state, ModelState::Ready { .. }) {
                 return Err(RuntimeError::ModelNotReady(model_id.to_owned()));
