@@ -29,9 +29,10 @@ pub struct KvPrefixCacheSnapshot {
 
 /// Bounded, process-local prefix ownership cache.
 ///
-/// Entries retain real backend-owned KV blocks through KvSequenceLease. A backend
-/// must still ensure that shared blocks are immutable or copy-on-write before
-/// extending a sequence. This cache does not manufacture or copy tensor contents.
+/// Entries retain pool-owned KV blocks through KvSequenceLease. Physical backing exists
+/// only when the source KvCachePool was created with a concrete backend allocator.
+/// A backend must ensure shared blocks are immutable or copy-on-write before extending
+/// a sequence. This cache does not manufacture or copy tensor contents.
 #[derive(Clone, Debug)]
 pub struct KvPrefixCache {
     capacity: usize,
