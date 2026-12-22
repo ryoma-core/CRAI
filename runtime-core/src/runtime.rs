@@ -804,6 +804,28 @@ mod tests {
         assert_eq!(runtime.snapshot().loaded_models, 0);
     }
 
+    struct ProtectedSlotBackend;
+    impl InferenceBackend for ProtectedSlotBackend {
+        fn kind(&self) -> BackendKind { BackendKind::Custom }
+        fn capabilities(&self) -> BackendCapabilities { BackendCapabilities::default() }
+        fn load<'a>(&'a self, _model: &'a ModelSpec) -> BackendFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn unload<'a>(&'a self, _model_id: &'a str) -> BackendFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn generate<'a>(
+            &'a self,
+            _request: GenerationRequest,
+            _cancellation: CancellationFlag,
+            _sink: &'a mut dyn TokenSink,
+        ) -> BackendFuture<'a, ExecutionStats> {
+            Box::pin(async {
+                Ok(ExecutionStats { prompt_tokens: 2048, generated_tokens: 1, ..Default::default() })
+            })
+        }
+    }
+
     struct FailingBackend;
     impl InferenceBackend for FailingBackend {
         fn kind(&self) -> BackendKind { BackendKind::Custom }
@@ -970,6 +992,44 @@ mod tests {
         assert_eq!(second.len(), 1);
         assert_eq!(second[0].slot_index, first[0].slot_index);
         assert_eq!(second[0].cached_tokens, 1);
+    }
+
+    #[test]
+    fn protected_conversation_slots_apply_backpressure_without_losing_requests() {
+        let runtime = RuntimeCore::new(
+            Arc::new(ProtectedSlotBackend),
+            SchedulerConfig { max_queued_requests: 8, ..Default::default() },
+            ResourceBudget::new(8 * 1024 * 1024, 4 * 1024 * 1024, 1024 * 1024),
+        ).unwrap();
+        block_on(runtime.load_model(model())).unwrap();
+
+        for (request_id, session_id) in [("chat-1", "conversation-1"), ("chat-2", "conversation-2")] {
+            runtime.submit_with_session(
+                "test-model",
+                request(request_id),
+                session_id,
+                RequestClass::InteractiveChat,
+            ).unwrap();
+            block_on(runtime.run_next(&mut VecSink::default())).unwrap().unwrap();
+        }
+
+        let protected = runtime.snapshot().conversation_slots;
+        assert_eq!(protected.len(), 2);
+        assert!(protected.iter().all(|slot| slot.cached_tokens >= 2048 && !slot.active));
+
+        runtime.submit_with_session(
+            "test-model",
+            request("side-request"),
+            "side-session",
+            RequestClass::KnowledgeProcessing,
+        ).unwrap();
+        assert_eq!(
+            block_on(runtime.run_next(&mut VecSink::default())).unwrap_err(),
+            RuntimeError::ConversationSlot(ConversationSlotError::NoEvictableSlot)
+        );
+        let snapshot = runtime.snapshot();
+        assert_eq!(snapshot.pending_requests, 1);
+        assert_eq!(snapshot.scheduler.queued, 1);
     }
 
     #[test]
