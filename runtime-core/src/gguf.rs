@@ -764,7 +764,7 @@ mod tests {
         push_u64(&mut data, 1);
         push_u32(&mut data, 0);
         push_u64(&mut data, 0);
-        while data.len() % 32 != 0 {
+        while !data.len().is_multiple_of(32) {
             data.push(0);
         }
         data.extend_from_slice(&[0u8; 4]);
@@ -791,7 +791,7 @@ mod tests {
         push_u64(&mut data, 32);
         push_u32(&mut data, 2);
         push_u64(&mut data, 0);
-        while data.len() % 32 != 0 {
+        while !data.len().is_multiple_of(32) {
             data.push(0);
         }
         data.extend_from_slice(&[0u8; 18]);
@@ -812,7 +812,7 @@ mod tests {
             push_u32(&mut data, 2);
             push_u64(&mut data, 0);
         }
-        while data.len() % 32 != 0 {
+        while !data.len().is_multiple_of(32) {
             data.push(0);
         }
         data.extend_from_slice(&[0u8; 18]);
@@ -833,7 +833,7 @@ mod tests {
         push_u64(&mut data, 32);
         push_u32(&mut data, 2);
         push_u64(&mut data, 0);
-        while data.len() % 32 != 0 {
+        while !data.len().is_multiple_of(32) {
             data.push(0);
         }
         data.extend_from_slice(&[0u8; 17]);
