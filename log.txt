@@ -1244,3 +1244,37 @@ Validation note: the existing Runtime Core workflow covers only `runtime-core`, 
 - Backend validation has not yet been invoked because the repository's backend workflow is manual-only and the available Actions workflow surface does not expose dispatch in this session. Do not report backend compilation/tests as passing.
 - The lifecycle module and cleanup APIs are still not integrated into live Chat. Maker/Checker adapter and claim-driven retrieval remain unimplemented.
 - No Knowledge Sync, embedding, chunking, extractor, DB migration, or canonical Knowledge rewrite was performed.
+
+
+## Evidence-Backed Dual Check implementation status (2026-12-22, work session update)
+
+### Work completed on `crazy-ai/runtime-core`
+- Added bounded `Claim`, `EvidenceReference`, `EvidenceAssessment`, `ClaimDecision`, polarity/status types, model claim parsing, and validation contracts in `backend/src/evidence_contract.rs`.
+- Added claim lifecycle state machine in `backend/src/evidence_lifecycle.rs`: Drafted, EvidenceGathering, CrossChecking, Conflict, Resolved, Finalized, Expired; bounded retries/evidence budgets; seen-chunk hard exclusions; document diversity hints; source-family membership checks; and trace records.
+- Added decision/evidence/cleanup-candidate accessors for the future backend adapter.
+- Extended `WorkspaceLease` with compact claim-decision ledger persistence and claim payload cleanup.
+- Claim cleanup is restricted to workspace ID + claim ID + `temporary_payload=true`, excludes Metadata, loops in bounded batches of 500 until drained, and aborts on partial failures, version conflicts, or timeout. This makes cleanup idempotent while avoiding unbounded single delete requests.
+- Added a unit test for the claim cleanup query isolation filters.
+- Registered both modules in `backend/src/main.rs`.
+- Added manual-only Windows backend validation workflow `.github/workflows/crai-backend-windows.yml` (format check, locked tests, Clippy).
+
+### Safety and integration boundary
+- The new lifecycle types and ES adapter primitives are not yet integrated into live Chat; Maker/Checker, actual claim extraction, semantic CrossCheck, conflict-driven follow-up retrieval, and resolved-claim cleanup invocation remain outstanding.
+- Existing base Knowledge retrieval records and canonical query/evidence relationships are explicitly tagged as non-claim-temporary, so claim cleanup cannot remove the Knowledge corpus or base provenance.
+- No Knowledge Sync was run. No embeddings, chunks, extraction outputs, source-of-truth DB, BM25, HNSW, or Generation artifacts were changed.
+- No workflow dispatch was available in the connected GitHub Actions tools at this point. The backend Windows workflow has been committed but not executed. Runtime Core CI results are tracked separately and do not validate backend compilation.
+
+### Validation truth
+- Rust formatting, backend tests, backend Clippy, Elasticsearch E2E, and Chat E2E have not yet been confirmed for these backend changes.
+- The source was reviewed through GitHub file reads; this is not a substitute for compiling the backend.
+- Do not enable live Chat verification until the dedicated Windows backend workflow and the targeted Elasticsearch tests pass.
+
+### Next implementation steps
+1. Obtain a Windows backend fmt/test/Clippy run and fix all compile/test errors.
+2. Add an independent Maker/Checker adapter that consumes the identical ES snapshot containing source documents and extracted evidence.
+3. Implement deterministic per-claim CrossCheck for scope, direct entailment, contradictions, version/environment, and independent source families.
+4. Add conflict retry retrieval with seen-chunk exclusions and soft document diversity hints, reusing existing Knowledge records only.
+5. Persist each final claim decision in Metadata, invoke claim payload cleanup only for resolved decisions, preserve compact trace, and test retry/failure/TTL behavior.
+6. Integrate into Chat behind shadow/feature gating, evaluate against existing answers, then decide rollout.
+
+No claim is made that WP3-WP8 are complete.
