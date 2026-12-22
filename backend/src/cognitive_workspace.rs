@@ -241,6 +241,8 @@ impl WorkspaceManager {
                         "workspace_id": { "type": "keyword" },
                         "execution_id": { "type": "keyword" },
                         "record_kind": { "type": "keyword" },
+                        "claim_id": { "type": "keyword" },
+                        "temporary_payload": { "type": "boolean" },
                         "created_at_unix": { "type": "long" },
                         "lease_expires_at_unix": { "type": "long" },
                         "content": { "type": "text" },
@@ -2267,7 +2269,15 @@ impl WorkspaceManager {
                             "bool": {
                                 "filter": [
                                     { "term": { "workspace_id": workspace_id } },
-                                    { "term": { "claim_id": claim_id } },
+                                    {
+                                        "bool": {
+                                            "should": [
+                                                { "term": { "claim_id": claim_id } },
+                                                { "term": { "claim_id.keyword": claim_id } }
+                                            ],
+                                            "minimum_should_match": 1
+                                        }
+                                    },
                                     { "term": { "temporary_payload": true } }
                                 ]
                             }
