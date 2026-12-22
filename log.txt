@@ -1385,3 +1385,18 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Code fix committed on `crazy-ai/runtime-core`: `f8e02f7f1d73af6ceb7c58f7956057e0cd8a8a5a`.
 - A fresh Backend/Elasticsearch CI run is required to validate the fix. No pass is claimed yet.
 - Master was not modified. No Knowledge Sync or canonical Knowledge data operation was performed.
+
+
+## WP8 Backend CI correction: unassessed evidence classification (2026-12-22)
+
+- Backend/Elasticsearch CI run `50978226092` passed the Elasticsearch claim lifecycle E2E, unresolved conflict retention E2E, and Maker/Checker Elasticsearch E2E.
+- Runtime Core CI run `50978226096` passed.
+- The remaining Backend Windows job failed in `dual_check::tests::missing_assessments_are_insufficient`: 1,186 passed, 1 failed, 4 ignored. The assertion expected `Insufficient` but CrossCheck returned `Conditional`.
+- Root cause: CrossCheck treated both agents omitting an assessment for an evidence item identically to a one-sided assessment. That conflated "no assessment exists" with "independent assessment is incomplete".
+- Corrected the state handling:
+  - `(None, None)`: no assessment evidence exists, so do not manufacture a conflict; the claim remains Insufficient if no other evidence supports/contradicts it.
+  - exactly one assessment present: retain Conditional because Maker/Checker coverage is incomplete.
+  - both assessments present: preserve the existing agreement/disagreement and scope checks.
+- Existing regression `missing_checker_assessment_is_conditional_not_ignored` continues to protect the one-sided case; `missing_assessments_are_insufficient` protects the zero-assessment case.
+- Code fix committed on `crazy-ai/runtime-core`; fresh Backend/Elasticsearch and Runtime Core CI validation is pending.
+- Master was not modified. No Knowledge Sync or canonical Knowledge data operation was performed.
