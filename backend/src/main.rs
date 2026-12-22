@@ -10743,13 +10743,6 @@ async fn chat(
         Json(json!({ "error": "RuntimeCore generation failed", "details": error })),
     ))?;
     drop(ticket_guard);
-    let completion_tokens = stats.generated_tokens as i64;
-    let llm_inference_latency_ms = Some(
-        stats.prefill_duration.as_secs_f64() * 1000.0
-            + stats.decode_duration.as_secs_f64() * 1000.0,
-    );
-    let llm_tokens_per_second = (stats.decode_duration.as_secs_f64() > 0.0)
-        .then_some(stats.generated_tokens as f64 / stats.decode_duration.as_secs_f64());
     let body = json!({
         "id": format!("chatcmpl-{}", Uuid::new_v4()),
         "object": "chat.completion",
