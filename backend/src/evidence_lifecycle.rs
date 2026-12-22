@@ -302,6 +302,7 @@ impl EvidenceLifecycle {
             decision.status,
             ClaimDecisionStatus::Supported | ClaimDecisionStatus::Contradicted
         );
+        let evidence_ids = decision.evidence_ids.clone();
         state.decision = Some(decision.clone());
         if resolved {
             state.state = ClaimLifecycleState::Resolved;
@@ -309,7 +310,7 @@ impl EvidenceLifecycle {
                 &decision.claim_id,
                 ClaimLifecycleState::Resolved,
                 EvidenceLifecycleEvent::ClaimResolved,
-                decision.evidence_ids,
+                evidence_ids,
                 "Claim decision is terminal; temporary claim payloads may now be reclaimed.",
             );
         } else {
@@ -318,7 +319,7 @@ impl EvidenceLifecycle {
                 &decision.claim_id,
                 ClaimLifecycleState::Conflict,
                 EvidenceLifecycleEvent::ConflictDetected,
-                decision.evidence_ids,
+                evidence_ids,
                 "Claim remains conditional or insufficient; retain bounded conflict evidence.",
             );
         }
