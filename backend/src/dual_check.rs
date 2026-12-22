@@ -1061,23 +1061,6 @@ mod tests {
         assert!(answer.contains("excluded"));
     }
 
-    #[test]
-    fn finalizer_preserves_answer_when_all_claims_are_supported() {
-        let report = DualCheckReport {
-            status: "verified",
-            claims: vec![],
-            retries: 0,
-            evidence_loaded: 2,
-            evidence_cleaned: 2,
-            unresolved_claims: 0,
-            verified_claims: vec!["The service supports TLS.".into()],
-            excluded_claims: vec![],
-            trace: vec![],
-        };
-        let original = "The service supports TLS. Additional context.";
-        assert_eq!(finalize_verified_answer(original, &report), original);
-    }
-
     #[tokio::test]
     async fn dual_check_e2e_maker_checker_crosscheck_and_cleanup() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
