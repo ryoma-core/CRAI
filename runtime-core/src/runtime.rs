@@ -757,6 +757,46 @@ mod tests {
         assert_eq!(actual, vec!["model-a".to_owned(), "model-b".to_owned()]);
     }
 
+    struct ExternallyManagedBackend;
+    impl InferenceBackend for ExternallyManagedBackend {
+        fn kind(&self) -> BackendKind { BackendKind::Custom }
+        fn capabilities(&self) -> BackendCapabilities { BackendCapabilities::default() }
+        fn load<'a>(&'a self, _model: &'a ModelSpec) -> BackendFuture<'a, ()> {
+            Box::pin(async { Err(BackendError::new("external model must not be loaded twice")) })
+        }
+        fn adopt_loaded_model<'a>(&'a self, _model: &'a ModelSpec) -> BackendFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn unload<'a>(&'a self, _model_id: &'a str) -> BackendFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn generate<'a>(
+            &'a self,
+            _request: GenerationRequest,
+            _cancellation: CancellationFlag,
+            sink: &'a mut dyn TokenSink,
+        ) -> BackendFuture<'a, ExecutionStats> {
+            Box::pin(async move {
+                sink.push(GenerationEvent::Finished)?;
+                Ok(ExecutionStats::default())
+            })
+        }
+    }
+
+    #[test]
+    fn runtime_adopts_external_model_without_issuing_duplicate_load() {
+        let runtime = RuntimeCore::new(
+            Arc::new(ExternallyManagedBackend),
+            SchedulerConfig { max_queued_requests: 8, ..Default::default() },
+            ResourceBudget::new(8 * 1024 * 1024, 4 * 1024 * 1024, 1024 * 1024),
+        ).unwrap();
+        let adopted = block_on(runtime.adopt_ready_model(model())).unwrap();
+        assert_eq!(adopted.state, ModelState::Ready { generation: 1 });
+        assert_eq!(runtime.snapshot().loaded_models, 1);
+        runtime.submit("test-model", request("adopted-model-request"), RequestClass::InteractiveChat).unwrap();
+        block_on(runtime.run_next(&mut VecSink::default())).unwrap().unwrap();
+    }
+
     #[test]
     fn context_prompt_reaches_legacy_backend_adapter() {
         let captured = Arc::new(Mutex::new(None));
