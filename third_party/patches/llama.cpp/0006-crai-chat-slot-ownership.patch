@@ -1,0 +1,37 @@
+diff --git a/tools/server/server-task.cpp b/tools/server/server-task.cpp
+index 0000000..0000000 100644
+--- a/tools/server/server-task.cpp
++++ b/tools/server/server-task.cpp
+@@ -438,2 +438,3 @@
+         {"usage",              usage_json_oaicompat()},
+-        {"id", oaicompat_cmpl_id}
++        {"id", oaicompat_cmpl_id},
++        {"id_slot", id_slot}
+@@ -1137,5 +1137,6 @@
+             {"created", t},
+             {"id", oaicompat_cmpl_id},
++            {"id_slot", id_slot},
+             {"model", oaicompat_model},
+             {"system_fingerprint", std::string(llama_build_info())},
+             {"object", "chat.completion.chunk"},
+@@ -471,5 +472,6 @@
+             {"created", t},
+             {"id", oaicompat_cmpl_id},
++            {"id_slot", id_slot},
+             {"model", oaicompat_model},
+             {"system_fingerprint", std::string(llama_build_info())},
+             {"object", "chat.completion.chunk"},
+@@ -487,5 +489,6 @@
+         {"created",            t},
+         {"id",                 oaicompat_cmpl_id},
++        {"id_slot",            id_slot},
+         {"model",              oaicompat_model},
+         {"system_fingerprint", std::string(llama_build_info())},
+         {"object",             "chat.completion.chunk"},
+@@ -499,5 +502,6 @@
+             {"created",            t},
+             {"id",                 oaicompat_cmpl_id},
++            {"id_slot",            id_slot},
+             {"model",              oaicompat_model},
+             {"system_fingerprint", std::string(llama_build_info())},
+             {"object",             "chat.completion.chunk"},
