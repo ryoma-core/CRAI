@@ -54,10 +54,7 @@ impl InferenceBackend for LlamaCppHttpAdapter {
     }
 
     fn capabilities(&self) -> BackendCapabilities {
-        BackendCapabilities {
-            structured_output: true,
-            ..BackendCapabilities::default()
-        }
+        BackendCapabilities::default()
     }
 
     fn load<'a>(&'a self, model: &'a ModelSpec) -> BackendFuture<'a, ()> {
@@ -157,8 +154,8 @@ impl InferenceBackend for LlamaCppHttpAdapter {
             Ok(ExecutionStats {
                 prompt_tokens,
                 generated_tokens,
-                time_to_first_token: Some(total_duration),
-                prefill_duration: total_duration,
+                time_to_first_token: None,
+                prefill_duration: Default::default(),
                 decode_duration: Default::default(),
                 total_duration,
             })
@@ -189,6 +186,6 @@ mod tests {
         assert!(!capabilities.continuous_batching);
         assert!(!capabilities.paged_kv_cache);
         assert!(!capabilities.kv_cache_telemetry);
-        assert!(capabilities.structured_output);
+        assert!(!capabilities.structured_output);
     }
 }
