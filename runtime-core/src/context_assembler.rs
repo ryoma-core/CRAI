@@ -406,7 +406,7 @@ mod tests {
     fn rejected_candidate_rolls_back_before_later_evidence() {
         let asm = ContextAssembler::new(
             ContextAssemblyConfig {
-                context_window_tokens: 64,
+                context_window_tokens: 128,
                 generation_reserve_tokens: 8,
                 max_evidence_bytes: 128,
                 max_prompt_bytes: 2048,
@@ -460,7 +460,17 @@ mod tests {
     #[test]
     fn spill_remains_reserved_until_context_drop() {
         let dir = std::env::temp_dir().join(format!("crai-context-{}", std::process::id()));
-        let mgr = manager(Some(dir.clone()));
+        let mgr = WorkingSetManager::new(WorkingSetConfig {
+            max_active_requests: 4,
+            max_buffers_per_request: 4,
+            max_buffer_bytes: 4096,
+            max_request_memory_bytes: 64,
+            max_total_memory_bytes: 64,
+            max_request_spill_bytes: 4096,
+            max_total_spill_bytes: 8192,
+            spill_directory: Some(dir.clone()),
+        })
+        .unwrap();
         let asm = ContextAssembler::new(cfg(), mgr.clone()).unwrap();
         let ctx = asm
             .assemble(
