@@ -813,13 +813,16 @@ impl RuntimeCore {
         &self,
         sink: &dyn BatchTokenSink,
     ) -> Result<Vec<(ScheduledRequest, Result<ExecutionStats, RuntimeError>)>, RuntimeError> {
-        let scan_limit = self
-            .batch_planner
-            .max_active_sequences()
-            .saturating_mul(8)
-            .max(1);
         let (model_id, mut selected) = {
             let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+            let available = self
+                .batch_planner
+                .max_active_sequences()
+                .saturating_sub(state.in_flight.len());
+            if available == 0 {
+                return Ok(Vec::new());
+            }
+            let scan_limit = available.saturating_mul(8).max(1);
             let mut model_id: Option<String> = None;
             let mut selected = Vec::new();
             let mut skipped_models = Vec::new();
