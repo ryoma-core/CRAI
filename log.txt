@@ -1711,3 +1711,14 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Extended the adapter integration test with a mock llama.cpp server that verifies `cache_prompt=true`, emits an SSE event containing `id_slot`, and validates that active-slot eviction is rejected while idle-slot eviction succeeds and clears ownership.
 - Updated the architecture audit to reflect request-level slot ownership.
 - Stage 2 remains unvalidated against the actual pinned CUDA server; no CI has been started.
+
+
+## RuntimeCore KV backend contract integration (2026-12-22)
+
+- Added backend-neutral `BackendKvCacheSnapshot` and `BackendKvSequenceSnapshot` contracts to RuntimeCore.
+- Added `InferenceBackend::kv_cache_snapshot` and `evict_idle_kv_sequence` extension points with safe unsupported defaults.
+- Implemented the contract in `LlamaCppHttpAdapter` using instrumented `/props`, `/slots`, and guarded idle-slot erase.
+- Added RuntimeCore APIs `backend_kv_cache_snapshot` and `evict_idle_kv_sequence`, both gated on model readiness.
+- Backend Chat telemetry collection now goes through RuntimeCore's backend contract instead of reaching into llama.cpp HTTP endpoints directly.
+- Added RuntimeCore lifecycle tests for KV snapshot and eviction contract behavior.
+- Physical K/V allocation remains owned by llama.cpp/ggml CUDA context; load/unload lifecycle is the allocate/release boundary. The Rust metadata pool is not represented as the physical tensor allocator.
