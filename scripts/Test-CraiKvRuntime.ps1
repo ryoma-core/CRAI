@@ -23,7 +23,10 @@ function Get-KvTelemetry {
         $currentProps = Invoke-RestMethod -Method Get -Uri "$BaseUrl/props" -TimeoutSec 15
         return $currentProps.crai_native_telemetry.kv
     } catch {
-        $statusCode = $_.Exception.Response.StatusCode.value__
+        $statusCode = $null
+        if ($null -ne $_.Exception.Response -and $null -ne $_.Exception.Response.StatusCode) {
+            $statusCode = [int]$_.Exception.Response.StatusCode
+        }
         if ($statusCode -in @(404, 405, 501)) { return $null }
         throw
     }
