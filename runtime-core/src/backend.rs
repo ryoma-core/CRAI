@@ -158,6 +158,27 @@ pub struct ExecutionStats {
     pub total_duration: Duration,
 }
 
+/// Physical KV state observed from an inference backend.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BackendKvSequenceSnapshot {
+    pub sequence_id: u64,
+    pub active: bool,
+    pub prompt_tokens: u64,
+    pub cached_prompt_tokens: u64,
+    pub generated_tokens: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BackendKvCacheSnapshot {
+    pub capacity_bytes: u64,
+    pub occupied_bytes_estimate: u64,
+    pub occupied_cells: u64,
+    pub total_cells: u64,
+    pub active_sequences: Option<u64>,
+    pub resident_sequences: Option<u64>,
+    pub sequences: Vec<BackendKvSequenceSnapshot>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BackendError {
     message: String,
@@ -249,6 +270,27 @@ pub trait InferenceBackend: Send + Sync {
                 .await;
             drop(context);
             result
+        })
+    }
+
+    /// Returns physical KV allocator state when the backend exposes it.
+    fn kv_cache_snapshot<'a>(
+        &'a self,
+        _model_id: &'a str,
+    ) -> BackendFuture<'a, Option<BackendKvCacheSnapshot>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Evicts a backend-owned KV sequence only when the backend confirms it is idle.
+    fn evict_idle_kv_sequence<'a>(
+        &'a self,
+        _model_id: &'a str,
+        _sequence_id: u64,
+    ) -> BackendFuture<'a, u64> {
+        Box::pin(async {
+            Err(BackendError::new(
+                "backend does not support explicit KV sequence eviction",
+            ))
         })
     }
 
