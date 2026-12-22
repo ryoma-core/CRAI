@@ -1470,3 +1470,14 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Added docs/engineering/RUNTIME_CORE_GAP_AUDIT.md to distinguish implemented control-plane contracts from production backend integrations and physical resource execution.
 - The audit records exact boundaries for KV backing, pinned/CUDA transfer providers, conversation/session binding, observed telemetry, spill recovery, batch dispatch, llama.cpp adapter integration, and Windows acceptance evidence.
 - Commit: 4686c6fff4a760e41bc69a3c19e997382bdcad34.
+
+
+## 2026-12-22 RuntimeCore conversation-slot integration
+
+- Added submit_with_session so callers can provide an explicit conversation identity without changing the existing GenerationRequest wire contract.
+- Conversation slots are acquired at dispatch time rather than enqueue time, preventing queued requests from pinning the bounded slot pool.
+- When a slot is unavailable, RuntimeCore restores the request to pending and the scheduler requeues the original ticket while preserving its original wait age; no request payload is lost.
+- On successful backend completion, the slot receives the backend-reported prompt plus generated token count and is released by RAII. The token count is a backend execution statistic, not proof of reusable backend KV state; actual prefix reuse remains an adapter integration gate.
+- Added tests for session slot reuse and invalid session identity. Scheduler ticket/age restoration has its own regression test.
+- Commits: 596298c2121b43ad4fc2e825bd602b558c94e803, bed053eb60387cdb0aee90fe6242cd8daaed3fa2, fb47a930a1201f5cc9450e9a97d52024484ec99c.
+- Validation: pending Runtime Core Windows CI.
