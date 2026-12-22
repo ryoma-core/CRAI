@@ -1042,3 +1042,12 @@ Date: 2026-12-18
 - A follow-up source review found two missing imports that were not part of rustfmt's diagnostics and would have blocked compilation after the formatting gate: `RequestContext` was referenced in `runtime.rs` without importing it, and `context_assembler.rs` used `std::io` plus the `Write` trait without importing them.
 - Added `context_assembler::RequestContext` to RuntimeCore imports and `use std::io::{self, Write};` to the context assembler.
 - These are compile-readiness corrections, not verified compile fixes; Windows CI has not yet run against the updated HEAD. Unit tests and Clippy remain pending.
+
+
+## RuntimeCore model context-window admission guard (2026-12-22)
+
+- Source review identified a correctness gap: ContextAssembler enforces its configured token budget, but RuntimeCore previously did not verify that the assembled prompt estimate plus `max_new_tokens` fit the loaded ModelSpec `context_tokens`.
+- Added `RuntimeError::ContextBudgetExceeded` and an admission check in `submit_inner` before scheduler enqueue. The check uses a widened `u64` sum to avoid integer overflow and rejects requests that exceed the loaded model's declared context window.
+- Added a unit test that assembles a prompt within an 8192-token assembly budget, submits it to a 4096-token model, expects `ContextBudgetExceeded`, and verifies that the rejected request's WorkingSet reservation is released.
+- This check is specific to context-backed requests because inline prompts do not currently carry a tokenizer-derived token estimate. It is conservative when using `Utf8ByteUpperBound`; a model-specific tokenizer estimator should be supplied by the eventual backend integration.
+- The code and test are authored but remain uncompiled/unexecuted until a fresh Windows CI run is available.
