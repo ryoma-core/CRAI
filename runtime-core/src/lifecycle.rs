@@ -356,6 +356,18 @@ mod tests {
         assert_eq!(state.generation, 1);
     }
     #[test]
+    fn external_adoption_marks_model_ready_and_advances_generation() {
+        let lifecycle = ModelLifecycle::new();
+        let adopted = lifecycle.adopt_ready("externally-loaded").unwrap();
+        assert_eq!(adopted.state, ModelState::Ready { generation: 1 });
+        assert_eq!(lifecycle.snapshot("externally-loaded").unwrap(), adopted);
+        assert_eq!(
+            lifecycle.adopt_ready("externally-loaded").unwrap_err(),
+            LifecycleError::ModelAlreadyReady("externally-loaded".into())
+        );
+    }
+
+    #[test]
     fn concurrent_load_is_rejected() {
         let lifecycle = ModelLifecycle::new();
         let _op = lifecycle.begin_load("qwen").unwrap();
