@@ -9070,6 +9070,66 @@ async fn chat(
         // Elasticsearch search has selected it. The complete retrieval result
         // remains IDs/scores; full top-K Chunk bodies are not retained.
         let mut retrieval_candidate_count = ranked_chunk_refs.len() + archive_chunks.len();
+        // Shadow lifecycle inventory mirrors the IDs already selected by the
+        // authoritative retrieval path. It does not add another retrieval,
+        // trigger Knowledge Sync, or alter the live answer context.
+        if !candidate_ids.is_empty() {
+            let shadow_claim = evidence_contract::Claim {
+                claim_id: format!(
+                    "retrieval-{}",
+                    query_execution_id.as_deref().unwrap_or("unscoped")
+                ),
+                text: retrieval_query.chars().take(
+                    evidence_contract::MAX_CLAIM_TEXT_CHARS
+                ).collect(),
+                scope: active_generation_id.clone(),
+                required_conditions: Vec::new(),
+            };
+            if evidence_contract::validate_claims(&[shadow_claim.clone()]).is_ok() {
+                let mut lifecycle = evidence_lifecycle::EvidenceLifecycle::new(
+                    vec![shadow_claim.clone()],
+                    evidence_lifecycle::ClaimLifecycleConfig::default(),
+                );
+                if let Ok(mut lifecycle) = lifecycle {
+                    let mut staged = 0usize;
+                    for chunk_id in candidate_ids.iter().take(8) {
+                        let Some(chunk) = archive_chunks
+                            .iter()
+                            .chain(std::iter::empty())
+                            .find(|chunk| &chunk.chunk_id == chunk_id)
+                        else {
+                            continue;
+                        };
+                        let reference = evidence_contract::EvidenceReference {
+                            evidence_id: format!("sha256:{}", chunk.chunk_id),
+                            chunk_id: chunk.chunk_id.clone(),
+                            document_id: chunk.document_id.clone(),
+                            source_family: chunk.document_id.clone(),
+                            content_hash: chunk.source_sha256.clone().unwrap_or_else(|| chunk.chunk_id.clone()),
+                            version: chunk.generation_id.clone(),
+                            environment: None,
+                            scope: active_generation_id.clone(),
+                            temporary_payload: true,
+                        };
+                        if lifecycle.add_evidence(&shadow_claim.claim_id, reference).unwrap_or(false) {
+                            staged += 1;
+                        }
+                    }
+                    evidence_lifecycle_shadow_summary = Some(json!({
+                        "mode": "shadow_only",
+                        "claim_id": shadow_claim.claim_id,
+                        "candidate_count": candidate_ids.len(),
+                        "shadow_evidence_count": staged,
+                        "knowledge_sync_triggered": false,
+                        "live_answer_modified": false,
+                        "state": "evidence_gathering"
+                    }));
+                    eprintln!(
+                        "Evidence lifecycle shadow inventory staged {staged} existing candidate references."
+                    );
+                }
+            }
+        }
         let candidate_ids = if workspace_evidence_candidate_ids.is_empty() {
             let mut ids = ranked_chunk_refs
                 .iter()
