@@ -453,7 +453,8 @@ impl VerificationContext {
                 ),
             });
         }
-        for result in &self.results {
+        let trace_results = self.results.clone();
+        for result in &trace_results {
             self.record_trace(
                 "claim_evaluated",
                 Some(result.claim_id.clone()),
