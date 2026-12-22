@@ -11,7 +11,8 @@ use crate::{
     batching::BatchPlanner,
     budget::ResourceBudget,
     context_assembler::RequestContext,
-    kv_cache::{KvCacheError, KvCachePool, KvCacheSnapshot, KvSequenceLease},
+    kv_cache::{KvBackingAllocator, KvCacheError, KvCachePool, KvCacheSnapshot, KvSequenceLease},
+    prefix_cache::{KvPrefixCache, KvPrefixCacheSnapshot},
     lifecycle::{
         LifecycleError, ModelLifecycle, ModelOperation, ModelOperationKind, ModelSnapshot,
         ModelState,
@@ -49,6 +50,7 @@ struct RuntimeState {
     pending: HashMap<RequestTicket, QueuedRuntimeRequest>,
     in_flight: HashMap<RequestTicket, InFlightRequest>,
     kv_pools: HashMap<String, KvCachePool>,
+    kv_prefix_caches: HashMap<String, KvPrefixCache>,
 }
 
 /// Coordinates model lifecycle, admission, scheduling, and backend execution.
@@ -83,6 +85,7 @@ pub enum RuntimeError {
     KvCache(KvCacheError),
     ConversationSlot(ConversationSlotError),
     KvCacheAlreadyConfigured(String),
+    KvPrefixCacheNotConfigured(String),
     KvCacheBusy {
         model_id: String,
         active_sequences: usize,
@@ -109,6 +112,7 @@ impl std::fmt::Display for RuntimeError {
             Self::KvCache(error) => write!(f, "KV cache error: {error}"),
             Self::ConversationSlot(error) => write!(f, "conversation slot error: {error}"),
             Self::KvCacheAlreadyConfigured(id) => write!(f, "KV cache pool is already configured for model: {id}"),
+            Self::KvPrefixCacheNotConfigured(id) => write!(f, "KV prefix cache is not configured for model: {id}"),
             Self::KvCacheBusy { model_id, active_sequences } => write!(
                 f, "cannot unload model {model_id}: {active_sequences} KV sequence leases are still active"
             ),
@@ -153,6 +157,7 @@ pub struct RuntimeSnapshot {
     pub conversation_slots: Vec<ConversationSlotSnapshot>,
     pub transfers: TransferSnapshot,
     pub kv_caches: HashMap<String, KvCacheSnapshot>,
+    pub kv_prefix_caches: HashMap<String, KvPrefixCacheSnapshot>,
 }
 
 struct InFlightGuard {
@@ -382,6 +387,101 @@ impl RuntimeCore {
         Ok(())
     }
 
+    /// Creates a model-specific KV pool using the inference backend's actual
+    /// allocation provider. The provider owns device allocation and release.
+    pub fn register_kv_cache_pool_with_allocator(
+        &self,
+        model_id: &str,
+        block_tokens: u32,
+        block_count: usize,
+        bytes_per_token: u64,
+        allocator: &dyn KvBackingAllocator,
+    ) -> Result<(), RuntimeError> {
+        let pool = KvCachePool::new_with_allocator(
+            block_tokens,
+            block_count,
+            bytes_per_token,
+            allocator,
+        )?;
+        self.register_kv_cache_pool(model_id, pool)
+    }
+
+    /// Installs a bounded prefix cache for a model that already has a KV pool.
+    pub fn register_kv_prefix_cache(
+        &self,
+        model_id: &str,
+        capacity: usize,
+    ) -> Result<(), RuntimeError> {
+        let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+        let model = self.lifecycle.snapshot(model_id)?;
+        if !matches!(model.state, ModelState::Ready { .. }) {
+            return Err(RuntimeError::ModelNotReady(model_id.to_owned()));
+        }
+        if !state.kv_pools.contains_key(model_id) {
+            return Err(RuntimeError::ModelNotReady(model_id.to_owned()));
+        }
+        if state.kv_prefix_caches.contains_key(model_id) {
+            return Err(RuntimeError::KvPrefixCacheNotConfigured(format!(
+                "{model_id} (already configured)"
+            )));
+        }
+        state
+            .kv_prefix_caches
+            .insert(model_id.to_owned(), KvPrefixCache::new(capacity));
+        Ok(())
+    }
+
+    /// Retains an immutable, block-aligned prefix in the model's bounded LRU cache.
+    pub fn cache_kv_prefix(
+        &self,
+        model_id: &str,
+        key: impl Into<String>,
+        source: &KvSequenceLease,
+        prefix_tokens: u64,
+    ) -> Result<Option<String>, RuntimeError> {
+        let state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+        let model = self.lifecycle.snapshot(model_id)?;
+        if !matches!(model.state, ModelState::Ready { .. }) {
+            return Err(RuntimeError::ModelNotReady(model_id.to_owned()));
+        }
+        let cache = state
+            .kv_prefix_caches
+            .get(model_id)
+            .ok_or_else(|| RuntimeError::KvPrefixCacheNotConfigured(model_id.to_owned()))?;
+        cache.insert(key, source, prefix_tokens).map_err(RuntimeError::KvCache)
+    }
+
+    /// Acquires an independent sequence lease sharing a cached prefix.
+    pub fn acquire_kv_prefix(
+        &self,
+        model_id: &str,
+        key: &str,
+        sequence_id: impl Into<String>,
+    ) -> Result<Option<KvSequenceLease>, RuntimeError> {
+        let state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+        let model = self.lifecycle.snapshot(model_id)?;
+        if !matches!(model.state, ModelState::Ready { .. }) {
+            return Err(RuntimeError::ModelNotReady(model_id.to_owned()));
+        }
+        let cache = state
+            .kv_prefix_caches
+            .get(model_id)
+            .ok_or_else(|| RuntimeError::KvPrefixCacheNotConfigured(model_id.to_owned()))?;
+        cache.acquire(key, sequence_id).map_err(RuntimeError::KvCache)
+    }
+
+    pub fn kv_prefix_cache_snapshot(
+        &self,
+        model_id: &str,
+    ) -> Result<KvPrefixCacheSnapshot, RuntimeError> {
+        let state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+        state
+            .kv_prefix_caches
+            .get(model_id)
+            .map(KvPrefixCache::snapshot)
+            .ok_or_else(|| RuntimeError::KvPrefixCacheNotConfigured(model_id.to_owned()))
+    }
+
     /// Allocates logical sequence blocks under the same admission gate used by
     /// unload, preventing a new KV lease from racing model teardown.
     pub fn allocate_kv_sequence(
@@ -444,7 +544,7 @@ impl RuntimeCore {
 
     pub async fn unload_model(&self, model_id: &str) -> Result<ModelSnapshot, RuntimeError> {
         let operation = {
-            let state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+            let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
             let pending = state
                 .pending
                 .values()
@@ -455,6 +555,11 @@ impl RuntimeCore {
                 .any(|request| request.model_id == model_id);
             if pending || running {
                 return Err(RuntimeError::ModelBusy(model_id.to_owned()));
+            }
+            // Cache-owned idle prefix leases are discarded before checking the
+            // pool. Leases acquired by active requests remain alive and block unload.
+            if let Some(cache) = state.kv_prefix_caches.get(model_id) {
+                cache.clear();
             }
             if let Some(pool) = state.kv_pools.get(model_id) {
                 let active_sequences = pool.snapshot().active_sequences;
@@ -475,6 +580,7 @@ impl RuntimeCore {
                 let snapshot = operation.complete(Ok(()))?;
                 state.models.remove(model_id);
                 state.kv_pools.remove(model_id);
+                state.kv_prefix_caches.remove(model_id);
                 Ok(snapshot)
             }
             Err(error) => {
@@ -754,6 +860,11 @@ impl RuntimeCore {
                 .kv_pools
                 .iter()
                 .map(|(model_id, pool)| (model_id.clone(), pool.snapshot()))
+                .collect(),
+            kv_prefix_caches: state
+                .kv_prefix_caches
+                .iter()
+                .map(|(model_id, cache)| (model_id.clone(), cache.snapshot()))
                 .collect(),
         }
     }
