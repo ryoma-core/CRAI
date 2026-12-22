@@ -205,6 +205,19 @@ impl RequestScheduler {
         Ok(())
     }
 
+    /// Removes one specific queued request without disturbing other workers.
+    pub fn dequeue_ticket(&self, ticket: RequestTicket) -> Option<ScheduledRequest> {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let index = state.requests.iter().position(|request| request.ticket == ticket)?;
+        let request = state.requests.swap_remove(index);
+        Some(ScheduledRequest {
+            ticket: request.ticket,
+            request_id: request.request_id,
+            class: request.class,
+            waited: Instant::now().saturating_duration_since(request.enqueued_at),
+        })
+    }
+
     pub fn cancel(&self, ticket: RequestTicket) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let Some(i) = state.requests.iter().position(|r| r.ticket == ticket) else {
