@@ -1043,7 +1043,7 @@ impl PinnedHostBuffer {
             event: Mutex::new(CudaTransferEventState::default()),
             event_ready: Condvar::new(),
         });
-        let lease = transfers.begin(TransferDirection::HostToDevice, bytes, resources)?;
+        let lease = transfers.begin(TransferDirection::HostToDevice, bytes, resources.clone())?;
         // Publish submitted ownership before entering the backend. This removes
         // a fallible bookkeeping step after DMA may already have been queued.
         lease.mark_submitted()?;
