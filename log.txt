@@ -1660,3 +1660,20 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Fix: initialized the third fixture with its own local LlamaCppHttpAdapter, RuntimeCore, shared endpoint URL, and runtime_model_registration mutex. Re-scanned all AppState initializers in backend/src/main.rs: all three direct initializers now include RuntimeCore fields.
 - Fix commit: edad41cda82cdd32e13558cfcd964433a9bca52c.
 - Validation: the corrected source has been committed. New CI results are pending; no pass is claimed yet.
+
+
+## RuntimeCore actual KV cache integration progress (2026-12-22)
+
+- Scope: Stage 2 implementation. CI has intentionally not been started yet; user requested CI only after the numbered stage is implemented.
+- Added `runtime-core/src/prefix_cache.rs`: bounded LRU prefix lease cache with block-aligned prefix validation, shared sequence leases, hit/miss/eviction counters, invalidation, and tests proving an eviction does not invalidate a live fork.
+- Added explicit prefix cache errors and exported the new API from RuntimeCore.
+- Added physical KV allocator telemetry parsing to `backend/src/llama_cpp_adapter.rs`. The adapter reads the CRAI-instrumented llama.cpp `/props` response and validates capacity/usage and occupied/total cell invariants.
+- Added llama-server slot observation parsing from `GET /slots`, exposing real backend slot IDs, processing state, prompt/cached token counts, context size, and generated-token counts.
+- Added safe idle-slot eviction through `POST /slots?id_slot={id}&action=erase`; the adapter checks that the slot is not processing before requesting erase.
+- Chat generation now explicitly sets `cache_prompt=true`, so actual token-prefix matching and KV reuse remain owned by llama.cpp rather than the Rust metadata allocator.
+- RuntimeCore telemetry now records backend-observed KV capacity, used bytes, occupied/total cells, active sequences, and resident sequences. Collection is asynchronous after successful Chat generation and does not delay the response.
+- Added a fifth pinned llama.cpp patch to allow slot erase without requiring `--slot-save-path`; save/restore still requires that path. Updated the lock file patch series.
+- Added `scripts/Build-CraiLlamaCpp.ps1` to checkout the pinned llama.cpp commit, apply the complete CRAI patch series, configure CUDA + llama-server with Visual Studio 2022, and build the server.
+- Updated `docs/engineering/RUNTIME_CORE_GAP_AUDIT.md` with implementation and acceptance boundaries.
+- Important boundary: physical K/V CUDA allocation and release are performed by llama.cpp/ggml during context/model lifecycle. CRAI intentionally does not allocate a separate CUDA buffer and misrepresent it as the engine's KV tensors. The Rust `KvCachePool` remains an ownership/policy allocator unless a concrete native allocator is supplied.
+- Not yet validated: applying all patches and building the pinned llama.cpp CUDA server on the target Windows/CUDA host; observing real `/props` telemetry against a live model; enabling `/slots` with `--slots`; and full integration tests. No CI run has been started for Stage 2.
