@@ -1230,6 +1230,77 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct BatchEventCapture(Arc<Mutex<Vec<(String, GenerationEvent)>>>);
+    impl BatchTokenSink for BatchEventCapture {
+        fn push(&self, request_id: &str, event: GenerationEvent) -> Result<(), BackendError> {
+            self.0
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .push((request_id.to_owned(), event));
+            Ok(())
+        }
+    }
+
+    struct BatchCaptureBackend(Arc<Mutex<Vec<(String, WorkPhase, usize)>>>);
+    impl InferenceBackend for BatchCaptureBackend {
+        fn kind(&self) -> BackendKind {
+            BackendKind::Custom
+        }
+        fn capabilities(&self) -> BackendCapabilities {
+            BackendCapabilities {
+                streaming: true,
+                cancellation: true,
+                continuous_batching: true,
+                ..Default::default()
+            }
+        }
+        fn load<'a>(&'a self, _model: &'a ModelSpec) -> BackendFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn unload<'a>(&'a self, _model_id: &'a str) -> BackendFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn generate<'a>(
+            &'a self,
+            _request: GenerationRequest,
+            _cancellation: CancellationFlag,
+            _sink: &'a mut dyn TokenSink,
+        ) -> BackendFuture<'a, ExecutionStats> {
+            Box::pin(async { Err(BackendError::new("single-request path should not be used")) })
+        }
+        fn generate_batch<'a>(
+            &'a self,
+            requests: Vec<BatchGenerationRequest>,
+            sink: &'a dyn BatchTokenSink,
+        ) -> BackendFuture<'a, Vec<crate::backend::BatchGenerationResult>> {
+            let captured = Arc::clone(&self.0);
+            Box::pin(async move {
+                let mut results = Vec::with_capacity(requests.len());
+                for item in requests {
+                    let request_id = item.request.request_id.clone();
+                    captured
+                        .lock()
+                        .unwrap_or_else(|poison| poison.into_inner())
+                        .push((request_id.clone(), item.phase, item.token_budget));
+                    let result = if item.cancellation.is_cancelled() {
+                        Err(BackendError::new("request cancelled"))
+                    } else {
+                        sink.push(&request_id, GenerationEvent::Token("batch-token".into()))?;
+                        sink.push(&request_id, GenerationEvent::Finished)?;
+                        Ok(ExecutionStats {
+                            prompt_tokens: item.token_budget as u64,
+                            generated_tokens: 1,
+                            ..Default::default()
+                        })
+                    };
+                    results.push(crate::backend::BatchGenerationResult { request_id, result });
+                }
+                Ok(results)
+            })
+        }
+    }
+
     struct FakeBackend;
     impl InferenceBackend for FakeBackend {
         fn kind(&self) -> BackendKind {
@@ -1401,6 +1472,46 @@ mod tests {
                 sink.push(GenerationEvent::Finished)?;
                 Ok(ExecutionStats::default())
             })
+        }
+    }
+
+    #[test]
+    fn runtime_batch_uses_scheduler_planner_and_request_scoped_events() {
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let runtime = RuntimeCore::new(
+            Arc::new(BatchCaptureBackend(Arc::clone(&captured))),
+            SchedulerConfig {
+                max_queued_requests: 16,
+                ..Default::default()
+            },
+            ResourceBudget::new(8 * 1024 * 1024, 4 * 1024 * 1024, 1024 * 1024),
+        )
+        .unwrap();
+        block_on(runtime.load_model(model())).unwrap();
+        for id in ["batch-a", "batch-b", "batch-c"] {
+            runtime
+                .submit("test-model", request(id), RequestClass::InteractiveChat)
+                .unwrap();
+        }
+
+        let events = BatchEventCapture::default();
+        let results = block_on(runtime.run_batch(&events)).unwrap();
+        assert_eq!(results.len(), 3);
+        assert!(results.iter().all(|(_, result)| result.is_ok()));
+        assert_eq!(runtime.snapshot().pending_requests, 0);
+        let dispatched = captured.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(dispatched.len(), 3);
+        assert!(dispatched.iter().all(|(_, phase, budget)| {
+            *phase == WorkPhase::Prefill && *budget > 0 && *budget <= 512
+        }));
+        let events = events.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        for id in ["batch-a", "batch-b", "batch-c"] {
+            assert!(events.iter().any(|(request_id, event)| {
+                request_id == id && *event == GenerationEvent::Token("batch-token".into())
+            }));
+            assert!(events.iter().any(|(request_id, event)| {
+                request_id == id && *event == GenerationEvent::Finished
+            }));
         }
     }
 
