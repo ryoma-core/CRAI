@@ -1750,3 +1750,12 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - The test expected `ModelNotReady` for an unknown model ID, but lifecycle lookup correctly returns the model-not-found error before a readiness state can be evaluated.
 - Root cause: the new test asserted the wrong error variant for a model that had not been registered.
 - Fix: assert that the pre-registration operation is rejected, then verify the registered/ready backend returns its default `None` snapshot and unsupported eviction error.
+
+
+## KV Stage 2 Backend CI formatting rebase failure (2026-12-22)
+
+- Workflow: Backend + Elasticsearch CI run 51005985209, Backend Windows job 157470249583.
+- The Backend job ran `cargo fmt --manifest-path backend/Cargo.toml --all`, committed its Backend formatting, then failed during rebase with `cannot rebase: You have unstaged changes`.
+- The run overlapped the RuntimeCore formatting workflow, which also modified/pushed RuntimeCore formatting. The Backend formatting command's `--all` scope can touch path-dependent crates, leaving unrelated worktree changes during the rebase.
+- This is a workflow coordination/scope issue, not a Rust compile/test failure. Backend test and Clippy validation on the earlier 0531068 commit later passed.
+- Fix direction: constrain the Backend formatting workflow to the Backend crate (remove unnecessary `--all` from its cargo fmt commands) so it cannot leave RuntimeCore formatting changes unstaged while rebasing.
