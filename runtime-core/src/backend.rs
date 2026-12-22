@@ -328,6 +328,17 @@ mod tests {
     }
 
     #[test]
+    fn structured_chat_preserves_tool_call_message_payloads() {
+        let assistant_tool_call = ChatMessage {
+            role: "assistant".into(),
+            content: String::new(),
+            raw_json: r#"{"role":"assistant","tool_calls":[{"id":"call-1","type":"function","function":{"name":"navigate","arguments":"{}"}}]}"#.into(),
+        };
+        assert!(assistant_tool_call.validate().is_ok());
+        assert!(assistant_tool_call.raw_json.contains("tool_calls"));
+    }
+
+    #[test]
     fn structured_chat_rejects_unsupported_roles_and_empty_content() {
         let invalid_role = ChatMessage {
             role: "root".into(),
