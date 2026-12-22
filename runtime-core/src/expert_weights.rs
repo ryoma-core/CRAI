@@ -43,12 +43,42 @@ impl std::fmt::Display for ExpertWeightError {
         match self {
             Self::ZeroFileSize => f.write_str("weight file size must be non-zero"),
             Self::EmptyTensorName => f.write_str("expert tensor name must not be empty"),
-            Self::EmptyExpert(id) => write!(f, "expert has no tensor ranges: layer {}, expert {}", id.layer_index, id.expert_index),
-            Self::ZeroTensorBytes(name) => write!(f, "expert tensor has zero or unknown byte length: {name}"),
-            Self::DuplicateExpert(id) => write!(f, "expert weight descriptor already exists: layer {}, expert {}", id.layer_index, id.expert_index),
-            Self::DuplicateTensorName { expert, tensor_name } => write!(f, "duplicate tensor {tensor_name} for layer {}, expert {}", expert.layer_index, expert.expert_index),
-            Self::UnknownExpert(id) => write!(f, "expert weight descriptor not found: layer {}, expert {}", id.layer_index, id.expert_index),
-            Self::TensorOutOfBounds { tensor_name, offset, byte_len, file_size } => write!(f, "tensor {tensor_name} range [{offset}, {}) exceeds weight file size {file_size}", offset.saturating_add(*byte_len)),
+            Self::EmptyExpert(id) => write!(
+                f,
+                "expert has no tensor ranges: layer {}, expert {}",
+                id.layer_index, id.expert_index
+            ),
+            Self::ZeroTensorBytes(name) => {
+                write!(f, "expert tensor has zero or unknown byte length: {name}")
+            }
+            Self::DuplicateExpert(id) => write!(
+                f,
+                "expert weight descriptor already exists: layer {}, expert {}",
+                id.layer_index, id.expert_index
+            ),
+            Self::DuplicateTensorName {
+                expert,
+                tensor_name,
+            } => write!(
+                f,
+                "duplicate tensor {tensor_name} for layer {}, expert {}",
+                expert.layer_index, expert.expert_index
+            ),
+            Self::UnknownExpert(id) => write!(
+                f,
+                "expert weight descriptor not found: layer {}, expert {}",
+                id.layer_index, id.expert_index
+            ),
+            Self::TensorOutOfBounds {
+                tensor_name,
+                offset,
+                byte_len,
+                file_size,
+            } => write!(
+                f,
+                "tensor {tensor_name} range [{offset}, {}) exceeds weight file size {file_size}",
+                offset.saturating_add(*byte_len)
+            ),
             Self::ArithmeticOverflow => f.write_str("expert tensor range arithmetic overflow"),
         }
     }
@@ -64,8 +94,13 @@ pub struct ExpertWeightManifest {
 }
 impl ExpertWeightManifest {
     pub fn new(file_size: u64) -> Result<Self, ExpertWeightError> {
-        if file_size == 0 { return Err(ExpertWeightError::ZeroFileSize); }
-        Ok(Self { file_size, experts: HashMap::new() })
+        if file_size == 0 {
+            return Err(ExpertWeightError::ZeroFileSize);
+        }
+        Ok(Self {
+            file_size,
+            experts: HashMap::new(),
+        })
     }
 
     pub fn register(
@@ -73,18 +108,34 @@ impl ExpertWeightManifest {
         expert: ExpertId,
         tensors: Vec<ExpertTensorRange>,
     ) -> Result<(), ExpertWeightError> {
-        if self.experts.contains_key(&expert) { return Err(ExpertWeightError::DuplicateExpert(expert)); }
-        if tensors.is_empty() { return Err(ExpertWeightError::EmptyExpert(expert)); }
+        if self.experts.contains_key(&expert) {
+            return Err(ExpertWeightError::DuplicateExpert(expert));
+        }
+        if tensors.is_empty() {
+            return Err(ExpertWeightError::EmptyExpert(expert));
+        }
 
         let mut names = HashSet::with_capacity(tensors.len());
         let mut total_bytes = 0u64;
         for tensor in &tensors {
-            if tensor.tensor_name.trim().is_empty() { return Err(ExpertWeightError::EmptyTensorName); }
-            if tensor.byte_len == 0 { return Err(ExpertWeightError::ZeroTensorBytes(tensor.tensor_name.clone())); }
-            if !names.insert(tensor.tensor_name.clone()) {
-                return Err(ExpertWeightError::DuplicateTensorName { expert, tensor_name: tensor.tensor_name.clone() });
+            if tensor.tensor_name.trim().is_empty() {
+                return Err(ExpertWeightError::EmptyTensorName);
             }
-            let end = tensor.offset.checked_add(tensor.byte_len).ok_or(ExpertWeightError::ArithmeticOverflow)?;
+            if tensor.byte_len == 0 {
+                return Err(ExpertWeightError::ZeroTensorBytes(
+                    tensor.tensor_name.clone(),
+                ));
+            }
+            if !names.insert(tensor.tensor_name.clone()) {
+                return Err(ExpertWeightError::DuplicateTensorName {
+                    expert,
+                    tensor_name: tensor.tensor_name.clone(),
+                });
+            }
+            let end = tensor
+                .offset
+                .checked_add(tensor.byte_len)
+                .ok_or(ExpertWeightError::ArithmeticOverflow)?;
             if end > self.file_size {
                 return Err(ExpertWeightError::TensorOutOfBounds {
                     tensor_name: tensor.tensor_name.clone(),
@@ -93,23 +144,38 @@ impl ExpertWeightManifest {
                     file_size: self.file_size,
                 });
             }
-            total_bytes = total_bytes.checked_add(tensor.byte_len).ok_or(ExpertWeightError::ArithmeticOverflow)?;
+            total_bytes = total_bytes
+                .checked_add(tensor.byte_len)
+                .ok_or(ExpertWeightError::ArithmeticOverflow)?;
         }
 
-        self.experts.insert(expert, ExpertWeightDescriptor { expert, tensors, total_bytes });
+        self.experts.insert(
+            expert,
+            ExpertWeightDescriptor {
+                expert,
+                tensors,
+                total_bytes,
+            },
+        );
         Ok(())
     }
 
-    pub fn file_size(&self) -> u64 { self.file_size }
+    pub fn file_size(&self) -> u64 {
+        self.file_size
+    }
     pub fn expert(&self, id: ExpertId) -> Result<&ExpertWeightDescriptor, ExpertWeightError> {
-        self.experts.get(&id).ok_or(ExpertWeightError::UnknownExpert(id))
+        self.experts
+            .get(&id)
+            .ok_or(ExpertWeightError::UnknownExpert(id))
     }
     pub fn expert_ids(&self) -> Vec<ExpertId> {
         let mut ids: Vec<_> = self.experts.keys().copied().collect();
         ids.sort_unstable();
         ids
     }
-    pub fn expert_count(&self) -> usize { self.experts.len() }
+    pub fn expert_count(&self) -> usize {
+        self.experts.len()
+    }
 }
 
 #[cfg(test)]
@@ -117,7 +183,11 @@ mod tests {
     use super::*;
 
     fn range(name: &str, offset: u64, byte_len: u64) -> ExpertTensorRange {
-        ExpertTensorRange { tensor_name: name.to_owned(), offset, byte_len }
+        ExpertTensorRange {
+            tensor_name: name.to_owned(),
+            offset,
+            byte_len,
+        }
     }
 
     #[test]
@@ -125,8 +195,18 @@ mod tests {
         let mut manifest = ExpertWeightManifest::new(1024).unwrap();
         let a = ExpertId::new(0, 2);
         let b = ExpertId::new(1, 2);
-        manifest.register(a, vec![range("blk.0.experts.2.up", 128, 256), range("blk.0.experts.2.down", 384, 128)]).unwrap();
-        manifest.register(b, vec![range("blk.1.experts.2.up", 512, 256)]).unwrap();
+        manifest
+            .register(
+                a,
+                vec![
+                    range("blk.0.experts.2.up", 128, 256),
+                    range("blk.0.experts.2.down", 384, 128),
+                ],
+            )
+            .unwrap();
+        manifest
+            .register(b, vec![range("blk.1.experts.2.up", 512, 256)])
+            .unwrap();
         assert_eq!(manifest.expert_count(), 2);
         assert_eq!(manifest.expert(a).unwrap().total_bytes, 384);
         assert_ne!(manifest.expert_ids()[0], manifest.expert_ids()[1]);
@@ -136,7 +216,10 @@ mod tests {
     fn rejects_ranges_outside_file() {
         let mut manifest = ExpertWeightManifest::new(100).unwrap();
         let result = manifest.register(ExpertId::new(0, 0), vec![range("expert", 90, 20)]);
-        assert!(matches!(result, Err(ExpertWeightError::TensorOutOfBounds { .. })));
+        assert!(matches!(
+            result,
+            Err(ExpertWeightError::TensorOutOfBounds { .. })
+        ));
     }
 
     #[test]
@@ -151,7 +234,13 @@ mod tests {
     #[test]
     fn rejects_duplicate_tensor_names_within_expert() {
         let mut manifest = ExpertWeightManifest::new(100).unwrap();
-        let result = manifest.register(ExpertId::new(0, 0), vec![range("same", 0, 10), range("same", 20, 10)]);
-        assert!(matches!(result, Err(ExpertWeightError::DuplicateTensorName { .. })));
+        let result = manifest.register(
+            ExpertId::new(0, 0),
+            vec![range("same", 0, 10), range("same", 20, 10)],
+        );
+        assert!(matches!(
+            result,
+            Err(ExpertWeightError::DuplicateTensorName { .. })
+        ));
     }
 }
