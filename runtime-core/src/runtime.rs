@@ -170,6 +170,31 @@ impl Drop for InFlightGuard {
     }
 }
 
+struct SessionSlotGuard {
+    lease: ConversationSlotLease,
+    completed: bool,
+}
+impl SessionSlotGuard {
+    fn new(lease: ConversationSlotLease) -> Self {
+        Self { lease, completed: false }
+    }
+
+    fn complete(mut self, cached_tokens: u64) {
+        if self.lease.set_cached_tokens(cached_tokens).is_ok() {
+            self.completed = true;
+        }
+    }
+}
+impl Drop for SessionSlotGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            // A dropped or failed generation may have partially mutated backend KV.
+            // Clear the cache claim before releasing the slot.
+            let _ = self.lease.set_cached_tokens(0);
+        }
+    }
+}
+
 struct ModelOperationGuard {
     lifecycle: ModelLifecycle,
     operation: Option<ModelOperation>,
@@ -440,7 +465,7 @@ impl RuntimeCore {
                     RequestClass::AssetAnalysis | RequestClass::KnowledgeProcessing => ConversationClass::SideRequest,
                 };
                 match self.conversation_slots.acquire(session_id, slot_class, std::time::Instant::now()) {
-                    Ok(lease) => Some(lease),
+                    Ok(lease) => Some(SessionSlotGuard::new(lease)),
                     Err(error) => {
                         state.pending.insert(scheduled.ticket, queued);
                         self.scheduler.requeue(scheduled.clone(), std::time::Instant::now())?;
@@ -479,19 +504,13 @@ impl RuntimeCore {
         let stats = match generation {
             Ok(stats) => stats,
             Err(error) => {
-                // A failed generation may have partially mutated backend KV state.
-                // Do not preserve a cached-token claim for a context that was not
-                // confirmed by successful backend completion.
-                if let Some(slot) = slot_lease.as_ref() {
-                    let _ = slot.set_cached_tokens(0);
-                }
                 self.telemetry.record_failed_request(cancellation.is_cancelled());
                 return Err(RuntimeError::Backend(error));
             }
         };
         if let Some(slot) = slot_lease {
             let cached_tokens = stats.prompt_tokens.saturating_add(stats.generated_tokens);
-            let _ = slot.set_cached_tokens(cached_tokens);
+            slot.complete(cached_tokens);
         }
         self.telemetry.record_request(RequestObservation {
             queue_wait: scheduled.waited,
