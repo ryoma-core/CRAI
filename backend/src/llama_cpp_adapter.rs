@@ -721,7 +721,7 @@ mod tests {
                 post(|| async {
                     (
                         [(header::CONTENT_TYPE, "text/event-stream")],
-                        "data: {\\"id_slot\\":1,\\"choices\\":[{\\"delta\\":{\\"content\\":\\"kv\\\"}}]}\\n\\ndata: [DONE]\\n\\n",
+                        "data: {\"id_slot\":1,\"choices\":[{\"delta\":{\"content\":\"kv\"}}]}\n\ndata: [DONE]\n\n",
                     )
                 }),
             );
