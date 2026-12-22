@@ -272,8 +272,11 @@ fn cross_check(
                 .is_some_and(|(claim_scope, evidence_scope)| {
                     !claim_scope.eq_ignore_ascii_case(evidence_scope)
                 });
-            if !m.scope_matches || !m.directly_relevant || deterministic_scope_mismatch {
+            if !m.scope_matches || deterministic_scope_mismatch {
                 conditional = true;
+                continue;
+            }
+            if !m.directly_relevant {
                 continue;
             }
             match m.polarity {
@@ -291,22 +294,23 @@ fn cross_check(
             .iter()
             .map(|e| e.source_family.clone())
             .collect::<HashSet<_>>();
-        let (status, selected) =
-            if !support_families.is_empty() && contradiction_families.is_empty() {
-                (ClaimDecisionStatus::Supported, supports)
-            } else if support_families.is_empty() && !contradiction_families.is_empty() {
-                (ClaimDecisionStatus::Contradicted, contradictions)
-            } else if !support_families.is_empty() && !contradiction_families.is_empty() {
-                conditional = true;
-                (
-                    ClaimDecisionStatus::Conditional,
-                    supports.into_iter().chain(contradictions).collect(),
-                )
-            } else if conditional {
-                (ClaimDecisionStatus::Conditional, Vec::new())
-            } else {
-                (ClaimDecisionStatus::Insufficient, Vec::new())
-            };
+        let (status, selected) = if conditional {
+            (
+                ClaimDecisionStatus::Conditional,
+                supports.into_iter().chain(contradictions).collect(),
+            )
+        } else if !support_families.is_empty() && contradiction_families.is_empty() {
+            (ClaimDecisionStatus::Supported, supports)
+        } else if support_families.is_empty() && !contradiction_families.is_empty() {
+            (ClaimDecisionStatus::Contradicted, contradictions)
+        } else if !support_families.is_empty() && !contradiction_families.is_empty() {
+            (
+                ClaimDecisionStatus::Conditional,
+                supports.into_iter().chain(contradictions).collect(),
+            )
+        } else {
+            (ClaimDecisionStatus::Insufficient, Vec::new())
+        };
         let mut families = selected
             .iter()
             .map(|e| e.source_family.clone())
