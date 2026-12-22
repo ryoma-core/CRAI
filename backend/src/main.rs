@@ -10797,7 +10797,8 @@ async fn chat(
         if let (Some(workspace), Some(answer)) = (
             cognitive_workspace_lease.as_ref(),
             body.pointer("/choices/0/message/content")
-                .and_then(Value::as_str),
+                .and_then(Value::as_str)
+                .map(str::to_owned),
         ) {
             let default_model = payload
                 .get("model")
@@ -10815,13 +10816,23 @@ async fn chat(
                     &maker_model,
                     &checker_model,
                     &question,
-                    answer,
+                    &answer,
                     Some(workspace),
                 ),
             )
             .await
             {
                 Ok(Ok(report)) => {
+                    let finalized_answer =
+                        dual_check::finalize_verified_answer(&answer, &report);
+                    let answer_modified = finalized_answer != answer;
+                    if answer_modified {
+                        if let Some(content) =
+                            body.pointer_mut("/choices/0/message/content")
+                        {
+                            *content = Value::String(finalized_answer);
+                        }
+                    }
                     body["crai_verification"] = json!({
                         "status": report.status,
                         "claims": report.claims,
@@ -10829,6 +10840,9 @@ async fn chat(
                         "evidence_loaded": report.evidence_loaded,
                         "evidence_cleaned": report.evidence_cleaned,
                         "unresolved_claims": report.unresolved_claims,
+                        "verified_claims": report.verified_claims,
+                        "excluded_claims": report.excluded_claims,
+                        "answer_modified": answer_modified,
                         "trace": report.trace
                     });
                 }
