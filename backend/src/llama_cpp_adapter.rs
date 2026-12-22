@@ -24,6 +24,50 @@ pub struct LlamaCppKvTelemetry {
     pub type_v: Option<String>,
 }
 
+/// A llama-server slot is the backend's actual KV sequence owner.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LlamaCppSlotTelemetry {
+    pub id: u64,
+    pub context_tokens: u64,
+    pub is_processing: bool,
+    pub prompt_tokens: u64,
+    pub processed_prompt_tokens: u64,
+    pub cached_prompt_tokens: u64,
+    pub generated_tokens: u64,
+    pub task_id: Option<u64>,
+}
+
+fn parse_native_slots(body: &Value) -> Result<Vec<LlamaCppSlotTelemetry>, BackendError> {
+    let slots = body
+        .as_array()
+        .ok_or_else(|| BackendError::new("llama.cpp /slots response must be a JSON array"))?;
+    slots
+        .iter()
+        .map(|slot| {
+            let required = |field: &str| {
+                slot.get(field).and_then(Value::as_u64).ok_or_else(|| {
+                    BackendError::new(format!("llama.cpp /slots entry is missing or has invalid '{field}'"))
+                })
+            };
+            let is_processing = slot
+                .get("is_processing")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| BackendError::new("llama.cpp /slots entry has invalid 'is_processing'"))?;
+            let next = slot.get("next_token").and_then(Value::as_array).and_then(|items| items.first());
+            Ok(LlamaCppSlotTelemetry {
+                id: required("id")?,
+                context_tokens: required("n_ctx")?,
+                is_processing,
+                prompt_tokens: slot.get("n_prompt_tokens").and_then(Value::as_u64).unwrap_or(0),
+                processed_prompt_tokens: slot.get("n_prompt_tokens_processed").and_then(Value::as_u64).unwrap_or(0),
+                cached_prompt_tokens: slot.get("n_prompt_tokens_cache").and_then(Value::as_u64).unwrap_or(0),
+                generated_tokens: next.and_then(|item| item.get("n_decoded")).and_then(Value::as_u64).unwrap_or(0),
+                task_id: slot.get("id_task").and_then(Value::as_u64),
+            })
+        })
+        .collect()
+}
+
 fn parse_native_kv_telemetry(body: &Value) -> Result<Option<LlamaCppKvTelemetry>, BackendError> {
     let Some(kv) = body
         .pointer("/crai_native_telemetry/kv")
@@ -116,6 +160,72 @@ impl LlamaCppHttpAdapter {
             .map_err(|_| BackendError::new("model endpoint state lock poisoned"))?
             .insert(model_id, base_url);
         Ok(())
+    }
+
+    /// Lists llama-server slots, which own the actual llama.cpp KV sequences.
+    /// The endpoint must be enabled with the server's --slots option.
+    pub async fn native_slots(
+        &self,
+        model_id: &str,
+    ) -> Result<Option<Vec<LlamaCppSlotTelemetry>>, BackendError> {
+        let response = self
+            .client
+            .get(self.endpoint_for_model(model_id, "/slots")?)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|error| BackendError::new(format!("llama.cpp /slots request failed: {error}")))?;
+        if matches!(response.status().as_u16(), 404 | 405 | 501) {
+            return Ok(None);
+        }
+        let response = Self::ensure_success(response, "slot status").await?;
+        let body: Value = response
+            .json()
+            .await
+            .map_err(|error| BackendError::new(format!("invalid llama.cpp /slots response: {error}")))?;
+        parse_native_slots(&body).map(Some)
+    }
+
+    /// Erases an idle llama-server slot and releases the KV sequence it owns.
+    /// The CRAI llama.cpp patch permits this action without enabling slot save/restore.
+    pub async fn evict_idle_slot(
+        &self,
+        model_id: &str,
+        slot_id: u64,
+    ) -> Result<u64, BackendError> {
+        let slots = self
+            .native_slots(model_id)
+            .await?
+            .ok_or_else(|| BackendError::new("llama.cpp slots endpoint is not enabled"))?;
+        let slot = slots
+            .iter()
+            .find(|slot| slot.id == slot_id)
+            .ok_or_else(|| BackendError::new(format!("llama.cpp slot {slot_id} does not exist")))?;
+        if slot.is_processing {
+            return Err(BackendError::new(format!(
+                "cannot evict active llama.cpp KV slot {slot_id}"
+            )));
+        }
+
+        let endpoint = self.endpoint_for_model(
+            model_id,
+            &format!("/slots?id_slot={slot_id}&action=erase"),
+        )?;
+        let response = self
+            .client
+            .post(endpoint)
+            .timeout(Duration::from_secs(30))
+            .send()
+            .await
+            .map_err(|error| BackendError::new(format!("llama.cpp KV slot eviction failed: {error}")))?;
+        let response = Self::ensure_success(response, "KV slot eviction").await?;
+        let body: Value = response
+            .json()
+            .await
+            .map_err(|error| BackendError::new(format!("invalid llama.cpp KV eviction response: {error}")))?;
+        body.get("n_erased")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| BackendError::new("llama.cpp KV eviction response omitted n_erased"))
     }
 
     /// Reads physical KV allocator observations from the CRAI-instrumented llama.cpp /props.
@@ -511,6 +621,40 @@ mod tests {
             "http://127.0.0.1:8080/models"
         );
         assert!(LlamaCppHttpAdapter::new(client, "127.0.0.1:8080").is_err());
+    }
+
+    #[test]
+    fn native_slots_preserve_backend_sequence_ownership_and_usage() {
+        let body = json!([
+            {
+                "id": 2,
+                "n_ctx": 8192,
+                "is_processing": true,
+                "id_task": 91,
+                "n_prompt_tokens": 1024,
+                "n_prompt_tokens_processed": 1024,
+                "n_prompt_tokens_cache": 768,
+                "next_token": [{ "n_decoded": 12 }]
+            },
+            {
+                "id": 3,
+                "n_ctx": 8192,
+                "is_processing": false
+            }
+        ]);
+        let slots = parse_native_slots(&body).unwrap();
+        assert_eq!(slots.len(), 2);
+        assert_eq!(slots[0].id, 2);
+        assert!(slots[0].is_processing);
+        assert_eq!(slots[0].task_id, Some(91));
+        assert_eq!(slots[0].cached_prompt_tokens, 768);
+        assert_eq!(slots[0].generated_tokens, 12);
+        assert!(!slots[1].is_processing);
+    }
+
+    #[test]
+    fn native_slots_reject_malformed_slot_ownership_data() {
+        assert!(parse_native_slots(&json!([{ "id": 1 }])).is_err());
     }
 
     #[test]
