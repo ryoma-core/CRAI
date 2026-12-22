@@ -295,7 +295,7 @@ impl RuntimeCore {
     pub fn record_kv_cache_observation(
         &self,
         capacity_bytes: u64,
-        used_bytes: u64,
+        occupied_bytes_estimate: u64,
         occupied_cells: u64,
         total_cells: u64,
         active_sequences: Option<u64>,
@@ -303,7 +303,7 @@ impl RuntimeCore {
     ) -> bool {
         self.telemetry.record_kv_cache_observation(
             capacity_bytes,
-            used_bytes,
+            occupied_bytes_estimate,
             occupied_cells,
             total_cells,
             active_sequences,
