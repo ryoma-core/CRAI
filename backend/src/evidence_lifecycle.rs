@@ -689,6 +689,26 @@ mod tests {
     }
 
     #[test]
+    fn retry_without_new_evidence_preserves_previous_conflict_decision() {
+        let mut lifecycle =
+            EvidenceLifecycle::new(vec![claim()], ClaimLifecycleConfig::default()).unwrap();
+        lifecycle
+            .add_evidence("claim-1", evidence("ev-1", "chunk-1", "doc-1", "family-a"))
+            .unwrap();
+        lifecycle.begin_cross_check("claim-1").unwrap();
+        lifecycle
+            .apply_decision(decision(ClaimDecisionStatus::Conditional, vec!["ev-1"]))
+            .unwrap();
+        lifecycle.schedule_retry("claim-1").unwrap();
+        let final_decision = lifecycle
+            .finish_retry_without_new_evidence("claim-1")
+            .unwrap();
+        assert_eq!(final_decision.status, ClaimDecisionStatus::Conditional);
+        assert_eq!(final_decision.retry_count, 1);
+        assert_eq!(lifecycle.finalize().unwrap().len(), 1);
+    }
+
+    #[test]
     fn no_evidence_claim_can_be_finalized_as_insufficient() {
         let mut lifecycle =
             EvidenceLifecycle::new(vec![claim()], ClaimLifecycleConfig::default()).unwrap();
