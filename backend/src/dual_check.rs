@@ -537,26 +537,28 @@ pub async fn verify_completed_answer(
             lifecycle
                 .begin_cross_check(&claim.claim_id)
                 .map_err(|error| format!("claim CrossCheck transition failed: {error}"))?;
-            let maker = assess(
-                client,
-                runtime_url,
-                maker_model,
-                "maker",
-                question,
-                std::slice::from_ref(&claim),
-                &evidence,
-            )
-            .await?;
-            let checker = assess(
-                client,
-                runtime_url,
-                checker_model,
-                "checker",
-                question,
-                std::slice::from_ref(&claim),
-                &evidence,
-            )
-            .await?;
+            // Both agents receive the same immutable evidence snapshot and
+            // run independently; neither sees the other's assessment.
+            let (maker, checker) = tokio::try_join!(
+                assess(
+                    client,
+                    runtime_url,
+                    maker_model,
+                    "maker",
+                    question,
+                    std::slice::from_ref(&claim),
+                    &evidence,
+                ),
+                assess(
+                    client,
+                    runtime_url,
+                    checker_model,
+                    "checker",
+                    question,
+                    std::slice::from_ref(&claim),
+                    &evidence,
+                )
+            )?;
             let mut decisions = cross_check(
                 std::slice::from_ref(&claim),
                 &evidence,
