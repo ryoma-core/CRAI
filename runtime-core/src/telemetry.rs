@@ -57,10 +57,14 @@ pub struct TelemetrySnapshot {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TelemetryError { InvalidEwmaAlpha }
+pub enum TelemetryError {
+    InvalidEwmaAlpha,
+}
 impl std::fmt::Display for TelemetryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self { Self::InvalidEwmaAlpha => f.write_str("EWMA alpha must be finite and in (0, 1]") }
+        match self {
+            Self::InvalidEwmaAlpha => f.write_str("EWMA alpha must be finite and in (0, 1]"),
+        }
     }
 }
 impl std::error::Error for TelemetryError {}
@@ -71,32 +75,58 @@ pub struct RuntimeTelemetry {
     state: Arc<Mutex<TelemetrySnapshot>>,
 }
 impl Default for RuntimeTelemetry {
-    fn default() -> Self { Self::new(TelemetryConfig::default()).expect("default telemetry config is valid") }
+    fn default() -> Self {
+        Self::new(TelemetryConfig::default()).expect("default telemetry config is valid")
+    }
 }
 impl RuntimeTelemetry {
     pub fn new(config: TelemetryConfig) -> Result<Self, TelemetryError> {
         if !config.ewma_alpha.is_finite() || config.ewma_alpha <= 0.0 || config.ewma_alpha > 1.0 {
             return Err(TelemetryError::InvalidEwmaAlpha);
         }
-        Ok(Self { config, state: Arc::new(Mutex::new(TelemetrySnapshot::default())) })
+        Ok(Self {
+            config,
+            state: Arc::new(Mutex::new(TelemetrySnapshot::default())),
+        })
     }
 
     pub fn record_request(&self, observation: RequestObservation) {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         state.completed_requests = state.completed_requests.saturating_add(1);
-        state.prompt_tokens_total = state.prompt_tokens_total.saturating_add(observation.prompt_tokens);
-        state.generated_tokens_total = state.generated_tokens_total.saturating_add(observation.generated_tokens);
-        update_ewma(&mut state.queue_wait_ms_ewma, observation.queue_wait.as_secs_f64() * 1000.0, self.config.ewma_alpha);
+        state.prompt_tokens_total = state
+            .prompt_tokens_total
+            .saturating_add(observation.prompt_tokens);
+        state.generated_tokens_total = state
+            .generated_tokens_total
+            .saturating_add(observation.generated_tokens);
+        update_ewma(
+            &mut state.queue_wait_ms_ewma,
+            observation.queue_wait.as_secs_f64() * 1000.0,
+            self.config.ewma_alpha,
+        );
         if let Some(ttft) = observation.time_to_first_token {
-            update_ewma(&mut state.time_to_first_token_ms_ewma, ttft.as_secs_f64() * 1000.0, self.config.ewma_alpha);
+            update_ewma(
+                &mut state.time_to_first_token_ms_ewma,
+                ttft.as_secs_f64() * 1000.0,
+                self.config.ewma_alpha,
+            );
         }
         if !observation.prefill_duration.is_zero() {
             let tps = observation.prompt_tokens as f64 / observation.prefill_duration.as_secs_f64();
-            update_ewma(&mut state.prefill_tokens_per_second_ewma, tps, self.config.ewma_alpha);
+            update_ewma(
+                &mut state.prefill_tokens_per_second_ewma,
+                tps,
+                self.config.ewma_alpha,
+            );
         }
         if !observation.decode_duration.is_zero() {
-            let tps = observation.generated_tokens as f64 / observation.decode_duration.as_secs_f64();
-            update_ewma(&mut state.decode_tokens_per_second_ewma, tps, self.config.ewma_alpha);
+            let tps =
+                observation.generated_tokens as f64 / observation.decode_duration.as_secs_f64();
+            update_ewma(
+                &mut state.decode_tokens_per_second_ewma,
+                tps,
+                self.config.ewma_alpha,
+            );
         }
     }
 
@@ -109,10 +139,18 @@ impl RuntimeTelemetry {
         state.device_vram_used_bytes = observation.device_vram_used_bytes;
         state.kv_host_bytes = observation.kv_host_bytes;
         state.kv_device_bytes = observation.kv_device_bytes;
-        state.transfer_host_to_device_bytes_total = state.transfer_host_to_device_bytes_total.saturating_add(observation.transfer_host_to_device_bytes);
-        state.transfer_device_to_host_bytes_total = state.transfer_device_to_host_bytes_total.saturating_add(observation.transfer_device_to_host_bytes);
-        state.expert_cache_hits_total = state.expert_cache_hits_total.saturating_add(observation.expert_cache_hits);
-        state.expert_cache_misses_total = state.expert_cache_misses_total.saturating_add(observation.expert_cache_misses);
+        state.transfer_host_to_device_bytes_total = state
+            .transfer_host_to_device_bytes_total
+            .saturating_add(observation.transfer_host_to_device_bytes);
+        state.transfer_device_to_host_bytes_total = state
+            .transfer_device_to_host_bytes_total
+            .saturating_add(observation.transfer_device_to_host_bytes);
+        state.expert_cache_hits_total = state
+            .expert_cache_hits_total
+            .saturating_add(observation.expert_cache_hits);
+        state.expert_cache_misses_total = state
+            .expert_cache_misses_total
+            .saturating_add(observation.expert_cache_misses);
     }
 
     pub fn snapshot(&self) -> TelemetrySnapshot {
@@ -121,7 +159,9 @@ impl RuntimeTelemetry {
 }
 
 fn update_ewma(current: &mut Option<f64>, sample: f64, alpha: f64) {
-    if !sample.is_finite() || sample < 0.0 { return; }
+    if !sample.is_finite() || sample < 0.0 {
+        return;
+    }
     *current = Some(match *current {
         Some(previous) => alpha * sample + (1.0 - alpha) * previous,
         None => sample,
@@ -189,7 +229,11 @@ mod tests {
     #[test]
     fn zero_duration_samples_do_not_produce_infinite_rates() {
         let telemetry = RuntimeTelemetry::default();
-        telemetry.record_request(RequestObservation { prompt_tokens: 10, generated_tokens: 5, ..Default::default() });
+        telemetry.record_request(RequestObservation {
+            prompt_tokens: 10,
+            generated_tokens: 5,
+            ..Default::default()
+        });
         let s = telemetry.snapshot();
         assert_eq!(s.prefill_tokens_per_second_ewma, None);
         assert_eq!(s.decode_tokens_per_second_ewma, None);
@@ -197,6 +241,12 @@ mod tests {
 
     #[test]
     fn invalid_alpha_is_rejected() {
-        assert_eq!(RuntimeTelemetry::new(TelemetryConfig { ewma_alpha: f64::NAN }).unwrap_err(), TelemetryError::InvalidEwmaAlpha);
+        assert_eq!(
+            RuntimeTelemetry::new(TelemetryConfig {
+                ewma_alpha: f64::NAN
+            })
+            .unwrap_err(),
+            TelemetryError::InvalidEwmaAlpha
+        );
     }
 }
