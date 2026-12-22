@@ -51,7 +51,7 @@ Runtime Core has a substantial backend-neutral control-plane and ownership-polic
 ## Actual llama.cpp KV integration (2026-12-22)
 
 - The physical K/V tensor allocator remains llama.cpp/ggml-owned. With the pinned CUDA build, llama.cpp allocates K/V backend buffers when its model context is created and releases them with context/model teardown. CRAI deliberately does not allocate a second unrelated CUDA buffer and label it as the model KV cache.
-- Added a reproducible Windows CUDA build entry point, `scripts/Build-CraiLlamaCpp.ps1`. It checks out the exact commit in `third_party/llama.cpp.lock.json`, applies the pinned CRAI patch series, and builds `llama-server` with `GGML_CUDA=ON`.
+- Added a reproducible Windows CUDA build entry point, `scripts/Build-CraiLlamaCpp.ps1`. It checks out the exact commit in `third_party/llama.cpp.lock.json`, applies the pinned CRAI patch series, and builds `llama-server` with `GGML_CUDA=ON`. Added read-only live verification through `scripts/Test-CraiKvRuntime.ps1`.
 - Added physical KV allocator observations to the llama.cpp `/props` adapter path. The CRAI patch exports allocated capacity, occupancy-derived byte estimate, occupied/total cells, and K/V types from the live llama context. RuntimeCore stores the observed capacity, occupancy-derived byte estimate, cell occupancy, and sequence gauges without overwriting unrelated memory gauges.
 - Chat requests explicitly set `cache_prompt=true`, delegating actual token-prefix matching/reuse and KV cell management to llama.cpp's server slot scheduler.
 - Added `/slots` observation support. Slot IDs, processing state, context capacity, prompt tokens, cached prompt tokens, and generated tokens are read from llama.cpp rather than estimated by RuntimeCore.
@@ -61,7 +61,7 @@ Runtime Core has a substantial backend-neutral control-plane and ownership-polic
 
 ### Remaining acceptance boundaries for KV
 
-- The pinned CUDA llama.cpp build has not yet been executed on the target Windows/CUDA machine in this pass. The build script and patch series must be run there before physical allocation telemetry can be observed.
+- The pinned CUDA llama.cpp build has not yet been executed on the target Windows/CUDA machine in this pass. Run `scripts/Build-CraiLlamaCpp.ps1`, launch the resulting server with `--slots`, and then run `scripts/Test-CraiKvRuntime.ps1 -BaseUrl <server-url>` before claiming live physical allocation verification.
 - The server must expose `/slots` (start with `--slots`) for sequence/slot gauges and explicit idle-slot eviction. When unavailable, CRAI leaves sequence gauges unchanged rather than reporting fabricated zeroes.
 - CUDA allocation/free is performed by llama.cpp's ggml CUDA backend and context lifecycle. CRAI does not yet own individual K/V tensor pointers through a Rust FFI allocator. Direct per-block tensor pointer management remains part of the native backend integration boundary.
 - Prefix matching and automatic slot eviction are llama.cpp-managed. CRAI can inspect slots and explicitly erase idle ones, but does not yet bind a stable CRAI conversation ID to a fixed llama.cpp slot ID.
