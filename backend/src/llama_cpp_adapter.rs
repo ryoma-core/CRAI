@@ -280,10 +280,15 @@ impl InferenceBackend for LlamaCppHttpAdapter {
             payload["messages"] = if request.messages.is_empty() {
                 json!([{ "role": "user", "content": request.prompt }])
             } else {
-                json!(request.messages.iter().map(|message| json!({
-                    "role": message.role,
-                    "content": message.content
-                })).collect::<Vec<_>>())
+                json!(request.messages.iter().map(|message| {
+                    if message.raw_json.trim().is_empty() {
+                        json!({ "role": message.role, "content": message.content })
+                    } else {
+                        serde_json::from_str::<Value>(&message.raw_json).unwrap_or_else(|_| {
+                            json!({ "role": message.role, "content": message.content })
+                        })
+                    }
+                }).collect::<Vec<_>>())
             };
             payload["max_tokens"] = json!(request.max_new_tokens);
             payload["temperature"] = json!(request.temperature);
