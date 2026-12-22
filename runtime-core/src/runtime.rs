@@ -625,6 +625,48 @@ mod tests {
     }
 
     #[test]
+    fn context_submission_rejects_prompt_larger_than_model_window() {
+        let runtime = runtime();
+        block_on(runtime.load_model(model())).unwrap();
+        let manager = WorkingSetManager::new(WorkingSetConfig::default()).unwrap();
+        let assembler = ContextAssembler::new(
+            ContextAssemblyConfig {
+                context_window_tokens: 8192,
+                generation_reserve_tokens: 128,
+                max_evidence_bytes: 1024,
+                max_prompt_bytes: 8192,
+                max_evidence_records: 4,
+            },
+            manager.clone(),
+        )
+        .unwrap();
+        let system = "x".repeat(5000);
+        let context = assembler
+            .assemble(
+                &system,
+                "Explain the model context boundary.",
+                &CognitiveRetrievalResult {
+                    evidence: Vec::new(),
+                    summary: RetrievalSummary::default(),
+                },
+                &Utf8ByteUpperBound,
+            )
+            .unwrap();
+        assert!(context.summary().prompt_tokens_estimated > model().context_tokens);
+
+        let error = runtime
+            .submit_with_context(
+                "test-model",
+                request("context-window-overflow"),
+                context,
+                RequestClass::InteractiveChat,
+            )
+            .unwrap_err();
+        assert!(matches!(error, RuntimeError::ContextBudgetExceeded { .. }));
+        assert_eq!(manager.snapshot().active_requests, 0);
+    }
+
+    #[test]
     fn unload_is_blocked_until_queued_and_running_requests_finish() {
         let runtime = runtime();
         block_on(runtime.load_model(model())).unwrap();
