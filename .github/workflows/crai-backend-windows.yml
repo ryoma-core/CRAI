@@ -7,6 +7,11 @@ on:
       - crazy-ai/runtime-core
     paths:
       - "backend/**"
+      - "runtime-core/**"
+      - "third_party/patches/llama.cpp/**"
+      - "third_party/llama.cpp.lock.json"
+      - "scripts/Build-CraiLlamaCpp.ps1"
+      - "scripts/Test-CraiKvRuntime.ps1"
       - ".github/workflows/crai-backend-windows.yml"
 
 permissions:
