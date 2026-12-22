@@ -986,6 +986,7 @@ impl RuntimeCore {
                     .map(|request| request.request_id.clone())
                     .unwrap_or_default()
             };
+            let was_cancelled = guard.cancellation.is_cancelled();
             guard.complete();
             let result = match results_by_id.remove(&request_id) {
                 Some(Ok(stats)) => {
@@ -1007,7 +1008,7 @@ impl RuntimeCore {
                     Ok(stats)
                 }
                 Some(Err(error)) => {
-                    self.telemetry.record_failed_request(false);
+                    self.telemetry.record_failed_request(was_cancelled);
                     Err(RuntimeError::Backend(error))
                 }
                 None => {
