@@ -139,6 +139,12 @@ impl BatchPlanner {
         Ok(plan)
     }
 }
+impl Default for BatchPlanner {
+    fn default() -> Self {
+        Self::new(BatchPlannerConfig::default()).expect("default batch planner config is valid")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,8 +243,3 @@ mod tests {
     }
 }
 
-impl Default for BatchPlanner {
-    fn default() -> Self {
-        Self::new(BatchPlannerConfig::default()).expect("default batch planner config is valid")
-    }
-}
