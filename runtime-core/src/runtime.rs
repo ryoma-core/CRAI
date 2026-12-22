@@ -588,6 +588,41 @@ mod tests {
     }
 
     #[test]
+    fn dropping_context_backed_execution_releases_working_set_reservation() {
+        let runtime = RuntimeCore::new(
+            Arc::new(PendingBackend),
+            SchedulerConfig { max_queued_requests: 8, ..Default::default() },
+            ResourceBudget::new(8 * 1024 * 1024, 4 * 1024 * 1024, 1024 * 1024),
+        ).unwrap();
+        let manager = WorkingSetManager::new(WorkingSetConfig::default()).unwrap();
+        block_on(runtime.load_model(model())).unwrap();
+
+        let context = request_context(&manager);
+        let mut context_request = request("context-abandoned");
+        context_request.prompt.clear();
+        runtime.submit_with_context(
+            "test-model",
+            context_request,
+            context,
+            RequestClass::InteractiveChat,
+        ).unwrap();
+        assert_eq!(manager.snapshot().active_requests, 1);
+
+        let mut sink = VecSink::default();
+        let mut execution = Box::pin(runtime.run_next(&mut sink));
+        let waker = Waker::from(Arc::new(NoopWake));
+        let mut task_context = Context::from_waker(&waker);
+        assert!(matches!(execution.as_mut().poll(&mut task_context), Poll::Pending));
+        assert_eq!(manager.snapshot().active_requests, 1);
+        drop(execution);
+
+        assert_eq!(manager.snapshot().active_requests, 0);
+        assert_eq!(manager.snapshot().memory_reserved_bytes, 0);
+        assert_eq!(runtime.snapshot().in_flight_requests, 0);
+        assert_eq!(runtime.snapshot().loaded_models, 0);
+    }
+
+    #[test]
     fn dropping_run_next_quarantines_model_until_backend_unload_reconciles_it() {
         let runtime = RuntimeCore::new(
             Arc::new(PendingBackend),
