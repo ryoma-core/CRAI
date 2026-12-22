@@ -921,6 +921,7 @@ mod tests {
         assert_eq!(report.claims.len(),1);
         assert_eq!(report.claims[0].status,ClaimDecisionStatus::Supported);
         assert!(report.evidence_cleaned>0,"resolved claim payload must be reclaimed");
+        lease.refresh(WorkspaceIndex::Metadata).await.unwrap();
         let remaining=lease.search(WorkspaceIndex::Evidence,"dualchecktlsfixtureunique",10).await.unwrap();
         assert!(
             remaining.iter().all(|record| {
