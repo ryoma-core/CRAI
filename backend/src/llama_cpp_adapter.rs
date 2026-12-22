@@ -1243,13 +1243,13 @@ mod tests {
     }
 
     #[test]
-    fn adapter_does_not_claim_unimplemented_execution_capabilities() {
+    fn adapter_reports_supported_concurrent_batch_dispatch_capability() {
         let adapter = LlamaCppHttpAdapter::new(Client::new(), "http://127.0.0.1:8080")
             .expect("valid HTTP URL");
         let capabilities = adapter.capabilities();
         assert!(capabilities.streaming);
         assert!(capabilities.cancellation);
-        assert!(!capabilities.continuous_batching);
+        assert!(capabilities.continuous_batching);
         assert!(!capabilities.paged_kv_cache);
         assert!(!capabilities.kv_cache_telemetry);
         assert!(capabilities.prefix_cache);
