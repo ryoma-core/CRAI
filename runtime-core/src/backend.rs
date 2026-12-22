@@ -286,6 +286,31 @@ mod tests {
         .is_err());
     }
     #[test]
+    fn structured_chat_messages_preserve_roles_and_validate_content() {
+        let request = GenerationRequest {
+            request_id: "chat-1".into(),
+            prompt: String::new(),
+            messages: vec![
+                ChatMessage { role: "system".into(), content: "Be concise".into() },
+                ChatMessage { role: "user".into(), content: "Explain ownership".into() },
+            ],
+            max_new_tokens: 128,
+            temperature: 0.2,
+        };
+        assert!(request.validate().is_ok());
+        assert_eq!(request.messages[0].role, "system");
+        assert_eq!(request.messages[1].content, "Explain ownership");
+    }
+
+    #[test]
+    fn structured_chat_rejects_unsupported_roles_and_empty_content() {
+        let invalid_role = ChatMessage { role: "root".into(), content: "hello".into() };
+        assert!(invalid_role.validate().is_err());
+        let empty_content = ChatMessage { role: "user".into(), content: "  ".into() };
+        assert!(empty_content.validate().is_err());
+    }
+
+    #[test]
     fn generation_rejects_non_finite_sampling_values() {
         let request = GenerationRequest {
             request_id: "r".into(),
