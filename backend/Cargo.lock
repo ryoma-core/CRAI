@@ -391,6 +391,7 @@ dependencies = [
 name = "crai-backend"
 version = "0.1.0"
 dependencies = [
+ "crazy-ai-runtime-core",
  "axum",
  "bytes",
  "csv",
