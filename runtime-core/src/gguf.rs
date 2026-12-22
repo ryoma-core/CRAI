@@ -67,8 +67,12 @@ pub struct GgufModelDescriptor {
     pub unknown_tensor_types: Vec<u32>,
 }
 impl GgufModelDescriptor {
-    pub fn is_moe(&self) -> bool { self.expert_count.unwrap_or(0) > 0 }
-    pub fn has_mtp_metadata(&self) -> bool { self.mtp_predict_layers.unwrap_or(0) > 0 }
+    pub fn is_moe(&self) -> bool {
+        self.expert_count.unwrap_or(0) > 0
+    }
+    pub fn has_mtp_metadata(&self) -> bool {
+        self.mtp_predict_layers.unwrap_or(0) > 0
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
