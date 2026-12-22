@@ -701,7 +701,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let primary_model_id = env::var("CRAI_TEXT_MODEL_ID").unwrap_or_default();
     let runtime_http_adapter = Arc::new(
         llama_cpp_adapter::LlamaCppHttpAdapter::new(
-            Client::builder().timeout(Duration::from_secs(300)).build()?,
+            Client::builder()
+                .timeout(Duration::from_secs(300))
+                .build()?,
             runtime_url.clone(),
         )
         .map_err(std::io::Error::other)?,
@@ -7849,7 +7851,8 @@ async fn acknowledge_cognitive_workspace_delivery(
 }
 
 struct RuntimeCoreChannelSink {
-    sender: tokio::sync::mpsc::UnboundedSender<Result<crazy_ai_runtime_core::GenerationEvent, String>>,
+    sender:
+        tokio::sync::mpsc::UnboundedSender<Result<crazy_ai_runtime_core::GenerationEvent, String>>,
 }
 
 impl crazy_ai_runtime_core::TokenSink for RuntimeCoreChannelSink {
@@ -7857,9 +7860,9 @@ impl crazy_ai_runtime_core::TokenSink for RuntimeCoreChannelSink {
         &mut self,
         event: crazy_ai_runtime_core::GenerationEvent,
     ) -> Result<(), crazy_ai_runtime_core::BackendError> {
-        self.sender
-            .send(Ok(event))
-            .map_err(|_| crazy_ai_runtime_core::BackendError::new("chat response consumer disconnected"))
+        self.sender.send(Ok(event)).map_err(|_| {
+            crazy_ai_runtime_core::BackendError::new("chat response consumer disconnected")
+        })
     }
 }
 
@@ -7879,11 +7882,16 @@ async fn start_runtime_core_chat(
     payload: &Value,
     model_id: &str,
     base_url: &str,
-) -> Result<(
-    crazy_ai_runtime_core::RequestTicket,
-    tokio::sync::mpsc::UnboundedReceiver<Result<crazy_ai_runtime_core::GenerationEvent, String>>,
-    tokio::sync::oneshot::Receiver<Result<crazy_ai_runtime_core::ExecutionStats, String>>,
-), String> {
+) -> Result<
+    (
+        crazy_ai_runtime_core::RequestTicket,
+        tokio::sync::mpsc::UnboundedReceiver<
+            Result<crazy_ai_runtime_core::GenerationEvent, String>,
+        >,
+        tokio::sync::oneshot::Receiver<Result<crazy_ai_runtime_core::ExecutionStats, String>>,
+    ),
+    String,
+> {
     use crazy_ai_runtime_core::{ChatMessage, GenerationRequest, ModelSpec, RequestClass};
 
     if model_id.trim().is_empty() {
@@ -7975,7 +7983,9 @@ async fn start_runtime_core_chat(
     let (stats_sender, stats_receiver) = tokio::sync::oneshot::channel();
     let runtime = state.runtime_core.clone();
     tokio::spawn(async move {
-        let mut sink = RuntimeCoreChannelSink { sender: event_sender.clone() };
+        let mut sink = RuntimeCoreChannelSink {
+            sender: event_sender.clone(),
+        };
         let result = runtime
             .run_ticket(ticket, &mut sink)
             .await
@@ -10553,41 +10563,44 @@ async fn chat(
         .as_ref()
         .and_then(|lease| lease.model_id())
         .map(str::to_owned)
-        .or_else(|| payload.get("model").and_then(Value::as_str).map(str::to_owned))
+        .or_else(|| {
+            payload
+                .get("model")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
         .filter(|model| !model.trim().is_empty())
-        .ok_or_else(|| (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({ "error": "No model ID is configured for RuntimeCore chat dispatch" })),
-        ))?;
+        .ok_or_else(|| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({ "error": "No model ID is configured for RuntimeCore chat dispatch" })),
+            )
+        })?;
     if let Some(lease) = runtime_lease.as_ref() {
         lease.ensure_admission_valid().map_err(|error| (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({ "error": "Runtime admission lease is no longer valid", "details": error })),
         ))?;
     }
-    let (ticket, mut runtime_events, stats_receiver) = start_runtime_core_chat(
-        &state,
-        &payload,
-        &selected_model_id,
-        &chat_runtime_url,
-    )
-    .await
-    .map_err(|error| {
-        let lifecycle_event = hook_system::dispatch_engine_event(
-            &parent_execution_id,
-            "generation_failed",
-            cognitive_plan.intent.as_str(),
-            json!({ "failure_stage": "runtime_core_dispatch", "error": error }),
-        );
-        (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({
-                "error": "RuntimeCore chat dispatch failed",
-                "details": error,
-                "crai_hook_lifecycle": lifecycle_event
-            })),
-        )
-    })?;
+    let (ticket, mut runtime_events, stats_receiver) =
+        start_runtime_core_chat(&state, &payload, &selected_model_id, &chat_runtime_url)
+            .await
+            .map_err(|error| {
+                let lifecycle_event = hook_system::dispatch_engine_event(
+                    &parent_execution_id,
+                    "generation_failed",
+                    cognitive_plan.intent.as_str(),
+                    json!({ "failure_stage": "runtime_core_dispatch", "error": error }),
+                );
+                (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({
+                        "error": "RuntimeCore chat dispatch failed",
+                        "details": error,
+                        "crai_hook_lifecycle": lifecycle_event
+                    })),
+                )
+            })?;
     let ticket_guard = RuntimeCoreTicketGuard {
         runtime: state.runtime_core.clone(),
         ticket,
@@ -10659,7 +10672,16 @@ async fn chat(
                         let done = b"data: [DONE]\n\n".to_vec();
                         return Some((
                             Ok::<_, std::io::Error>(done),
-                            (events, buffer, span_guard, metrics_guard, lease_guard, ticket_guard, stats_receiver, 2),
+                            (
+                                events,
+                                buffer,
+                                span_guard,
+                                metrics_guard,
+                                lease_guard,
+                                ticket_guard,
+                                stats_receiver,
+                                2,
+                            ),
                         ));
                     }
                     if stage >= 2 {
@@ -10689,13 +10711,21 @@ async fn chat(
                             if metrics_guard.ttft_ms.is_none()
                                 && sse_chunk_has_first_content_delta(&mut buffer, &bytes)
                             {
-                                metrics_guard.ttft_ms = Some(
-                                    metrics_guard.started_at.elapsed().as_secs_f64() * 1000.0,
-                                );
+                                metrics_guard.ttft_ms =
+                                    Some(metrics_guard.started_at.elapsed().as_secs_f64() * 1000.0);
                             }
                             Some((
                                 Ok(bytes),
-                                (events, buffer, span_guard, metrics_guard, lease_guard, ticket_guard, stats_receiver, next_stage),
+                                (
+                                    events,
+                                    buffer,
+                                    span_guard,
+                                    metrics_guard,
+                                    lease_guard,
+                                    ticket_guard,
+                                    stats_receiver,
+                                    next_stage,
+                                ),
                             ))
                         }
                         Some(Err(error)) => {
@@ -10705,17 +10735,38 @@ async fn chat(
                             }
                             Some((
                                 Err(std::io::Error::other(error)),
-                                (events, buffer, span_guard, metrics_guard, lease_guard, ticket_guard, stats_receiver, 2),
+                                (
+                                    events,
+                                    buffer,
+                                    span_guard,
+                                    metrics_guard,
+                                    lease_guard,
+                                    ticket_guard,
+                                    stats_receiver,
+                                    2,
+                                ),
                             ))
                         }
                         None => {
                             metrics_guard.finish().await;
                             if let Some(guard) = span_guard.as_mut() {
-                                guard.finish("failed", Some("runtime_core_stream_closed")).await;
+                                guard
+                                    .finish("failed", Some("runtime_core_stream_closed"))
+                                    .await;
                             }
                             Some((
-                                Err(std::io::Error::other("RuntimeCore stream closed before Finished")),
-                                (events, buffer, span_guard, metrics_guard, lease_guard, ticket_guard, 2),
+                                Err(std::io::Error::other(
+                                    "RuntimeCore stream closed before Finished",
+                                )),
+                                (
+                                    events,
+                                    buffer,
+                                    span_guard,
+                                    metrics_guard,
+                                    lease_guard,
+                                    ticket_guard,
+                                    2,
+                                ),
                             ))
                         }
                     }

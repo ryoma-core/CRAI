@@ -25,7 +25,7 @@ async fn mock_models() -> Json<Value> {
 async fn mock_chat_completion(
     State(calls): State<RuntimeCalls>,
     Json(request): Json<Value>,
- ) -> Response {
+) -> Response {
     calls.lock().await.push(request.clone());
     let messages = request
         .get("messages")
@@ -96,7 +96,9 @@ async fn mock_chat_completion(
     });
     Response::builder()
         .header("content-type", "text/event-stream")
-        .body(Body::from(format!("data: {chunk}\n\ndata: {finish}\n\ndata: [DONE]\n\n")))
+        .body(Body::from(format!(
+            "data: {chunk}\n\ndata: {finish}\n\ndata: [DONE]\n\n"
+        )))
         .unwrap()
 }
 

@@ -271,24 +271,32 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                 )));
             }
             let started = Instant::now();
-            let mut payload: Value = serde_json::from_str(&request.extra_json)
-                .map_err(|error| BackendError::new(format!("invalid generation options JSON: {error}")))?;
+            let mut payload: Value =
+                serde_json::from_str(&request.extra_json).map_err(|error| {
+                    BackendError::new(format!("invalid generation options JSON: {error}"))
+                })?;
             if !payload.is_object() {
-                return Err(BackendError::new("generation options must be a JSON object"));
+                return Err(BackendError::new(
+                    "generation options must be a JSON object",
+                ));
             }
             payload["model"] = json!(model_id);
             payload["messages"] = if request.messages.is_empty() {
                 json!([{ "role": "user", "content": request.prompt }])
             } else {
-                json!(request.messages.iter().map(|message| {
-                    if message.raw_json.trim().is_empty() {
-                        json!({ "role": message.role, "content": message.content })
-                    } else {
-                        serde_json::from_str::<Value>(&message.raw_json).unwrap_or_else(|_| {
+                json!(request
+                    .messages
+                    .iter()
+                    .map(|message| {
+                        if message.raw_json.trim().is_empty() {
                             json!({ "role": message.role, "content": message.content })
-                        })
-                    }
-                }).collect::<Vec<_>>())
+                        } else {
+                            serde_json::from_str::<Value>(&message.raw_json).unwrap_or_else(
+                                |_| json!({ "role": message.role, "content": message.content }),
+                            )
+                        }
+                    })
+                    .collect::<Vec<_>>())
             };
             payload["max_tokens"] = json!(request.max_new_tokens);
             payload["temperature"] = json!(request.temperature);
