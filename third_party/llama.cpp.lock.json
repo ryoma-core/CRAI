@@ -43,6 +43,11 @@
       "path": "third_party/patches/llama.cpp/0004-crai-moe-telemetry-synchronization.patch",
       "purpose": "Synchronize MoE cache counter and LRU eviction snapshots against concurrent inference callbacks.",
       "upstream_commit": "90cbf22e99562f00938dfbc679994686301a49ed"
+    },
+    {
+      "path": "third_party/patches/llama.cpp/0005-crai-slot-eviction-without-save-path.patch",
+      "purpose": "Allow safe llama-server idle-slot KV eviction without requiring slot save/restore storage.",
+      "upstream_commit": "90cbf22e99562f00938dfbc679994686301a49ed"
     }
   ]
 }
