@@ -947,13 +947,23 @@ mod tests {
         let sink = Sink::default();
         let results = adapter.generate_batch(requests, &sink).await.unwrap();
         assert_eq!(results.len(), 3);
-        assert!(results.iter().find(|item| item.request_id == "cancelled").unwrap().result.is_err());
-        assert!(results.iter().filter(|item| item.request_id.starts_with("active-")).all(|item| item.result.is_ok()));
+        assert!(results
+            .iter()
+            .find(|item| item.request_id == "cancelled")
+            .unwrap()
+            .result
+            .is_err());
+        assert!(results
+            .iter()
+            .filter(|item| item.request_id.starts_with("active-"))
+            .all(|item| item.result.is_ok()));
         assert_eq!(received.load(Ordering::SeqCst), 2);
         assert!(max_active.load(Ordering::SeqCst) >= 2);
         let events = sink.0.lock().unwrap_or_else(|poison| poison.into_inner());
         assert!(events.iter().all(|(id, _)| id.starts_with("active-")));
-        assert!(events.iter().any(|(_, event)| *event == GenerationEvent::Finished));
+        assert!(events
+            .iter()
+            .any(|(_, event)| *event == GenerationEvent::Finished));
         server.abort();
     }
 
