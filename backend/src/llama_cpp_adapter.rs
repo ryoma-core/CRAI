@@ -7,6 +7,8 @@ use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::{collections::HashSet, sync::RwLock, time::{Duration, Instant}};
 
+const MAX_SSE_LINE_BYTES: usize = 1024 * 1024;
+
 /// OpenAI-compatible HTTP adapter for a llama.cpp server/router.
 ///
 /// This adapter deliberately reports only capabilities it implements. Streaming,
@@ -230,6 +232,9 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                     }
                 }
                 if saw_done { break; }
+                if pending.len() > MAX_SSE_LINE_BYTES {
+                    return Err(BackendError::new("llama.cpp SSE event exceeded the 1 MiB line limit"));
+                }
                 if cancellation.is_cancelled() {
                     return Err(BackendError::new("generation cancelled; upstream response stream dropped"));
                 }
