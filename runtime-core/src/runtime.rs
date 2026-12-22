@@ -78,7 +78,7 @@ pub enum RuntimeError {
     QueuePayloadMissing,
     KvCache(KvCacheError),
     KvCacheAlreadyConfigured(String),
-    KvCacheBusy { model_id: String, allocated_blocks: usize },
+    KvCacheBusy { model_id: String, active_sequences: usize },
 }
 
 impl std::fmt::Display for RuntimeError {
@@ -100,8 +100,8 @@ impl std::fmt::Display for RuntimeError {
             Self::QueuePayloadMissing => f.write_str("scheduler ticket has no matching runtime request payload"),
             Self::KvCache(error) => write!(f, "KV cache error: {error}"),
             Self::KvCacheAlreadyConfigured(id) => write!(f, "KV cache pool is already configured for model: {id}"),
-            Self::KvCacheBusy { model_id, allocated_blocks } => write!(
-                f, "cannot unload model {model_id}: {allocated_blocks} KV cache blocks are still leased"
+            Self::KvCacheBusy { model_id, active_sequences } => write!(
+                f, "cannot unload model {model_id}: {active_sequences} KV sequence leases are still active"
             ),
         }
     }
@@ -288,11 +288,11 @@ impl RuntimeCore {
                 return Err(RuntimeError::ModelBusy(model_id.to_owned()));
             }
             if let Some(pool) = state.kv_pools.get(model_id) {
-                let allocated_blocks = pool.snapshot().allocated_blocks;
-                if allocated_blocks > 0 {
+                let active_sequences = pool.snapshot().active_sequences;
+                if active_sequences > 0 {
                     return Err(RuntimeError::KvCacheBusy {
                         model_id: model_id.to_owned(),
-                        allocated_blocks,
+                        active_sequences,
                     });
                 }
             }
@@ -867,7 +867,7 @@ mod tests {
         assert_eq!(runtime.snapshot().kv_caches["test-model"].allocated_blocks, 2);
         assert!(matches!(
             block_on(runtime.unload_model("test-model")),
-            Err(RuntimeError::KvCacheBusy { allocated_blocks: 2, .. })
+            Err(RuntimeError::KvCacheBusy { active_sequences: 1, .. })
         ));
         drop(sequence);
         block_on(runtime.unload_model("test-model")).unwrap();
