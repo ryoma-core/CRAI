@@ -1731,3 +1731,12 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Diff locations: import list, slot-owner retain call, resident-sequence count expression, Axum test imports, listener bind expression, and idle-slot assertion.
 - Root cause: the new adapter contract and HTTP integration test were committed without applying rustfmt to the Backend file.
 - Fix: apply the exact rustfmt layout shown by CI, then rerun the stage CI. No runtime logic changes are required.
+
+
+## KV Stage 2 CI compile failure (2026-12-22)
+
+- Workflow: Runtime Core Windows CI run 51006586228, job 157472327850.
+- Rustfmt passed for RuntimeCore and Backend. RuntimeCore unit-test compilation then failed with E0609 at `runtime-core/src/telemetry.rs:283`.
+- Exact issue: a pre-existing GPU telemetry test assertion had been accidentally renamed to `device_vram_occupied_bytes_estimate` during the KV occupancy field rename. The actual public field remains `device_vram_used_bytes`.
+- Root cause: an overly broad text replacement changed a device VRAM test reference while renaming KV occupancy telemetry.
+- Fix: restore the assertion to `device_vram_used_bytes`; no production telemetry field or behavior needs to change.
