@@ -815,7 +815,15 @@ mod tests {
         }
 
         let manager = crate::cognitive_workspace::WorkspaceManager::from_env().unwrap();
-        for kind in crate::cognitive_workspace::WORKSPACE_INDEX_KINDS {
+        for kind in [
+            WorkspaceIndex::Documents,
+            WorkspaceIndex::Evidence,
+            WorkspaceIndex::Problems,
+            WorkspaceIndex::AgentResults,
+            WorkspaceIndex::Reasoning,
+            WorkspaceIndex::Relationships,
+            WorkspaceIndex::Metadata,
+        ] {
             manager.ensure_index(kind).await.unwrap();
         }
         let execution_id = format!("dual-check-e2e-{}", uuid::Uuid::new_v4());
