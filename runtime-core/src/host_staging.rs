@@ -30,7 +30,9 @@ impl std::fmt::Display for StagingError {
 }
 impl std::error::Error for StagingError {}
 impl From<BudgetError> for StagingError {
-    fn from(value: BudgetError) -> Self { Self::Budget(value) }
+    fn from(value: BudgetError) -> Self {
+        Self::Budget(value)
+    }
 }
 
 /// Owns a pageable Host RAM copy and its budget reservation. The allocation remains
@@ -43,16 +45,23 @@ pub struct HostStagingBuffer {
 
 impl HostStagingBuffer {
     pub fn allocate(budget: &ResourceBudget, bytes: u64) -> Result<Arc<Self>, StagingError> {
-        if bytes == 0 { return Err(StagingError::AllocationFailed { requested_bytes: 0 }); }
+        if bytes == 0 {
+            return Err(StagingError::AllocationFailed { requested_bytes: 0 });
+        }
         let len = usize::try_from(bytes).map_err(|_| StagingError::SizeOverflow)?;
         let lease = budget.reserve(BudgetKind::HostRam, bytes)?;
         let mut data = Vec::new();
         if data.try_reserve_exact(len).is_err() {
             drop(lease);
-            return Err(StagingError::AllocationFailed { requested_bytes: len });
+            return Err(StagingError::AllocationFailed {
+                requested_bytes: len,
+            });
         }
         data.resize(len, 0);
-        Ok(Arc::new(Self { bytes: data, _budget: lease }))
+        Ok(Arc::new(Self {
+            bytes: data,
+            _budget: lease,
+        }))
     }
 
     pub fn from_tensor(
@@ -81,9 +90,15 @@ impl HostStagingBuffer {
         )
     }
 
-    pub fn as_bytes(&self) -> &[u8] { &self.bytes }
-    pub fn len(&self) -> usize { self.bytes.len() }
-    pub fn is_empty(&self) -> bool { self.bytes.is_empty() }
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    pub fn len(&self) -> usize {
+        self.bytes.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
 }
 
 #[cfg(test)]
@@ -119,7 +134,10 @@ mod tests {
         let _first = HostStagingBuffer::allocate(&budget, 12).unwrap();
         assert!(matches!(
             HostStagingBuffer::allocate(&budget, 8),
-            Err(StagingError::Budget(BudgetError::CapacityExceeded { kind: BudgetKind::HostRam, .. }))
+            Err(StagingError::Budget(BudgetError::CapacityExceeded {
+                kind: BudgetKind::HostRam,
+                ..
+            }))
         ));
     }
 }
