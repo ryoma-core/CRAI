@@ -2,7 +2,7 @@ diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
 index 0000000..0000000 100644
 --- a/tools/server/server-context.cpp
 +++ b/tools/server/server-context.cpp
-@@ -5856,11 +5856,6 @@
+@@ -5856,10 +5856,5 @@
      this->post_slots = [this](const server_http_req & req) {
          auto res = create_response();
 -        if (params.slot_save_path.empty()) {
@@ -13,7 +13,7 @@ index 0000000..0000000 100644
          std::string id_slot_str = req.get_param("id_slot");
  
          int id_slot;
-@@ -5869,6 +5864,11 @@
+@@ -5871,5 +5866,10 @@
          }
  
          std::string action = req.get_param("action");
