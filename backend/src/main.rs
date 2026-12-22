@@ -10548,51 +10548,62 @@ async fn chat(
         object.remove("crai_task_lease_owner");
         object.remove("crai_task_lease_epoch");
     }
-    let url = format!("{chat_runtime_url}/v1/chat/completions");
     let llm_request_started = std::time::Instant::now();
+    let selected_model_id = runtime_lease
+        .as_ref()
+        .and_then(|lease| lease.model_id())
+        .map(str::to_owned)
+        .or_else(|| payload.get("model").and_then(Value::as_str).map(str::to_owned))
+        .filter(|model| !model.trim().is_empty())
+        .ok_or_else(|| (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "No model ID is configured for RuntimeCore chat dispatch" })),
+        ))?;
+    if let Some(lease) = runtime_lease.as_ref() {
+        lease.ensure_admission_valid().map_err(|error| (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "Runtime admission lease is no longer valid", "details": error })),
+        ))?;
+    }
+    let (ticket, mut runtime_events, stats_receiver) = start_runtime_core_chat(
+        &state,
+        &payload,
+        &selected_model_id,
+        &chat_runtime_url,
+    )
+    .await
+    .map_err(|error| {
+        let lifecycle_event = hook_system::dispatch_engine_event(
+            &parent_execution_id,
+            "generation_failed",
+            cognitive_plan.intent.as_str(),
+            json!({ "failure_stage": "runtime_core_dispatch", "error": error }),
+        );
+        (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "error": "RuntimeCore chat dispatch failed",
+                "details": error,
+                "crai_hook_lifecycle": lifecycle_event
+            })),
+        )
+    })?;
+    let ticket_guard = RuntimeCoreTicketGuard {
+        runtime: state.runtime_core.clone(),
+        ticket,
+    };
+    let status = StatusCode::OK;
 
-    let response = state
-        .client
-        .post(&url)
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|error| {
-            let lifecycle_event = hook_system::dispatch_engine_event(
-                &parent_execution_id,
-                "generation_failed",
-                cognitive_plan.intent.as_str(),
-                json!({
-                    "failure_stage": "runtime_transport",
-                    "error": error.to_string()
-                }),
-            );
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({
-                    "error": "Failed to communicate with llama.cpp",
-                    "details": error.to_string(),
-                    "crai_hook_lifecycle": lifecycle_event
-                })),
-            )
-        })?;
-
-    let status = response.status();
-
-    // Streaming is explicitly opt-in. The existing non-streaming response
-    // contract remains unchanged for all callers that omit stream=true.
-    if status.is_success() && payload.get("stream").and_then(Value::as_bool) == Some(true) {
-        let upstream = response.bytes_stream();
+    // RuntimeCore owns execution and cancellation. The admission lease remains
+    // in the response stream state until the client finishes or disconnects.
+    if payload.get("stream").and_then(Value::as_bool) == Some(true) {
         let metrics_guard = StreamingLlmMetricsGuard {
             writer: state.agent_writer.clone(),
             project_id: payload
                 .get("project_id")
                 .and_then(Value::as_str)
                 .map(str::to_string),
-            model_id: payload
-                .get("model")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            model_id: Some(selected_model_id.clone()),
             started_at: llm_request_started,
             ttft_ms: None,
             queue_wait_ms: runtime_lease
@@ -10610,73 +10621,94 @@ async fn chat(
                 binding: Some(binding),
                 finalized: false,
             });
-        // Keep the admission lease alive until the client consumes or cancels
-        // the upstream stream. The metrics guard also persists a partial row
-        // when the client drops the stream before upstream completion.
         let lease_guard = runtime_lease;
+        let stream_id = format!("chatcmpl-{}", Uuid::new_v4());
+        let stream_model = selected_model_id.clone();
         let stream = futures_util::stream::unfold(
             (
-                upstream,
+                runtime_events,
                 Vec::<u8>::new(),
                 span_guard,
                 metrics_guard,
                 lease_guard,
-                false,
+                ticket_guard,
+                0_u8,
             ),
-            |(
-                mut upstream,
+            move |(
+                mut events,
                 mut buffer,
                 mut span_guard,
                 mut metrics_guard,
                 lease_guard,
-                finished,
-            )| async move {
-                if finished {
-                    return None;
-                }
-                match upstream.next().await {
-                    Some(Ok(chunk)) => {
-                        if metrics_guard.ttft_ms.is_none()
-                            && sse_chunk_has_first_content_delta(&mut buffer, &chunk)
-                        {
-                            metrics_guard.ttft_ms =
-                                Some(metrics_guard.started_at.elapsed().as_secs_f64() * 1000.0);
-                        }
-                        Some((
-                            Ok::<_, std::io::Error>(chunk),
-                            (
-                                upstream,
-                                buffer,
-                                span_guard,
-                                metrics_guard,
-                                lease_guard,
-                                false,
-                            ),
-                        ))
+                ticket_guard,
+                stage,
+            )| {
+                let stream_id = stream_id.clone();
+                let stream_model = stream_model.clone();
+                async move {
+                    if stage == 1 {
+                        let done = b"data: [DONE]\\n\\n".to_vec();
+                        return Some((
+                            Ok::<_, std::io::Error>(done),
+                            (events, buffer, span_guard, metrics_guard, lease_guard, ticket_guard, 2),
+                        ));
                     }
-                    Some(Err(error)) => {
-                        metrics_guard.finish().await;
-                        if let Some(guard) = span_guard.as_mut() {
-                            guard.finish("failed", Some("stream_transport")).await;
-                        }
-                        Some((
-                            Err(std::io::Error::other(error.to_string())),
-                            (
-                                upstream,
-                                buffer,
-                                span_guard,
-                                metrics_guard,
-                                lease_guard,
-                                true,
-                            ),
-                        ))
+                    if stage >= 2 {
+                        return None;
                     }
-                    None => {
-                        metrics_guard.finish().await;
-                        if let Some(guard) = span_guard.as_mut() {
-                            guard.finish("completed", None).await;
+                    match events.recv().await {
+                        Some(Ok(crai_event)) => {
+                            let (delta, finish_reason, next_stage) = match crai_event {
+                                crazy_ai_runtime_core::GenerationEvent::Token(content) => {
+                                    (json!({ "content": content }), Value::Null, 0)
+                                }
+                                crazy_ai_runtime_core::GenerationEvent::Finished => {
+                                    (json!({}), json!("stop"), 1)
+                                }
+                            };
+                            let chunk = json!({
+                                "id": stream_id,
+                                "object": "chat.completion.chunk",
+                                "model": stream_model,
+                                "choices": [{
+                                    "index": 0,
+                                    "delta": delta,
+                                    "finish_reason": finish_reason
+                                }]
+                            });
+                            let bytes = format!("data: {}\\n\\n", chunk).into_bytes();
+                            if metrics_guard.ttft_ms.is_none()
+                                && sse_chunk_has_first_content_delta(&mut buffer, &bytes)
+                            {
+                                metrics_guard.ttft_ms = Some(
+                                    metrics_guard.started_at.elapsed().as_secs_f64() * 1000.0,
+                                );
+                            }
+                            Some((
+                                Ok(bytes),
+                                (events, buffer, span_guard, metrics_guard, lease_guard, ticket_guard, next_stage),
+                            ))
                         }
-                        None
+                        Some(Err(error)) => {
+                            metrics_guard.finish().await;
+                            if let Some(guard) = span_guard.as_mut() {
+                                guard.finish("failed", Some("runtime_core_execution")).await;
+                            }
+                            Some((
+                                Err(std::io::Error::other(error)),
+                                (events, buffer, span_guard, metrics_guard, lease_guard, ticket_guard, 2),
+                            ))
+                        }
+                        None => {
+                            metrics_guard.finish().await;
+                            if let Some(guard) = span_guard.as_mut() {
+                                guard.finish("failed", Some("runtime_core_stream_closed")).await;
+                            }
+                            Some((
+                                Err(std::io::Error::other("RuntimeCore stream closed before Finished")),
+                                (events, buffer, span_guard, metrics_guard, lease_guard, ticket_guard, 2),
+                            ))
+                        }
                     }
                 }
             },
@@ -10690,60 +10722,55 @@ async fn chat(
             .expect("valid streaming response"));
     }
 
-    let mut body: Value = response.json().await.map_err(|error| {
-        let lifecycle_event = hook_system::dispatch_engine_event(
-            &parent_execution_id,
-            "generation_failed",
-            cognitive_plan.intent.as_str(),
-            json!({
-                "failure_stage": "runtime_response_decode",
-                "error": error.to_string()
-            }),
-        );
-        (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({
-                "error": "Invalid response from llama.cpp",
-                "details": error.to_string(),
-                "crai_hook_lifecycle": lifecycle_event
-            })),
-        )
-    })?;
-
-    if !status.is_success() {
-        if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) =
-            execution_span_binding.as_ref()
-        {
-            let _ = engineering_intelligence::finish_agent_execution_span_queued(
-                state.agent_writer.clone(),
-                span_id.clone(),
-                dispatch_id.clone(),
-                lease_owner.clone(),
-                *lease_epoch,
-                "failed".to_owned(),
-                Some("runtime_http".to_owned()),
-            )
-            .await;
+    let mut answer = String::new();
+    while let Some(event) = runtime_events.recv().await {
+        match event {
+            Ok(crazy_ai_runtime_core::GenerationEvent::Token(content)) => answer.push_str(&content),
+            Ok(crazy_ai_runtime_core::GenerationEvent::Finished) => break,
+            Err(error) => {
+                return Err((
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({ "error": "RuntimeCore generation failed", "details": error })),
+                ));
+            }
         }
-        let lifecycle_event = hook_system::dispatch_engine_event(
-            &parent_execution_id,
-            "generation_failed",
-            cognitive_plan.intent.as_str(),
-            json!({
-                "failure_stage": "runtime_http",
-                "runtime_status": status.as_u16()
-            }),
-        );
-        return Err((
-            StatusCode::BAD_GATEWAY,
-            Json(json!({
-                "error": "llama.cpp returned an error",
-                "runtime_status": status.as_u16(),
-                "details": body,
-                "crai_hook_lifecycle": lifecycle_event
-            })),
-        ));
     }
+    let stats = stats_receiver.await.map_err(|error| (
+        StatusCode::BAD_GATEWAY,
+        Json(json!({ "error": "RuntimeCore execution result was lost", "details": error.to_string() })),
+    ))?.map_err(|error| (
+        StatusCode::BAD_GATEWAY,
+        Json(json!({ "error": "RuntimeCore generation failed", "details": error })),
+    ))?;
+    drop(ticket_guard);
+    let completion_tokens = stats.generated_tokens as i64;
+    let llm_inference_latency_ms = Some(
+        stats.prefill_duration.as_secs_f64() * 1000.0
+            + stats.decode_duration.as_secs_f64() * 1000.0,
+    );
+    let llm_tokens_per_second = (stats.decode_duration.as_secs_f64() > 0.0)
+        .then_some(stats.generated_tokens as f64 / stats.decode_duration.as_secs_f64());
+    let body = json!({
+        "id": format!("chatcmpl-{}", Uuid::new_v4()),
+        "object": "chat.completion",
+        "model": selected_model_id,
+        "choices": [{
+            "index": 0,
+            "message": { "role": "assistant", "content": answer },
+            "finish_reason": "stop"
+        }],
+        "usage": {
+            "prompt_tokens": stats.prompt_tokens,
+            "completion_tokens": stats.generated_tokens,
+            "total_tokens": stats.prompt_tokens.saturating_add(stats.generated_tokens)
+        },
+        "timings": {
+            "prompt_ms": stats.prefill_duration.as_secs_f64() * 1000.0,
+            "predicted_ms": stats.decode_duration.as_secs_f64() * 1000.0,
+            "predicted_n": stats.generated_tokens,
+            "predicted_per_second": llm_tokens_per_second
+        }
+    });
 
     if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = execution_span_binding.as_ref()
     {
