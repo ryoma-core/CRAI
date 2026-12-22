@@ -4,6 +4,7 @@ use std::{
 };
 
 use crate::{
+    context_assembler::RequestContext,
     backend::{
         BackendCapabilities, BackendError, BackendKind, CancellationFlag, ExecutionStats,
         GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
@@ -20,7 +21,7 @@ use crate::{
     telemetry::{BackendObservation, RequestObservation, RuntimeTelemetry, TelemetrySnapshot},
 };
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct QueuedRuntimeRequest {
     model_id: String,
     request: GenerationRequest,
