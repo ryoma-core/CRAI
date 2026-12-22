@@ -1821,3 +1821,11 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Root cause: the Runtime Core formatting workflow pushed without fetching/rebasing against the current branch, unlike the Backend workflow.
 - Fix: updated `.github/workflows/crazy-ai-runtime-core.yml` to fetch the current branch, rebase the formatting commit, and push only if the rebase succeeds. Concurrent conflicts now skip the formatting push cleanly instead of failing the job. Commit `a113406ba2cee2dd6719caa8239990be266a9647` (`[skip ci]`).
 - No source/test failure was reported in this run. A fresh Runtime Core CI run is required to execute Rust tests, Clippy, Backend check, and Backend tests.
+
+
+## KV Cache compile failure: missing error variants (2026-12-22)
+
+- Backend Windows CI run `51011938252`, job `157490180837`, passed Rust formatting and then failed Backend tests during compilation of `crazy-ai-runtime-core`.
+- Compiler errors E0599: `KvCacheError::InvalidSequenceId`, `DuplicateSequenceId`, and `SequencePoolMismatch` were referenced by the new sequence ownership/runtime checks but were not actually added to the enum. The earlier text replacement missed the enum because rustfmt had expanded `InvalidBlockId` into a multiline variant; the call sites and tests were committed without the enum additions.
+- Fix: added all three variants and their Display implementations in `runtime-core/src/kv_cache.rs`. Fix commit `ac03fad865b59fd61335f731425c4312348c4780` (`[skip ci]`).
+- The Elasticsearch E2E job from the same run is still being monitored; it shares the same Backend crate compile path and may report the same compile failure rather than an Elasticsearch assertion failure.
