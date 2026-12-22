@@ -358,6 +358,52 @@ impl Drop for KvSequenceLease {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Debug)]
+    struct FakeBacking(u64);
+    impl KvBackingAllocation for FakeBacking {
+        fn len_bytes(&self) -> u64 { self.0 }
+    }
+    struct FakeAllocator { returned_bytes: Option<u64> }
+    impl KvBackingAllocator for FakeAllocator {
+        fn allocate(&self, bytes: u64) -> Result<Arc<dyn KvBackingAllocation>, String> {
+            Ok(Arc::new(FakeBacking(self.returned_bytes.unwrap_or(bytes))))
+        }
+    }
+
+    #[test]
+    fn backend_backing_is_retained_and_reported() {
+        let pool = KvCachePool::new_with_allocator(
+            16, 4, 1024, &FakeAllocator { returned_bytes: None }
+        ).unwrap();
+        assert!(pool.has_backing_storage());
+        assert_eq!(pool.snapshot().backing_allocated_bytes, 65_536);
+        let sequence = pool.allocate("session", 32).unwrap();
+        assert_eq!(pool.snapshot().allocated_bytes, 32_768);
+        drop(pool);
+        assert_eq!(sequence.block_ids().len(), 2);
+    }
+
+    #[test]
+    fn backend_backing_size_mismatch_is_rejected() {
+        assert_eq!(
+            KvCachePool::new_with_allocator(
+                16, 4, 1024, &FakeAllocator { returned_bytes: Some(1) }
+            ).unwrap_err(),
+            KvCacheError::BackingSizeMismatch {
+                expected_bytes: 65_536,
+                actual_bytes: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn metadata_only_pool_does_not_claim_physical_backing() {
+        let pool = KvCachePool::new(16, 4, 1024).unwrap();
+        assert!(!pool.has_backing_storage());
+        assert_eq!(pool.snapshot().backing_allocated_bytes, 0);
+    }
+
     #[test]
     fn blocks_are_released_when_sequence_drops() {
         let pool = KvCachePool::new(16, 4, 1024).unwrap();
