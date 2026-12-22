@@ -1121,10 +1121,7 @@ fn run_bounded_command(
         // Keep build scripts and proc-macro descendants in one killable group.
         command.process_group(0);
     }
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => return Err(error),
-    };
+    let mut child = command.spawn()?;
     // Windows Job Objects keep Cargo build scripts and proc-macro descendants
     // attached to the check. Closing/terminating the job kills the whole tree.
     let process_tree = attach_process_tree(&child);
@@ -1223,16 +1220,29 @@ fn run_bounded_command(
     })
 }
 
-async fn auto_attach_acceptance_evidence(
-    tx: &mut SqliteConnection,
+struct AcceptanceEvidenceAttachment<'a> {
     project_id: String,
     check_id: String,
     command_display: String,
     is_test: bool,
-    output: &ExecutionOutput,
+    output: &'a ExecutionOutput,
     started_at_unix: i64,
     finished_at_unix: i64,
+}
+
+async fn auto_attach_acceptance_evidence(
+    tx: &mut SqliteConnection,
+    attachment: AcceptanceEvidenceAttachment<'_>,
 ) -> Result<usize, sqlx::Error> {
+    let AcceptanceEvidenceAttachment {
+        project_id,
+        check_id,
+        command_display,
+        is_test,
+        output,
+        started_at_unix,
+        finished_at_unix,
+    } = attachment;
     let rows = sqlx::query(
         "SELECT id,task_id,test_kind FROM acceptance_test_links
          WHERE project_id=? AND test_ref=?
@@ -1299,19 +1309,21 @@ async fn auto_attach_acceptance_evidence(
             attached += 1;
             crate::engineering_intelligence::record_internal_engineering_event_in_transaction(
                 tx,
-                project_id.clone(),
-                None,
-                Some(task_id.clone()),
-                "acceptance".to_owned(),
-                "evidence_auto_attached".to_owned(),
-                if evidence_status == "passed" {
+                crate::engineering_intelligence::InternalEngineeringEventInput {
+                    project_id: project_id.clone(),
+                    run_id: None,
+                    task_id: Some(task_id.clone()),
+                    component: "acceptance".to_owned(),
+                    event_type: "evidence_auto_attached".to_owned(),
+                    severity: if evidence_status == "passed" {
                     "info".to_owned()
                 } else {
                     "warning".to_owned()
                 },
-                None,
-                json!({"link_id":link_id.clone(),"check_id":check_id,"test_kind":test_kind.clone(),
+                    duration_ms: None,
+                    details: json!({"link_id":link_id.clone(),"check_id":check_id,"test_kind":test_kind.clone(),
                     "status":evidence_status,"fresh_after_latest_patch":fresh}),
+                },
             )
             .await?;
             agent_control::record_event_in_transaction(
@@ -1407,13 +1419,15 @@ pub(crate) async fn persist_compiler_check_result_in_writer_transaction(
     };
     let auto_attached_count = auto_attach_acceptance_evidence(
         connection,
-        command.project_id.clone(),
-        command.check_id.clone(),
-        command.command_display.clone(),
-        command.is_test,
-        &output,
-        command.started_at_unix,
-        command.finished_at_unix,
+        AcceptanceEvidenceAttachment {
+            project_id: command.project_id.clone(),
+            check_id: command.check_id.clone(),
+            command_display: command.command_display.clone(),
+            is_test: command.is_test,
+            output: &output,
+            started_at_unix: command.started_at_unix,
+            finished_at_unix: command.finished_at_unix,
+        },
     )
     .await
     .map_err(|error| error.to_string())?;
@@ -1447,35 +1461,8 @@ pub(crate) async fn persist_compiler_check_result_in_writer_transaction(
 
 async fn persist_check_result_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
-    project_id: String,
-    check_id: String,
-    command_display: String,
-    is_test: bool,
-    output: &ExecutionOutput,
-    parsed: &ParsedDiagnostics,
-    started_at_unix: i64,
-    finished_at_unix: i64,
-    duration_ms: i64,
+    command: PersistCompilerCheckResultCommand,
 ) -> Result<(), String> {
-    let command = PersistCompilerCheckResultCommand {
-        project_id,
-        check_id,
-        command_display,
-        is_test,
-        status: output.status.clone(),
-        exit_code: output.exit_code,
-        timed_out: output.timed_out,
-        output_limited: output.output_limited,
-        stdout: output.stdout.clone(),
-        stderr: output.stderr.clone(),
-        diagnostics_json: serde_json::to_string(&parsed.diagnostics)
-            .unwrap_or_else(|_| "[]".to_owned()),
-        malformed_json_lines: parsed.malformed_json_lines as i64,
-        error_code: output.error_code.clone(),
-        started_at_unix,
-        finished_at_unix,
-        duration_ms,
-    };
     let task = crate::workspace::workspace_writer_task("compiler.check.result.persist");
     let ticket = writer
         .submit_persist_compiler_check_result_task(&task, command)
@@ -1532,19 +1519,21 @@ async fn persist_check_result(
     // Freshness is evaluated independently for each task so an old check cannot pass a
     // mapping whose Patch Batch was applied later.
     let auto_attached_count = auto_attach_acceptance_evidence(
-        &mut *tx,
-        project_id.clone(),
-        check_id.clone(),
-        command_display.clone(),
-        is_test,
-        output,
-        started_at_unix,
-        finished_at_unix,
+        &mut tx,
+        AcceptanceEvidenceAttachment {
+            project_id: project_id.clone(),
+            check_id: check_id.clone(),
+            command_display: command_display.clone(),
+            is_test,
+            output,
+            started_at_unix,
+            finished_at_unix,
+        },
     )
     .await?;
 
     append_audit_in_transaction(
-        &mut *tx,
+        &mut tx,
         project_id.clone(),
         if command_display.contains(" --test ") {
             "integration_test.completed".to_owned()
@@ -1731,19 +1720,30 @@ async fn create_check_inner(
     let duration_ms = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
     let finished_at_unix = now_unix();
 
-    if let Err(_) = persist_check_result_queued(
+    if persist_check_result_queued(
         &state.agent_writer,
-        project_id.clone(),
-        check_id.clone(),
-        command_display.clone(),
-        is_test,
-        &output,
-        &parsed,
-        started_at_unix,
-        finished_at_unix,
-        duration_ms,
+        PersistCompilerCheckResultCommand {
+            project_id: project_id.clone(),
+            check_id: check_id.clone(),
+            command_display: command_display.clone(),
+            is_test,
+            status: output.status.clone(),
+            exit_code: output.exit_code,
+            timed_out: output.timed_out,
+            output_limited: output.output_limited,
+            stdout: output.stdout.clone(),
+            stderr: output.stderr.clone(),
+            diagnostics_json: serde_json::to_string(&parsed.diagnostics)
+                .unwrap_or_else(|_| "[]".to_owned()),
+            malformed_json_lines: parsed.malformed_json_lines as i64,
+            error_code: output.error_code.clone(),
+            started_at_unix,
+            finished_at_unix,
+            duration_ms,
+        },
     )
     .await
+    .is_err()
     {
         drop(permit);
         return Err((
@@ -2465,7 +2465,7 @@ mod tests {
 
 #[cfg(test)]
 mod acceptance_auto_link_tests {
-    use super::{auto_attach_acceptance_evidence, ExecutionOutput};
+    use super::{auto_attach_acceptance_evidence, AcceptanceEvidenceAttachment, ExecutionOutput};
     use sqlx::sqlite::SqlitePoolOptions;
 
     #[tokio::test]
@@ -2524,14 +2524,16 @@ mod acceptance_auto_link_tests {
         };
         let mut tx = pool.begin().await.unwrap();
         let attached = auto_attach_acceptance_evidence(
-            &mut *tx,
-            "p".to_owned(),
-            "check-1".to_owned(),
-            "cargo test --locked --all-targets --no-fail-fast".to_owned(),
-            true,
-            &output,
-            300,
-            400,
+            &mut tx,
+            AcceptanceEvidenceAttachment {
+                project_id: "p".to_owned(),
+                check_id: "check-1".to_owned(),
+                command_display: "cargo test --locked --all-targets --no-fail-fast".to_owned(),
+                is_test: true,
+                output: &output,
+                started_at_unix: 300,
+                finished_at_unix: 400,
+            },
         )
         .await
         .unwrap();

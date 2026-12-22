@@ -841,7 +841,7 @@ pub fn paired_search_after_reload(
     k: usize,
 ) -> Result<Vec<crate::ann_evaluation::AnnQueryMeasurement>, String> {
     let ef_search = HNSW_EF_SEARCH.max(k.saturating_add(1));
-    paired_search_after_reload_with_ef(
+    paired_search_after_reload_with_ef(PairedAnnSearchWithEf {
         artifact_path,
         embeddings_path,
         generation_id,
@@ -850,22 +850,36 @@ pub fn paired_search_after_reload(
         query_vectors,
         k,
         ef_search,
-    )
+    })
 }
 
 /// Runs paired Exact/HNSW measurements at an explicit exploration breadth.
 /// Reuse the same query vectors across calls to compare recall/latency as
 /// ef_search changes without rebuilding the ANN artifact.
+pub struct PairedAnnSearchWithEf<'a> {
+    pub artifact_path: &'a Path,
+    pub embeddings_path: &'a Path,
+    pub generation_id: &'a str,
+    pub embedding_model_id: &'a str,
+    pub query_ids: &'a [String],
+    pub query_vectors: &'a [Vec<f32>],
+    pub k: usize,
+    pub ef_search: usize,
+}
+
 pub fn paired_search_after_reload_with_ef(
-    artifact_path: &Path,
-    embeddings_path: &Path,
-    generation_id: &str,
-    embedding_model_id: &str,
-    query_ids: &[String],
-    query_vectors: &[Vec<f32>],
-    k: usize,
-    ef_search: usize,
+    request: PairedAnnSearchWithEf<'_>,
 ) -> Result<Vec<crate::ann_evaluation::AnnQueryMeasurement>, String> {
+    let PairedAnnSearchWithEf {
+        artifact_path,
+        embeddings_path,
+        generation_id,
+        embedding_model_id,
+        query_ids,
+        query_vectors,
+        k,
+        ef_search,
+    } = request;
     use crate::vector_search::{VectorDocument, VectorIndex};
     validate_search_parameters(k, ef_search)?;
     if query_ids.len() != query_vectors.len() || query_ids.is_empty() {
@@ -948,23 +962,36 @@ pub fn paired_search_after_reload_with_ef(
     Ok(measurements)
 }
 
-/// Embeds each Query Set entry exactly once, then feeds the resulting vectors
-/// unchanged to both Exact and HNSW. Reviewed Chunk labels are carried into the
-/// benchmark metrics; unreviewed synthetic questions contribute agreement only.
-
+// Embeds each Query Set entry exactly once, then feeds the resulting vectors
+// unchanged to both Exact and HNSW. Reviewed Chunk labels are carried into the
+// benchmark metrics; unreviewed synthetic questions contribute agreement only.
 /// Loads and validates the exact baseline and HNSW artifact once, then executes
 /// every ef_search setting against identical query vectors. This avoids
 /// rebuilding the in-memory exact index and reloading the graph per setting.
+pub struct PairedAnnEfSweep<'a> {
+    pub artifact_path: &'a Path,
+    pub embeddings_path: &'a Path,
+    pub generation_id: &'a str,
+    pub embedding_model_id: &'a str,
+    pub query_ids: &'a [String],
+    pub query_vectors: &'a [Vec<f32>],
+    pub k: usize,
+    pub ef_search_values: &'a [usize],
+}
+
 pub fn paired_search_after_reload_ef_sweep(
-    artifact_path: &Path,
-    embeddings_path: &Path,
-    generation_id: &str,
-    embedding_model_id: &str,
-    query_ids: &[String],
-    query_vectors: &[Vec<f32>],
-    k: usize,
-    ef_search_values: &[usize],
+    request: PairedAnnEfSweep<'_>,
 ) -> Result<Vec<(usize, Vec<crate::ann_evaluation::AnnQueryMeasurement>)>, String> {
+    let PairedAnnEfSweep {
+        artifact_path,
+        embeddings_path,
+        generation_id,
+        embedding_model_id,
+        query_ids,
+        query_vectors,
+        k,
+        ef_search_values,
+    } = request;
     use crate::vector_search::{VectorDocument, VectorIndex};
     validate_ef_sweep_values(k, ef_search_values)?;
     if query_ids.len() != query_vectors.len() || query_ids.is_empty() {
@@ -1118,16 +1145,16 @@ pub async fn run_query_set_benchmark_with_ef(
     {
         return Err("Query embedding count/dimensions do not match Query Set".into());
     }
-    let mut measurements = paired_search_after_reload_with_ef(
+    let mut measurements = paired_search_after_reload_with_ef(PairedAnnSearchWithEf {
         artifact_path,
         embeddings_path,
         generation_id,
-        provider.model_id(),
-        &query_ids,
-        &query_vectors,
-        query_set.k,
+        embedding_model_id: provider.model_id(),
+        query_ids: &query_ids,
+        query_vectors: &query_vectors,
+        k: query_set.k,
         ef_search,
-    )?;
+    })?;
     for (measurement, case) in measurements.iter_mut().zip(query_set.cases.iter()) {
         if case.label_status == crate::ann_dataset::RelevanceLabelStatus::Reviewed {
             measurement.relevant_ids = case.relevant_chunk_ids.clone();
@@ -1207,16 +1234,16 @@ pub async fn run_hnsw_ef_sweep(
     {
         return Err("HNSW ef sweep query embedding count/dimensions mismatch".into());
     }
-    let paired_sweep = paired_search_after_reload_ef_sweep(
+    let paired_sweep = paired_search_after_reload_ef_sweep(PairedAnnEfSweep {
         artifact_path,
         embeddings_path,
         generation_id,
-        provider.model_id(),
-        &query_ids,
-        &query_vectors,
-        query_set.k,
+        embedding_model_id: provider.model_id(),
+        query_ids: &query_ids,
+        query_vectors: &query_vectors,
+        k: query_set.k,
         ef_search_values,
-    )?;
+    })?;
     let mut entries = Vec::with_capacity(paired_sweep.len());
     for (ef_search, mut measurements) in paired_sweep {
         for (measurement, case) in measurements.iter_mut().zip(query_set.cases.iter()) {

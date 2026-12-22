@@ -69,7 +69,7 @@ fn evidence_factor(status: &str) -> Option<f64> {
     }
 }
 fn valid_temporal_interval(from: i64, to: Option<i64>) -> bool {
-    to.map_or(true, |end| end >= from)
+    to.is_none_or(|end| end >= from)
 }
 
 /// Idempotent, additive schema for an evidence-backed temporal knowledge graph.
@@ -1458,7 +1458,7 @@ pub async fn search_graph(
             "Graph search query exceeds 512 bytes",
         ));
     }
-    let needle = canonical_key(&query.q).replace('%', "").replace('_', "");
+    let needle = canonical_key(&query.q).replace(['%', '_'], "");
     if needle.chars().count() < 2 || needle.len() > 256 {
         return Err(err(
             StatusCode::BAD_REQUEST,
@@ -1705,7 +1705,7 @@ pub async fn traverse_graph(
             "Graph traversal query exceeds 512 bytes",
         ));
     }
-    let needle = canonical_key(&query.q).replace('%', "").replace('_', "");
+    let needle = canonical_key(&query.q).replace(['%', '_'], "");
     if needle.chars().count() < 2 || needle.len() > 256 {
         return Err(err(
             StatusCode::BAD_REQUEST,
@@ -1721,7 +1721,7 @@ pub async fn traverse_graph(
     }
     const MAX_SEEDS: i64 = 50;
     const MAX_EDGE_SCAN: i64 = 5000;
-    let limit = query.limit.unwrap_or(50).clamp(1, 100) as usize;
+    let limit = query.limit.unwrap_or(50).clamp(1, 100);
     let as_of = query.as_of_unix.unwrap_or_else(now_unix);
     let pattern = format!("%{needle}%");
 
@@ -1872,7 +1872,7 @@ pub(crate) async fn retrieve_graph_paths(
     let normalized_terms = terms
         .iter()
         .take(12)
-        .map(|term| term.replace('%', "").replace('_', ""))
+        .map(|term| term.replace(['%', '_'], ""))
         .filter(|term| term.chars().count() >= 2 && term.len() <= 256)
         .collect::<Vec<_>>();
     if normalized_terms.is_empty() {

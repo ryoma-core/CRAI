@@ -649,13 +649,15 @@ impl<'ast> Visit<'ast> for FlowVisitor {
     }
 }
 
+type IndexedFunctionCall = (String, String, Vec<Option<String>>, Vec<String>);
+
 #[derive(Default)]
 struct FunctionCallIndex {
     current_function: String,
     parameters: BTreeMap<String, Vec<String>>,
     ambiguous_functions: BTreeSet<String>,
     path_conditions: Vec<String>,
-    calls: Vec<(String, String, Vec<Option<String>>, Vec<String>)>,
+    calls: Vec<IndexedFunctionCall>,
     next_nested_scope_id: usize,
 }
 

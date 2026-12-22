@@ -101,6 +101,7 @@ fn query_terms_with_status(question: &str) -> (Vec<String>, bool) {
     (terms, truncated)
 }
 
+#[cfg(test)]
 fn query_terms(question: &str) -> Vec<String> {
     query_terms_with_status(question).0
 }
@@ -292,9 +293,7 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
             }
         };
         let relative_text = relative.to_string_lossy().replace('\\', "/");
-        if tree_query
-            && (question.to_lowercase().contains("src") == false || is_src_path(&relative_text))
-        {
+        if tree_query && (!question.to_lowercase().contains("src") || is_src_path(&relative_text)) {
             if report.tree_entries.len() < MAX_TREE_ENTRIES {
                 report.tree_entries.push(relative_text.clone());
             } else {
@@ -400,11 +399,10 @@ pub fn collect(root: &Path, question: &str) -> Result<ProjectEvidence, String> {
     Ok(report)
 }
 
-/// Validates model-authored project citations against the exact filesystem
-/// evidence attached to the request. This is deliberately limited to bracketed
-/// relative-path citations so ordinary Markdown links and numeric references
-/// are left untouched.
-
+// Validates model-authored project citations against the exact filesystem
+// evidence attached to the request. This is deliberately limited to bracketed
+// relative-path citations so ordinary Markdown links and numeric references
+// are left untouched.
 /// Split answer prose conservatively. Newlines delimit Markdown blocks; terminal
 /// punctuation splits only when followed by whitespace and a plausible sentence
 /// start. Periods inside paths, URLs, decimals, and inline code are not boundaries.

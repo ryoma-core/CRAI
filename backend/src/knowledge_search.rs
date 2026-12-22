@@ -266,10 +266,6 @@ fn tokenize_query_terms(query: &str) -> std::collections::HashSet<String> {
         .collect()
 }
 
-fn candidate_score(query: &str, domain: &str, title: &str, snippet: &str) -> i64 {
-    candidate_score_with_terms(&tokenize_query_terms(query), domain, title, snippet)
-}
-
 fn candidate_score_with_terms(
     query_terms: &std::collections::HashSet<String>,
     domain: &str,
@@ -304,6 +300,11 @@ fn candidate_score_with_terms(
         })
         .sum();
     domain_score + term_score
+}
+
+#[cfg(test)]
+fn candidate_score(query: &str, domain: &str, title: &str, snippet: &str) -> i64 {
+    candidate_score_with_terms(&tokenize_query_terms(query), domain, title, snippet)
 }
 
 #[cfg(test)]

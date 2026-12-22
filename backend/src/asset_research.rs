@@ -1088,16 +1088,18 @@ async fn run_research_job(
             if left_source == right_source {
                 continue;
             }
-            let Some((relation_type, confidence, rationale)) = classify_claim_relation(
-                left.get::<Option<String>, _>("subject").as_deref(),
-                left.get::<Option<String>, _>("predicate").as_deref(),
-                left.get::<Option<String>, _>("object").as_deref(),
-                left.get::<i64, _>("polarity"),
-                right.get::<Option<String>, _>("subject").as_deref(),
-                right.get::<Option<String>, _>("predicate").as_deref(),
-                right.get::<Option<String>, _>("object").as_deref(),
-                right.get::<i64, _>("polarity"),
-            ) else {
+            let Some((relation_type, confidence, rationale)) =
+                classify_claim_relation(ClaimRelationInput {
+                    left_subject: left.get::<Option<String>, _>("subject").as_deref(),
+                    left_predicate: left.get::<Option<String>, _>("predicate").as_deref(),
+                    left_object: left.get::<Option<String>, _>("object").as_deref(),
+                    left_polarity: left.get::<i64, _>("polarity"),
+                    right_subject: right.get::<Option<String>, _>("subject").as_deref(),
+                    right_predicate: right.get::<Option<String>, _>("predicate").as_deref(),
+                    right_object: right.get::<Option<String>, _>("object").as_deref(),
+                    right_polarity: right.get::<i64, _>("polarity"),
+                })
+            else {
                 continue;
             };
             relation_writes.push(S::new(
@@ -1516,16 +1518,30 @@ fn token_jaccard(left: &str, right: &str) -> f64 {
 }
 
 // Candidate links are deliberately lexical and explainable. They are not NLI results.
-fn classify_claim_relation<'a>(
-    left_subject: Option<&str>,
-    left_predicate: Option<&str>,
-    left_object: Option<&str>,
+struct ClaimRelationInput<'a> {
+    left_subject: Option<&'a str>,
+    left_predicate: Option<&'a str>,
+    left_object: Option<&'a str>,
     left_polarity: i64,
-    right_subject: Option<&str>,
-    right_predicate: Option<&str>,
-    right_object: Option<&str>,
+    right_subject: Option<&'a str>,
+    right_predicate: Option<&'a str>,
+    right_object: Option<&'a str>,
     right_polarity: i64,
+}
+
+fn classify_claim_relation(
+    input: ClaimRelationInput<'_>,
 ) -> Option<(&'static str, f64, &'static str)> {
+    let ClaimRelationInput {
+        left_subject,
+        left_predicate,
+        left_object,
+        left_polarity,
+        right_subject,
+        right_predicate,
+        right_object,
+        right_polarity,
+    } = input;
     let (
         Some(left_subject),
         Some(left_predicate),
@@ -2143,43 +2159,43 @@ mod tests {
 
     #[test]
     fn claim_relation_candidates_require_matching_subject_and_predicate() {
-        let support = classify_claim_relation(
-            Some("The wheel"),
-            Some("is made from"),
-            Some("steel metal alloy"),
-            1,
-            Some("The wheel"),
-            Some("is made from"),
-            Some("metal steel"),
-            1,
-        )
+        let support = classify_claim_relation(ClaimRelationInput {
+            left_subject: Some("The wheel"),
+            left_predicate: Some("is made from"),
+            left_object: Some("steel metal alloy"),
+            left_polarity: 1,
+            right_subject: Some("The wheel"),
+            right_predicate: Some("is made from"),
+            right_object: Some("metal steel"),
+            right_polarity: 1,
+        })
         .unwrap();
         assert_eq!(support.0, "potential_entailment");
         assert!(support.1 >= 0.65);
 
-        let conflict = classify_claim_relation(
-            Some("The wheel"),
-            Some("is made from"),
-            Some("steel metal"),
-            1,
-            Some("The wheel"),
-            Some("is made from"),
-            Some("steel metal"),
-            -1,
-        )
+        let conflict = classify_claim_relation(ClaimRelationInput {
+            left_subject: Some("The wheel"),
+            left_predicate: Some("is made from"),
+            left_object: Some("steel metal"),
+            left_polarity: 1,
+            right_subject: Some("The wheel"),
+            right_predicate: Some("is made from"),
+            right_object: Some("steel metal"),
+            right_polarity: -1,
+        })
         .unwrap();
         assert_eq!(conflict.0, "potential_contradiction");
 
-        assert!(classify_claim_relation(
-            Some("The wheel"),
-            Some("is made from"),
-            Some("steel metal"),
-            1,
-            Some("The axle"),
-            Some("is made from"),
-            Some("steel metal"),
-            1,
-        )
+        assert!(classify_claim_relation(ClaimRelationInput {
+            left_subject: Some("The wheel"),
+            left_predicate: Some("is made from"),
+            left_object: Some("steel metal"),
+            left_polarity: 1,
+            right_subject: Some("The axle"),
+            right_predicate: Some("is made from"),
+            right_object: Some("steel metal"),
+            right_polarity: 1,
+        })
         .is_none());
     }
 

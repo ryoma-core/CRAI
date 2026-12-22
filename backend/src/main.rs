@@ -279,7 +279,6 @@ pub struct AppState {
     pub(crate) client: Client,
     pub(crate) runtime_url: String,
     system_prompt: String,
-    retriever: Arc<tokio::sync::RwLock<Arc<retriever::Retriever>>>,
     knowledge_status: Arc<tokio::sync::RwLock<String>>,
     pub(crate) embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     pub user_db: sqlx::SqlitePool,
@@ -514,6 +513,7 @@ async fn append_ledger_event_via_writer(
         cancel_requested_at_unix_ms: None,
         acknowledged_at_unix_ms: None,
     };
+    task.validate()?;
     let ticket = writer
         .submit_ledger_event_task(&task, project_id.to_owned(), event, received_at_unix)
         .await?;
@@ -675,7 +675,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let knowledge_root = knowledge_root_dir();
 
     let embedding_provider = configured_embedding_provider();
-    let startup_embedding_provider = embedding_provider.clone();
     if let Some(provider) = embedding_provider.as_ref() {
         println!(
             "Embedding provider configured: model={}",
@@ -686,8 +685,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     // Knowledge loading is intentionally deferred until after the HTTP listener
     // is bound. The API can report liveness while the index initializes.
-    let initial_retriever = retriever::Retriever::new();
-    let knowledge_status = Arc::new(tokio::sync::RwLock::new("loading".to_string()));
+    let knowledge_status = Arc::new(tokio::sync::RwLock::new("ready".to_string()));
     // Stable identity for this Backend process; each process gets an independent owner ID.
     let backend_instance_id = Uuid::new_v4().to_string();
     println!("CRAI Backend Instance: {backend_instance_id}");
@@ -713,7 +711,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         system_prompt,
         knowledge_root: knowledge_root_dir(),
         archive_root: cold_archive_root.clone(),
-        retriever: Arc::new(tokio::sync::RwLock::new(Arc::new(initial_retriever))),
         knowledge_status: knowledge_status.clone(),
         embedding_provider,
         user_db: databases.user,
@@ -1549,78 +1546,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let listener = tokio::net::TcpListener::bind(&address).await?;
 
-    let knowledge_root_for_load = knowledge_root.clone();
-    let retriever_slot = state.retriever.clone();
-    let knowledge_status_slot = state.knowledge_status.clone();
-    tokio::spawn(async move {
-        let load_result = tokio::task::spawn_blocking(move || {
-            let generations_root = knowledge_root_for_load.join("Generations");
-            let recovery_horizon = std::time::Duration::from_secs(7 * 24 * 60 * 60);
-            let recovered = pipeline::recover_stale_generation_staging(&generations_root, recovery_horizon)?;
-            let recovered_pointer_temps = pipeline::recover_stale_generation_pointer_temps(
-                &knowledge_root_for_load.join("State"), recovery_horizon
-            )?;
-            if recovered > 0 || recovered_pointer_temps > 0 {
-                eprintln!("Recovered abandoned Knowledge staging artifacts: generations={recovered}, pointer_temps={recovered_pointer_temps}");
+    // Knowledge is not loaded into an in-memory Retriever at Backend startup.
+    // Navigation Catalog lookups and direct Chunk locators are the runtime read path.
+    *state.knowledge_status.write().await = "ready".to_string();
+    let generations_root = knowledge_root.join("Generations");
+    let state_root = knowledge_root.join("State");
+    tokio::task::spawn_blocking(move || {
+        let recovery_horizon = std::time::Duration::from_secs(7 * 24 * 60 * 60);
+        match pipeline::recover_stale_generation_staging(&generations_root, recovery_horizon) {
+            Ok(recovered) if recovered > 0 => {
+                eprintln!("Recovered abandoned Knowledge staging generations: {recovered}");
             }
-            let pointer = knowledge_root_for_load.join("State").join("active-generation.txt");
-            let pointer_exists = pointer.try_exists()
-                .map_err(|error| format!("Active generation pointer check failed: {error}"))?;
-
-            if pointer_exists {
-                let generation_id = std::fs::read_to_string(&pointer)
-                    .map_err(|error| format!("Active generation pointer read failed: {error}"))?;
-                let generation_id = generation_id.trim();
-                if generation_id.is_empty()
-                    || generation_id.contains('/')
-                    || generation_id.contains('\\')
-                    || generation_id.contains("..")
-                {
-                    return Err("Invalid active generation ID".to_string());
-                }
-                let chunk_path = knowledge_root_for_load
-                    .join("Generations")
-                    .join(generation_id)
-                    .join("chunks.jsonl");
-                let embeddings_path = chunk_path.with_file_name("embeddings.jsonl");
-                let secondary_provider = configured_secondary_embedding_provider();
-                let ann_enabled = env::var("CRAI_KNOWLEDGE_ANN_ENABLED")
-                    .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"));
-                let retriever = retriever::Retriever::load_generation_with_providers(
-                    &chunk_path,
-                    &embeddings_path,
-                    startup_embedding_provider,
-                    secondary_provider,
-                    ann_enabled,
-                )?;
-                println!("Active Knowledge Generation: {}", generation_id);
-                Ok::<_, String>(retriever)
-            } else {
-                println!("No active generation found. Loading legacy index.");
-                let secondary_provider = configured_secondary_embedding_provider();
-                let ann_enabled = env::var("CRAI_KNOWLEDGE_ANN_ENABLED")
-                    .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"));
-                retriever::Retriever::load_latest_with_providers(
-                    &knowledge_root_for_load.join("Chunks"),
-                    startup_embedding_provider,
-                    secondary_provider,
-                    ann_enabled,
-                )
+            Ok(_) => {}
+            Err(error) => eprintln!("Knowledge staging recovery deferred: {error}"),
+        }
+        match pipeline::recover_stale_generation_pointer_temps(&state_root, recovery_horizon) {
+            Ok(recovered) if recovered > 0 => {
+                eprintln!("Recovered abandoned Knowledge pointer temp files: {recovered}");
             }
-        }).await.map_err(|error| format!("Retriever initialization task failed: {error}"))
-          .and_then(|result| result);
-
-        match load_result {
-            Ok(loaded) => {
-                let count = loaded.document_count();
-                *retriever_slot.write().await = Arc::new(loaded);
-                *knowledge_status_slot.write().await = "ready".to_string();
-                println!("CRAI Knowledge Index initialized: {count} chunks");
-            }
-            Err(error) => {
-                *knowledge_status_slot.write().await = "failed".to_string();
-                eprintln!("CRAI Knowledge Retriever initialization failed: {error}");
-            }
+            Ok(_) => {}
+            Err(error) => eprintln!("Knowledge pointer recovery deferred: {error}"),
         }
     });
 
@@ -1668,67 +1613,45 @@ struct EmbeddingTestRequest {
 }
 
 async fn embedding_status(State(state): State<Arc<AppState>>) -> Json<Value> {
-    let retriever = state.retriever.read().await.clone();
     let provider = state.embedding_provider.as_ref();
-    let vector_index_usable = retriever.vector_index_usable();
-    let secondary_vector_index_usable = retriever.secondary_vector_index_usable();
+    let generation_id = tokio::fs::read_to_string(
+        state
+            .knowledge_root
+            .join("State")
+            .join("active-generation.txt"),
+    )
+    .await
+    .ok()
+    .map(|value| value.trim().to_string())
+    .filter(|value| !value.is_empty());
+    let generation_dir = generation_id
+        .as_ref()
+        .map(|id| state.knowledge_root.join("Generations").join(id));
+    let primary_artifact_ready = generation_dir
+        .as_ref()
+        .is_some_and(|path| path.join("embeddings.jsonl").is_file());
+    let secondary_artifact_ready = generation_dir
+        .as_ref()
+        .is_some_and(|path| path.join("embeddings.secondary.jsonl").is_file());
     let secondary_url_configured = env::var_os("CRAI_EMBEDDING_SECONDARY_URL").is_some();
     let secondary_model = env::var("CRAI_EMBEDDING_SECONDARY_MODEL").ok();
     let secondary_embedding_configured = secondary_url_configured && secondary_model.is_some();
     let secondary_embedding_configuration_valid =
         secondary_url_configured == secondary_model.is_some();
-    let secondary_artifact_ready = retriever
-        .source_path()
-        .and_then(|path| path.parent())
-        .map(|parent| parent.join("embeddings.secondary.jsonl").is_file())
-        .unwrap_or(false);
-
     Json(json!({
-        "provider_configured": provider.is_some(),
-        "secondary_embedding_configured": secondary_embedding_configured,
-        "secondary_embedding_configuration_valid": secondary_embedding_configuration_valid,
-        "secondary_embedding_model": secondary_model,
-        "secondary_embedding_artifact_ready": secondary_artifact_ready,
-        "secondary_vector_index_ready": secondary_vector_index_usable,
-        "secondary_vector_index_state": retriever.secondary_vector_index_state(),
-        "secondary_vector_index_error": retriever.secondary_vector_index_error(),
-        "secondary_vector_documents": retriever.secondary_vector_document_count(),
-        "secondary_provider_model_identity": retriever.secondary_embedding_model_id(),
-        "secondary_ann_model_identity": retriever.secondary_ann_model_id(),
-        "provider_model": provider.map(|value| value.model_id()),
-        "vector_index_artifact_ready": retriever.has_vector_index(),
-        "vector_index_ready": vector_index_usable,
-        "vector_model_compatible": vector_index_usable,
-        "vector_documents": retriever.vector_document_count(),
-        "retriever_model": retriever.embedding_model_id(),
-        "ann_model": retriever.ann_model_id(),
-        "retrieval_mode": match (vector_index_usable, secondary_vector_index_usable) {
-            (true, true) => "hybrid_primary_secondary",
-            (true, false) => "hybrid_primary",
-            (false, true) => "hybrid_secondary",
-            (false, false) => "bm25",
-        },
-        "vector_index_state": retriever.vector_index_state(),
-        "vector_index_error": retriever.vector_index_error(),
-        "embedding_records": retriever.embedding_record_count(),
-        "matched_embedding_records": retriever.matched_embedding_record_count(),
-        "unmatched_embedding_records": retriever.unmatched_embedding_record_count(),
-        "sample_unmatched_embedding_ids": retriever.sample_unmatched_embedding_ids(),
-        "sample_missing_chunk_ids": retriever.sample_missing_chunk_ids(),
-        "retrieval_capability": if vector_index_usable || secondary_vector_index_usable { "hybrid_available" } else { "bm25_only" },
-        "retrieval_fallback_note": if vector_index_usable && secondary_vector_index_usable {
-            Value::Null
-        } else if vector_index_usable {
-            json!("Primary ANN is active; secondary ANN is unavailable or not configured.")
-        } else if secondary_vector_index_usable {
-            json!("Primary ANN is unavailable; secondary ANN and BM25 retrieval are active.")
-        } else if retriever.has_vector_index() {
-            json!("Primary ANN artifact and active embedding provider use different model identities; requests use BM25.")
-        } else {
-            json!("Vector retrieval is unavailable; requests use BM25.")
-        },
-        "indexed_chunks": retriever.document_count(),
-        "chunks_file": retriever.source_path().map(|path| path.to_string_lossy().to_string())
+        "provider_configured":provider.is_some(),
+        "provider_model":provider.map(|value| value.model_id()),
+        "secondary_embedding_configured":secondary_embedding_configured,
+        "secondary_embedding_configuration_valid":secondary_embedding_configuration_valid,
+        "secondary_embedding_model":secondary_model,
+        "primary_embedding_artifact_ready":primary_artifact_ready,
+        "secondary_embedding_artifact_ready":secondary_artifact_ready,
+        "vector_index_ready":false,
+        "vector_index_state":"not_loaded_by_navigation_runtime",
+        "vector_retrieval_enabled":false,
+        "retrieval_mode":"sqlite_item_navigation_on_demand",
+        "retrieval_capability":"item_locator_on_demand",
+        "generation_id":generation_id
     }))
 }
 
@@ -1899,12 +1822,27 @@ async fn knowledge_ready(
 
 async fn knowledge_index_status(State(state): State<Arc<AppState>>) -> Json<Value> {
     let status = state.knowledge_status.read().await.clone();
-    let retriever = state.retriever.read().await.clone();
+    let indexed_items: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM navigation_source_catalog WHERE source_kind='knowledge_item'",
+    )
+    .fetch_one(&state.agent_db)
+    .await
+    .unwrap_or(0);
+    let indexed_chunks: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(CAST(json_extract(metadata_json,'$.chunk_count') AS INTEGER)),0)
+         FROM navigation_source_catalog WHERE source_kind='knowledge_item'",
+    )
+    .fetch_one(&state.agent_db)
+    .await
+    .unwrap_or(0);
     Json(json!({
-        "status": status,
-        "indexed_chunks": retriever.document_count(),
-        "vector_index_state": retriever.vector_index_state(),
-        "vector_documents": retriever.vector_document_count()
+        "status":status,
+        "indexed_items":indexed_items,
+        "indexed_chunks":indexed_chunks,
+        "searchable_chunks":indexed_chunks,
+        "retrieval_mode":"sqlite_item_navigation_on_demand",
+        "vector_index_state":"not_loaded_by_navigation_runtime",
+        "vector_documents":0
     }))
 }
 
@@ -2516,7 +2454,12 @@ async fn list_knowledge_refresh_schedules(
 
 fn spawn_knowledge_refresh_scheduler(state: Arc<AppState>) {
     tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(Duration::from_secs(60));
+        // Let Backend, Elasticsearch, and the model runtime finish their
+        // startup work before a due schedule can launch a memory/disk-heavy
+        // Knowledge refresh. Scheduled refresh remains enabled; only its
+        // first poll is deferred by the normal one-minute cadence.
+        let first_tick = tokio::time::Instant::now() + Duration::from_secs(60);
+        let mut ticker = tokio::time::interval_at(first_tick, Duration::from_secs(60));
 
         loop {
             ticker.tick().await;
@@ -4396,11 +4339,61 @@ struct IntentTopKEvaluationRequest {
     profiles: Vec<intent_evaluation::IntentTopKProfile>,
 }
 
+async fn load_retriever_for_offline_evaluation(
+    state: &AppState,
+) -> Result<retriever::Retriever, String> {
+    let generation_id = tokio::fs::read_to_string(
+        state
+            .knowledge_root
+            .join("State")
+            .join("active-generation.txt"),
+    )
+    .await
+    .map_err(|error| format!("Active Generation pointer unavailable: {error}"))?;
+    let generation_id = generation_id.trim().to_string();
+    if generation_id.is_empty()
+        || generation_id.contains('/')
+        || generation_id.contains('\\')
+        || generation_id == "."
+        || generation_id == ".."
+    {
+        return Err("Active Generation ID is invalid".into());
+    }
+    let generation_dir = state
+        .knowledge_root
+        .join("Generations")
+        .join(&generation_id);
+    let chunks_path = generation_dir.join("chunks.jsonl");
+    let embeddings_path = generation_dir.join("embeddings.jsonl");
+    let primary_provider = configured_embedding_provider();
+    let secondary_provider = configured_secondary_embedding_provider();
+    let ann_enabled = env::var("CRAI_KNOWLEDGE_ANN_ENABLED")
+        .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"));
+    tokio::task::spawn_blocking(move || {
+        retriever::Retriever::load_generation_with_providers(
+            &chunks_path,
+            &embeddings_path,
+            primary_provider,
+            secondary_provider,
+            ann_enabled,
+        )
+    })
+    .await
+    .map_err(|error| format!("Offline evaluation Retriever task failed: {error}"))?
+}
+
 async fn run_intent_top_k_evaluation(
     State(state): State<Arc<AppState>>,
     Json(request): Json<IntentTopKEvaluationRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let retriever = state.retriever.read().await.clone();
+    let retriever = load_retriever_for_offline_evaluation(&state)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error":"Offline evaluation index unavailable","details":error})),
+            )
+        })?;
     let report = intent_evaluation::run_profiles(&retriever, request.dataset, request.profiles)
         .await
         .map_err(|error| {
@@ -4640,7 +4633,14 @@ async fn run_evaluation(
             ))?
     };
 
-    let retriever = state.retriever.read().await.clone();
+    let retriever = load_retriever_for_offline_evaluation(&state)
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error":"Offline evaluation index unavailable","details":error})),
+            )
+        })?;
     let top_k = request.top_k;
     let retrieval_mode = request.retrieval_mode;
 
@@ -4711,21 +4711,19 @@ fn runtime_model_metadata(props: &Value) -> Value {
         .and_then(Value::as_str)
         .unwrap_or_default();
     let file_name = model_path
-        .rsplit(|character| character == '/' || character == '\\')
+        .rsplit(['/', '\\'])
         .next()
         .filter(|name| !name.is_empty())
         .unwrap_or_default();
 
-    let quantization = file_name
-        .split(|character| character == '-' || character == '.')
-        .find(|part| {
-            part.len() >= 2
-                && part.starts_with('Q')
-                && part
-                    .as_bytes()
-                    .get(1)
-                    .is_some_and(|digit| digit.is_ascii_digit())
-        });
+    let quantization = file_name.split(['-', '.']).find(|part| {
+        part.len() >= 2
+            && part.starts_with('Q')
+            && part
+                .as_bytes()
+                .get(1)
+                .is_some_and(|digit| digit.is_ascii_digit())
+    });
 
     let model_alias = props
         .get("model_alias")
@@ -6551,11 +6549,9 @@ async fn verify_knowledge_answer_semantics(
         .and_then(Value::as_str)
         .unwrap_or_default();
     let mut extracted = Vec::new();
-    for sentence in
-        answer.split(|character| matches!(character, '.' | '!' | '?' | '\n' | '。' | '！' | '？'))
-    {
+    for sentence in answer.split(['.', '!', '?', '\n', '。', '！', '？']) {
         let claim = strip_answer_citation_markers(sentence)
-            .trim_start_matches(|character: char| matches!(character, '#' | '-' | '*' | '>'))
+            .trim_start_matches(['#', '-', '*', '>'])
             .trim()
             .to_string();
         let citation_ids = answer_sentence_citation_ids(sentence);
@@ -7177,17 +7173,30 @@ fn extract_missing_knowledge_claims(response: &Value) -> Vec<Value> {
         .collect()
 }
 
+struct AnswerGateRequest<'a> {
+    request_payload: &'a Value,
+    chat_runtime_url: &'a str,
+    citations: &'a [context_builder::CitationSource],
+    acquisition_citations: &'a [Value],
+    project_evidence: Option<&'a Value>,
+    question: &'a str,
+    effective_tokens: u64,
+}
+
 async fn enforce_answer_gate(
     state: Arc<AppState>,
     response: &mut Value,
-    request_payload: &Value,
-    chat_runtime_url: &str,
-    citations: &[context_builder::CitationSource],
-    acquisition_citations: &[Value],
-    project_evidence: Option<&Value>,
-    question: &str,
-    effective_tokens: u64,
+    request: AnswerGateRequest<'_>,
 ) {
+    let AnswerGateRequest {
+        request_payload,
+        chat_runtime_url,
+        citations,
+        acquisition_citations,
+        project_evidence,
+        question,
+        effective_tokens,
+    } = request;
     let knowledge_gap_detected = response
         .pointer("/crai_knowledge_gap/detected")
         .and_then(Value::as_bool)
@@ -7597,9 +7606,7 @@ impl StreamingLlmMetricsGuard {
         // Mark before spawning so cancellation while awaiting the write cannot
         // cause Drop to enqueue a duplicate request-metrics row.
         self.finalized = true;
-        let Some(project_id) = self.project_id.clone() else {
-            return None;
-        };
+        let project_id = self.project_id.clone()?;
         let writer = self.writer.clone();
         let model_id = self.model_id.clone();
         let latency_ms = self.started_at.elapsed().as_secs_f64() * 1000.0;
@@ -7620,17 +7627,19 @@ impl StreamingLlmMetricsGuard {
         Some(runtime.spawn(async move {
             if let Err(error) = engineering_intelligence::record_llm_runtime_metrics_queued(
                 writer,
-                project_id,
-                model_id,
-                Some(latency_ms),
-                None,
-                ttft_ms,
-                None,
-                None,
-                queue_wait_ms,
-                agent_role,
-                task_id,
-                dispatch_id,
+                engineering_intelligence::LlmRuntimeMetricsInput {
+                    project_id,
+                    model_id,
+                    request_latency_ms: Some(latency_ms),
+                    inference_latency_ms: None,
+                    ttft_ms,
+                    tokens_per_second: None,
+                    completion_tokens: None,
+                    queue_wait_ms,
+                    agent_role,
+                    task_id,
+                    dispatch_id,
+                },
             )
             .await
             {
@@ -8029,14 +8038,16 @@ async fn chat(
             }
             let span_id = engineering_intelligence::start_agent_execution_span_queued(
                 state.agent_writer.clone(),
-                project_id.to_owned(),
-                task_id.clone(),
-                dispatch_id.clone(),
-                agent_run_id.clone(),
-                "agent_llm_invocation".to_owned(),
-                dispatch_agent_role.clone(),
-                lease_owner.clone(),
-                lease_epoch,
+                engineering_intelligence::AgentExecutionSpanStart {
+                    project_id: project_id.to_owned(),
+                    task_id: task_id.clone(),
+                    dispatch_id: dispatch_id.clone(),
+                    agent_run_id: agent_run_id.clone(),
+                    span_kind: "agent_llm_invocation".to_owned(),
+                    agent_role: dispatch_agent_role.clone(),
+                    lease_owner: lease_owner.clone(),
+                    lease_epoch,
+                },
             )
             .await
             .map_err(|error| {
@@ -8400,7 +8411,16 @@ async fn chat(
     if let Some(query) = user_query.clone() {
         query_execution_id = Some(Uuid::new_v4().to_string());
         retrieval_run_id = Some(Uuid::new_v4().to_string());
-        let retriever = state.retriever.read().await.clone();
+        let active_generation_id = tokio::fs::read_to_string(
+            state
+                .knowledge_root
+                .join("State")
+                .join("active-generation.txt"),
+        )
+        .await
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
         // Translate Korean once with the already-loaded General model before
         // planning/retrieval. Keep the original query untouched for conversation
         // history and final response language.
@@ -8544,21 +8564,23 @@ async fn chat(
         let execution_owner_id = Uuid::new_v4().to_string();
         let fencing_token = database::create_query_execution_queued(
             state.user_writer.clone(),
-            query_execution_id
-                .as_deref()
-                .expect("QueryExecution ID was initialized")
-                .to_owned(),
-            parent_execution_id.clone(),
-            query.clone(),
-            "query-planner/1.0.0".to_owned(),
-            query_decomposed,
-            queries.clone(),
-            payload
-                .get("project_id")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            state.backend_instance_id.clone(),
-            execution_owner_id.clone(),
+            database::CreateQueryExecutionInput {
+                id: query_execution_id
+                    .as_deref()
+                    .expect("QueryExecution ID was initialized")
+                    .to_owned(),
+                parent_execution_id: parent_execution_id.clone(),
+                query_text: query.clone(),
+                planner_version: "query-planner/1.0.0".to_owned(),
+                decomposed: query_decomposed,
+                planned_queries: queries.clone(),
+                project_id: payload
+                    .get("project_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                backend_instance_id: state.backend_instance_id.clone(),
+                owner_instance_id: execution_owner_id.clone(),
+            },
         )
         .await
         .map_err(|error| {
@@ -8724,11 +8746,25 @@ async fn chat(
                 .map(str::to_owned);
         }
 
-        // Each planned query gets hybrid retrieval; RRF then combines the
-        // independently ranked query lists without comparing raw BM25/vector scores.
-        let (ranked_chunk_refs, retrieval_trace) = retriever
-            .search_hybrid_chunk_refs_with_trace(queries.clone(), retrieval_top_k)
-            .await;
+        // SQLite selects Item metadata; only matching Item artifacts are inspected, then the chosen Chunk numbers are resolved on demand.
+        let ranked_chunk_refs = navigation::search_knowledge_chunk_refs(
+            &state.agent_db,
+            &state.knowledge_root,
+            queries.clone(),
+            retrieval_top_k,
+        )
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"Navigation catalog search failed","details":error})),
+            )
+        })?;
+        let retrieval_trace = retriever::RetrievalRunTrace {
+            channel_hits: Vec::new(),
+            channel_metrics: Vec::new(),
+            fallback_reasons: Vec::new(),
+        };
         let knowledge_candidate_count = ranked_chunk_refs.len();
         let archive_fallback_attempted = knowledge_candidate_count < 2;
         let mut archive_chunks = Vec::<retriever::RetrievedChunk>::new();
@@ -8794,10 +8830,19 @@ async fn chat(
                 .chunks(WORKSPACE_CHUNK_BATCH_SIZE)
                 .enumerate()
             {
-                let chunk_batch = retriever.load_ranked_chunk_batch_bounded(
+                let chunk_batch = navigation::load_knowledge_chunk_batch_bounded(
+                    &state.agent_db,
+                    &state.knowledge_root,
                     ranked_batch,
                     retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
-                );
+                )
+                .await
+                .map_err(|error| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error":"Navigation Chunk batch read failed","details":error})),
+                    )
+                })?;
                 if chunk_batch.len() != ranked_batch.len() {
                     eprintln!(
                         "Cognitive Workspace batch {} skipped {} unavailable/oversized Chunk body record(s).",
@@ -9047,14 +9092,18 @@ async fn chat(
         // When the Workspace is ready, do not re-read source Chunk bodies
         // from SQLite for selection. Evidence is materialized from Elasticsearch
         // below; local bounded loading remains the optional-mode fallback.
-        let mut chunks = if workspace_evidence_ready {
-            Vec::<retriever::RetrievedChunk>::new()
-        } else {
-            retriever.load_ranked_chunk_batch_bounded(
-                &selected_ranked_refs,
+        let mut chunks =
+            if workspace_evidence_ready {
+                Vec::<retriever::RetrievedChunk>::new()
+            } else {
+                navigation::load_knowledge_chunk_batch_bounded(
+                &state.agent_db, &state.knowledge_root, &selected_ranked_refs,
                 retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
-            )
-        };
+            ).await.map_err(|error| (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"Navigation selected Chunk read failed","details":error})),
+            ))?
+            };
         if !workspace_evidence_ready {
             for candidate_id in &candidate_ids {
                 if let Some(archive) = archive_chunks
@@ -9097,8 +9146,8 @@ async fn chat(
         // Keep the exact retrieved evidence attached to this QueryExecution.
         // The durable Knowledge Generation remains authoritative; these rows
         // are temporary execution context and are cascade-deleted on release.
-        let primary_vector_usable = retriever.vector_index_usable();
-        let secondary_vector_usable = retriever.secondary_vector_index_usable();
+        let primary_vector_usable = false;
+        let secondary_vector_usable = false;
         let vector_usable = primary_vector_usable || secondary_vector_usable;
         let retrieval_route_plan = query_planner::RetrievalRoutePlan::for_question(
             &retrieval_query,
@@ -9158,22 +9207,21 @@ async fn chat(
             json!({
                 "candidate_count": retrieval_candidate_count,
                 "vector_channel_available": vector_usable,
-                "retrieval_strategy": "multi_query_hybrid_rrf",
+                "retrieval_strategy": "sqlite_item_navigation_on_demand",
                 "retrieval_route_plan": retrieval_route_plan.as_json()
             }),
         );
-        let retrieval_status =
-            if knowledge_candidate_count == 0 && retriever.generation_id().is_none() {
-                "failed"
-            } else if knowledge_candidate_count == 0 && archive_fallback_count > 0 {
-                "partial"
-            } else if knowledge_candidate_count == 0 {
-                "no_results"
-            } else if !retrieval_trace.fallback_reasons.is_empty() {
-                "partial"
-            } else {
-                "complete"
-            };
+        let retrieval_status = if knowledge_candidate_count == 0 && active_generation_id.is_none() {
+            "failed"
+        } else if knowledge_candidate_count == 0 && archive_fallback_count > 0 {
+            "partial"
+        } else if knowledge_candidate_count == 0 {
+            "no_results"
+        } else if !retrieval_trace.fallback_reasons.is_empty() {
+            "partial"
+        } else {
+            "complete"
+        };
         retrieval_run_metadata = Some(json!({
             "status": retrieval_status,
             "knowledge_candidate_count": knowledge_candidate_count,
@@ -9196,24 +9244,25 @@ async fn chat(
                 "queries": queries,
                 "query_count": query_count
             },
-            "generation_id": retriever.generation_id(),
+            "generation_id": active_generation_id.clone(),
             "top_k": retrieval_top_k,
             "per_query_fusion_limit": retrieval_top_k.saturating_mul(4),
             "per_query_channel_candidate_limit": retrieval_top_k.saturating_mul(16),
             "channels": {
-                "bm25": { "enabled": true, "score_semantics": "BM25 score" },
+                "sqlite_item_navigation": { "enabled": true, "score_semantics": "classified Item path candidate + on-demand Chunk lexical match" },
+                "bm25_artifact": { "enabled": false, "reason": "offline evaluation only; not used by Navigation runtime" },
                 "ann": {
                     "enabled": primary_vector_usable,
-                    "model_id": retriever.ann_model_id(),
-                    "index_state": retriever.vector_index_state(),
-                    "score_semantics": "HNSW distance; lower is nearer"
+                    "model_id": Value::Null,
+                    "index_state": "disabled_navigation_catalog",
+                    "score_semantics": "disabled"
                 },
                 "ann_secondary": {
                     "enabled": secondary_vector_usable,
-                    "provider_model_id": retriever.secondary_embedding_model_id(),
-                    "index_model_id": retriever.secondary_ann_model_id(),
-                    "index_state": retriever.secondary_vector_index_state(),
-                    "index_error": retriever.secondary_vector_index_error(),
+                    "provider_model_id": Value::Null,
+                    "index_model_id": Value::Null,
+                    "index_state": "disabled_navigation_catalog",
+                    "index_error": Value::Null,
                     "score_semantics": "HNSW distance; lower is nearer"
                 }
             },
@@ -9229,29 +9278,31 @@ async fn chat(
         }));
         database::persist_retrieval_run_queued(
             state.user_writer.clone(),
-            retrieval_run_id
-                .clone()
-                .expect("RetrievalRun ID was initialized"),
-            parent_execution_id.clone(),
-            query_execution_id
-                .clone()
-                .expect("QueryExecution ID was initialized"),
-            retriever.generation_id().map(str::to_owned),
-            "multi_query_hybrid_rrf".to_owned(),
-            retrieval_top_k,
-            retrieval_run_metadata
-                .clone()
-                .expect("RetrievalRun metadata was initialized"),
-            state.backend_instance_id.clone(),
-            query_execution_guard
-                .as_ref()
-                .expect("QueryExecution guard must exist")
-                .owner_instance_id()
-                .to_owned(),
-            query_execution_guard
-                .as_ref()
-                .expect("QueryExecution guard must exist")
-                .fencing_token(),
+            database::PersistRetrievalRunInput {
+                id: retrieval_run_id
+                    .clone()
+                    .expect("RetrievalRun ID was initialized"),
+                parent_execution_id: parent_execution_id.clone(),
+                query_execution_id: query_execution_id
+                    .clone()
+                    .expect("QueryExecution ID was initialized"),
+                generation_id: active_generation_id.clone(),
+                strategy: "multi_query_hybrid_rrf".to_owned(),
+                top_k: retrieval_top_k,
+                metadata: retrieval_run_metadata
+                    .clone()
+                    .expect("RetrievalRun metadata was initialized"),
+                backend_instance_id: state.backend_instance_id.clone(),
+                owner_instance_id: query_execution_guard
+                    .as_ref()
+                    .expect("QueryExecution guard must exist")
+                    .owner_instance_id()
+                    .to_owned(),
+                fencing_token: query_execution_guard
+                    .as_ref()
+                    .expect("QueryExecution guard must exist")
+                    .fencing_token(),
+            },
         )
         .await
         .map_err(|error| {
@@ -9387,10 +9438,13 @@ async fn chat(
                 }
                 // Optional Workspace mode may use the bounded compatibility
                 // path, but never mixes it with a partial Elasticsearch result.
-                chunks = retriever.load_ranked_chunk_batch_bounded(
-                    &selected_ranked_refs,
+                chunks = navigation::load_knowledge_chunk_batch_bounded(
+                    &state.agent_db, &state.knowledge_root, &selected_ranked_refs,
                     retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
-                );
+                ).await.map_err(|error| (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":"Navigation fallback Chunk read failed","details":error})),
+                ))?;
                 for candidate_id in &candidate_ids {
                     if let Some(archive) = archive_chunks
                         .iter()
@@ -9512,12 +9566,15 @@ async fn chat(
                     if remaining == 0 {
                         break;
                     }
-                    let (ranked_refs, _) = retriever
-                        .search_hybrid_chunk_refs_with_trace(
-                            vec![follow_up_query.clone()],
-                            FOLLOW_UP_RETRIEVAL_TOP_K,
-                        )
-                        .await;
+                    let ranked_refs = navigation::search_knowledge_chunk_refs(
+                        &state.agent_db,
+                        &state.knowledge_root,
+                        vec![follow_up_query.clone()],
+                        FOLLOW_UP_RETRIEVAL_TOP_K,
+                    ).await.map_err(|error| (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error":"Navigation follow-up search failed","details":error})),
+                    ))?;
                     let new_refs = ranked_refs
                         .into_iter()
                         .filter(|reference| known_chunk_ids.insert(reference.chunk_id.clone()))
@@ -9527,10 +9584,13 @@ async fn chat(
                         continue;
                     }
 
-                    let follow_up_batch = retriever.load_ranked_chunk_batch_bounded(
-                        &new_refs,
+                    let follow_up_batch = navigation::load_knowledge_chunk_batch_bounded(
+                        &state.agent_db, &state.knowledge_root, &new_refs,
                         retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
-                    );
+                    ).await.map_err(|error| (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error":"Navigation follow-up Chunk read failed","details":error})),
+                    ))?;
                     if follow_up_batch.is_empty() {
                         continue;
                     }
@@ -9727,7 +9787,7 @@ async fn chat(
                                                         .clone()
                                                         .or_else(|| lease.model_id().map(str::to_owned))
                                                         .unwrap_or_else(|| "default".to_string());
-                                                    let mut updated_selection = evidence_reasoning::select_evidence(
+                                                    let updated_selection = evidence_reasoning::select_evidence(
                                                         &state.client,
                                                         &reasoning_runtime_url,
                                                         &reasoning_model,
@@ -10564,24 +10624,26 @@ async fn chat(
         // Keep project_id owned across awaits so this handler future remains Send.
         if let Err(error) = engineering_intelligence::record_llm_runtime_metrics_queued(
             state.agent_writer.clone(),
-            project_id.to_owned(),
-            payload
-                .get("model")
-                .and_then(Value::as_str)
-                .map(str::to_owned),
-            Some(llm_request_latency_ms),
-            llm_inference_latency_ms,
-            None,
-            llm_tokens_per_second,
-            completion_tokens,
-            runtime_lease
-                .as_ref()
-                .map(|lease| lease.queue_wait_ms() as f64),
-            active_agent_role.clone(),
-            active_task_id.clone(),
-            task_dispatch_binding
-                .as_ref()
-                .map(|(dispatch_id, _, _)| dispatch_id.clone()),
+            engineering_intelligence::LlmRuntimeMetricsInput {
+                project_id: project_id.to_owned(),
+                model_id: payload
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+                request_latency_ms: Some(llm_request_latency_ms),
+                inference_latency_ms: llm_inference_latency_ms,
+                ttft_ms: None,
+                tokens_per_second: llm_tokens_per_second,
+                completion_tokens,
+                queue_wait_ms: runtime_lease
+                    .as_ref()
+                    .map(|lease| lease.queue_wait_ms() as f64),
+                agent_role: active_agent_role.clone(),
+                task_id: active_task_id.clone(),
+                dispatch_id: task_dispatch_binding
+                    .as_ref()
+                    .map(|(dispatch_id, _, _)| dispatch_id.clone()),
+            },
         )
         .await
         {
@@ -10747,13 +10809,15 @@ async fn chat(
     let answer_gate_future = enforce_answer_gate(
         state.clone(),
         &mut body,
-        &payload,
-        &chat_runtime_url,
-        &citation_sources,
-        &acquisition_citations,
-        project_evidence_metadata.as_ref(),
-        &question,
-        effective_tokens,
+        AnswerGateRequest {
+            request_payload: &payload,
+            chat_runtime_url: &chat_runtime_url,
+            citations: &citation_sources,
+            acquisition_citations: &acquisition_citations,
+            project_evidence: project_evidence_metadata.as_ref(),
+            question: &question,
+            effective_tokens,
+        },
     );
     assert_send_future(&answer_gate_future);
     answer_gate_future.await;
@@ -11157,13 +11221,10 @@ async fn run_knowledge_pipeline(
         pipeline_started.elapsed().as_secs_f64()
     );
     if stats.reused_active_generation {
-        let expected_chunks = generation_dir.join("chunks.jsonl");
-        let active_retriever = state.retriever.read().await;
-        let retriever_matches = active_retriever
-            .source_path()
-            .is_some_and(|path| path == expected_chunks.as_path());
-        drop(active_retriever);
-        if retriever_matches {
+        let active_pointer = knowledge_root.join("State").join("active-generation.txt");
+        let active_generation = std::fs::read_to_string(&active_pointer).unwrap_or_default();
+        let active_generation_matches = active_generation.trim() == stats.generation_id;
+        if active_generation_matches {
             if track_sync_job {
                 let _ = state.sync_jobs.set_stage("navigation_catalog");
             }
@@ -11324,87 +11385,9 @@ async fn run_knowledge_pipeline(
         json!({"skipped":true,"reason":"secondary ANN build requires CRAI_ANN_BUILD_AFTER_KNOWLEDGE_PIPELINE=1 and CRAI_KNOWLEDGE_ANN_ENABLED=1"})
     };
 
-    if track_sync_job {
-        let _ = state.sync_jobs.set_stage("retriever_preparation");
-        if state.sync_jobs.pause_requested() {
-            state.sync_jobs.mark_paused().map_err(|error| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error":"Could not persist Sync pause", "details":error})),
-                )
-            })?;
-            return Ok(Json(
-                json!({"success":false,"paused":true,"resumable":true,"stage":"retriever_preparation","generation_id":stats.generation_id,"message":"Sync paused after Embedding publication and before Retriever activation."}),
-            ));
-        }
-    }
-
-    // Load the new Retriever before changing the active generation.
-    let chunk_path = knowledge_root
-        .join("Generations")
-        .join(&stats.generation_id)
-        .join("chunks.jsonl");
-
-    let embedding_provider = if embedding_stats.enabled {
-        configured_embedding_provider()
-    } else {
-        None
-    };
-    let secondary_provider = configured_secondary_embedding_provider();
-    let ann_enabled = env::var("CRAI_KNOWLEDGE_ANN_ENABLED")
-        .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"));
-    let embeddings_path = chunk_path.with_file_name("embeddings.jsonl");
-    let new_retriever = tokio::task::spawn_blocking(move || {
-        let retriever = retriever::Retriever::load_generation_with_providers(
-            &chunk_path,
-            &embeddings_path,
-            embedding_provider,
-            secondary_provider,
-            ann_enabled,
-        )?;
-        let count = retriever.document_count();
-        Ok::<_, String>((retriever, count))
-    })
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "error": "Retriever task failed",
-                "details": error.to_string()
-            })),
-        )
-    })?
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "error": "Retriever loading failed",
-                "details": error
-            })),
-        )
-    })?;
-
-    let (new_retriever, loaded_count) = new_retriever;
-
-    if embedding_stats.enabled && !new_retriever.has_vector_index() {
-        eprintln!(
-            "Knowledge Generation {} will activate with BM25-only retrieval: state={}, error={}",
-            stats.generation_id,
-            new_retriever.vector_index_state(),
-            new_retriever
-                .vector_index_error()
-                .unwrap_or("ANN is unavailable")
-        );
-    } else if new_retriever.has_vector_index() {
-        eprintln!(
-            "Knowledge ANN mapping: vectors={}, matched={}, unmatched={}, chunks={}",
-            new_retriever.vector_document_count(),
-            new_retriever.matched_embedding_record_count(),
-            new_retriever.unmatched_embedding_record_count(),
-            loaded_count
-        );
-    }
+    // Runtime retrieval is catalog/locator based; Sync does not construct a
+    // process-wide Retriever or build a BM25 index.
+    let loaded_count = stats.total_chunks;
 
     // Acquire the write lock before activating the new generation.
     if track_sync_job {
@@ -11421,9 +11404,8 @@ async fn run_knowledge_pipeline(
             ));
         }
     }
-    let mut active = state.retriever.write().await;
-
-    // Activate only after the new Retriever has loaded successfully.
+    // Publish the immutable Generation, then reconcile SQLite Navigation
+    // locators. No Retriever/BM25 initialization is part of activation.
     pipeline::activate_generation(&knowledge_root, &stats.generation_id).map_err(|error| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -11433,10 +11415,6 @@ async fn run_knowledge_pipeline(
             })),
         )
     })?;
-
-    // Replace the in-memory Retriever after successful activation.
-    *active = Arc::new(new_retriever);
-    drop(active);
 
     if track_sync_job {
         let _ = state.sync_jobs.set_stage("navigation_catalog");
@@ -11562,30 +11540,59 @@ async fn start_knowledge_sync(
     })?;
     let job_id = job.job_id.clone();
     let worker_state = state.clone();
+    // Run the actual Sync worker as a child task so this supervisor can
+    // observe panics/cancellation through JoinError. Without this boundary,
+    // a worker panic bypasses the Result handling below and can leave the
+    // durable job record reporting "running" until the next Backend restart.
     tokio::spawn(async move {
-        loop {
-            let backoff = worker_state.disk_io_pressure.background_backoff().await;
-            if backoff.is_zero() {
-                break;
+        let task_state = worker_state.clone();
+        let worker = tokio::spawn(async move {
+            loop {
+                let backoff = task_state.disk_io_pressure.background_backoff().await;
+                if backoff.is_zero() {
+                    break;
+                }
+                eprintln!("Knowledge Sync deferred for {backoff:?} due to disk I/O pressure.");
+                tokio::time::sleep(backoff).await;
             }
-            eprintln!("Knowledge Sync deferred for {backoff:?} due to disk I/O pressure.");
-            tokio::time::sleep(backoff).await;
-        }
-        match run_knowledge_pipeline(worker_state.clone(), pipeline::BuildMode::Incremental).await {
-            Ok(response) if response.0.get("paused").and_then(Value::as_bool) == Some(true) => {}
-            Ok(response) if response.0.get("success").and_then(Value::as_bool) == Some(true) => {
-                if let Err(error) = worker_state.sync_jobs.complete() {
-                    eprintln!("Knowledge Sync completion state persistence failed: {error}");
+            match run_knowledge_pipeline(task_state.clone(), pipeline::BuildMode::Incremental).await
+            {
+                Ok(response) if response.0.get("paused").and_then(Value::as_bool) == Some(true) => {
+                }
+                Ok(response)
+                    if response.0.get("success").and_then(Value::as_bool) == Some(true) =>
+                {
+                    if let Err(error) = task_state.sync_jobs.complete() {
+                        eprintln!("Knowledge Sync completion state persistence failed: {error}");
+                    }
+                }
+                Ok(response) => {
+                    let error = format!("Sync returned without success: {}", response.0);
+                    if let Err(state_error) = task_state.sync_jobs.fail(&error) {
+                        eprintln!("Knowledge Sync failure state persistence failed: {state_error}");
+                    }
+                }
+                Err(error) => {
+                    let message = error.1 .0.to_string();
+                    eprintln!("Knowledge Sync job failed: {message}");
+                    if let Err(state_error) = task_state.sync_jobs.fail(&message) {
+                        eprintln!("Knowledge Sync failure state persistence failed: {state_error}");
+                    }
                 }
             }
-            Ok(response) => {
-                let error = format!("Sync returned without success: {}", response.0);
-                let _ = worker_state.sync_jobs.fail(&error);
-            }
-            Err(error) => {
-                let message = error.1 .0.to_string();
-                eprintln!("Knowledge Sync job failed: {message}");
-                let _ = worker_state.sync_jobs.fail(&message);
+        });
+
+        if let Err(join_error) = worker.await {
+            let message = if join_error.is_panic() {
+                format!("Knowledge Sync worker panicked: {join_error}")
+            } else {
+                format!("Knowledge Sync worker was cancelled: {join_error}")
+            };
+            eprintln!("{message}");
+            if let Err(state_error) = worker_state.sync_jobs.fail(&message) {
+                eprintln!(
+                    "Knowledge Sync worker termination state persistence failed: {state_error}"
+                );
             }
         }
     });
@@ -11895,175 +11902,89 @@ async fn search_knowledge(
     Json(request): Json<SearchRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let query = request.query.trim().to_string();
-
-    if query.is_empty() {
+    if query.is_empty() || request.top_k == 0 || request.top_k > 20 {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({
-                "error": "Search query cannot be empty"
-            })),
+            Json(json!({"error":"query must be non-empty and top_k must be between 1 and 20"})),
         ));
     }
-
-    if request.top_k == 0 || request.top_k > 20 {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "error": "top_k must be between 1 and 20"
-            })),
-        ));
-    }
-
-    let top_k = request.top_k;
-
-    // Use the same active hybrid Retriever as Chat and Evaluation.
-    let retriever = state.retriever.read().await.clone();
-    let indexed_chunks = retriever.document_count();
-    let chunks_file = retriever
-        .source_path()
-        .map(|path| path.to_string_lossy().to_string());
-    let results = retriever.search_hybrid(&query, top_k).await;
-
-    let total_results = results.len();
-
+    let indexed_chunks: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(CAST(json_extract(metadata_json,'$.chunk_count') AS INTEGER)),0)
+         FROM navigation_source_catalog WHERE source_kind='knowledge_item'",
+    )
+    .fetch_one(&state.agent_db)
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(
+                json!({"error":"Navigation Item catalog count failed","details":error.to_string()}),
+            ),
+        )
+    })?;
+    let ranked = navigation::search_knowledge_chunk_refs(
+        &state.agent_db,
+        &state.knowledge_root,
+        vec![query.clone()],
+        request.top_k,
+    )
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"Navigation Item search failed","details":error})),
+        )
+    })?;
+    let results = navigation::load_knowledge_chunk_batch_bounded(
+        &state.agent_db,
+        &state.knowledge_root,
+        &ranked,
+        retriever::MAX_WORKSPACE_CHUNK_SOURCE_BYTES,
+    )
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"Navigation Chunk read failed","details":error})),
+        )
+    })?;
     let response_results: Vec<Value> = results
         .into_iter()
         .map(|result| {
             json!({
-                "chunk_id": result.chunk_id,
-                "document_id": result.document_id,
-                "source_path": result.source_path,
-                "extension": result.extension,
-                "source_size_bytes": result.source_size_bytes,
-                "chunk_index": result.chunk_index,
-                "score": result.score,
-                "content": result.content
+                "chunk_id":result.chunk_id,"document_id":result.document_id,
+                "source_path":result.source_path,"extension":result.extension,
+                "source_size_bytes":result.source_size_bytes,"chunk_index":result.chunk_index,
+                "score":result.score,"content":result.content
             })
         })
         .collect();
-
     Ok(Json(json!({
-        "query": query,
-        "indexed_chunks": indexed_chunks,
-        "total_results": total_results,
-        "chunks_file": chunks_file,
-        "results": response_results
+        "query":query,"retrieval_mode":"sqlite_item_navigation_on_demand",
+        "indexed_chunks":indexed_chunks,"total_results":response_results.len(),
+        "chunk_locator":"Generation/documents/{document_id}.jsonl + chunk_index",
+        "results":response_results
     })))
 }
 
-// Vector-only Knowledge Search. Unlike the hybrid route, this endpoint never
-// falls back to BM25 and is intended for diagnostics and retrieval evaluation.
 async fn search_knowledge_vector_only(
-    State(state): State<Arc<AppState>>,
+    State(_state): State<Arc<AppState>>,
     Json(request): Json<SearchRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let query = request.query.trim().to_string();
-    if query.is_empty() {
+    if request.query.trim().is_empty() || request.top_k == 0 || request.top_k > 20 {
         return Err((
             StatusCode::BAD_REQUEST,
-            Json(json!({
-                "error": "Search query cannot be empty"
-            })),
+            Json(json!({"error":"query must be non-empty and top_k must be between 1 and 20"})),
         ));
     }
-    if request.top_k == 0 || request.top_k > 20 {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "error": "top_k must be between 1 and 20"
-            })),
-        ));
-    }
-
-    let retriever = state.retriever.read().await.clone();
-    if !retriever.vector_index_usable() {
-        return Err((
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "error": "Vector-only retrieval is unavailable",
-                "vector_index_state": retriever.vector_index_state(),
-                "vector_index_error": retriever.vector_index_error(),
-                "retriever_model": retriever.embedding_model_id(),
-                "ann_model": retriever.ann_model_id(),
-                "vector_documents": retriever.vector_document_count()
-            })),
-        ));
-    }
-
-    let timeout_secs = env::var("CRAI_EMBEDDING_QUERY_TIMEOUT_SECS")
-        .ok()
-        .and_then(|value| value.parse::<u64>().ok())
-        .filter(|value| (1..=300).contains(value))
-        .unwrap_or(60);
-    let retrieval = retriever
-        .search_vector_only_typed(&query, request.top_k, Duration::from_secs(timeout_secs))
-        .await;
-    let partial_retrieval_details = match &retrieval.outcome {
-        retriever::TypedRetrievalOutcome::Partial(details) => Some(details.clone()),
-        _ => None,
-    };
-    let results = match retrieval.outcome {
-        retriever::TypedRetrievalOutcome::Success | retriever::TypedRetrievalOutcome::Empty => {
-            retrieval.results
-        }
-        retriever::TypedRetrievalOutcome::Partial(_) => retrieval.results,
-        retriever::TypedRetrievalOutcome::Timeout => {
-            return Err((
-                StatusCode::GATEWAY_TIMEOUT,
-                Json(json!({
-                    "error": "Vector-only retrieval timed out",
-                    "timeout_seconds": timeout_secs,
-                    "vector_index_state": retriever.vector_index_state()
-                })),
-            ));
-        }
-        retriever::TypedRetrievalOutcome::Failure(details) => {
-            return Err((
-                StatusCode::BAD_GATEWAY,
-                Json(json!({
-                    "error": "Vector-only retrieval failed",
-                    "details": details,
-                    "vector_index_state": retriever.vector_index_state()
-                })),
-            ));
-        }
-    };
-    let retrieval_outcome = if partial_retrieval_details.is_some() {
-        "partial"
-    } else if results.is_empty() {
-        "empty"
-    } else {
-        "success"
-    };
-    let response_results: Vec<Value> = results
-        .into_iter()
-        .map(|result| {
-            json!({
-                "chunk_id": result.chunk_id,
-                "document_id": result.document_id,
-                "source_path": result.source_path,
-                "extension": result.extension,
-                "source_size_bytes": result.source_size_bytes,
-                "chunk_index": result.chunk_index,
-                "score": result.score,
-                "content": result.content
-            })
-        })
-        .collect();
-
-    Ok(Json(json!({
-        "query": query,
-        "retrieval_mode": "vector_only",
-        "retrieval_outcome": retrieval_outcome,
-                "retrieval_warnings": partial_retrieval_details,
-        "vector_index_state": retriever.vector_index_state(),
-        "retriever_model": retriever.embedding_model_id(),
-        "ann_model": retriever.ann_model_id(),
-        "vector_documents": retriever.vector_document_count(),
-        "indexed_chunks": retriever.document_count(),
-        "total_results": response_results.len(),
-        "results": response_results
-    })))
+    Err((
+        StatusCode::GONE,
+        Json(json!({
+            "error":"Vector-only Retriever search is retired from the runtime path",
+            "retrieval_mode":"sqlite_item_navigation_on_demand",
+            "message":"Use /api/knowledge/search for Navigation Catalog retrieval. ANN artifacts remain offline artifacts and are not loaded into Backend memory."
+        })),
+    ))
 }
 
 #[cfg(test)]
@@ -12169,9 +12090,6 @@ mod workspace_patch_batch_http_tests {
             client: Client::new(),
             runtime_url: "http://127.0.0.1:1".to_string(),
             system_prompt: String::new(),
-            retriever: Arc::new(tokio::sync::RwLock::new(Arc::new(
-                retriever::Retriever::new(),
-            ))),
             knowledge_status: Arc::new(tokio::sync::RwLock::new("ready".to_string())),
             embedding_provider: None,
             user_db: pools.user.clone(),
@@ -13016,9 +12934,6 @@ mod execution_trace_http_contract_tests {
             client: Client::new(),
             runtime_url: "http://127.0.0.1:1".to_string(),
             system_prompt: String::new(),
-            retriever: Arc::new(tokio::sync::RwLock::new(Arc::new(
-                retriever::Retriever::new(),
-            ))),
             knowledge_status: Arc::new(tokio::sync::RwLock::new("ready".to_string())),
             embedding_provider: None,
             user_db: pools.user.clone(),

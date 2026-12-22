@@ -194,14 +194,13 @@ impl TaskEnvelope {
         {
             return Err("payload_ref must be non-empty and at most 2048 bytes".into());
         }
-        if self.status == TaskStatus::Claimed || self.status == TaskStatus::Processing {
-            if self.lease_owner.as_deref().is_none_or(str::is_empty)
+        if (self.status == TaskStatus::Claimed || self.status == TaskStatus::Processing)
+            && (self.lease_owner.as_deref().is_none_or(str::is_empty)
                 || self
                     .lease_expires_at_unix_ms
-                    .is_none_or(|expiry| expiry <= self.created_at_unix_ms)
-            {
-                return Err("claimed or processing tasks require a lease owner and expiry".into());
-            }
+                    .is_none_or(|expiry| expiry <= self.created_at_unix_ms))
+        {
+            return Err("claimed or processing tasks require a lease owner and expiry".into());
         }
         if self
             .cancel_requested_at_unix_ms

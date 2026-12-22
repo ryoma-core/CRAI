@@ -28,7 +28,9 @@ const DEFAULT_RUNTIME_QUEUE_TIMEOUT_SECS: u64 = 180;
 const RUNTIME_ADMISSION_LEASE_TTL_SECS: i64 = 300;
 const RUNTIME_ADMISSION_RENEW_INTERVAL_SECS: u64 = 60;
 const RUNTIME_ADMISSION_POLL_INTERVAL_MS: u64 = 100;
+#[cfg(test)]
 const RUNTIME_ADMISSION_AGING_INTERVAL_SECS: i64 = 30;
+#[cfg(test)]
 const RUNTIME_ADMISSION_MAX_PRIORITY: i64 = 2;
 const RESOURCE_PRESSURE_DEESCALATION_COOLDOWN_SECS: u64 = 30;
 
@@ -68,6 +70,7 @@ impl RuntimeRequestClass {
     }
 }
 
+#[cfg(test)]
 fn effective_runtime_admission_priority(
     priority: i64,
     enqueued_at_unix: i64,
@@ -227,12 +230,13 @@ pub struct RuntimeManager {
     failover_active: AtomicBool,
     last_primary_probe: Mutex<Instant>,
     model_status_cache: Mutex<ModelStatusCache>,
-    model_status_inflight: Mutex<HashMap<ModelStatusKey, Arc<OnceCell<Result<String, String>>>>>,
+    model_status_inflight: Mutex<HashMap<ModelStatusKey, SharedModelStatusCell>>,
     model_status_cache_epoch: AtomicU64,
     operation_timeout: Duration,
 }
 
 type ModelStatusKey = (String, String);
+type SharedModelStatusCell = Arc<OnceCell<Result<String, String>>>;
 
 struct CachedModelStatus {
     checked_at: Instant,
@@ -313,38 +317,14 @@ struct DistributedAdmissionLease {
 }
 
 impl DistributedAdmissionLease {
-    /// Release a lease deterministically when the owner is shutting down.
-    /// Drop remains a best-effort fallback for cancellation and early returns.
+    #[cfg(test)]
     async fn release(&mut self) -> Result<(), String> {
         let _ = self.stop.send(true);
-        if let Some(writer) = self.writer.as_ref() {
-            writer
-                .execute(
-                    "runtime-admission-release-lease",
-                    vec![crate::sqlite_writer::WriteStatement::new(
-                        "DELETE FROM runtime_admission_leases WHERE lease_id = ?",
-                        vec![crate::sqlite_writer::SqliteValue::Text(
-                            self.lease_id.clone(),
-                        )],
-                    )],
-                )
-                .await?;
-        } else {
-            #[cfg(test)]
-            {
-                sqlx::query("DELETE FROM runtime_admission_leases WHERE lease_id = ?")
-                    .bind(&self.lease_id)
-                    .execute(&self.pool)
-                    .await
-                    .map_err(|error| format!("Release shared runtime admission lease: {error}"))?;
-            }
-            #[cfg(not(test))]
-            {
-                return Err(
-                    "Runtime admission lease release requires the SQLite Writer queue".into(),
-                );
-            }
-        }
+        sqlx::query("DELETE FROM runtime_admission_leases WHERE lease_id = ?")
+            .bind(&self.lease_id)
+            .execute(&self.pool)
+            .await
+            .map_err(|error| format!("Release shared runtime admission lease: {error}"))?;
         Ok(())
     }
 }
@@ -422,7 +402,7 @@ async fn shared_resource_admission_limit(pool: &SqlitePool, configured: usize) -
     }
     let adaptive = match severity {
         "critical" => 1,
-        "warning" => ((configured + 1) / 2).max(1),
+        "warning" => configured.div_ceil(2).max(1),
         _ => configured,
     };
     adaptive.min(configured).max(1)
@@ -1173,7 +1153,7 @@ impl RuntimeManager {
     pub fn set_resource_pressure(&self, severity: &str) {
         let (severity_rank, limit) = match severity {
             "critical" => (2, 1),
-            "warning" => (1, ((self.max_in_flight + 1) / 2).max(1)),
+            "warning" => (1, self.max_in_flight.div_ceil(2).max(1)),
             "normal" => (0, self.max_in_flight),
             // Partial telemetry must not clear a known pressure state, nor
             // extend it forever. The previous decision expires on its own.
@@ -1373,6 +1353,7 @@ impl RuntimeManager {
         })
     }
 
+    #[cfg(test)]
     pub async fn lease(
         self: &Arc<Self>,
         requested: RuntimeProfile,
@@ -1697,10 +1678,6 @@ impl RuntimeManager {
             "changed": previous != requested,
             "status": "ready"
         }))
-    }
-
-    async fn model_status(&self, model_id: &str) -> Result<String, String> {
-        self.model_status_at(&self.base_url, model_id).await
     }
 
     async fn model_status_at(&self, base_url: &str, model_id: &str) -> Result<String, String> {
@@ -3292,12 +3269,12 @@ mod resource_admission_tests {
         manager.set_resource_pressure("warning");
         assert_eq!(
             manager.effective_in_flight_limit(),
-            ((maximum + 1) / 2).max(1)
+            maximum.div_ceil(2).max(1)
         );
         manager.set_resource_pressure("normal");
         assert_eq!(
             manager.effective_in_flight_limit(),
-            ((maximum + 1) / 2).max(1),
+            maximum.div_ceil(2).max(1),
             "warning-to-normal transition is held during cooldown"
         );
         manager

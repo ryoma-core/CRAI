@@ -179,13 +179,13 @@ mod capability_tests {
         assert!(!super::scope_matches("src/main.rs", "src/lib.rs"));
     }
 }
-pub fn record_event_in_transaction_owned<'a>(
-    conn: &'a mut SqliteConnection,
+pub async fn record_event_in_transaction_owned(
+    conn: &mut SqliteConnection,
     project_id: String,
     event_type: String,
     resource_id: Option<String>,
     details: Value,
-) -> impl std::future::Future<Output = Result<(), sqlx::Error>> + Send + 'a {
+) -> Result<(), sqlx::Error> {
     record_event_in_transaction_as_owned(
         conn,
         project_id,
@@ -194,43 +194,43 @@ pub fn record_event_in_transaction_owned<'a>(
         "local_user".to_owned(),
         details,
     )
+    .await
 }
 
-pub fn record_event_in_transaction_as_owned<'a>(
-    conn: &'a mut SqliteConnection,
+pub async fn record_event_in_transaction_as_owned(
+    conn: &mut SqliteConnection,
     project_id: String,
     event_type: String,
     resource_id: Option<String>,
     actor: String,
     details: Value,
-) -> impl std::future::Future<Output = Result<(), sqlx::Error>> + Send + 'a {
-    async move {
-        let actor = actor.trim().to_owned();
-        if actor.is_empty() || actor.len() > 128 {
-            return Err(sqlx::Error::Protocol(
-                "Audit actor must contain 1..=128 bytes".to_string(),
-            ));
-        }
-        let previous: Option<String> = sqlx::query_scalar(
+) -> Result<(), sqlx::Error> {
+    let actor = actor.trim().to_owned();
+    if actor.is_empty() || actor.len() > 128 {
+        return Err(sqlx::Error::Protocol(
+            "Audit actor must contain 1..=128 bytes".to_string(),
+        ));
+    }
+    let previous: Option<String> = sqlx::query_scalar(
             "SELECT event_hash FROM project_execution_audit WHERE project_id = ? ORDER BY rowid DESC LIMIT 1"
         )
         .bind(project_id.clone())
         .fetch_optional(&mut *conn)
         .await?;
-        let created_at = now();
-        let id = Uuid::new_v4().to_string();
-        let details_json = details.to_string();
-        let event_hash = audit_event_hash_v2(
-            &id,
-            &project_id,
-            &event_type,
-            resource_id.as_deref(),
-            &actor,
-            previous.as_deref(),
-            created_at,
-            &details_json,
-        );
-        sqlx::query(
+    let created_at = now();
+    let id = Uuid::new_v4().to_string();
+    let details_json = details.to_string();
+    let event_hash = audit_event_hash_v2(AuditEventHashInput {
+        id: &id,
+        project_id: &project_id,
+        event_type: &event_type,
+        resource_id: resource_id.as_deref(),
+        actor: &actor,
+        previous_hash: previous.as_deref(),
+        created_at_unix: created_at,
+        details_json: &details_json,
+    });
+    sqlx::query(
             "INSERT INTO project_execution_audit(id,project_id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?)"
         )
         .bind(id)
@@ -244,8 +244,7 @@ pub fn record_event_in_transaction_as_owned<'a>(
         .bind(created_at)
         .execute(&mut *conn)
         .await?;
-        Ok(())
-    }
+    Ok(())
 }
 
 pub fn record_event_in_transaction<'a>(
@@ -281,16 +280,28 @@ pub fn record_event_in_transaction_as<'a>(
         details,
     )
 }
-fn audit_event_hash_v2(
-    id: &str,
-    project_id: &str,
-    event_type: &str,
-    resource_id: Option<&str>,
-    actor: &str,
-    previous_hash: Option<&str>,
+struct AuditEventHashInput<'a> {
+    id: &'a str,
+    project_id: &'a str,
+    event_type: &'a str,
+    resource_id: Option<&'a str>,
+    actor: &'a str,
+    previous_hash: Option<&'a str>,
     created_at_unix: i64,
-    details_json: &str,
-) -> String {
+    details_json: &'a str,
+}
+
+fn audit_event_hash_v2(input: AuditEventHashInput<'_>) -> String {
+    let AuditEventHashInput {
+        id,
+        project_id,
+        event_type,
+        resource_id,
+        actor,
+        previous_hash,
+        created_at_unix,
+        details_json,
+    } = input;
     let canonical = json!([
         2,
         id,
@@ -306,6 +317,7 @@ fn audit_event_hash_v2(
     hex::encode(Sha256::digest(canonical.as_bytes()))
 }
 
+#[cfg(test)]
 fn audit_event_hash_v1(
     project_id: &str,
     event_type: &str,
@@ -364,35 +376,34 @@ fn append_audit_as<'a>(
 }
 
 #[cfg(test)]
-fn append_audit_owned<'a>(
-    conn: &'a mut SqliteConnection,
+async fn append_audit_owned(
+    conn: &mut SqliteConnection,
     project_id: String,
     event_type: String,
     resource_id: Option<String>,
     actor: String,
     details: Value,
-) -> impl std::future::Future<Output = Result<(), sqlx::Error>> + Send + 'a {
-    async move {
-        let previous: Option<String> = sqlx::query_scalar(
+) -> Result<(), sqlx::Error> {
+    let previous: Option<String> = sqlx::query_scalar(
             "SELECT event_hash FROM project_execution_audit WHERE project_id = ? ORDER BY rowid DESC LIMIT 1"
         )
         .bind(project_id.clone())
         .fetch_optional(&mut *conn)
         .await?;
-        let created_at = now();
-        let id = Uuid::new_v4().to_string();
-        let details_json = details.to_string();
-        let event_hash = audit_event_hash_v2(
-            &id,
-            &project_id,
-            &event_type,
-            resource_id.as_deref(),
-            &actor,
-            previous.as_deref(),
-            created_at,
-            &details_json,
-        );
-        sqlx::query(
+    let created_at = now();
+    let id = Uuid::new_v4().to_string();
+    let details_json = details.to_string();
+    let event_hash = audit_event_hash_v2(AuditEventHashInput {
+        id: &id,
+        project_id: &project_id,
+        event_type: &event_type,
+        resource_id: resource_id.as_deref(),
+        actor: &actor,
+        previous_hash: previous.as_deref(),
+        created_at_unix: created_at,
+        details_json: &details_json,
+    });
+    sqlx::query(
             "INSERT INTO project_execution_audit(id,project_id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix) VALUES(?,?,?,?,?,?,?,?,?)"
         )
         .bind(id)
@@ -406,64 +417,63 @@ fn append_audit_owned<'a>(
         .bind(created_at)
         .execute(&mut *conn)
         .await?;
-        Ok(())
-    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod audit_hash_tests {
-    use super::{audit_event_hash_v1, audit_event_hash_v2};
+    use super::{audit_event_hash_v1, audit_event_hash_v2, AuditEventHashInput};
 
     #[test]
     fn v2_hash_binds_event_identity_actor_and_structured_fields() {
-        let baseline = audit_event_hash_v2(
-            "event-1",
-            "project-1",
-            "runtime.failover",
-            Some("model-a"),
-            "local_user",
-            None,
-            123,
-            r#"{"status":"active"}"#,
+        let baseline = audit_event_hash_v2(AuditEventHashInput {
+            id: "event-1",
+            project_id: "project-1",
+            event_type: "runtime.failover",
+            resource_id: Some("model-a"),
+            actor: "local_user",
+            previous_hash: None,
+            created_at_unix: 123,
+            details_json: r#"{"status":"active"}"#,
+        });
+        assert_ne!(
+            baseline,
+            audit_event_hash_v2(AuditEventHashInput {
+                id: "event-2",
+                project_id: "project-1",
+                event_type: "runtime.failover",
+                resource_id: Some("model-a"),
+                actor: "local_user",
+                previous_hash: None,
+                created_at_unix: 123,
+                details_json: r#"{"status":"active"}"#,
+            })
         );
         assert_ne!(
             baseline,
-            audit_event_hash_v2(
-                "event-2",
-                "project-1",
-                "runtime.failover",
-                Some("model-a"),
-                "local_user",
-                None,
-                123,
-                r#"{"status":"active"}"#,
-            )
+            audit_event_hash_v2(AuditEventHashInput {
+                id: "event-1",
+                project_id: "project-1",
+                event_type: "runtime.failover",
+                resource_id: Some("model-a"),
+                actor: "agent",
+                previous_hash: None,
+                created_at_unix: 123,
+                details_json: r#"{"status":"active"}"#,
+            })
         );
         assert_ne!(
             baseline,
-            audit_event_hash_v2(
-                "event-1",
-                "project-1",
-                "runtime.failover",
-                Some("model-a"),
-                "agent",
-                None,
-                123,
-                r#"{"status":"active"}"#,
-            )
-        );
-        assert_ne!(
-            baseline,
-            audit_event_hash_v2(
-                "event-1",
-                "project-1",
-                "runtime.failover",
-                Some("model-b"),
-                "local_user",
-                None,
-                123,
-                r#"{"status":"active"}"#,
-            )
+            audit_event_hash_v2(AuditEventHashInput {
+                id: "event-1",
+                project_id: "project-1",
+                event_type: "runtime.failover",
+                resource_id: Some("model-b"),
+                actor: "local_user",
+                previous_hash: None,
+                created_at_unix: 123,
+                details_json: r#"{"status":"active"}"#,
+            })
         );
     }
 
@@ -960,16 +970,16 @@ pub fn record_event_as(
             .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
             let created_at = now();
             let id = Uuid::new_v4().to_string();
-            let event_hash = audit_event_hash_v2(
-                &id,
-                &project_id,
-                &event_type,
-                resource_id.as_deref(),
-                &actor,
-                previous.as_deref(),
-                created_at,
-                &details_json,
-            );
+            let event_hash = audit_event_hash_v2(AuditEventHashInput {
+                id: &id,
+                project_id: &project_id,
+                event_type: &event_type,
+                resource_id: resource_id.as_deref(),
+                actor: &actor,
+                previous_hash: previous.as_deref(),
+                created_at_unix: created_at,
+                details_json: &details_json,
+            });
             let write = writer.execute(
                 "agent_control.append_audit_event",
                 vec![crate::sqlite_writer::WriteStatement::new(
@@ -1028,16 +1038,16 @@ pub async fn audit_event_write_statement(
     let created_at = now();
     let id = Uuid::new_v4().to_string();
     let details_json = details.to_string();
-    let event_hash = audit_event_hash_v2(
-        &id,
+    let event_hash = audit_event_hash_v2(AuditEventHashInput {
+        id: &id,
         project_id,
         event_type,
         resource_id,
         actor,
-        previous.as_deref(),
-        created_at,
-        &details_json,
-    );
+        previous_hash: previous.as_deref(),
+        created_at_unix: created_at,
+        details_json: &details_json,
+    });
     Ok(crate::sqlite_writer::WriteStatement::new(
         "INSERT INTO project_execution_audit(id,project_id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix) SELECT ?,?,?,?,?,?,?,?,? WHERE COALESCE((SELECT event_hash FROM project_execution_audit WHERE project_id=? ORDER BY rowid DESC LIMIT 1),'')=?",
         vec![
@@ -1227,7 +1237,7 @@ mod cross_system_audit_mapping_tests {
 
 #[cfg(test)]
 mod audit_order_tests {
-    use super::{append_audit, append_audit_as, audit_event_hash_v2};
+    use super::{append_audit, append_audit_as, audit_event_hash_v2, AuditEventHashInput};
     use serde_json::json;
     use sqlx::Connection;
 
@@ -1255,9 +1265,16 @@ mod audit_order_tests {
 
         let project_id = "audit-clock-project";
         let details = "{}";
-        let first_hash = audit_event_hash_v2(
-            "first", project_id, "first", None, "test", None, 200, details,
-        );
+        let first_hash = audit_event_hash_v2(AuditEventHashInput {
+            id: "first",
+            project_id,
+            event_type: "first",
+            resource_id: None,
+            actor: "test",
+            previous_hash: None,
+            created_at_unix: 200,
+            details_json: details,
+        });
         sqlx::query(
             "INSERT INTO project_execution_audit
              (id,project_id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix)
@@ -1271,16 +1288,16 @@ mod audit_order_tests {
         .unwrap();
 
         // The second event is inserted later, but its wall-clock timestamp is earlier.
-        let second_hash = audit_event_hash_v2(
-            "second",
+        let second_hash = audit_event_hash_v2(AuditEventHashInput {
+            id: "second",
             project_id,
-            "second",
-            None,
-            "test",
-            Some(&first_hash),
-            100,
-            details,
-        );
+            event_type: "second",
+            resource_id: None,
+            actor: "test",
+            previous_hash: Some(&first_hash),
+            created_at_unix: 100,
+            details_json: details,
+        });
         sqlx::query(
             "INSERT INTO project_execution_audit
              (id,project_id,event_type,resource_id,actor,details_json,previous_hash,event_hash,created_at_unix)
@@ -1327,16 +1344,16 @@ mod audit_order_tests {
             let stored_hash: String = row.get("event_hash");
             let created_at: i64 = row.get("created_at_unix");
             assert_eq!(previous_hash, expected_previous);
-            let computed = audit_event_hash_v2(
-                &id,
+            let computed = audit_event_hash_v2(AuditEventHashInput {
+                id: &id,
                 project_id,
-                &event_type,
-                None,
-                &actor,
-                expected_previous.as_deref(),
-                created_at,
-                &details_json,
-            );
+                event_type: &event_type,
+                resource_id: None,
+                actor: &actor,
+                previous_hash: expected_previous.as_deref(),
+                created_at_unix: created_at,
+                details_json: &details_json,
+            });
             assert_eq!(stored_hash, computed);
             expected_previous = Some(stored_hash);
         }
@@ -1395,16 +1412,16 @@ mod audit_order_tests {
         assert_eq!(actor, "system:runtime-manager");
         assert_eq!(
             hash,
-            audit_event_hash_v2(
-                &id,
-                "actor-project",
-                &event_type,
-                resource_id.as_deref(),
-                &actor,
-                previous.as_deref(),
-                created_at,
-                &details,
-            )
+            audit_event_hash_v2(AuditEventHashInput {
+                id: &id,
+                project_id: "actor-project",
+                event_type: &event_type,
+                resource_id: resource_id.as_deref(),
+                actor: &actor,
+                previous_hash: previous.as_deref(),
+                created_at_unix: created_at,
+                details_json: &details,
+            })
         );
     }
 }

@@ -885,9 +885,7 @@ pub fn validate_response(response: &mut Value, citations: &[CitationSource]) {
             let Some(answer) = choice.pointer("/message/content").and_then(Value::as_str) else {
                 continue;
             };
-            for sentence in answer
-                .split(|character| matches!(character, '.' | '!' | '?' | '\n' | '。' | '！' | '？'))
-            {
+            for sentence in answer.split(['.', '!', '?', '\n', '。', '！', '？']) {
                 let cited = extract_citation_ids(sentence);
                 if cited.is_empty() {
                     let candidate = sentence

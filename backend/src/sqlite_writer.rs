@@ -2644,7 +2644,7 @@ async fn process_request_once(
                 request: event_request,
                 received_at_unix,
             } => crate::cross_system_ledger::append_trusted_event_in_transaction(
-                &mut *transaction,
+                &mut transaction,
                 project_id,
                 event_request.clone(),
                 *received_at_unix,
@@ -2663,14 +2663,14 @@ async fn process_request_once(
                         event_request.source.trim().to_ascii_lowercase()
                     ));
                 let appended = crate::cross_system_ledger::append_trusted_event_in_transaction(
-                    &mut *transaction,
+                    &mut transaction,
                     project_id,
                     event_request.clone(),
                     *received_at_unix,
                 ).await?;
                 if !appended.get("idempotent_replay").and_then(serde_json::Value::as_bool).unwrap_or(false) {
                     crate::agent_control::record_event_in_transaction_as(
-                        &mut *transaction,
+                        &mut transaction,
                         project_id,
                         "cross_system.event_ingested",
                         appended.get("id").and_then(serde_json::Value::as_str),
@@ -2690,313 +2690,313 @@ async fn process_request_once(
             }.await,
             WriterOperation::AgentControlGrantCreate { command } =>
                 crate::agent_control::apply_grant_create_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AgentControlGrantRevoke { command } =>
                 crate::agent_control::apply_grant_revoke_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AgentControlPermissionConsume { command } =>
                 crate::agent_control::apply_permission_consume_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AgentControlSystemGrantCreate { command } =>
                 crate::agent_control::apply_system_grant_create_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AgentControlSystemGrantRevoke { command } =>
                 crate::agent_control::apply_system_grant_revoke_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AgentControlSystemPermissionConsume { command } =>
                 crate::agent_control::apply_system_permission_consume_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::CognitiveMemoryEvaluatePending { limit } => {
                 crate::engineering_intelligence::evaluate_pending_experiences_in_transaction(
-                    &mut *transaction, *limit
+                    &mut transaction, *limit
                 ).await.map(|evaluated| serde_json::json!({ "evaluated": evaluated }))
                     .map_err(|error| format!("Cognitive lifecycle evaluation failed: {error}"))
             },
             WriterOperation::CognitiveMemoryConsolidate { command } =>
                 crate::cognitive_memory::consolidate_memories_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::CognitiveMemoryEvaluateOne { experience_id } =>
                 crate::engineering_intelligence::evaluate_memory_lifecycle_in_transaction(
-                    &mut *transaction, experience_id
+                    &mut transaction, experience_id
                 ).await,
             WriterOperation::EngineeringResourceSampleRecord { command } =>
                 crate::engineering_intelligence::record_resource_sample_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::EngineeringManualAcceptanceEvidence { command } =>
                 crate::engineering_intelligence::attach_manual_acceptance_evidence_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::EngineeringAcceptanceEvidence { command } =>
                 crate::engineering_intelligence::attach_acceptance_evidence_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::EngineeringCompletionJudge { command } =>
                 crate::engineering_intelligence::run_completion_judge_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::StudioDispatchFailure { command } =>
                 crate::studio_workflow::fail_dispatch_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::StudioRecoveryFailure { command } =>
                 crate::studio_workflow::fail_recovered_dispatch_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::StudioDagClaim { command } =>
                 crate::studio_workflow::claim_ready_tasks_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::CrossSystemProjectionRebuild { project_id } =>
                 crate::cross_system_ledger::rebuild_project_projection_in_transaction(
-                    &mut *transaction, project_id
+                    &mut transaction, project_id
                 ).await,
             WriterOperation::AgentMessagePublish { command } =>
                 crate::agent_message_bus::publish_message_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::RuntimeAdmissionAttempt { command } =>
                 crate::runtime_manager::runtime_admission_attempt_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::WorkspacePatchProposalCreate { command } =>
                 crate::workspace::create_patch_proposal_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::WorkspacePatchProposalApprove { command } =>
                 crate::workspace::approve_patch_proposal_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::WorkspacePatchProposalReject { command } =>
                 crate::workspace::reject_patch_proposal_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::WorkspaceSaveConversation { command } =>
                 crate::workspace::save_conversation_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::WorkspaceScheduleProjectTask { command } =>
                 crate::workspace::schedule_project_task_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::WorkspaceRecoverPatchLock { command } =>
                 crate::workspace::recover_patch_lock_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::WorkspacePatchProposalApply { command } =>
                 crate::workspace::apply_patch_proposal_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::WorkspacePatchProposalRollback { command } =>
                 crate::workspace::rollback_patch_proposal_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::WorkspacePatchBatchApprove { command } =>
                 crate::workspace::approve_patch_batch_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::WorkspacePatchBatchApply { command } =>
                 crate::workspace::apply_patch_batch_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::WorkspacePatchBatchRollback { command } =>
                 crate::workspace::rollback_patch_batch_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AssetJobCancel { command } =>
                 crate::asset::cancel_asset_job_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AssetJobPriorityUpdate { command } =>
                 crate::asset::update_asset_job_priority_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AssetJobApprove { command } =>
                 crate::asset::approve_asset_job_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AssetAgentCommandClaim { command } =>
                 crate::asset::claim_asset_agent_command_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AssetJobClaim { command } =>
                 crate::asset::claim_asset_job_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AssetAgentRevoke { command } =>
                 crate::asset::revoke_asset_agent_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AssetAgentCommandComplete { command } =>
                 crate::asset::complete_asset_agent_command_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AssetRevisionCreate { command } =>
                 crate::asset::create_asset_revision_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AssetJobCreate { command } =>
                 crate::asset::create_asset_job_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AssetArtifactUpload { command } =>
                 crate::asset::upload_asset_artifact_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AssetPromotionRequest { command } =>
                 crate::asset::create_or_retry_asset_promotion_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AssetJobResultReport { command } =>
                 crate::asset::report_asset_job_result_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AgentRoleStatePersist { command } =>
                 crate::agent_execution::persist_agent_role_state_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AgentExecutionStageSet { command } =>
                 crate::agent_execution::set_agent_execution_stage_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AgentRoundPlanPersist { command } =>
                 crate::agent_execution::persist_agent_round_plan_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AgentRoundTwoActionsAppend { command } =>
                 crate::agent_execution::append_agent_round_two_actions_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AgentActionCheckpointPersist { command } =>
                 crate::agent_execution::persist_agent_action_checkpoint_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AgentRepairOutcomesRecord { command } =>
                 crate::agent_execution::record_repair_strategy_outcomes_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AgentRepairAttemptClaim { command } =>
                 crate::agent_execution::claim_agent_repair_attempt_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AgentDispatchLeaseAssert { command } =>
                 crate::agent_execution::assert_agent_dispatch_lease_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AgentRunResumeClaim { command } =>
                 crate::agent_execution::claim_agent_run_resume_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AgentRunCancelRequest { command } =>
                 crate::agent_execution::request_agent_run_cancel_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AgentResumeFailureCleanup { command } =>
                 crate::agent_execution::fail_dispatch_after_resume_claim_miss_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AgentRunFeedbackPersist { command } =>
                 crate::agent_execution::persist_agent_run_feedback_in_writer_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::AgentRunFinalize { command } =>
                 crate::agent_execution::finalize_agent_run_in_writer_transaction(
-                    &mut *transaction, command.clone()
+                    &mut transaction, command.clone()
                 ).await,
             WriterOperation::AgentRunVerificationAttach { command } =>
                 crate::agent_execution::attach_agent_run_verification_in_writer_transaction(
-                    &mut *transaction, command.clone()
+                    &mut transaction, command.clone()
                 ).await,
             WriterOperation::AgentRoundProgressPersist { command } =>
                 crate::agent_execution::update_agent_round_progress_in_writer_transaction(
-                    &mut *transaction, command.clone()
+                    &mut transaction, command.clone()
                 ).await,
             WriterOperation::AgentDispatchResumeReacquire { command } =>
                 crate::agent_execution::reacquire_agent_dispatch_for_resume_in_writer_transaction(
-                    &mut *transaction, command.clone()
+                    &mut transaction, command.clone()
                 ).await,
             WriterOperation::AgentStaleRunsRecover { command } =>
                 crate::agent_execution::recover_stale_agent_runs_in_writer_transaction(
-                    &mut *transaction, command.clone()
+                    &mut transaction, command.clone()
                 ).await,
             WriterOperation::AgentRunAssetJobCreate { command } =>
                 crate::agent_execution::create_agent_run_asset_job_in_writer_transaction(
-                    &mut *transaction, command.clone()
+                    &mut transaction, command.clone()
                 ).await,
             WriterOperation::AgentRunCreate { command } =>
                 crate::agent_execution::create_agent_run_in_writer_transaction(
-                    &mut *transaction, command.clone()
+                    &mut transaction, command.clone()
                 ).await,
             WriterOperation::AgentRunSpanLink { command } =>
                 crate::agent_execution::link_agent_run_span_in_writer_transaction(
-                    &mut *transaction, command.clone()
+                    &mut transaction, command.clone()
                 ).await,
             WriterOperation::RuntimeProbeHealthPersist { command } =>
                 crate::agent_execution::record_runtime_probe_health_in_writer_transaction(
-                    &mut *transaction, command.clone()
+                    &mut transaction, command.clone()
                 ).await,
             WriterOperation::RuntimeRecoveryProbeClaim { command } =>
                 crate::agent_execution::claim_runtime_recovery_probe_in_writer_transaction(
-                    &mut *transaction, command.clone()
+                    &mut transaction, command.clone()
                 ).await,
             WriterOperation::AgentExperienceConsolidationRefresh { command } =>
                 crate::agent_execution::refresh_project_experience_consolidation_in_writer_transaction(
-                    &mut *transaction, command.clone()
+                    &mut transaction, command.clone()
                 ).await,
             WriterOperation::AgentExperienceEmbeddingCachePersist { command } =>
                 crate::agent_execution::persist_experience_embedding_consolidation_in_writer_transaction(
-                    &mut *transaction, command.clone()
+                    &mut transaction, command.clone()
                 ).await,
             WriterOperation::AgentArbitrationLabelSubmit { command } =>
                 crate::agent_execution::submit_agent_arbitration_label_in_writer_transaction(
-                    &mut *transaction, command.clone()
+                    &mut transaction, command.clone()
                 ).await,
             WriterOperation::AgentActionExperiencesPersist { command } =>
                 crate::agent_execution::persist_agent_action_experiences_in_writer_transaction(
-                    &mut *transaction, command.clone()
+                    &mut transaction, command.clone()
                 ).await,
             WriterOperation::NavigationCatalogSync { command } =>
                 crate::navigation::synchronize_navigation_catalog_in_writer_transaction(
-                    &mut *transaction, command.clone()
+                    &mut transaction, command.clone()
                 ).await,
             WriterOperation::WorkspaceProjectDelete { command } =>
                 crate::workspace::delete_project_in_writer_transaction(
-                    &mut *transaction, command.clone()
+                    &mut transaction, command.clone()
                 ).await,
             WriterOperation::CompilerCheckResultPersist { command } =>
                 crate::compiler_check::persist_compiler_check_result_in_writer_transaction(
-                    &mut *transaction, command.clone()
+                    &mut transaction, command.clone()
                 ).await,
             WriterOperation::CompilerCheckAuditAppend { command } =>
                 crate::compiler_check::append_compiler_check_audit_in_writer_transaction(
-                    &mut *transaction, command.clone()
+                    &mut transaction, command.clone()
                 ).await,
             WriterOperation::CompilerCheckAuthorizeStart { command } =>
                 crate::compiler_check::authorize_compiler_check_start_in_writer_transaction(
-                    &mut *transaction, command.clone()
+                    &mut transaction, command.clone()
                 ).await,
             WriterOperation::KnowledgeGraphIngest { command } =>
                 crate::knowledge_graph::ingest_knowledge_graph_in_writer_transaction(
-                    &mut *transaction, command.clone()
+                    &mut transaction, command.clone()
                 ).await,
             WriterOperation::ProjectPlanReplan { command } =>
                 crate::adaptive_replanning::replan_project_in_writer_transaction(
-                    &mut *transaction, command.clone()
+                    &mut transaction, command.clone()
                 ).await,
             WriterOperation::AssetAgentEnroll { command } =>
                 crate::asset::enroll_asset_agent_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
             WriterOperation::WorkspacePatchBatchCreate { command } =>
                 crate::workspace::create_patch_batch_in_transaction(
-                    &mut *transaction, command
+                    &mut transaction, command
                 ).await,
         };
         let event_result = match operation_result {
@@ -4279,7 +4279,7 @@ mod tests {
             .unwrap_or(600)
             .clamp(60, 86_400);
         let path = std::env::temp_dir().join(format!("crai-writer-soak-{}.db", Uuid::new_v4()));
-        let phase_duration = std::time::Duration::from_secs((duration_secs + 1) / 2);
+        let phase_duration = std::time::Duration::from_secs(duration_secs.div_ceil(2));
         let mut expected_rows = 0i64;
         let mut total_failures = 0usize;
 
@@ -4317,7 +4317,7 @@ mod tests {
                     let mut inserted = 0usize;
                     let mut failures = 0usize;
                     while tokio::time::Instant::now() < deadline {
-                        let inject_failure = sequence % 31 == 0;
+                        let inject_failure = sequence.is_multiple_of(31);
                         let (sql, value) = if inject_failure {
                             (
                                 "INSERT INTO missing_soak_table(value) VALUES(?)",

@@ -5,10 +5,9 @@
 //! execution allowlist. These checks do not grant project permissions and do
 //! not replace OS-level process, filesystem, or network isolation.
 
-/// Central allowlist and approval-boundary check for Agent actions.
-/// This is deliberately independent of project permission checks: callers must
-/// still enforce the relevant workspace/process permission at the API boundary.
-
+// Central allowlist and approval-boundary check for Agent actions.
+// This is deliberately independent of project permission checks: callers must
+// still enforce the relevant workspace/process permission at the API boundary.
 /// Global admission policy for durable external-work requests. This policy
 /// verifies the class-specific allowlist and requires an explicit approval
 /// state before any Asset/Toolchain job can be persisted for later execution.

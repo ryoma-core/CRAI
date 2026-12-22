@@ -67,3 +67,13 @@ The PowerShell Sync timeout bounds how long the caller waits. A client timeout d
 - This governor limits request batch pressure only. CUDA allocation, model residency, GPU layer offload and hard VRAM quotas remain the responsibility of the embedding server. A remote server's VRAM cannot be inferred from local nvidia-smi.
 - Interactive query embedding uses CRAI_EMBEDDING_QUERY_TIMEOUT_SECS (10..300 seconds, default 60), separate from ingestion's 30..3600 second request timeout and 1..168 hour job timeout.
 - Primary and secondary embedding passes are deliberately sequential on a shared GPU. They read the same generation chunks but keep model-scoped checkpoints and separate embeddings.jsonl / embeddings.secondary.jsonl artifacts. The secondary artifact is retained separately; the current default Retriever continues to use the primary artifact.
+
+
+## On-demand Item navigation (runtime policy)
+
+- Interactive Knowledge retrieval does not initialize Disk BM25, load ANN vectors, or build a corpus-wide FTS5 content mirror.
+- SQLite Navigation stores Item metadata and the immutable per-Item artifact locator `documents/{document_id}.jsonl`, including the Item's chunk count.
+- Candidate discovery uses classified Item metadata/source paths. Only selected Item artifacts are inspected, with an 8 MiB per-Item and 32 MiB aggregate query read budget.
+- A selected Chunk is addressed by `{document_id}:{chunk_index}`; the reader opens that Item artifact and reads only through the requested Chunk number. The catalog lookup validates the Item generation/artifact identity, and the reader validates document ID, Chunk ID, and Chunk index.
+- The aggregate `chunks.jsonl` and existing embedding/ANN artifacts are not deleted or rewritten by this runtime change. Offline Evaluation paths remain separate.
+- The legacy `navigation_knowledge_fts` table is derived duplicate content, not source data. Navigation drops it and removes legacy per-Chunk catalog rows best-effort at initialization. SQLite may retain freed pages in the database file; physical file compaction is a separate maintenance operation and must not run automatically on startup.

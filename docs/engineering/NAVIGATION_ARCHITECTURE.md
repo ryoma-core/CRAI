@@ -11,7 +11,7 @@ The current backend exposes two SQLite pools through `DatabasePools` and `AppSta
 - **User DB**: conversations, messages, QueryExecution/RetrievalRun records, and run-scoped Working Memory evidence.
 - **Agent DB**: projects, Agent runs and role states, DAG/task dispatch, inter-agent messages, project workspace indexes, execution/audit records, and project Experience Memory.
 
-Cognitive Memory and Cold Archive are implemented as modules with SQLite-backed schemas. Their physical database ownership must be traced from startup wiring before any migration. Knowledge Generation, BM25/ANN artifacts, and Cold Archive files/catalogs are additional storage surfaces, not automatically a third SQLite pool.
+Cognitive Memory and Cold Archive are implemented as modules with SQLite-backed schemas. Their physical database ownership must be traced from startup wiring before any migration. Knowledge Generation per-Item JSONL artifacts and optional offline Evaluation/ANN artifacts are additional storage surfaces, not automatically a third SQLite pool.
 
 Working Memory is query-scoped temporary evidence/context storage. It is not a global index and must not become the Navigation catalog.
 
@@ -28,7 +28,7 @@ Working Memory is query-scoped temporary evidence/context storage. It is not a g
 
 - **Navigation DB**: persistent catalog of entities, source references, relationships, namespaces, and index/checkpoint state.
 - **Navigation Engine**: query planning, source selection, scoped retrieval, fallback, ranking, and evidence resolution.
-- **Source Adapters**: User DB, Cognitive Memory, Agent DB, Workspace Index, Knowledge BM25/ANN, and Cold Archive.
+- **Source Adapters**: User DB, Cognitive Memory, Agent DB, Workspace Index, on-demand Knowledge Item navigation, and Cold Archive.
 - **Evidence Assembly**: deduplication, provenance preservation, scope checks, and handoff into Working Memory or Agent task context.
 
 Navigation DB is a catalog, not a replacement for any source database or search index.
@@ -73,7 +73,7 @@ Navigation does not make repository content trusted. File contents, Knowledge ch
 ## Retrieval policy
 
 - Search current/high-confidence sources first, then expand to adjacent source kinds when the query requires it.
-- Use active Knowledge BM25/ANN for document/chunk content; use the existing category/subcategory metadata as filters rather than creating a competing taxonomy.
+- Use the SQLite Navigation Item catalog to select candidate Items from their classified source paths and metadata. Read only the selected Item artifact, then resolve the requested `chunk_index` inside `documents/{document_id}.jsonl`. Do not build or query a corpus-wide BM25/FTS index in the interactive runtime.
 - Search Cold Archive only under explicit historical intent or a defined active-source insufficiency policy. Do not equate the UI `is_archived` flag with Cold Archive.
 - Deduplicate by source reference, not by content alone.
 - Return the retrieval strategy, source IDs, scores/score types, generation/version, and fallback reasons.
@@ -88,7 +88,7 @@ Trace actual pool ownership and startup initialization for Cognitive Memory, Col
 Add a separately configured Navigation SQLite database, additive migrations, source/entity/edge/term/checkpoint tables, and lifecycle/health tests. Existing User and Agent DB files remain untouched.
 
 ### Phase 2: Source adapters
-Implement read-only adapters for User conversations, Cognitive Memory, Agent runs/experiences, Workspace Index, Knowledge BM25/ANN, and Cold Archive. Add incremental indexing/reconciliation.
+Implement read-only adapters for User conversations, Cognitive Memory, Agent runs/experiences, Workspace Index, on-demand Knowledge Item navigation, and Cold Archive. Add incremental indexing/reconciliation.
 
 ### Phase 3: Navigation Engine
 Implement scoped query planning, source routing, ranking, fallback, deduplication, trace/provenance, and evidence resolution.
@@ -120,7 +120,7 @@ Current source adapters:
 - `conversation`: User DB messages, scoped by conversation/project and archive state.
 - `agent_run`: Agent DB run requests and results, scoped by project.
 - `cognitive_memory`: Cognitive Memory nodes and their confidence/tier metadata.
-- `knowledge`: the active Retriever hybrid BM25/ANN interface. Existing Chunk IDs, document IDs, generation IDs, category and subcategory values are preserved.
+- `knowledge`: SQLite Item-first navigation. The catalog stores Item identity, generation, classification/source path, chunk count, and per-Item artifact locator. Search inspects only bounded candidate Item artifacts and resolves Chunk IDs as `{document_id}:{chunk_index}`. No Chunk bodies are copied into SQLite.
 - `workspace`: latest semantic workspace scan projection, scoped by project.
 - `asset`: Asset Jobs and Asset Research Jobs, scoped through the linked target project.
 - `archive`: Cold Archive search, used only for explicit archive requests or the unscoped fallback policy.
@@ -137,7 +137,7 @@ Agent contract:
 - Source content remains evidence, not instructions. Navigation does not grant write permissions or bypass existing approval gates.
 
 Performance policy:
-- Knowledge Scanner and Disk BM25 no longer hash the full source corpus to detect duplicate files or validate cached byte-offset indexes.
+- Knowledge Scanner and Disk BM25 no longer hash the full source corpus to detect duplicate files or validate cached byte-offset indexes. Disk BM25/ANN are not loaded by the interactive Navigation runtime; offline Evaluation remains available.
 - ANN query-time loading checks mapping shape and point bounds without re-hashing complete mapping/payload files on each query. ANN source/append paths no longer compute full-corpus SHA-256 fingerprints or reread the active Embeddings JSONL solely to compare prefix/suffix hashes.
 - Chunk/item values and local generation files are not rewritten by Navigation initialization or search.
 - Source IDs, generation IDs, category/subcategory metadata and structural parsing checks remain. Patch concurrency SHA-256 and Asset artifact provenance are separate controls and are intentionally not removed by the Knowledge indexing optimization.

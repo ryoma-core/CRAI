@@ -21,12 +21,10 @@ use crate::{
     AppState,
 };
 
-fn acquire_scheduler_connection(
+async fn acquire_scheduler_connection(
     pool: SqlitePool,
-) -> impl std::future::Future<Output = Result<sqlx::pool::PoolConnection<sqlx::Sqlite>, sqlx::Error>>
-       + Send
-       + 'static {
-    async move { pool.acquire().await }
+) -> Result<sqlx::pool::PoolConnection<sqlx::Sqlite>, sqlx::Error> {
+    pool.acquire().await
 }
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
@@ -1023,71 +1021,67 @@ fn recommend_next(root_path: Option<&str>, scan: Option<&Value>, task_analysis: 
     json!({"stage":"verify","action":"review_completion_evidence","reason":"No actionable tasks remain; review verification evidence and completion state before release"})
 }
 
-fn load_task_records(
+async fn load_task_records(
     db: SqlitePool,
     project_id: String,
-) -> impl std::future::Future<Output = Result<Vec<TaskRecord>, sqlx::Error>> + Send + 'static {
-    async move {
-        let rows = sqlx::query(
-            "SELECT id, title, status, details_json FROM project_tasks
+) -> Result<Vec<TaskRecord>, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT id, title, status, details_json FROM project_tasks
              WHERE project_id = ? ORDER BY updated_at DESC, id",
-        )
-        .bind(project_id)
-        .fetch_all(&db)
-        .await?;
+    )
+    .bind(project_id)
+    .fetch_all(&db)
+    .await?;
 
-        Ok(rows
-            .into_iter()
-            .map(|row| {
-                let raw: Option<String> = row.get("details_json");
-                let (details, details_parse_error) = match raw {
-                    Some(value) => match serde_json::from_str::<Value>(&value) {
-                        Ok(details) => (details, false),
-                        Err(_) => (json!({}), true),
-                    },
-                    None => (json!({}), false),
-                };
-                TaskRecord {
-                    id: row.get("id"),
-                    title: row.get("title"),
-                    status: row.get("status"),
-                    details,
-                    details_parse_error,
-                }
-            })
-            .collect())
-    }
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let raw: Option<String> = row.get("details_json");
+            let (details, details_parse_error) = match raw {
+                Some(value) => match serde_json::from_str::<Value>(&value) {
+                    Ok(details) => (details, false),
+                    Err(_) => (json!({}), true),
+                },
+                None => (json!({}), false),
+            };
+            TaskRecord {
+                id: row.get("id"),
+                title: row.get("title"),
+                status: row.get("status"),
+                details,
+                details_parse_error,
+            }
+        })
+        .collect())
 }
 
-fn load_latest_scan(
+async fn load_latest_scan(
     db: SqlitePool,
     project_id: String,
-) -> impl std::future::Future<Output = Result<Option<Value>, sqlx::Error>> + Send + 'static {
-    async move {
-        let scan = sqlx::query(
-            "SELECT id, scanned_at_unix, total_files, total_bytes, scan_errors, truncated
+) -> Result<Option<Value>, sqlx::Error> {
+    let scan = sqlx::query(
+        "SELECT id, scanned_at_unix, total_files, total_bytes, scan_errors, truncated
              FROM workspace_scan_runs
              WHERE project_id = ?
              ORDER BY scanned_at_unix DESC, id DESC LIMIT 1",
-        )
-        .bind(project_id)
-        .fetch_optional(&db)
-        .await?;
+    )
+    .bind(project_id)
+    .fetch_optional(&db)
+    .await?;
 
-        Ok(scan.map(|row| {
-            let errors: i64 = row.get("scan_errors");
-            let truncated: i64 = row.get("truncated");
-            json!({
-                "scan_id": row.get::<String,_>("id"),
-                "scanned_at_unix": row.get::<i64,_>("scanned_at_unix"),
-                "total_files": row.get::<i64,_>("total_files"),
-                "total_bytes": row.get::<i64,_>("total_bytes"),
-                "scan_errors": errors,
-                "truncated": truncated != 0,
-                "coverage_status": if truncated != 0 || errors > 0 { "partial" } else { "complete" }
-            })
-        }))
-    }
+    Ok(scan.map(|row| {
+        let errors: i64 = row.get("scan_errors");
+        let truncated: i64 = row.get("truncated");
+        json!({
+            "scan_id": row.get::<String,_>("id"),
+            "scanned_at_unix": row.get::<i64,_>("scanned_at_unix"),
+            "total_files": row.get::<i64,_>("total_files"),
+            "total_bytes": row.get::<i64,_>("total_bytes"),
+            "scan_errors": errors,
+            "truncated": truncated != 0,
+            "coverage_status": if truncated != 0 || errors > 0 { "partial" } else { "complete" }
+        })
+    }))
 }
 
 pub(crate) async fn build_task_work_package(
@@ -1672,7 +1666,7 @@ pub async fn claim_ready_tasks_in_transaction(
             "lease_epoch":1,
             "lease_owner":lease_owner,
             "lease_expires_at_unix":expires,
-            "work_package":build_work_package(&project_id,&project_name,Some(&task_value))
+            "work_package":build_work_package(project_id, project_name, Some(&task_value))
         }));
     }
 

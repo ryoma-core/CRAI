@@ -670,7 +670,7 @@ pub async fn persist_scan_report_queued(
                 ],
             ))
         });
-        let deleted_change_statements = previous.iter().filter_map(|(path, _)| {
+        let deleted_change_statements = previous.keys().filter_map(|path| {
             if !previous_complete || current_paths.contains(path.as_str()) {
                 return None;
             }

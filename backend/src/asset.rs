@@ -123,10 +123,10 @@ fn visible_issue_count(analysis: &Value) -> Option<usize> {
             }
         }
         Some(count)
-    } else if let Some(value) = issues.as_str() {
-        Some(usize::from(!value.trim().is_empty()))
     } else {
-        None
+        issues
+            .as_str()
+            .map(|value| usize::from(!value.trim().is_empty()))
     }
 }
 
@@ -2474,7 +2474,7 @@ pub async fn create_asset_revision(
     .ok_or_else(|| err(StatusCode::CONFLICT, "The source GLB artifact is missing"))?;
     let source_digest: String = artifact.get("sha256");
     let source_size: i64 = artifact.get("size_bytes");
-    if source_size < 20 || source_size > 128 * 1024 * 1024 {
+    if !(20..=128 * 1024 * 1024).contains(&source_size) {
         return Err(err(
             StatusCode::CONFLICT,
             "The source GLB is outside the revision size policy",
@@ -3583,14 +3583,13 @@ pub async fn report_asset_job_result_in_transaction(
     let quality_failed = command.quality_failed;
     let verification_failed = command.verification_failed;
     let vision_failed = command.vision_failed;
-    let effective_success: bool;
     let mut failure_feedback = command.failure_feedback.clone();
     let row = sqlx::query(
         "SELECT asset_project_id,job_type,title,brief,parameters_json,status
          FROM asset_jobs WHERE id=? AND agent_id=? AND status IN ('running','cancelled')",
     )
-    .bind(&job_id)
-    .bind(&device_id)
+    .bind(job_id)
+    .bind(device_id)
     .fetch_optional(&mut *connection)
     .await
     .map_err(|e| format!("ASSET_JOB_RESULT_DB_ERROR: {e}"))?
@@ -3601,7 +3600,7 @@ pub async fn report_asset_job_result_in_transaction(
     let job_type: String = row.get("job_type");
     let previous_status: String = row.get("status");
     let cancelled = previous_status == "cancelled" || p.cancelled == Some(true);
-    effective_success = effective_job_result_success(&job_type, &p)
+    let effective_success = effective_job_result_success(&job_type, p)
         && !quality_failed
         && !verification_failed
         && !vision_failed;
@@ -3657,7 +3656,7 @@ pub async fn report_asset_job_result_in_transaction(
         "UPDATE asset_jobs SET status=CASE WHEN status='cancelled' THEN 'cancelled' ELSE ? END,
          result_json=?,updated_at_unix=? WHERE id=? AND agent_id=? AND status IN ('running','cancelled')"
     ).bind(if effective_success{"succeeded"}else{"failed"})
-     .bind(result.to_string()).bind(now()).bind(&job_id).bind(&device_id)
+     .bind(result.to_string()).bind(now()).bind(job_id).bind(device_id)
      .execute(&mut *connection).await.map_err(|e| format!("ASSET_JOB_RESULT_DB_ERROR: {e}"))?;
     if changed.rows_affected() == 0 {
         return Err(
@@ -3696,7 +3695,7 @@ pub async fn report_asset_job_result_in_transaction(
     sqlx::query(
         "INSERT INTO asset_conversation_messages(id,asset_project_id,job_id,role,content,created_at_unix)
          VALUES(?,?,?,'assistant',?,?)"
-    ).bind(Uuid::new_v4().to_string()).bind(&project_id).bind(&job_id)
+    ).bind(Uuid::new_v4().to_string()).bind(&project_id).bind(job_id)
      .bind(conversation_summary.chars().take(5000).collect::<String>()).bind(now())
      .execute(&mut *connection).await.map_err(|error| format!("ASSET_JOB_RESULT_DB_ERROR: {error}"))?;
 
@@ -3720,7 +3719,7 @@ pub async fn report_asset_job_result_in_transaction(
     );
     let should_rework = should_create_qa_rework(
         &job_type,
-        &p,
+        p,
         quality_failed,
         verification_failed,
         vision_report.as_ref(),
@@ -3772,7 +3771,7 @@ pub async fn report_asset_job_result_in_transaction(
                     "INSERT INTO asset_jobs(id,asset_project_id,job_type,title,brief,parameters_json,status,parent_job_id,revision_number,created_at_unix,updated_at_unix)
                      VALUES(?,?,?,?,?,?,'awaiting_approval',?,1,?,?)"
                 ).bind(&followup_id).bind(&project_id).bind(&job_type).bind(&next_title)
-                 .bind(&next_brief).bind(next_parameters.to_string()).bind(&job_id).bind(timestamp).bind(timestamp)
+                 .bind(&next_brief).bind(next_parameters.to_string()).bind(job_id).bind(timestamp).bind(timestamp)
                  .execute(&mut *connection).await.map_err(|e| format!("ASSET_JOB_RESULT_DB_ERROR: {e}"))?;
                 followup_job = Some(json!({
                     "id":followup_id,
@@ -4364,7 +4363,7 @@ pub async fn promote_asset(
     .ok_or_else(|| err(StatusCode::CONFLICT, "Stored asset.glb artifact is missing"))?;
     let digest: String = artifact.get("sha256");
     let size: i64 = artifact.get("size_bytes");
-    if size < 20 || size > 128 * 1024 * 1024 {
+    if !(20..=128 * 1024 * 1024).contains(&size) {
         return Err(err(
             StatusCode::CONFLICT,
             "Stored GLB size is outside the promotion policy",

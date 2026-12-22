@@ -86,9 +86,7 @@ fn resolve_dependency_file(
             .strip_prefix("crate::")
             .or_else(|| normalized.strip_prefix("self::"))
             .or_else(|| normalized.strip_prefix("super::"));
-        let Some(local) = local else {
-            return None;
-        };
+        let local = local?;
         let local = local.trim_end_matches("::*");
         let segments: Vec<&str> = local
             .split("::")

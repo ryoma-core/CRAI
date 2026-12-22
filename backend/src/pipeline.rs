@@ -18,7 +18,7 @@ const CHUNK_SIZE: usize = 800;
 const CHUNK_OVERLAP: usize = 100;
 const MIN_CHUNK_SIZE: usize = 100;
 const MANIFEST_VERSION: u32 = 1;
-const CHECKPOINT_JOURNAL_BATCH_SIZE: usize = 32;
+const CHECKPOINT_JOURNAL_BATCH_SIZE: usize = 256;
 
 // Serializes active-pointer replacement within this process. Generation builds
 // remain concurrent; only the short publication critical section is guarded.
@@ -164,7 +164,7 @@ fn bomless_utf16_hint(bytes: &[u8]) -> Option<&'static str> {
             }
         }
     }
-    let even_count = (bytes.len() + 1) / 2;
+    let even_count = bytes.len().div_ceil(2);
     let odd_count = bytes.len() / 2;
     let even_ratio = even_zero as f64 / even_count.max(1) as f64;
     let odd_ratio = odd_zero as f64 / odd_count.max(1) as f64;
@@ -186,8 +186,10 @@ fn decode_text_bytes(bytes: &[u8]) -> (String, bool) {
     }
     if let Some(payload) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         let units: Vec<u16> = payload
-            .chunks_exact(2)
-            .map(|p| u16::from_le_bytes([p[0], p[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|p| u16::from_le_bytes(*p))
             .collect();
         let malformed_length = payload.len() % 2 != 0;
         return match String::from_utf16(&units) {
@@ -197,8 +199,10 @@ fn decode_text_bytes(bytes: &[u8]) -> (String, bool) {
     }
     if let Some(payload) = bytes.strip_prefix(&[0xFE, 0xFF]) {
         let units: Vec<u16> = payload
-            .chunks_exact(2)
-            .map(|p| u16::from_be_bytes([p[0], p[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|p| u16::from_be_bytes(*p))
             .collect();
         let malformed_length = payload.len() % 2 != 0;
         return match String::from_utf16(&units) {
@@ -232,8 +236,10 @@ fn encoding_failure_diagnostic(path: &Path) -> String {
             }
         } else if let Some(payload) = bytes.strip_prefix(&[0xFF, 0xFE]) {
             let units: Vec<u16> = payload
-                .chunks_exact(2)
-                .map(|part| u16::from_le_bytes([part[0], part[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|part| u16::from_le_bytes(*part))
                 .collect();
             let mut invalid = None;
             let mut index = 0usize;
@@ -262,8 +268,10 @@ fn encoding_failure_diagnostic(path: &Path) -> String {
             )
         } else if let Some(payload) = bytes.strip_prefix(&[0xFE, 0xFF]) {
             let units: Vec<u16> = payload
-                .chunks_exact(2)
-                .map(|part| u16::from_be_bytes([part[0], part[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|part| u16::from_be_bytes(*part))
                 .collect();
             let mut invalid = None;
             let mut index = 0usize;
@@ -766,12 +774,11 @@ fn knowledge_build_process_is_running(_pid: u32) -> Result<bool, String> {
             ));
         }
         let output = String::from_utf8_lossy(&output.stdout);
-        return Ok(output.lines().any(|line| {
+        Ok(output.lines().any(|line| {
             line.split(',')
                 .nth(1)
-                .map(|value| value.trim().trim_matches('"') == _pid.to_string())
-                .unwrap_or(false)
-        }));
+                .is_some_and(|value| value.trim().trim_matches('"') == _pid.to_string())
+        }))
     }
 
     #[cfg(not(windows))]
@@ -885,6 +892,7 @@ impl CheckpointJournal {
 
         let mut file = OpenOptions::new()
             .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .open(path)
@@ -1033,11 +1041,17 @@ fn write_checkpoint_atomically_unflushed<T: Serialize>(
         let _ = fs::remove_file(&temporary);
         return Err(format!("Checkpoint write failed: {error}"));
     }
-    file.flush()
-        .map_err(|error| format!("Checkpoint flush failed: {error}"))?;
+    if let Err(error) = file.flush() {
+        drop(file);
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("Checkpoint flush failed: {error}"));
+    }
     drop(file);
-    replace_file(&temporary, path)
-        .map_err(|error| format!("Atomic checkpoint publication failed: {error}"))
+    if let Err(error) = replace_file(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(format!("Atomic checkpoint publication failed: {error}"));
+    }
+    Ok(())
 }
 
 fn load_document_checkpoint(
@@ -1245,25 +1259,47 @@ fn knowledge_worker_count() -> usize {
     let available = std::thread::available_parallelism()
         .map(|value| value.get())
         .unwrap_or(4);
+
+    // The dedicated Sync run is allowed to use the workstation aggressively.
+    // Keep concurrency bounded to the machine's logical CPU count, while using
+    // a high default for large corpora and allowing an explicit operator override.
+    const DEFAULT_KNOWLEDGE_WORKERS: usize = 16;
+    const MAX_KNOWLEDGE_WORKERS: usize = 32;
     std::env::var("CRAI_KNOWLEDGE_WORKERS")
         .ok()
         .and_then(|value| value.parse::<usize>().ok())
         .filter(|value| *value > 0)
-        .unwrap_or(available)
+        .unwrap_or(DEFAULT_KNOWLEDGE_WORKERS)
         .min(available)
+        .min(MAX_KNOWLEDGE_WORKERS)
+}
+
+struct ProcessSourceDocumentRequest<'a> {
+    source: &'a Path,
+    source_root: &'a Path,
+    source_hash: &'a str,
+    previous_docs: Option<&'a BTreeMap<String, DocumentManifest>>,
+    previous_dir: Option<&'a Path>,
+    generation_dir: &'a Path,
+    checkpoint_dir: &'a Path,
+    journal: &'a Arc<Mutex<CheckpointJournal>>,
+    journal_entries: &'a BTreeMap<String, CheckpointJournalEntry>,
 }
 
 fn process_source_document(
-    source: &Path,
-    source_root: &Path,
-    source_hash: &str,
-    previous_docs: Option<&BTreeMap<String, DocumentManifest>>,
-    previous_dir: Option<&Path>,
-    generation_dir: &Path,
-    checkpoint_dir: &Path,
-    journal: &Arc<Mutex<CheckpointJournal>>,
-    journal_entries: &BTreeMap<String, CheckpointJournalEntry>,
+    request: ProcessSourceDocumentRequest<'_>,
 ) -> Result<(String, DocumentManifest, DocumentProcessStatus, bool, bool), String> {
+    let ProcessSourceDocumentRequest {
+        source,
+        source_root,
+        source_hash,
+        previous_docs,
+        previous_dir,
+        generation_dir,
+        checkpoint_dir,
+        journal,
+        journal_entries,
+    } = request;
     let relative = source
         .strip_prefix(source_root)
         .map_err(|error| error.to_string())?
@@ -1611,7 +1647,9 @@ pub fn build_generation(
         .clone();
     let worker_count = knowledge_worker_count().min(files.len().max(1));
     let next_file = AtomicUsize::new(0);
+    let completed_files = AtomicUsize::new(0);
     let processed = Mutex::new(Vec::with_capacity(files.len()));
+    let progress_started = std::time::Instant::now();
     eprintln!(
         "Knowledge extraction started: files={}, workers={}, mode={}, resumed_stage={}",
         files.len(),
@@ -1629,21 +1667,32 @@ pub fn build_generation(
                     let Some((source, source_hash)) = files.get(index) else {
                         break;
                     };
-                    let result = process_source_document(
+                    let result = process_source_document(ProcessSourceDocumentRequest {
                         source,
                         source_root,
                         source_hash,
                         previous_docs,
                         previous_dir,
-                        &generation_dir,
-                        &checkpoint_dir,
-                        &checkpoint_journal,
-                        &journal_entries,
-                    );
+                        generation_dir: &generation_dir,
+                        checkpoint_dir: &checkpoint_dir,
+                        journal: &checkpoint_journal,
+                        journal_entries: &journal_entries,
+                    });
                     processed
                         .lock()
                         .map_err(|_| "Knowledge worker result lock poisoned".to_string())?
                         .push(result);
+
+                    let completed = completed_files.fetch_add(1, Ordering::Relaxed) + 1;
+                    if completed.is_multiple_of(1_000) || completed == files.len() {
+                        eprintln!(
+                            "Knowledge extraction progress: completed={}/{}, percent={:.2}, elapsed_ms={}",
+                            completed,
+                            files.len(),
+                            completed as f64 * 100.0 / files.len().max(1) as f64,
+                            progress_started.elapsed().as_millis()
+                        );
+                    }
                 }
                 Ok(())
             }));
@@ -2673,17 +2722,17 @@ mod tests {
             .unwrap(),
         ));
         let journal_entries = journal.lock().unwrap().entries.clone();
-        process_source_document(
-            &files[0].0,
-            &workspace.source,
-            &files[0].1,
-            None,
-            None,
-            &generation_dir,
-            &checkpoint_dir,
-            &journal,
-            &journal_entries,
-        )
+        process_source_document(ProcessSourceDocumentRequest {
+            source: &files[0].0,
+            source_root: &workspace.source,
+            source_hash: &files[0].1,
+            previous_docs: None,
+            previous_dir: None,
+            generation_dir: &generation_dir,
+            checkpoint_dir: &checkpoint_dir,
+            journal: &journal,
+            journal_entries: &journal_entries,
+        })
         .unwrap();
         // Simulate process termination: release the fixture's open journal handle
         // before the resumed build publishes the staging directory on Windows.
@@ -2732,32 +2781,32 @@ mod tests {
             .unwrap(),
         ));
         let mut journal_entries = journal.lock().unwrap().entries.clone();
-        let first = process_source_document(
-            &source,
-            &workspace.source,
-            &first_hash,
-            None,
-            None,
-            &generation_dir,
-            &checkpoint_dir,
-            &journal,
-            &journal_entries,
-        )
+        let first = process_source_document(ProcessSourceDocumentRequest {
+            source: &source,
+            source_root: &workspace.source,
+            source_hash: &first_hash,
+            previous_docs: None,
+            previous_dir: None,
+            generation_dir: &generation_dir,
+            checkpoint_dir: &checkpoint_dir,
+            journal: &journal,
+            journal_entries: &journal_entries,
+        })
         .unwrap();
         assert!(!first.4, "first execution must perform Extraction");
         journal_entries = journal.lock().unwrap().entries.clone();
 
-        let resumed = process_source_document(
-            &source,
-            &workspace.source,
-            &first_hash,
-            None,
-            None,
-            &generation_dir,
-            &checkpoint_dir,
-            &journal,
-            &journal_entries,
-        )
+        let resumed = process_source_document(ProcessSourceDocumentRequest {
+            source: &source,
+            source_root: &workspace.source,
+            source_hash: &first_hash,
+            previous_docs: None,
+            previous_dir: None,
+            generation_dir: &generation_dir,
+            checkpoint_dir: &checkpoint_dir,
+            journal: &journal,
+            journal_entries: &journal_entries,
+        })
         .unwrap();
         assert!(
             resumed.4,
@@ -2769,17 +2818,17 @@ mod tests {
         workspace.write_source("checkpoint.md", "Changed source invalidates checkpoint");
         let changed_hash = source_version(&fs::metadata(&source).unwrap());
         assert_ne!(changed_hash, first_hash);
-        let changed = process_source_document(
-            &source,
-            &workspace.source,
-            &changed_hash,
-            None,
-            None,
-            &generation_dir,
-            &checkpoint_dir,
-            &journal,
-            &journal_entries,
-        )
+        let changed = process_source_document(ProcessSourceDocumentRequest {
+            source: &source,
+            source_root: &workspace.source,
+            source_hash: &changed_hash,
+            previous_docs: None,
+            previous_dir: None,
+            generation_dir: &generation_dir,
+            checkpoint_dir: &checkpoint_dir,
+            journal: &journal,
+            journal_entries: &journal_entries,
+        })
         .unwrap();
         assert!(!changed.4, "changed source must be extracted again");
         assert_eq!(changed.1.source_version, changed_hash);

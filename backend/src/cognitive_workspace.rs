@@ -80,6 +80,38 @@ pub struct WorkspaceManager {
     bulk_slots: Arc<Semaphore>,
 }
 
+async fn read_json_response_limited(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    context: &str,
+) -> Result<Value, String> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes as u64)
+    {
+        return Err(format!(
+            "Elasticsearch {context} response exceeds {max_bytes} bytes"
+        ));
+    }
+
+    let mut bytes =
+        Vec::with_capacity(response.content_length().unwrap_or(0).min(max_bytes as u64) as usize);
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| format!("Elasticsearch {context} response read failed: {error}"))?
+    {
+        if !append_bounded_response_chunk(&mut bytes, &chunk, max_bytes) {
+            return Err(format!(
+                "Elasticsearch {context} response exceeds {max_bytes} bytes"
+            ));
+        }
+    }
+
+    serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Elasticsearch {context} response was invalid: {error}"))
+}
+
 impl WorkspaceManager {
     pub fn from_env() -> Result<Self, String> {
         let endpoint = env::var("CRAI_ELASTICSEARCH_URL")
@@ -1455,11 +1487,22 @@ impl WorkspaceManager {
             "{}/_doc/{metadata_id}",
             self.index_name(WorkspaceIndex::Metadata)
         ))?;
-        let metadata: Value = self
+        let metadata_response = self
             .authenticated(self.client.get(&metadata_url))
             .send()
             .await
-            .map_err(|error| format!("Workspace cleanup metadata lookup failed: {error}"))?
+            .map_err(|error| format!("Workspace cleanup metadata lookup failed: {error}"))?;
+
+        // Deferred cleanup can be finalized concurrently by the delivery-ACK
+        // path, the TTL reclaimer, or the periodic maintenance sweep. A stale
+        // search hit may therefore point at metadata another worker already
+        // deleted. Treat that 404 as an idempotent cleanup race and continue
+        // deleting any residual records for this workspace.
+        if metadata_response.status() == StatusCode::NOT_FOUND {
+            return self.delete_workspace(workspace_id).await;
+        }
+
+        let metadata: Value = metadata_response
             .error_for_status()
             .map_err(|error| format!("Workspace cleanup metadata lookup failed: {error}"))?
             .json()
@@ -1603,16 +1646,22 @@ impl WorkspaceManager {
                             "minimum_should_match": 1
                         }
                     },
-                    "_source": true
+                    "_source": [
+                        "workspace_id", "execution_id", "record_kind", "title", "content",
+                        "source_id", "project_id", "metadata", "created_at_unix",
+                        "lease_expires_at_unix"
+                    ]
                 }))
                 .send()
                 .await
                 .map_err(|error| format!("Relationship traversal search failed: {error}"))?;
             let status = response.status();
-            let payload: Value = response
-                .json()
-                .await
-                .map_err(|error| format!("Relationship traversal response was invalid: {error}"))?;
+            let payload = read_json_response_limited(
+                response,
+                MAX_WORKSPACE_RESPONSE_BYTES,
+                "Relationship traversal",
+            )
+            .await?;
             if !status.is_success() {
                 return Err(format!(
                     "Relationship traversal failed: HTTP {status}: {payload}"
@@ -1716,9 +1765,10 @@ impl WorkspaceManager {
                         "must": [{
                             "multi_match": {
                                 "query": query,
-                                "fields": ["title^3", "content", "metadata.*"],
+                                "fields": ["title^3", "content"],
                                 "type": "best_fields",
-                                "operator": "or"
+                                "operator": "or",
+                                "lenient": true
                             }
                         }]
                     }
@@ -2014,21 +2064,6 @@ impl WorkspaceLease {
 
     /// Stage records and wait for visibility when the same execution must
     /// immediately read them back. Other writes remain asynchronous.
-    pub async fn index_records_and_refresh(
-        &self,
-        kind: WorkspaceIndex,
-        records: impl IntoIterator<Item = Value>,
-    ) -> Result<usize, String> {
-        let indexed = self
-            .manager
-            .index_records(kind, &self.workspace_id, &self.execution_id, records)
-            .await?;
-        if indexed > 0 {
-            self.manager.refresh_index(kind).await?;
-        }
-        Ok(indexed)
-    }
-
     /// Makes previously acknowledged writes visible after a multi-batch
     /// ingestion pass without forcing a refresh for every individual batch.
     pub async fn refresh(&self, kind: WorkspaceIndex) -> Result<(), String> {
@@ -2184,13 +2219,11 @@ fn validate_workspace_record_size(encoded_bytes: usize) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(test)]
 fn workspace_metadata_record_id(workspace_id: &str, execution_id: &str) -> String {
     workspace_record_id(
         workspace_id,
-        &json!({
-            "record_kind": "workspace_created",
-            "source_id": execution_id
-        }),
+        &json!({"record_kind": "workspace_created", "source_id": execution_id}),
     )
 }
 
@@ -2712,14 +2745,36 @@ mod elasticsearch_workspace_e2e_tests {
             .unwrap();
         assert!(manager.cleanup_acknowledged_tasks(500).await.unwrap() >= 1);
 
+        for (kind, expected_source_id) in [
+            (WorkspaceIndex::Evidence, "e2e-source-1"),
+            (WorkspaceIndex::AgentResults, "e2e-agent-1"),
+            (WorkspaceIndex::Relationships, "e2e-trace-1"),
+        ] {
+            let indexed = manager
+                .search(kind, lease.id(), "navigation workspace evidence", 10)
+                .await
+                .unwrap();
+            assert!(
+                indexed.iter().any(|record| {
+                    record.get("source_id").and_then(Value::as_str) == Some(expected_source_id)
+                }),
+                "fixture {expected_source_id} must be searchable in its own workspace index"
+            );
+        }
+
         let context = manager
             .search_context_for_execution(&execution_id, "navigation workspace evidence", 10)
             .await
             .unwrap();
-        assert_eq!(
-            context.len(),
-            3,
-            "multi-index retrieval must include evidence, agent results, and relationships"
+        let context_source_ids = context
+            .iter()
+            .filter_map(|record| record.get("source_id").and_then(Value::as_str))
+            .collect::<std::collections::HashSet<_>>();
+        assert!(
+            ["e2e-source-1", "e2e-agent-1", "e2e-trace-1"]
+                .iter()
+                .all(|source_id| context_source_ids.contains(source_id)),
+            "multi-index retrieval must include evidence, agent results, and relationships; found {context_source_ids:?}"
         );
         let traversal = manager
             .traverse_relationships_for_execution(

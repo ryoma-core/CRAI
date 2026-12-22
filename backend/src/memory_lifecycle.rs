@@ -122,18 +122,7 @@ impl WorkingMemoryBudget {
     }
 }
 
-/// Store one ephemeral context through the User DB writer while enforcing
-/// global and per-execution byte budgets in the same SQLite transaction.
-pub async fn store_context_queued(
-    writer: &crate::sqlite_writer::SqliteWriteQueue,
-    run_id: String,
-    session_id: Option<String>,
-    context: Value,
-) -> Result<(), String> {
-    let budget = WorkingMemoryBudget::from_environment();
-    store_context_queued_with_budget(writer, run_id, session_id, context, budget).await
-}
-
+#[cfg(test)]
 async fn store_context_queued_with_budget(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
     run_id: String,
@@ -374,6 +363,7 @@ async fn store_retrieval_items_queued_with_budget(
 
 /// Read temporary evidence for recovery, diagnostics, or context reassembly.
 /// This never mutates the durable source archive or Knowledge Generation.
+#[cfg(test)]
 pub async fn load_retrieval_items(
     pool: &SqlitePool,
     run_id: &str,
@@ -511,36 +501,6 @@ pub async fn reconcile_terminal_runs(pool: &SqlitePool) -> Result<u64, sqlx::Err
 }
 
 #[cfg(test)]
-pub fn spawn_cleanup_worker(pool: SqlitePool) {
-    tokio::spawn(async move {
-        let mut ticker = interval(Duration::from_secs(60));
-        ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        loop {
-            ticker.tick().await;
-            match reconcile_terminal_runs(&pool).await {
-                Ok(reclaimed) if reclaimed > 0 => {
-                    eprintln!("Working Memory recovery reclaimed {reclaimed} terminal run(s).");
-                }
-                Ok(_) => {}
-                Err(error) => {
-                    eprintln!("Working Memory recovery deferred: {error}");
-                }
-            }
-            let checkpoint = match pool.acquire().await {
-                Ok(mut connection) => {
-                    sqlx::query("PRAGMA wal_checkpoint(PASSIVE)")
-                        .fetch_one(&mut *connection)
-                        .await
-                }
-                Err(error) => Err(error),
-            };
-            if let Err(error) = checkpoint {
-                eprintln!("Working Memory WAL checkpoint deferred: {error}");
-            }
-        }
-    });
-}
-
 fn unix_time() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

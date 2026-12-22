@@ -335,17 +335,31 @@ fn now_unix_ms() -> i64 {
         .min(i64::MAX as u128) as i64
 }
 
+pub(crate) struct AgentExecutionSpanStart {
+    pub(crate) project_id: String,
+    pub(crate) task_id: String,
+    pub(crate) dispatch_id: String,
+    pub(crate) agent_run_id: Option<String>,
+    pub(crate) span_kind: String,
+    pub(crate) agent_role: String,
+    pub(crate) lease_owner: String,
+    pub(crate) lease_epoch: i64,
+}
+
 pub async fn start_agent_execution_span_queued(
     writer: crate::sqlite_writer::SqliteWriteQueue,
-    project_id: String,
-    task_id: String,
-    dispatch_id: String,
-    agent_run_id: Option<String>,
-    span_kind: String,
-    agent_role: String,
-    lease_owner: String,
-    lease_epoch: i64,
+    request: AgentExecutionSpanStart,
 ) -> Result<String, String> {
+    let AgentExecutionSpanStart {
+        project_id,
+        task_id,
+        dispatch_id,
+        agent_run_id,
+        span_kind,
+        agent_role,
+        lease_owner,
+        lease_epoch,
+    } = request;
     if !bounded_text(&project_id, 128)
         || !bounded_text(&task_id, 128)
         || !bounded_text(&dispatch_id, 128)
@@ -490,14 +504,16 @@ pub async fn start_agent_execution_span(
         .map_err(|error| error.to_string())?;
     let result = start_agent_execution_span_queued(
         writer.clone(),
-        project_id,
-        task_id,
-        dispatch_id,
-        agent_run_id,
-        span_kind,
-        agent_role,
-        lease_owner,
-        lease_epoch,
+        AgentExecutionSpanStart {
+            project_id,
+            task_id,
+            dispatch_id,
+            agent_run_id,
+            span_kind,
+            agent_role,
+            lease_owner,
+            lease_epoch,
+        },
     )
     .await;
     let shutdown = writer.shutdown().await;
@@ -604,14 +620,16 @@ pub async fn evaluate_pending_experiences_in_transaction(
             &verification_status,
         );
         let outcome_class = crate::cognitive_memory::experience_outcome_class_with_provenance(
-            &outcome,
-            source_run.as_deref(),
-            verification_run.as_deref(),
-            artifact_path.as_deref(),
-            &artifact_hash,
-            &verifier,
-            verified_at,
-            &verification_status,
+            crate::cognitive_memory::ExperienceOutcomeProvenance {
+                outcome: &outcome,
+                source_run_id: source_run.as_deref(),
+                verification_run_id: verification_run.as_deref(),
+                artifact_path: artifact_path.as_deref(),
+                artifact_sha256: &artifact_hash,
+                verifier_identity: &verifier,
+                verified_at_unix: verified_at,
+                verification_status: &verification_status,
+            },
         );
         let age_days: f64 = row.try_get("age_days").unwrap_or(0.0);
         let (next_state, reason) = classify_memory_lifecycle(outcome_class, confidence, age_days);
@@ -1305,25 +1323,22 @@ fn resource_component_below_release(component: &str, p: &ResourceSampleInput) ->
                     || p.process_cpu_percent.is_some_and(|value| value >= 75.0))
         }
         "host_memory_pressure" => p.memory_percent >= 88.0 || p.free_memory_mb < 1280,
-        "gpu_vram_pressure" => p.gpu_memory_percent.map_or(true, |value| value >= 85.0),
+        "gpu_vram_pressure" => p.gpu_memory_percent.is_none_or(|value| value >= 85.0),
         "gpu_compute_saturation" => {
-            workload_active
-                && p.gpu_utilization_percent
-                    .map_or(true, |value| value >= 90.0)
+            workload_active && p.gpu_utilization_percent.is_none_or(|value| value >= 90.0)
         }
         "disk_io_contention" => {
-            p.disk_queue_length.map_or(true, |value| value >= 3.0)
-                && p.disk_latency_ms.map_or(true, |value| value >= 18.0)
+            p.disk_queue_length.is_none_or(|value| value >= 3.0)
+                && p.disk_latency_ms.is_none_or(|value| value >= 18.0)
         }
         "network_or_remote_runtime_path_pressure_suspected" => {
             p.network_utilization_percent
-                .map_or(true, |value| value >= 75.0)
-                && p.llm_lease_duration_ms
-                    .map_or(true, |value| value >= 2400.0)
+                .is_none_or(|value| value >= 75.0)
+                && p.llm_lease_duration_ms.is_none_or(|value| value >= 2400.0)
         }
         "llm_queue_congestion" => {
-            p.llm_queue_depth.map_or(true, |value| value > 0)
-                && p.llm_queue_wait_ms.map_or(true, |value| value >= 750.0)
+            p.llm_queue_depth.is_none_or(|value| value > 0)
+                && p.llm_queue_wait_ms.is_none_or(|value| value >= 750.0)
         }
         _ => false,
     }
@@ -1650,7 +1665,7 @@ fn resource_capacity(
         (1, "critical_resource_pressure")
     } else if pressure {
         (
-            base.min(((base + 1) / 2).max(1)),
+            base.min(base.div_ceil(2).max(1)),
             "resource_pressure_throttled",
         )
     } else {
@@ -1688,7 +1703,7 @@ pub async fn effective_parallelism(
                     Some("warning") => {
                         let base = requested.min(4);
                         return Ok((
-                            base.min(((base + 1) / 2).max(1)),
+                            base.min(base.div_ceil(2).max(1)),
                             "resource_bottleneck_throttled",
                         ));
                     }
@@ -1759,7 +1774,7 @@ pub async fn effective_parallelism(
         let policy_limit = requested
             .min(policy.get::<i64, _>("max_parallelism").max(1) as usize)
             .min(4);
-        let diagnosis_limit = ((policy_limit + 1) / 2).max(1);
+        let diagnosis_limit = policy_limit.div_ceil(2).max(1);
         return Ok((
             base_capacity.min(diagnosis_limit),
             "resource_bottleneck_throttled",
@@ -1833,20 +1848,37 @@ pub async fn get_resource_samples(
     })))
 }
 
+pub(crate) struct LlmRuntimeMetricsInput {
+    pub(crate) project_id: String,
+    pub(crate) model_id: Option<String>,
+    pub(crate) request_latency_ms: Option<f64>,
+    pub(crate) inference_latency_ms: Option<f64>,
+    pub(crate) ttft_ms: Option<f64>,
+    pub(crate) tokens_per_second: Option<f64>,
+    pub(crate) completion_tokens: Option<i64>,
+    pub(crate) queue_wait_ms: Option<f64>,
+    pub(crate) agent_role: Option<String>,
+    pub(crate) task_id: Option<String>,
+    pub(crate) dispatch_id: Option<String>,
+}
+
 pub async fn record_llm_runtime_metrics_queued(
     writer: crate::sqlite_writer::SqliteWriteQueue,
-    project_id: String,
-    model_id: Option<String>,
-    request_latency_ms: Option<f64>,
-    inference_latency_ms: Option<f64>,
-    ttft_ms: Option<f64>,
-    tokens_per_second: Option<f64>,
-    completion_tokens: Option<i64>,
-    queue_wait_ms: Option<f64>,
-    agent_role: Option<String>,
-    task_id: Option<String>,
-    dispatch_id: Option<String>,
+    input: LlmRuntimeMetricsInput,
 ) -> Result<(), String> {
+    let LlmRuntimeMetricsInput {
+        project_id,
+        model_id,
+        request_latency_ms,
+        inference_latency_ms,
+        ttft_ms,
+        tokens_per_second,
+        completion_tokens,
+        queue_wait_ms,
+        agent_role,
+        task_id,
+        dispatch_id,
+    } = input;
     let metrics = [
         request_latency_ms,
         inference_latency_ms,
@@ -1942,17 +1974,19 @@ pub async fn record_llm_runtime_metrics(
         .map_err(|error| error.to_string())?;
     let result = record_llm_runtime_metrics_queued(
         writer.clone(),
-        project_id,
-        model_id,
-        request_latency_ms,
-        inference_latency_ms,
-        ttft_ms,
-        tokens_per_second,
-        completion_tokens,
-        queue_wait_ms,
-        agent_role,
-        task_id,
-        dispatch_id,
+        LlmRuntimeMetricsInput {
+            project_id,
+            model_id,
+            request_latency_ms,
+            inference_latency_ms,
+            ttft_ms,
+            tokens_per_second,
+            completion_tokens,
+            queue_wait_ms,
+            agent_role,
+            task_id,
+            dispatch_id,
+        },
     )
     .await;
     let shutdown = writer.shutdown().await;
@@ -2183,7 +2217,7 @@ pub async fn get_resource_status(
         .unwrap_or(1);
     let host_effective_llm_limit = match host_pressure_severity {
         "critical" => 1,
-        "warning" => ((configured_llm_limit + 1) / 2).max(1),
+        "warning" => configured_llm_limit.div_ceil(2).max(1),
         _ => configured_llm_limit,
     };
     let runtime_effective_llm_limit = runtime_admission
@@ -2839,7 +2873,7 @@ pub async fn record_completion_judgement_in_transaction(
         .iter()
         .enumerate()
         .filter_map(|(index, item)| is_applied_patch_result(item).then_some(index))
-        .last();
+        .next_back();
     let review_index = items.iter().rposition(|v| {
         v.get("type").and_then(Value::as_str) == Some("independent_post_change_review")
     });
@@ -2941,20 +2975,22 @@ pub async fn record_completion_judgement_in_transaction(
         .await?;
     record_internal_engineering_event_in_transaction(
         tx,
-        project_id.clone(),
-        Some(run_id.clone()),
-        None,
-        "completion_judge".to_owned(),
-        "judgement_recorded".to_owned(),
-        if verdict == "reject" {
+        InternalEngineeringEventInput {
+            project_id: project_id.clone(),
+            run_id: Some(run_id.clone()),
+            task_id: None,
+            component: "completion_judge".to_owned(),
+            event_type: "judgement_recorded".to_owned(),
+            severity: if verdict == "reject" {
             "warning".to_owned()
         } else {
             "info".to_owned()
         },
-        None,
-        json!({"verdict":verdict,"acceptance_link_count":links.len(),
+            duration_ms: None,
+            details: json!({"verdict":verdict,"acceptance_link_count":links.len(),
             "dispatched_task_count":task_ids.len(),"review_acceptable":review_ok,
-            "review_after_latest_patch":review_after_latest_patch,"controlled_verification_passed":verification_ok})
+            "review_after_latest_patch":review_after_latest_patch,"controlled_verification_passed":verification_ok}),
+        },
     ).await?;
     Ok(
         json!({"run_id":run_id.clone(),"verdict":verdict,"rationale":rationale,"evidence":evidence,
@@ -3218,7 +3254,7 @@ pub async fn evaluate_memory_lifecycle_in_transaction(
     experience_id: &str,
 ) -> Result<Value, String> {
     let row=sqlx::query("SELECT category,outcome,confidence,verification_status,source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,verified_at_unix,created_at FROM cognitive_experiences WHERE id=?")
-        .bind(&experience_id).fetch_optional(&mut *connection).await.map_err(|error| format!("Memory lifecycle evaluation failed: {error}"))?
+        .bind(experience_id).fetch_optional(&mut *connection).await.map_err(|error| format!("Memory lifecycle evaluation failed: {error}"))?
          .ok_or_else(|| "EXPERIENCE_NOT_FOUND: Cognitive experience not found".to_owned())?;
     let category: String = row.get("category");
     let outcome: String = row.get("outcome");
@@ -3242,14 +3278,16 @@ pub async fn evaluate_memory_lifecycle_in_transaction(
         &verification_status,
     );
     let outcome_class = crate::cognitive_memory::experience_outcome_class_with_provenance(
-        &outcome,
-        source_run.as_deref(),
-        verification_run.as_deref(),
-        artifact_path.as_deref(),
-        &artifact_hash,
-        &verifier,
-        verified_at,
-        &verification_status,
+        crate::cognitive_memory::ExperienceOutcomeProvenance {
+            outcome: &outcome,
+            source_run_id: source_run.as_deref(),
+            verification_run_id: verification_run.as_deref(),
+            artifact_path: artifact_path.as_deref(),
+            artifact_sha256: &artifact_hash,
+            verifier_identity: &verifier,
+            verified_at_unix: verified_at,
+            verification_status: &verification_status,
+        },
     );
     let age_days: f64 = sqlx::query_scalar("SELECT MAX(0.0,julianday('now')-julianday(?))")
         .bind(row.get::<String, _>("created_at"))
@@ -3414,17 +3452,31 @@ async fn validate_observability_context(
     Ok(())
 }
 
+pub(crate) struct InternalEngineeringEventInput {
+    pub(crate) project_id: String,
+    pub(crate) run_id: Option<String>,
+    pub(crate) task_id: Option<String>,
+    pub(crate) component: String,
+    pub(crate) event_type: String,
+    pub(crate) severity: String,
+    pub(crate) duration_ms: Option<i64>,
+    pub(crate) details: Value,
+}
+
 pub async fn record_internal_engineering_event_in_transaction(
     tx: &mut SqliteConnection,
-    project_id: String,
-    run_id: Option<String>,
-    task_id: Option<String>,
-    component: String,
-    event_type: String,
-    severity: String,
-    duration_ms: Option<i64>,
-    details: Value,
+    input: InternalEngineeringEventInput,
 ) -> Result<(), sqlx::Error> {
+    let InternalEngineeringEventInput {
+        project_id,
+        run_id,
+        task_id,
+        component,
+        event_type,
+        severity,
+        duration_ms,
+        details,
+    } = input;
     if !bounded_text(&component, 64)
         || !bounded_text(&event_type, 128)
         || !matches!(
@@ -3447,18 +3499,32 @@ pub async fn record_internal_engineering_event_in_transaction(
     Ok(())
 }
 
+pub(crate) struct AgentRuntimeEventInput {
+    pub(crate) project_id: String,
+    pub(crate) run_id: String,
+    pub(crate) task_id: Option<String>,
+    pub(crate) role: String,
+    pub(crate) event_type: String,
+    pub(crate) severity: String,
+    pub(crate) duration_ms: Option<i64>,
+    pub(crate) details: Value,
+}
+
 pub async fn record_agent_runtime_event(
     pool: SqlitePool,
     writer: &crate::sqlite_writer::SqliteWriteQueue,
-    project_id: String,
-    run_id: String,
-    task_id: Option<String>,
-    role: String,
-    event_type: String,
-    severity: String,
-    duration_ms: Option<i64>,
-    details: Value,
+    input: AgentRuntimeEventInput,
 ) -> Result<(), String> {
+    let AgentRuntimeEventInput {
+        project_id,
+        run_id,
+        task_id,
+        role,
+        event_type,
+        severity,
+        duration_ms,
+        details,
+    } = input;
     validate_observability_context(
         pool,
         project_id.clone(),
@@ -3805,7 +3871,7 @@ async fn execute_fault_scenario(scenario: &str) -> Result<Value, String> {
                 .await
                 .map_err(|e| e.to_string())?;
             let accepted = controlled_verification_is_acceptable(
-                &mut *tx,
+                &mut tx,
                 "p".to_owned(),
                 "r".to_owned(),
                 Some(claim.clone()),
@@ -4271,7 +4337,7 @@ mod tests {
         ]);
         let mut tx = pool.begin().await.unwrap();
         let judgement = record_completion_judgement_in_transaction(
-            &mut *tx,
+            &mut tx,
             "p".to_owned(),
             "r".to_owned(),
             "completed".to_owned(),
@@ -4295,7 +4361,7 @@ mod tests {
             results[1].clone()
         ]);
         let deferred = record_completion_judgement_in_transaction(
-            &mut *tx,
+            &mut tx,
             "p".to_owned(),
             "r".to_owned(),
             "awaiting_user_verification".to_owned(),
@@ -4314,7 +4380,7 @@ mod tests {
             results[1].clone()
         ]);
         let approved = record_completion_judgement_in_transaction(
-            &mut *tx,
+            &mut tx,
             "p".to_owned(),
             "r".to_owned(),
             "awaiting_user_verification".to_owned(),
@@ -4329,7 +4395,7 @@ mod tests {
             .await
             .unwrap();
         let unmapped_task = record_completion_judgement_in_transaction(
-            &mut *tx,
+            &mut tx,
             "p".to_owned(),
             "r".to_owned(),
             "awaiting_user_verification".to_owned(),
@@ -4355,7 +4421,7 @@ mod tests {
              "passed":true,"exit_code":1,"timed_out":false,"output_limited":false}
         ]);
         let rejected = record_completion_judgement_in_transaction(
-            &mut *tx,
+            &mut tx,
             "p".to_owned(),
             "r".to_owned(),
             "awaiting_user_verification".to_owned(),
@@ -4543,7 +4609,7 @@ mod controlled_verification_provenance_tests {
             "passed":true,"exit_code":0,"timed_out":false,"output_limited":false});
         let mut tx = pool.begin().await.unwrap();
         assert!(!controlled_verification_is_acceptable(
-            &mut *tx,
+            &mut tx,
             "p".to_owned(),
             "run-1".to_owned(),
             Some(claim.clone()),
@@ -4557,7 +4623,7 @@ mod controlled_verification_provenance_tests {
         .await
         .unwrap();
         assert!(!controlled_verification_is_acceptable(
-            &mut *tx,
+            &mut tx,
             "p".to_owned(),
             "run-1".to_owned(),
             Some(claim.clone()),
@@ -4571,7 +4637,7 @@ mod controlled_verification_provenance_tests {
         .await
         .unwrap();
         assert!(controlled_verification_is_acceptable(
-            &mut *tx,
+            &mut tx,
             "p".to_owned(),
             "run-1".to_owned(),
             Some(claim.clone()),
@@ -4667,7 +4733,7 @@ mod observability_provenance_tests {
 
 #[cfg(test)]
 mod agent_runtime_observability_tests {
-    use super::record_agent_runtime_event;
+    use super::{record_agent_runtime_event, AgentRuntimeEventInput};
     use serde_json::json;
     use sqlx::{sqlite::SqlitePoolOptions, Row};
 
@@ -4699,28 +4765,32 @@ mod agent_runtime_observability_tests {
         record_agent_runtime_event(
             pool.clone(),
             &writer,
-            "p1".to_owned(),
-            "run-1".to_owned(),
-            Some("task-1".to_owned()),
-            "Reviewer".to_owned(),
-            "request_started".to_owned(),
-            "info".to_owned(),
-            None,
-            json!({"model":"reviewer-model"}),
+            AgentRuntimeEventInput {
+                project_id: "p1".to_owned(),
+                run_id: "run-1".to_owned(),
+                task_id: Some("task-1".to_owned()),
+                role: "Reviewer".to_owned(),
+                event_type: "request_started".to_owned(),
+                severity: "info".to_owned(),
+                duration_ms: None,
+                details: json!({"model":"reviewer-model"}),
+            },
         )
         .await
         .unwrap();
         record_agent_runtime_event(
             pool.clone(),
             &writer,
-            "p1".to_owned(),
-            "run-1".to_owned(),
-            Some("task-1".to_owned()),
-            "Reviewer".to_owned(),
-            "request_completed".to_owned(),
-            "info".to_owned(),
-            Some(1250),
-            json!({"http_status":200}),
+            AgentRuntimeEventInput {
+                project_id: "p1".to_owned(),
+                run_id: "run-1".to_owned(),
+                task_id: Some("task-1".to_owned()),
+                role: "Reviewer".to_owned(),
+                event_type: "request_completed".to_owned(),
+                severity: "info".to_owned(),
+                duration_ms: Some(1250),
+                details: json!({"http_status":200}),
+            },
         )
         .await
         .unwrap();
@@ -4739,14 +4809,16 @@ mod agent_runtime_observability_tests {
         assert!(record_agent_runtime_event(
             pool.clone(),
             &writer,
-            "p1".to_owned(),
-            "run-1".to_owned(),
-            Some("task-foreign".to_owned()),
-            "Reviewer".to_owned(),
-            "request_completed".to_owned(),
-            "info".to_owned(),
-            Some(1),
-            json!({})
+            AgentRuntimeEventInput {
+                project_id: "p1".to_owned(),
+                run_id: "run-1".to_owned(),
+                task_id: Some("task-foreign".to_owned()),
+                role: "Reviewer".to_owned(),
+                event_type: "request_completed".to_owned(),
+                severity: "info".to_owned(),
+                duration_ms: Some(1),
+                details: json!({}),
+            },
         )
         .await
         .is_err());

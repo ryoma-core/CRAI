@@ -38,7 +38,7 @@ impl Ord for HeapEntry<'_> {
         other
             .score
             .total_cmp(&self.score)
-            .then_with(|| other.document_id.cmp(&self.document_id))
+            .then_with(|| other.document_id.cmp(self.document_id))
     }
 }
 

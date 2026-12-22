@@ -33,7 +33,7 @@ fn bomless_utf16_hint(bytes: &[u8]) -> Option<&'static str> {
             }
         }
     }
-    let even_count = (bytes.len() + 1) / 2;
+    let even_count = bytes.len().div_ceil(2);
     let odd_count = bytes.len() / 2;
     let even_ratio = even_zero as f64 / even_count.max(1) as f64;
     let odd_ratio = odd_zero as f64 / odd_count.max(1) as f64;
@@ -58,13 +58,14 @@ pub fn decode_text_source(bytes: &[u8]) -> Result<String, String> {
                 )
             });
     }
-    let utf16 = if let Some(payload) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-        Some((payload, true, "UTF-16LE"))
-    } else if let Some(payload) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        Some((payload, false, "UTF-16BE"))
-    } else {
-        None
-    };
+    let utf16 = bytes
+        .strip_prefix(&[0xFF, 0xFE])
+        .map(|payload| (payload, true, "UTF-16LE"))
+        .or_else(|| {
+            bytes
+                .strip_prefix(&[0xFE, 0xFF])
+                .map(|payload| (payload, false, "UTF-16BE"))
+        });
     if let Some((payload, little_endian, label)) = utf16 {
         if payload.len() % 2 != 0 {
             return Err(format!(
@@ -73,12 +74,14 @@ pub fn decode_text_source(bytes: &[u8]) -> Result<String, String> {
             ));
         }
         let units: Vec<u16> = payload
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|pair| {
                 if little_endian {
-                    u16::from_le_bytes([pair[0], pair[1]])
+                    u16::from_le_bytes(*pair)
                 } else {
-                    u16::from_be_bytes([pair[0], pair[1]])
+                    u16::from_be_bytes(*pair)
                 }
             })
             .collect();

@@ -222,7 +222,6 @@ mod tests {
         e.dimensions = 3;
         e.vector_count = 3;
         assert!(m.validate(&e).is_err());
-        e.vector_count = 2;
         m.schema_version += 1;
         assert!(m.validate(&expected()).is_err());
     }
