@@ -946,7 +946,7 @@ mod tests {
             .collect();
         let sink = Sink::default();
         let results = adapter.generate_batch(requests, &sink).await.unwrap();
-        assert_eq!(results.len(), 2);
+        assert_eq!(results.len(), 3);
         assert!(results.iter().find(|item| item.request_id == "cancelled").unwrap().result.is_err());
         assert!(results.iter().filter(|item| item.request_id.starts_with("active-")).all(|item| item.result.is_ok()));
         assert_eq!(received.load(Ordering::SeqCst), 2);
