@@ -873,12 +873,22 @@ mod tests {
 
         let received = Arc::new(AtomicUsize::new(0));
         let received_handler = Arc::clone(&received);
+        let active = Arc::new(AtomicUsize::new(0));
+        let active_handler = Arc::clone(&active);
+        let max_active = Arc::new(AtomicUsize::new(0));
+        let max_active_handler = Arc::clone(&max_active);
         let app = Router::new().route(
             "/v1/chat/completions",
             post(move || {
                 let received = Arc::clone(&received_handler);
+                let active = Arc::clone(&active_handler);
+                let max_active = Arc::clone(&max_active_handler);
                 async move {
                     received.fetch_add(1, Ordering::SeqCst);
+                    let current = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    max_active.fetch_max(current, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(30)).await;
+                    active.fetch_sub(1, Ordering::SeqCst);
                     (
                         [(header::CONTENT_TYPE, "text/event-stream")],
                         "data: {\"id_slot\":1,\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n",
@@ -912,7 +922,7 @@ mod tests {
         }
         let cancelled = CancellationFlag::default();
         cancelled.cancel();
-        let requests = ["cancelled", "active"]
+        let requests = ["cancelled", "active-a", "active-b"]
             .into_iter()
             .map(|id| BatchGenerationRequest {
                 model_id: "test-model".into(),
@@ -938,10 +948,11 @@ mod tests {
         let results = adapter.generate_batch(requests, &sink).await.unwrap();
         assert_eq!(results.len(), 2);
         assert!(results.iter().find(|item| item.request_id == "cancelled").unwrap().result.is_err());
-        assert!(results.iter().find(|item| item.request_id == "active").unwrap().result.is_ok());
-        assert_eq!(received.load(Ordering::SeqCst), 1);
+        assert!(results.iter().filter(|item| item.request_id.starts_with("active-")).all(|item| item.result.is_ok()));
+        assert_eq!(received.load(Ordering::SeqCst), 2);
+        assert!(max_active.load(Ordering::SeqCst) >= 2);
         let events = sink.0.lock().unwrap_or_else(|poison| poison.into_inner());
-        assert!(events.iter().all(|(id, _)| id == "active"));
+        assert!(events.iter().all(|(id, _)| id.starts_with("active-")));
         assert!(events.iter().any(|(_, event)| *event == GenerationEvent::Finished));
         server.abort();
     }
