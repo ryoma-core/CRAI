@@ -274,6 +274,15 @@ const MAX_CHAT_AND_CONVERSATION_BODY_BYTES: usize = 16 * 1024 * 1024;
 const PROJECT_MANIFEST_CONTEXT_LIMIT: usize = 32 * 1024;
 const PROJECT_MANIFEST_FILE_LIMIT: usize = 16 * 1024;
 
+struct RuntimeBatchChannel {
+    event_sender: tokio::sync::mpsc::UnboundedSender<
+        Result<crazy_ai_runtime_core::GenerationEvent, String>,
+    >,
+    stats_sender: tokio::sync::oneshot::Sender<
+        Result<crazy_ai_runtime_core::ExecutionStats, String>,
+    >,
+}
+
 pub struct AppState {
     pub(crate) backend_instance_id: String,
     pub(crate) knowledge_root: PathBuf,
@@ -282,6 +291,9 @@ pub struct AppState {
     pub(crate) runtime_core: Arc<crazy_ai_runtime_core::RuntimeCore>,
     pub(crate) runtime_http_adapter: Arc<llama_cpp_adapter::LlamaCppHttpAdapter>,
     pub(crate) runtime_model_registration: tokio::sync::Mutex<std::collections::HashSet<String>>,
+    pub(crate) runtime_batch_channels: Arc<
+        std::sync::Mutex<std::collections::HashMap<String, RuntimeBatchChannel>>,
+    >,
     pub(crate) client: Client,
     pub(crate) runtime_url: String,
     system_prompt: String,
@@ -730,6 +742,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         runtime_core,
         runtime_http_adapter,
         runtime_model_registration: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+        runtime_batch_channels: Arc::new(std::sync::Mutex::new(
+            std::collections::HashMap::new(),
+        )),
         client: Client::builder()
             .timeout(Duration::from_secs(300))
             .build()?,
@@ -7849,17 +7864,32 @@ async fn acknowledge_cognitive_workspace_delivery(
     }
 }
 
-struct RuntimeCoreChannelSink {
-    sender:
-        tokio::sync::mpsc::UnboundedSender<Result<crazy_ai_runtime_core::GenerationEvent, String>>,
+struct RuntimeCoreBatchSink {
+    channels: Arc<
+        std::sync::Mutex<std::collections::HashMap<String, RuntimeBatchChannel>>,
+    >,
 }
 
-impl crazy_ai_runtime_core::TokenSink for RuntimeCoreChannelSink {
+impl crazy_ai_runtime_core::BatchTokenSink for RuntimeCoreBatchSink {
     fn push(
-        &mut self,
+        &self,
+        request_id: &str,
         event: crazy_ai_runtime_core::GenerationEvent,
     ) -> Result<(), crazy_ai_runtime_core::BackendError> {
-        self.sender.send(Ok(event)).map_err(|_| {
+        let sender = self
+            .channels
+            .lock()
+            .map_err(|_| {
+                crazy_ai_runtime_core::BackendError::new("RuntimeCore batch channel lock poisoned")
+            })?
+            .get(request_id)
+            .map(|channel| channel.event_sender.clone())
+            .ok_or_else(|| {
+                crazy_ai_runtime_core::BackendError::new(format!(
+                    "no Chat event channel is registered for batch request '{request_id}'"
+                ))
+            })?;
+        sender.send(Ok(event)).map_err(|_| {
             crazy_ai_runtime_core::BackendError::new("chat response consumer disconnected")
         })
     }
@@ -7978,46 +8008,80 @@ async fn start_runtime_core_chat(
         .submit(model_id.to_owned(), request, class)
         .map_err(|error| format!("RuntimeCore admission failed: {error}"))?;
 
+    let request_id = request.request_id.clone();
     let (event_sender, event_receiver) = tokio::sync::mpsc::unbounded_channel();
     let (stats_sender, stats_receiver) = tokio::sync::oneshot::channel();
+    let batch_channels = Arc::clone(&state.runtime_batch_channels);
+    batch_channels
+        .lock()
+        .map_err(|_| "RuntimeCore batch channel registry lock poisoned".to_string())?
+        .insert(
+            request_id.clone(),
+            RuntimeBatchChannel {
+                event_sender,
+                stats_sender,
+            },
+        );
+
     let runtime = state.runtime_core.clone();
-    let runtime_model_id = model_id.to_owned();
+    let worker_channels = Arc::clone(&batch_channels);
     tokio::spawn(async move {
-        let mut sink = RuntimeCoreChannelSink {
-            sender: event_sender.clone(),
+        let sink = RuntimeCoreBatchSink {
+            channels: Arc::clone(&worker_channels),
         };
-        let result = runtime
-            .run_ticket(ticket, &mut sink)
-            .await
-            .map_err(|error| error.to_string())
-            .and_then(|result| {
-                result
-                    .map(|(_, stats)| stats)
-                    .ok_or_else(|| "RuntimeCore request ticket was not queued".to_string())
-            });
-        if result.is_ok() {
-            let telemetry_runtime = runtime.clone();
-            let telemetry_model_id = runtime_model_id.clone();
-            tokio::spawn(async move {
-                if let Ok(Some(kv)) = telemetry_runtime
-                    .backend_kv_cache_snapshot(&telemetry_model_id)
-                    .await
-                {
-                    let _ = telemetry_runtime.record_kv_cache_observation(
-                        kv.capacity_bytes,
-                        kv.occupied_bytes_estimate,
-                        kv.occupied_cells,
-                        kv.total_cells,
-                        kv.active_sequences,
-                        kv.resident_sequences,
-                    );
+        loop {
+            // Coalesce requests admitted in the same scheduling turn before planning a batch.
+            tokio::time::sleep(Duration::from_millis(4)).await;
+            match runtime.run_batch(&sink).await {
+                Ok(results) => {
+                    for (scheduled, result) in results {
+                        if let Some(channel) = worker_channels
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .remove(&scheduled.request_id)
+                        {
+                            let _ = channel
+                                .stats_sender
+                                .send(result.map_err(|error| error.to_string()));
+                        }
+                    }
                 }
-            });
+                Err(error) => {
+                    if !runtime.has_ticket(ticket) {
+                        if let Some(channel) = worker_channels
+                            .lock()
+                            .unwrap_or_else(|poison| poison.into_inner())
+                            .remove(&request_id)
+                        {
+                            let message = error.to_string();
+                            let _ = channel.event_sender.send(Err(message.clone()));
+                            let _ = channel.stats_sender.send(Err(message));
+                        }
+                    }
+                }
+            }
+
+            let still_registered = worker_channels
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .contains_key(&request_id);
+            if !still_registered {
+                break;
+            }
+            if !runtime.has_ticket(ticket) {
+                if let Some(channel) = worker_channels
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .remove(&request_id)
+                {
+                    let message = "RuntimeCore request was cancelled before batch completion"
+                        .to_string();
+                    let _ = channel.event_sender.send(Err(message.clone()));
+                    let _ = channel.stats_sender.send(Err(message));
+                }
+                break;
+            }
         }
-        if let Err(error) = &result {
-            let _ = event_sender.send(Err(error.clone()));
-        }
-        let _ = stats_sender.send(result);
     });
     Ok((ticket, event_receiver, stats_receiver))
 }
@@ -12490,6 +12554,9 @@ mod workspace_patch_batch_http_tests {
             runtime_core,
             runtime_http_adapter,
             runtime_model_registration: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+            runtime_batch_channels: Arc::new(std::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
             client: Client::new(),
             runtime_url: test_runtime_url,
             system_prompt: String::new(),
@@ -13350,6 +13417,9 @@ mod execution_trace_http_contract_tests {
             runtime_core,
             runtime_http_adapter,
             runtime_model_registration: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+            runtime_batch_channels: Arc::new(std::sync::Mutex::new(
+                std::collections::HashMap::new(),
+            )),
             client: Client::new(),
             runtime_url: test_runtime_url,
             system_prompt: String::new(),
