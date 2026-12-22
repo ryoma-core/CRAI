@@ -19,8 +19,14 @@ if (-not ($BaseUrl.StartsWith("http://") -or $BaseUrl.StartsWith("https://"))) {
 $props = Invoke-RestMethod -Method Get -Uri "$BaseUrl/props" -TimeoutSec 15
 
 function Get-KvTelemetry {
-    $currentProps = Invoke-RestMethod -Method Get -Uri "$BaseUrl/props" -TimeoutSec 15
-    return $currentProps.crai_native_telemetry.kv
+    try {
+        $currentProps = Invoke-RestMethod -Method Get -Uri "$BaseUrl/props" -TimeoutSec 15
+        return $currentProps.crai_native_telemetry.kv
+    } catch {
+        $statusCode = $_.Exception.Response.StatusCode.value__
+        if ($statusCode -in @(404, 405, 501)) { return $null }
+        throw
+    }
 }
 
 if (($ExerciseSequence -or $UnloadModel) -and [string]::IsNullOrWhiteSpace($Model)) {
