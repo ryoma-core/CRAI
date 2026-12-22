@@ -286,6 +286,7 @@ pub async fn verify_completed_answer(
             vec![claim.clone()],
             ClaimLifecycleConfig{max_retries:MAX_RETRY_ROUNDS as u8,max_evidence_per_claim:MAX_EVIDENCE,max_total_evidence:MAX_EVIDENCE},
         ).map_err(|error|format!("claim lifecycle initialization failed: {error}"))?;
+        let claim_trace_start=trace.len();
         let mut seen_chunks=HashSet::new();
         let mut evidence=Vec::<(EvidenceReference,String)>::new();
         let mut query=claim.text.clone();
@@ -321,6 +322,7 @@ pub async fn verify_completed_answer(
                 break;
             }
             if evidence.is_empty() && additions.is_empty() {
+                trace.push(json!({"claim_id":claim.claim_id,"event":"no_evidence","status":"insufficient"}));
                 let decision=ClaimDecision{
                     claim_id:claim.claim_id.clone(),status:ClaimDecisionStatus::Insufficient,
                     evidence_ids:vec![],source_families:vec![],retry_count:round as u8,
@@ -352,7 +354,10 @@ pub async fn verify_completed_answer(
             if resolved {
                 evidence_contract::validate_decision(std::slice::from_ref(&claim),&evidence.iter().map(|(r,_)|r.clone()).collect::<Vec<_>>(),&decision)
                     .map_err(|error|format!("final decision validation failed: {error}"))?;
-                workspace.record_claim_decision(&claim.claim_id,&serde_json::to_value(&decision).map_err(|e|e.to_string())?).await?;
+                workspace.record_claim_decision(&claim.claim_id,&json!({
+                    "decision":decision,
+                    "trace":trace[claim_trace_start..].to_vec()
+                })).await?;
                 evidence_cleaned=evidence_cleaned.saturating_add(workspace.cleanup_claim_payload(&claim.claim_id).await?);
                 final_decision=Some(decision);
                 break;
