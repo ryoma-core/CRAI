@@ -71,8 +71,14 @@ pub struct ChatMessage {
 
 impl ChatMessage {
     pub fn validate(&self) -> Result<(), BackendError> {
-        if !matches!(self.role.as_str(), "system" | "developer" | "user" | "assistant" | "tool") {
-            return Err(BackendError::new(format!("unsupported chat message role: {}", self.role)));
+        if !matches!(
+            self.role.as_str(),
+            "system" | "developer" | "user" | "assistant" | "tool"
+        ) {
+            return Err(BackendError::new(format!(
+                "unsupported chat message role: {}",
+                self.role
+            )));
         }
         if self.content.trim().is_empty() {
             return Err(BackendError::new("chat message content must not be empty"));
@@ -96,7 +102,9 @@ impl GenerationRequest {
     pub fn validate(&self) -> Result<(), BackendError> {
         self.validate_options()?;
         if self.messages.is_empty() && self.prompt.is_empty() {
-            return Err(BackendError::new("prompt or structured messages must not be empty"));
+            return Err(BackendError::new(
+                "prompt or structured messages must not be empty",
+            ));
         }
         for message in &self.messages {
             message.validate()?;
@@ -291,8 +299,14 @@ mod tests {
             request_id: "chat-1".into(),
             prompt: String::new(),
             messages: vec![
-                ChatMessage { role: "system".into(), content: "Be concise".into() },
-                ChatMessage { role: "user".into(), content: "Explain ownership".into() },
+                ChatMessage {
+                    role: "system".into(),
+                    content: "Be concise".into(),
+                },
+                ChatMessage {
+                    role: "user".into(),
+                    content: "Explain ownership".into(),
+                },
             ],
             max_new_tokens: 128,
             temperature: 0.2,
@@ -304,9 +318,15 @@ mod tests {
 
     #[test]
     fn structured_chat_rejects_unsupported_roles_and_empty_content() {
-        let invalid_role = ChatMessage { role: "root".into(), content: "hello".into() };
+        let invalid_role = ChatMessage {
+            role: "root".into(),
+            content: "hello".into(),
+        };
         assert!(invalid_role.validate().is_err());
-        let empty_content = ChatMessage { role: "user".into(), content: "  ".into() };
+        let empty_content = ChatMessage {
+            role: "user".into(),
+            content: "  ".into(),
+        };
         assert!(empty_content.validate().is_err());
     }
 
