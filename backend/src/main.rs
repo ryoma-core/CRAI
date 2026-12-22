@@ -10800,14 +10800,19 @@ async fn chat(
             body.pointer("/choices/0/message/content")
                 .and_then(Value::as_str),
         ) {
-            let model = payload
+            let default_model = payload
                 .get("model")
                 .and_then(Value::as_str)
                 .unwrap_or("default");
+            let maker_model = std::env::var("CRAI_DUAL_CHECK_MAKER_MODEL")
+                .unwrap_or_else(|_| default_model.to_owned());
+            let checker_model = std::env::var("CRAI_DUAL_CHECK_CHECKER_MODEL")
+                .unwrap_or_else(|_| default_model.to_owned());
             match dual_check::verify_completed_answer(
                 &state.client,
                 &chat_runtime_url,
-                model,
+                &maker_model,
+                &checker_model,
                 &question,
                 answer,
                 Some(workspace),
