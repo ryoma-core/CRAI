@@ -333,24 +333,17 @@ impl KvCachePool {
     /// Returns the byte offset of a block in the contiguous backend allocation.
     /// A backend may use this with the opaque device handle to address its block.
     pub fn block_offset_bytes(&self, block_id: usize) -> Result<u64, KvCacheError> {
-        if block_id
-            >= self
-                .inner
-                .state
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .references
-                .len()
-        {
+        let total_blocks = self
+            .inner
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .references
+            .len();
+        if block_id >= total_blocks {
             return Err(KvCacheError::InvalidBlockId {
                 block_id,
-                total_blocks: self
-                    .inner
-                    .state
-                    .lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .references
-                    .len(),
+                total_blocks,
             });
         }
         let block_bytes = u64::from(self.inner.block_tokens)
@@ -657,5 +650,91 @@ mod tests {
             Err(KvCacheError::PrefixMustBeBlockAligned { .. })
         ));
         assert_eq!(pool.snapshot().shared_blocks, 0);
+    }
+
+    struct TestCudaContextOwner {
+        context_id: u64,
+        device: u32,
+    }
+    impl crate::pinned_memory::CudaContextOwner for TestCudaContextOwner {
+        fn context_id(&self) -> u64 { self.context_id }
+        fn device_ordinal(&self) -> u32 { self.device }
+    }
+
+    struct TestCudaAllocationOwner {
+        context_id: u64,
+        bytes: u64,
+        handle: u64,
+        drops: Arc<std::sync::atomic::AtomicUsize>,
+    }
+    impl crate::pinned_memory::CudaDeviceAllocationOwner for TestCudaAllocationOwner {
+        fn context_id(&self) -> u64 { self.context_id }
+        fn len(&self) -> u64 { self.bytes }
+        fn handle(&self) -> u64 { self.handle }
+    }
+    impl Drop for TestCudaAllocationOwner {
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    struct TestCudaProvider {
+        drops: Arc<std::sync::atomic::AtomicUsize>,
+        handle: u64,
+    }
+    impl CudaDeviceMemoryProvider for TestCudaProvider {
+        fn allocate_device(
+            &self,
+            context: &CudaContext,
+            bytes: u64,
+        ) -> Result<
+            Box<dyn crate::pinned_memory::CudaDeviceAllocationOwner>,
+            crate::pinned_memory::CudaTransferError,
+        > {
+            Ok(Box::new(TestCudaAllocationOwner {
+                context_id: context.context_id(),
+                bytes,
+                handle: self.handle,
+                drops: self.drops.clone(),
+            }))
+        }
+    }
+
+    #[test]
+    fn cuda_backing_is_owned_until_last_sequence_lease_drops() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let context = CudaContext::new(Arc::new(TestCudaContextOwner {
+            context_id: 77,
+            device: 0,
+        }));
+        let drops = Arc::new(AtomicUsize::new(0));
+        let allocator = CudaKvBackingAllocator::new(
+            context.clone(),
+            Arc::new(TestCudaProvider {
+                drops: drops.clone(),
+                handle: 0x1000,
+            }),
+        );
+        let pool = KvCachePool::new_with_allocator(8, 4, 64, &allocator).unwrap();
+        let snapshot = pool.snapshot();
+        assert_eq!(snapshot.backing_allocated_bytes, 2048);
+        assert_eq!(snapshot.backing_device_handle, Some(0x1000));
+        assert_eq!(snapshot.backing_device_context_id, Some(77));
+
+        let sequence = pool.allocate("cuda-sequence", 9).unwrap();
+        assert_eq!(sequence.block_offsets_bytes().unwrap(), vec![0, 512]);
+        assert_eq!(pool.block_offset_bytes(3).unwrap(), 1536);
+        assert_eq!(
+            pool.block_offset_bytes(4).unwrap_err(),
+            KvCacheError::InvalidBlockId { block_id: 4, total_blocks: 4 }
+        );
+
+        drop(pool);
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+        assert_eq!(context.snapshot().live_allocations, 1);
+        drop(sequence);
+        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        assert_eq!(context.snapshot().live_allocations, 0);
     }
 }
