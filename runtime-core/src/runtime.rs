@@ -812,6 +812,7 @@ impl RuntimeCore {
             let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
             let mut model_id: Option<String> = None;
             let mut selected = Vec::new();
+            let mut skipped_models = Vec::new();
             let mut scanned = 0usize;
             while scanned < scan_limit && selected.len() < scan_limit {
                 let Some(scheduled) = self.scheduler.dequeue_next() else {
@@ -823,8 +824,7 @@ impl RuntimeCore {
                 };
                 if let Some(expected_model) = model_id.as_deref() {
                     if expected_model != queued.model_id {
-                        state.pending.insert(scheduled.ticket, queued);
-                        self.scheduler.requeue(scheduled, std::time::Instant::now())?;
+                        skipped_models.push((scheduled, queued));
                         continue;
                     }
                 } else {
@@ -863,6 +863,10 @@ impl RuntimeCore {
                         arrival_order: scheduled.ticket.value(),
                     },
                 ));
+            }
+            for (scheduled, queued) in skipped_models {
+                state.pending.insert(scheduled.ticket, queued);
+                self.scheduler.requeue(scheduled, std::time::Instant::now())?;
             }
             let Some(model_id) = model_id else {
                 return Ok(Vec::new());
