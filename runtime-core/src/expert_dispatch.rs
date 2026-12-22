@@ -95,7 +95,10 @@ impl ExpertDispatchPlan {
 
     /// True when the Expert was selected for cache residency in this plan.
     pub fn contains(&self, expert: ExpertId) -> bool {
-        self.inner.placements.iter().any(|placement| placement.expert == expert)
+        self.inner
+            .placements
+            .iter()
+            .any(|placement| placement.expert == expert)
     }
 
     /// True when the backend Router selected this Expert for the dispatch batch.
