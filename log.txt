@@ -1806,3 +1806,10 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Patch syntax validation and PowerShell script parsing both passed. Rust formatting then failed with `unexpected closing delimiter: }` at `runtime-core/src/prefix_cache.rs:245`.
 - Root cause: the prefix-cache replacement regression test had been appended after the closing brace of the existing test module, mirroring the earlier KV-cache test insertion mistake. Moved the test inside the existing `#[cfg(test)] mod tests` block.
 - Fix commit: `7407cfd4628082346c1e684407d3907f62c033ac` (`[skip ci]`). No tests were skipped or removed. Next item-2 CI run will validate the corrected module and continue to tests/Clippy/Backend checks.
+
+
+## Repository branch-scope correction (2026-12-22)
+
+- An update to `.github/workflows/crai-backend-windows.yml` was initially submitted without the explicit `branch` argument, so GitHub applied it to the repository default branch instead of `crazy-ai/runtime-core`.
+- Corrective action: deleted the only file added by that commit from `master` in commit `ce315474a404fd4175212434cf08c0a60792204c`. Verified the resulting master tree no longer contains `.github/workflows/crai-backend-windows.yml`, restoring the prior file tree. The add/delete commits remain in master history; no other master files were changed by this incident.
+- Re-applied the intended workflow path-filter update explicitly to `crazy-ai/runtime-core` in commit `46c58dd5019c908a1bb92939799f6bb196494363`. All further GitHub file writes must include `branch: "crazy-ai/runtime-core"` explicitly.
