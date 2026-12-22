@@ -1905,3 +1905,13 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Added RuntimeCore `has_ticket` and global in-flight capacity accounting so overlapping batch workers cannot exceed the configured active-sequence budget. Requests waiting for capacity remain queued and are retried by their worker.
 - Batch stream events are routed only to the owning Chat channel. A dropped client still cancels only its RuntimeCore ticket; queued cancellation removes the pending payload, and in-flight cancellation reaches the matching backend request flag.
 - Backend batch-level failures are converted into per-request results so every registered Chat request receives completion/error notification.
+
+
+## Shared Chat batch worker validation and final CI (2026-12-22)
+
+- CI formatting correction: `backend/src/main.rs` and `backend/src/chat_http_e2e.rs` batch-channel type/initializer wrapping was aligned with rustfmt.
+- RuntimeCore batch admission correction: the available-sequence count is now computed while holding the RuntimeCore state lock from the configured active-sequence cap minus current in-flight requests. This prevents concurrent batch workers from oversubscribing the sequence budget.
+- An intermediate Backend CI compile exposed a missing local `available` binding in the batch selection loop. Added the binding inside the state-lock scope and verified it in the final CI.
+- Final Runtime Core Windows CI run 51020098683 passed on HEAD `ed1cfdaf6a08e8776e3480acf7411179450182a4`: patch syntax, PowerShell parsing, Rustfmt, RuntimeCore tests, RuntimeCore Clippy, Backend compile, and Backend tests all passed.
+- Final Backend + Elasticsearch CI run 51020098691 passed on the same HEAD: Backend Rustfmt, Backend tests, Backend Clippy, and all three Elasticsearch lifecycle E2E checks passed.
+- The full Chat HTTP E2E suite now exercises the shared RuntimeCore batch worker path; no per-request `run_ticket` dispatch remains in the Chat start path.
