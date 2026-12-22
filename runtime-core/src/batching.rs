@@ -1,12 +1,22 @@
 /// Iteration-level token budget planner for mixed prefill/decode work; not a tensor executor.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum WorkPhase { Decode, Prefill }
+pub enum WorkPhase {
+    Decode,
+    Prefill,
+}
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct BatchCandidate { pub request_id: String, pub phase: WorkPhase, pub remaining_tokens: usize, pub arrival_order: u64 }
+pub struct BatchCandidate {
+    pub request_id: String,
+    pub phase: WorkPhase,
+    pub remaining_tokens: usize,
+    pub arrival_order: u64,
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BatchPlannerConfig {
-    pub max_active_sequences: usize, pub reserved_prefill_sequences: usize,
-    pub max_decode_tokens_per_iteration: usize, pub max_prefill_tokens_per_iteration: usize,
+    pub max_active_sequences: usize,
+    pub reserved_prefill_sequences: usize,
+    pub max_decode_tokens_per_iteration: usize,
+    pub max_prefill_tokens_per_iteration: usize,
     pub max_prefill_chunk_tokens: usize,
 }
 impl Default for BatchPlannerConfig {
