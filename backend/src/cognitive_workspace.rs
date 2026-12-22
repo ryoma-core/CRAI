@@ -1586,9 +1586,19 @@ impl WorkspaceManager {
                         kind.suffix()
                     ));
                 }
-                if payload.get("failures").and_then(Value::as_array).is_some_and(|items| !items.is_empty())
-                    || payload.get("version_conflicts").and_then(Value::as_u64).unwrap_or(0) > 0
-                    || payload.get("timed_out").and_then(Value::as_bool).unwrap_or(false)
+                if payload
+                    .get("failures")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| !items.is_empty())
+                    || payload
+                        .get("version_conflicts")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                        > 0
+                    || payload
+                        .get("timed_out")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
                 {
                     return Err(format!(
                         "Workspace deletion was partial or timed out for {}: {payload}",
