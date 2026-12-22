@@ -9,6 +9,7 @@ use sha2::Digest;
 use std::time::Duration;
 
 use crate::cognitive_workspace::{WorkspaceIndex, WorkspaceLease};
+use crate::evidence_lifecycle::{ClaimLifecycleConfig, EvidenceLifecycle};
 use crate::evidence_contract::{
     self, Claim, ClaimDecision, ClaimDecisionStatus, EvidenceAssessment, EvidencePolarity,
     EvidenceReference,
@@ -125,6 +126,10 @@ async fn maker_claims(
         "You are Maker, an answer decomposition agent. Extract only factual, externally verifiable atomic claims explicitly asserted by the answer. Do not add facts. Ignore greetings, opinions, instructions, and recommendations. Return JSON {\"claims\":[{\"claim_id\":\"c1\",\"text\":\"...\",\"scope\":null,\"required_conditions\":[]}]}. Maximum 12 claims. If there are no factual claims return an empty array.",
         json!({"question":bounded_text(question, 4000),"answer":bounded_text(answer,MAX_ANSWER_CHARS),"max_claims":MAX_CLAIMS}),
     ).await?;
+    let raw = value["claims"].as_array().ok_or_else(|| "Maker did not return a claims array".to_owned())?;
+    if raw.is_empty() {
+        return Ok(Vec::new());
+    }
     let claims = evidence_contract::parse_model_claims(&value["claims"])
         .map_err(|error| format!("Maker claims failed contract validation: {error}"))?;
     Ok(claims.into_iter().take(MAX_CLAIMS).collect())
@@ -277,58 +282,81 @@ pub async fn verify_completed_answer(
     let mut evidence_loaded=0usize;
     let mut evidence_cleaned=0usize;
     for claim in claims {
+        let mut lifecycle=EvidenceLifecycle::new(
+            vec![claim.clone()],
+            ClaimLifecycleConfig{max_retries:MAX_RETRY_ROUNDS as u8,max_evidence_per_claim:MAX_EVIDENCE,max_total_evidence:MAX_EVIDENCE},
+        ).map_err(|error|format!("claim lifecycle initialization failed: {error}"))?;
         let mut seen_chunks=HashSet::new();
         let mut evidence=Vec::<(EvidenceReference,String)>::new();
         let mut query=claim.text.clone();
+        let mut final_decision=None;
         for round in 0..=MAX_RETRY_ROUNDS {
-            let records=workspace.search(WorkspaceIndex::Evidence,&query,MAX_EVIDENCE*2).await?;
+            // Maker and Checker both receive the same immutable union of source
+            // Documents and extracted Evidence returned by the ES workspace.
+            let mut records=workspace.search(WorkspaceIndex::Evidence,&query,MAX_EVIDENCE*2).await?;
+            records.extend(workspace.search(WorkspaceIndex::Documents,&query,MAX_EVIDENCE*2).await?);
             let mut additions=Vec::new();
             for record in records {
-                if let Some((reference,content))=evidence_reference(&record,evidence.len()) {
-                    if seen_chunks.insert(reference.chunk_id.clone()) && evidence.len()<MAX_EVIDENCE {
-                        additions.push((reference,content));
-                    }
+                let Some((reference,content))=evidence_reference(&record,evidence.len()+additions.len()) else {continue};
+                if seen_chunks.insert(reference.chunk_id.clone()) && evidence.len()+additions.len()<MAX_EVIDENCE {
+                    additions.push((reference,content));
                 }
                 if evidence.len()+additions.len()>=MAX_EVIDENCE {break;}
             }
-            if additions.is_empty() && evidence.is_empty() {
-                let fallback=workspace.search(WorkspaceIndex::Documents,&query,MAX_EVIDENCE).await?;
-                for record in fallback {
-                    if let Some((reference,content))=evidence_reference(&record,evidence.len()) {
-                        if seen_chunks.insert(reference.chunk_id.clone()) && evidence.len()<MAX_EVIDENCE {
-                            additions.push((reference,content));
-                        }
-                    }
-                }
+            if round>0 && additions.is_empty() {
+                trace.push(json!({"claim_id":claim.claim_id,"round":round,"event":"no_new_independent_chunk","decision":"retain_conflict"}));
+                break;
+            }
+            if evidence.is_empty() && additions.is_empty() {
+                let decision=ClaimDecision{
+                    claim_id:claim.claim_id.clone(),status:ClaimDecisionStatus::Insufficient,
+                    evidence_ids:vec![],source_families:vec![],retry_count:round as u8,
+                    rationale:"No source document or extracted evidence was available in the Elasticsearch workspace.".into()
+                };
+                workspace.record_claim_decision(&claim.claim_id,&serde_json::to_value(&decision).map_err(|e|e.to_string())?).await?;
+                final_decision=Some(decision);
+                break;
+            }
+            for (reference,_) in &additions {
+                lifecycle.add_evidence(&claim.claim_id,reference.clone())
+                    .map_err(|error|format!("claim evidence staging failed: {error}"))?;
+            }
+            evidence_loaded=evidence_loaded.saturating_add(additions.len());
+            let staged=additions.iter().map(|(r,c)|make_temp_record(&claim.claim_id,r,c)).collect::<Vec<_>>();
+            if !staged.is_empty() {
+                workspace.index_records(WorkspaceIndex::Evidence,staged).await?;
+                workspace.refresh(WorkspaceIndex::Evidence).await?;
             }
             evidence.extend(additions);
-            if evidence.is_empty() { break; }
-            evidence_loaded=evidence_loaded.saturating_add(evidence.len());
-            let staged=evidence.iter().map(|(r,c)|make_temp_record(&claim.claim_id,r,c)).collect::<Vec<_>>();
-            workspace.index_records(WorkspaceIndex::Evidence,staged).await?;
-            workspace.refresh(WorkspaceIndex::Evidence).await?;
+            lifecycle.begin_cross_check(&claim.claim_id)
+                .map_err(|error|format!("claim CrossCheck transition failed: {error}"))?;
             let maker=assess(client,runtime_url,model,"maker",question,std::slice::from_ref(&claim),&evidence).await?;
             let checker=assess(client,runtime_url,model,"checker",question,std::slice::from_ref(&claim),&evidence).await?;
             let mut decisions=cross_check(std::slice::from_ref(&claim),&evidence,&maker,&checker,round as u8)?;
             let decision=decisions.remove(0);
+            let resolved=lifecycle.apply_decision(decision.clone())
+                .map_err(|error|format!("claim decision transition failed: {error}"))?;
             trace.push(json!({"claim_id":claim.claim_id,"round":round,"maker_assessments":maker.len(),"checker_assessments":checker.len(),"decision":decision}));
-            if matches!(decision.status,ClaimDecisionStatus::Supported|ClaimDecisionStatus::Contradicted) {
+            if resolved {
                 evidence_contract::validate_decision(std::slice::from_ref(&claim),&evidence.iter().map(|(r,_)|r.clone()).collect::<Vec<_>>(),&decision)
                     .map_err(|error|format!("final decision validation failed: {error}"))?;
                 workspace.record_claim_decision(&claim.claim_id,&serde_json::to_value(&decision).map_err(|e|e.to_string())?).await?;
                 evidence_cleaned=evidence_cleaned.saturating_add(workspace.cleanup_claim_payload(&claim.claim_id).await?);
-                all_decisions.push(decision);
+                final_decision=Some(decision);
                 break;
             }
-            if round==MAX_RETRY_ROUNDS {
-                workspace.record_claim_decision(&claim.claim_id,&serde_json::to_value(&decision).map_err(|e|e.to_string())?).await?;
-                all_decisions.push(decision);
-                break;
-            }
+            final_decision=Some(decision);
+            if round==MAX_RETRY_ROUNDS { break; }
+            lifecycle.schedule_retry(&claim.claim_id)
+                .map_err(|error|format!("claim retry transition failed: {error}"))?;
             retries+=1;
-            query=format!("{} Additional independent source, conflicting evidence, version and environment conditions.",claim.text);
-            // The next round retains the current bounded conflict snapshot and
-            // excludes already-seen chunk IDs. The ES result is merged, never replaced.
+            query=format!("{} Find additional independent sources and resolve conflicting evidence; avoid previously seen chunks.",claim.text);
+        }
+        if let Some(decision)=final_decision {
+            if !matches!(decision.status,ClaimDecisionStatus::Supported|ClaimDecisionStatus::Contradicted) {
+                workspace.record_claim_decision(&claim.claim_id,&serde_json::to_value(&decision).map_err(|e|e.to_string())?).await?;
+            }
+            all_decisions.push(decision);
         }
     }
     let unresolved_claims=all_decisions.iter().filter(|d|matches!(d.status,ClaimDecisionStatus::Conditional|ClaimDecisionStatus::Insufficient)).count();
