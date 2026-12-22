@@ -460,7 +460,7 @@ impl VerificationContext {
                 Some(result.claim_id.clone()),
                 Some(result.status),
                 result.evidence_ids.clone(),
-                result.rationale.clone(),
+                &result.rationale,
             );
         }
         Ok(&self.results)
