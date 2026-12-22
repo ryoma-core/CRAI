@@ -755,10 +755,16 @@ impl InferenceBackend for LlamaCppHttpAdapter {
         model_id: &'a str,
     ) -> BackendFuture<'a, Option<BackendKvCacheSnapshot>> {
         Box::pin(async move {
-            let Some(kv) = self.native_kv_telemetry(model_id).await? else {
+            // /props synchronizes allocator state while /slots reports sequence
+            // ownership. Query them concurrently to bound post-generation overhead.
+            let (kv_result, slots_result) = tokio::join!(
+                self.native_kv_telemetry(model_id),
+                self.native_slots(model_id),
+            );
+            let Some(kv) = kv_result? else {
                 return Ok(None);
             };
-            let slots = self.native_slots(model_id).await?;
+            let slots = slots_result?;
             let (active_sequences, resident_sequences, sequences) = match slots {
                 Some(slots) => {
                     let active = slots.iter().filter(|slot| slot.is_processing).count() as u64;
