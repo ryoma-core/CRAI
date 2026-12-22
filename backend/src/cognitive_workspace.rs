@@ -1718,47 +1718,55 @@ impl WorkspaceManager {
             }
         }
 
-        let metadata_url = self.url(&format!(
-            "{}/_delete_by_query?conflicts=proceed&refresh=true&max_docs=500",
-            self.index_name(WorkspaceIndex::Metadata)
-        ))?;
-        let metadata_response = self
-            .authenticated(self.client.post(&metadata_url))
-            .json(&json!({
-                "query": {
-                    "bool": {
-                        "filter": [{ "term": { "workspace_id": workspace_id } }],
-                        "must_not": [{
-                            "terms": {
-                                "record_kind": ["workspace_created", "claim_decision_ledger"]
-                            }
-                        }]
+        let mut metadata_drained = false;
+        for _batch in 0..MAX_CLAIM_CLEANUP_BATCHES {
+            let metadata_url = self.url(&format!(
+                "{}/_delete_by_query?conflicts=proceed&refresh=true&max_docs=500",
+                self.index_name(WorkspaceIndex::Metadata)
+            ))?;
+            let metadata_response = self
+                .authenticated(self.client.post(&metadata_url))
+                .json(&json!({
+                    "query": {
+                        "bool": {
+                            "filter": [{ "term": { "workspace_id": workspace_id } }],
+                            "must_not": [{
+                                "terms": {
+                                    "record_kind": ["workspace_created", "claim_decision_ledger"]
+                                }
+                            }]
+                        }
                     }
-                }
-            }))
-            .send()
-            .await
-            .map_err(|error| format!("Conflict metadata pruning failed: {error}"))?;
-        let metadata_status = metadata_response.status();
-        let metadata_payload = read_json_response_limited(
-            metadata_response,
-            MAX_WORKSPACE_RESPONSE_BYTES,
-            "conflict metadata pruning",
-        )
-        .await?;
-        if !metadata_status.is_success()
-            || metadata_payload.get("failures").and_then(Value::as_array).is_some_and(|items| !items.is_empty())
-            || metadata_payload.get("version_conflicts").and_then(Value::as_u64).unwrap_or(0) > 0
-            || metadata_payload.get("timed_out").and_then(Value::as_bool).unwrap_or(false)
-            || metadata_payload.get("deleted").and_then(Value::as_u64).unwrap_or(0) >= 500
-        {
-            return Err(format!(
-                "Conflict metadata pruning failed or reached its cap: HTTP {metadata_status}: {metadata_payload}"
-            ));
+                }))
+                .send()
+                .await
+                .map_err(|error| format!("Conflict metadata pruning failed: {error}"))?;
+            let metadata_status = metadata_response.status();
+            let metadata_payload = read_json_response_limited(
+                metadata_response,
+                MAX_WORKSPACE_RESPONSE_BYTES,
+                "conflict metadata pruning",
+            )
+            .await?;
+            if !metadata_status.is_success()
+                || metadata_payload.get("failures").and_then(Value::as_array).is_some_and(|items| !items.is_empty())
+                || metadata_payload.get("version_conflicts").and_then(Value::as_u64).unwrap_or(0) > 0
+                || metadata_payload.get("timed_out").and_then(Value::as_bool).unwrap_or(false)
+            {
+                return Err(format!(
+                    "Conflict metadata pruning failed: HTTP {metadata_status}: {metadata_payload}"
+                ));
+            }
+            let removed = metadata_payload.get("deleted").and_then(Value::as_u64).unwrap_or(0);
+            deleted = deleted.saturating_add(removed as usize);
+            if removed < 500 {
+                metadata_drained = true;
+                break;
+            }
         }
-        deleted = deleted.saturating_add(
-            metadata_payload.get("deleted").and_then(Value::as_u64).unwrap_or(0) as usize,
-        );
+        if !metadata_drained {
+            return Err("Conflict metadata pruning exceeded the bounded batch budget".into());
+        }
 
         let update_url = self.url(&format!(
             "{}/_update/{metadata_id}?retry_on_conflict=10&refresh=true",
