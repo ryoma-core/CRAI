@@ -84,20 +84,28 @@ mod windows {
                 Self::Io(error) => write!(f, "weight file I/O error: {error}"),
                 Self::EmptyFile => f.write_str("cannot map an empty model file"),
                 Self::EmptyRegion => f.write_str("cannot create a zero-length mapped region"),
-                Self::RegionTooLarge => f.write_str("requested mapped window exceeds the process slice limit"),
+                Self::RegionTooLarge => {
+                    f.write_str("requested mapped window exceeds the process slice limit")
+                }
                 Self::ApiFailure { operation, code } => {
                     write!(f, "Windows {operation} failed with error {code}")
                 }
                 Self::UnknownMapping(path) => {
                     write!(f, "model file is not mapped: {}", path.display())
                 }
-                Self::RegionOutOfBounds { offset, length, file_size } => write!(
+                Self::RegionOutOfBounds {
+                    offset,
+                    length,
+                    file_size,
+                } => write!(
                     f,
                     "mapped region [{offset}, {}) exceeds file size {file_size}",
                     offset.saturating_add(*length)
                 ),
                 Self::ArithmeticOverflow => f.write_str("mapped region arithmetic overflow"),
-                Self::InvalidSystemInfo => f.write_str("Windows returned an invalid allocation granularity"),
+                Self::InvalidSystemInfo => {
+                    f.write_str("Windows returned an invalid allocation granularity")
+                }
             }
         }
     }
@@ -159,7 +167,12 @@ mod windows {
                 code: unsafe { GetLastError() },
             })?;
 
-            Ok(Self { path, _file: file, mapping, len })
+            Ok(Self {
+                path,
+                _file: file,
+                mapping,
+                len,
+            })
         }
 
         pub fn path(&self) -> &Path {
@@ -174,11 +187,17 @@ mod windows {
             self.len == 0
         }
 
-        fn map_region(self: &Arc<Self>, offset: u64, length: u64) -> Result<MappedRegion, MappingError> {
+        fn map_region(
+            self: &Arc<Self>,
+            offset: u64,
+            length: u64,
+        ) -> Result<MappedRegion, MappingError> {
             if length == 0 {
                 return Err(MappingError::EmptyRegion);
             }
-            let end = offset.checked_add(length).ok_or(MappingError::ArithmeticOverflow)?;
+            let end = offset
+                .checked_add(length)
+                .ok_or(MappingError::ArithmeticOverflow)?;
             if end > self.len {
                 return Err(MappingError::RegionOutOfBounds {
                     offset,
@@ -191,20 +210,17 @@ mod windows {
             // SAFETY: GetSystemInfo writes one SYSTEM_INFO structure to the provided pointer.
             unsafe { GetSystemInfo(system_info.as_mut_ptr()) };
             // SAFETY: GetSystemInfo initialized the structure.
-            let allocation_granularity = unsafe {
-                system_info.assume_init().allocation_granularity as u64
-            };
-            if allocation_granularity == 0
-                || !allocation_granularity.is_power_of_two()
-            {
+            let allocation_granularity =
+                unsafe { system_info.assume_init().allocation_granularity as u64 };
+            if allocation_granularity == 0 || !allocation_granularity.is_power_of_two() {
                 return Err(MappingError::InvalidSystemInfo);
             }
 
             let aligned_offset = offset - (offset % allocation_granularity);
             let delta = usize::try_from(offset - aligned_offset)
                 .map_err(|_| MappingError::RegionTooLarge)?;
-            let requested_len = usize::try_from(length)
-                .map_err(|_| MappingError::RegionTooLarge)?;
+            let requested_len =
+                usize::try_from(length).map_err(|_| MappingError::RegionTooLarge)?;
             let view_len = delta
                 .checked_add(requested_len)
                 .filter(|size| *size <= isize::MAX as usize)
@@ -214,21 +230,12 @@ mod windows {
             let low = (aligned_offset & 0xffff_ffff) as u32;
             // SAFETY: offset is aligned to the OS allocation granularity, the range was
             // checked against the immutable file length, and the section is read-only.
-            let raw_view = unsafe {
-                MapViewOfFile(
-                    self.mapping.as_ptr(),
-                    FILE_MAP_READ,
-                    high,
-                    low,
-                    view_len,
-                )
-            };
-            let view = NonNull::new(raw_view.cast::<u8>()).ok_or(
-                MappingError::ApiFailure {
-                    operation: "MapViewOfFile",
-                    code: unsafe { GetLastError() },
-                },
-            )?;
+            let raw_view =
+                unsafe { MapViewOfFile(self.mapping.as_ptr(), FILE_MAP_READ, high, low, view_len) };
+            let view = NonNull::new(raw_view.cast::<u8>()).ok_or(MappingError::ApiFailure {
+                operation: "MapViewOfFile",
+                code: unsafe { GetLastError() },
+            })?;
 
             let mapped_view = Arc::new(MappedView {
                 _file: Arc::clone(self),
@@ -290,9 +297,7 @@ mod windows {
     impl MappedRegion {
         pub fn as_slice(&self) -> &[u8] {
             // SAFETY: delta + len was checked before mapping and lies within the owned view.
-            unsafe {
-                slice::from_raw_parts(self.view.view.as_ptr().add(self.delta), self.len)
-            }
+            unsafe { slice::from_raw_parts(self.view.view.as_ptr().add(self.delta), self.len) }
         }
 
         pub fn len(&self) -> usize {
@@ -446,7 +451,10 @@ mod windows {
             manager.map_file(&path).unwrap();
 
             let reader = OpenOptions::new().read(true).open(&path);
-            assert!(reader.is_ok(), "concurrent read-only access should be allowed");
+            assert!(
+                reader.is_ok(),
+                "concurrent read-only access should be allowed"
+            );
 
             let writer = OpenOptions::new().write(true).open(&path);
             assert!(writer.is_err(), "write access must be denied while mapped");
