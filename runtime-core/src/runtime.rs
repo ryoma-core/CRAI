@@ -375,12 +375,7 @@ impl RuntimeCore {
             .map_err(RuntimeError::Backend)?;
         // Re-read the backend allocator after the erase so reported occupancy
         // reflects the released sequence rather than a stale pre-eviction sample.
-        if let Ok(Ok(Some(observed))) = tokio::time::timeout(
-            std::time::Duration::from_secs(2),
-            self.backend.kv_cache_snapshot(model_id),
-        )
-        .await
-        {
+        if let Ok(Some(observed)) = self.backend.kv_cache_snapshot(model_id).await {
             let _ = self.record_kv_cache_observation(
                 observed.capacity_bytes,
                 observed.occupied_bytes_estimate,
@@ -620,7 +615,7 @@ impl RuntimeCore {
 
     pub async fn unload_model(&self, model_id: &str) -> Result<ModelSnapshot, RuntimeError> {
         let operation = {
-            let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+            let state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
             let pending = state
                 .pending
                 .values()
@@ -890,14 +885,11 @@ impl RuntimeCore {
         // completed generation request.
         let kv_observation = if generation.is_ok() && self.backend.capabilities().kv_cache_telemetry
         {
-            tokio::time::timeout(
-                std::time::Duration::from_secs(2),
-                self.backend.kv_cache_snapshot(&queued.model_id),
-            )
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .flatten()
+            self.backend
+                .kv_cache_snapshot(&queued.model_id)
+                .await
+                .ok()
+                .flatten()
         } else {
             None
         };
