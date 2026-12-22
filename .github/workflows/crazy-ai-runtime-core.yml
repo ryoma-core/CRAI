@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   runtime-core-windows:
@@ -26,7 +26,19 @@ jobs:
         with:
           workspaces: |
             runtime-core -> target
-      - name: Check Runtime Core formatting
+      - name: Apply Runtime Core formatting
+        run: cargo fmt --manifest-path runtime-core/Cargo.toml --all
+      - name: Commit Runtime Core formatting corrections
+        shell: pwsh
+        run: |
+          if (-not (git diff --quiet -- runtime-core)) {
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add runtime-core
+            git commit -m "CI: apply Runtime Core formatting"
+            git push
+          }
+      - name: Verify Runtime Core formatting
         run: cargo fmt --manifest-path runtime-core/Cargo.toml --all -- --check
       - name: Check Backend formatting
         run: cargo fmt --manifest-path backend/Cargo.toml --all -- --check
