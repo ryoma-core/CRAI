@@ -388,6 +388,38 @@ impl EvidenceLifecycle {
         Ok(decision)
     }
 
+    pub fn finish_retry_without_new_evidence(
+        &mut self,
+        claim_id: &str,
+    ) -> Result<ClaimDecision, LifecycleError> {
+        let state = self
+            .claims
+            .get_mut(claim_id)
+            .ok_or_else(|| LifecycleError::UnknownClaim(claim_id.to_owned()))?;
+        if state.state != ClaimLifecycleState::EvidenceGathering {
+            return Err(LifecycleError::InvalidTransition {
+                claim_id: claim_id.to_owned(),
+                state: state.state,
+            });
+        }
+        let decision = state
+            .decision
+            .clone()
+            .ok_or_else(|| LifecycleError::IncompleteFinalization(claim_id.to_owned()))?;
+        state.state = ClaimLifecycleState::Conflict;
+        let retry_count = state.retry_count;
+        self.trace.push(EvidenceLifecycleTrace {
+            sequence: self.trace.len() as u64 + 1,
+            claim_id: claim_id.to_owned(),
+            state: ClaimLifecycleState::Conflict,
+            event: EvidenceLifecycleEvent::ConflictDetected,
+            evidence_ids: decision.evidence_ids.clone(),
+            retry_count,
+            detail: "No new evidence was retrieved; the previous conflict decision remains final.".into(),
+        });
+        Ok(decision)
+    }
+
     pub fn schedule_retry(&mut self, claim_id: &str) -> Result<(), LifecycleError> {
         let state = self
             .claims
@@ -403,8 +435,10 @@ impl EvidenceLifecycle {
             return Err(LifecycleError::RetryLimitReached);
         }
         state.retry_count += 1;
+        // Keep the last conflict decision while a retry is pending. If the
+        // retrieval layer finds no new evidence, the adapter can restore this
+        // decision instead of leaving the claim stuck in EvidenceGathering.
         state.state = ClaimLifecycleState::EvidenceGathering;
-        state.decision = None;
         self.push_trace(
             claim_id,
             ClaimLifecycleState::EvidenceGathering,
@@ -605,6 +639,26 @@ mod tests {
             lifecycle.state("claim-1").unwrap(),
             ClaimLifecycleState::Resolved
         );
+    }
+
+    #[test]
+    fn retry_without_new_evidence_restores_previous_conflict_for_finalization() {
+        let mut lifecycle =
+            EvidenceLifecycle::new(vec![claim()], ClaimLifecycleConfig::default()).unwrap();
+        lifecycle
+            .add_evidence("claim-1", evidence("ev-1", "chunk-1", "doc-1", "family-a"))
+            .unwrap();
+        lifecycle.begin_cross_check("claim-1").unwrap();
+        lifecycle
+            .apply_decision(decision(ClaimDecisionStatus::Conditional, vec!["ev-1"]))
+            .unwrap();
+        lifecycle.schedule_retry("claim-1").unwrap();
+        let restored = lifecycle
+            .finish_retry_without_new_evidence("claim-1")
+            .unwrap();
+        assert_eq!(restored.status, ClaimDecisionStatus::Conditional);
+        assert_eq!(lifecycle.state("claim-1").unwrap(), ClaimLifecycleState::Conflict);
+        assert_eq!(lifecycle.finalize().unwrap().len(), 1);
     }
 
     #[test]
