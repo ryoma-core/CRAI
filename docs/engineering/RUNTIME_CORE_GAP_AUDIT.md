@@ -38,6 +38,13 @@ Runtime Core has a substantial backend-neutral control-plane and ownership-polic
 - RuntimeCore and ModelLifecycle now support verified adoption of a model already loaded by an external lifecycle owner, avoiding a duplicate load request. Adoption tests assert that the backend load method is not called.
 - This remains adapter-level capability. CRAI Backend's existing chat path and RuntimeManager are not yet routed through RuntimeCore. RuntimeManager remains the owner of primary/failover selection, distributed admission, and resource-pressure policy; integration must preserve those controls.
 
+## Structured chat request foundation (2026-12-22)
+
+- Added a role/content `ChatMessage` contract to `GenerationRequest` so system, developer, user, assistant, and tool messages are preserved as structured data instead of flattened into one user prompt.
+- The llama.cpp HTTP adapter forwards the structured message sequence in role order and retains the legacy prompt fallback for existing RuntimeCore callers.
+- Added validation tests for supported roles and non-empty content.
+- This is the RuntimeCore/adapter request foundation only. The Axum `/api/chat` handler still uses its existing direct HTTP path; end-to-end Chat routing through RuntimeCore is not complete yet.
+
 ## Required remaining implementation
 
 ### 1. Concrete inference adapter
