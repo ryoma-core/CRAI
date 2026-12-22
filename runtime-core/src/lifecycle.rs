@@ -202,7 +202,10 @@ impl ModelLifecycle {
 
     /// Marks an externally loaded model Ready without issuing a second load.
     /// The caller must verify physical backend residency before adoption.
-    pub fn adopt_ready(&self, model_id: impl Into<String>) -> Result<ModelSnapshot, LifecycleError> {
+    pub fn adopt_ready(
+        &self,
+        model_id: impl Into<String>,
+    ) -> Result<ModelSnapshot, LifecycleError> {
         let model_id = model_id.into();
         if model_id.trim().is_empty() {
             return Err(LifecycleError::InvalidModelId);
@@ -210,18 +213,25 @@ impl ModelLifecycle {
         let mut registry = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(record) = registry.models.get(&model_id) {
             match &record.state {
-                ModelState::Ready { .. } => return Err(LifecycleError::ModelAlreadyReady(model_id)),
+                ModelState::Ready { .. } => {
+                    return Err(LifecycleError::ModelAlreadyReady(model_id))
+                }
                 ModelState::Loading { .. } | ModelState::Unloading { .. } => {
                     return Err(LifecycleError::OperationInProgress(model_id));
                 }
-                ModelState::Failed { .. } => return Err(LifecycleError::ReconciliationRequired(model_id)),
+                ModelState::Failed { .. } => {
+                    return Err(LifecycleError::ReconciliationRequired(model_id))
+                }
                 ModelState::Unloaded => {}
             }
         }
-        let record = registry.models.entry(model_id.clone()).or_insert(ModelRecord {
-            state: ModelState::Unloaded,
-            generation: 0,
-        });
+        let record = registry
+            .models
+            .entry(model_id.clone())
+            .or_insert(ModelRecord {
+                state: ModelState::Unloaded,
+                generation: 0,
+            });
         let Some(next_generation) = record.generation.checked_add(1) else {
             record.state = ModelState::Failed {
                 message: "model generation counter exhausted during external adoption".into(),
@@ -229,7 +239,9 @@ impl ModelLifecycle {
             return Err(LifecycleError::GenerationExhausted(model_id));
         };
         record.generation = next_generation;
-        record.state = ModelState::Ready { generation: next_generation };
+        record.state = ModelState::Ready {
+            generation: next_generation,
+        };
         Ok(ModelSnapshot {
             model_id,
             state: record.state.clone(),

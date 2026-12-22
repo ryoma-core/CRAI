@@ -203,7 +203,9 @@ pub trait InferenceBackend: Send + Sync {
             request.prompt = context.to_prompt_string().map_err(|error| {
                 BackendError::new(format!("failed to materialize request context: {error}"))
             })?;
-            let result = self.generate_for_model(model_id, request, cancellation, sink).await;
+            let result = self
+                .generate_for_model(model_id, request, cancellation, sink)
+                .await;
             drop(context);
             result
         })

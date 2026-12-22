@@ -313,10 +313,13 @@ mod tests {
     fn requeue_preserves_ticket_class_and_original_wait_age() {
         let s = scheduler(2);
         let start = Instant::now();
-        let ticket = s.enqueue_at("restore", RequestClass::KnowledgeProcessing, start).unwrap();
+        let ticket = s
+            .enqueue_at("restore", RequestClass::KnowledgeProcessing, start)
+            .unwrap();
         let scheduled = s.dequeue_next_at(start + Duration::from_secs(7)).unwrap();
         assert_eq!(scheduled.ticket, ticket);
-        s.requeue(scheduled, start + Duration::from_secs(8)).unwrap();
+        s.requeue(scheduled, start + Duration::from_secs(8))
+            .unwrap();
         let restored = s.dequeue_next_at(start + Duration::from_secs(9)).unwrap();
         assert_eq!(restored.ticket, ticket);
         assert_eq!(restored.class, RequestClass::KnowledgeProcessing);

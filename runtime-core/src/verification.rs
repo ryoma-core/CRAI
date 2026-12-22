@@ -292,7 +292,10 @@ impl VerificationContext {
                 || item.source_family.chars().count() > MAX_ID_CHARS
                 || item.content.trim().is_empty()
                 || item.content.chars().count() > MAX_TEXT_CHARS
-                || item.scope.as_ref().is_some_and(|scope| scope.chars().count() > MAX_TEXT_CHARS)
+                || item
+                    .scope
+                    .as_ref()
+                    .is_some_and(|scope| scope.chars().count() > MAX_TEXT_CHARS)
             {
                 return Err(VerificationError::InvalidInput(
                     "evidence identity, provenance, and content must be non-empty".into(),
@@ -382,11 +385,13 @@ impl VerificationContext {
                     assessment.evidence_id.clone(),
                 ));
             }
-            let key = (assessment.claim_id.as_str(), assessment.evidence_id.as_str());
-            if let Some(previous) = seen_pairs.insert(
-                key,
-                (assessment.relation, assessment.scope_matches),
-            ) {
+            let key = (
+                assessment.claim_id.as_str(),
+                assessment.evidence_id.as_str(),
+            );
+            if let Some(previous) =
+                seen_pairs.insert(key, (assessment.relation, assessment.scope_matches))
+            {
                 if previous != (assessment.relation, assessment.scope_matches) {
                     return Err(VerificationError::InvalidInput(format!(
                         "conflicting assessments for claim {} and evidence {}",
@@ -708,28 +713,35 @@ mod tests {
         );
     }
 
-
     #[test]
     fn same_source_family_never_counts_as_two_independent_sources() {
         let mut context = context();
         context.begin_evidence_gathering().unwrap();
-        context.add_evidence(vec![
-            evidence("e1", "ch1", "doc1", "publisher-a"),
-            evidence("e2", "ch2", "doc2", "publisher-a"),
-        ]).unwrap();
+        context
+            .add_evidence(vec![
+                evidence("e1", "ch1", "doc1", "publisher-a"),
+                evidence("e2", "ch2", "doc2", "publisher-a"),
+            ])
+            .unwrap();
         context.begin_cross_check().unwrap();
-        let results = context.evaluate(&[
-            EvidenceAssessment {
-                claim_id: "c1".into(), evidence_id: "e1".into(),
-                relation: EvidenceRelation::DirectSupport, scope_matches: true,
-                rationale: "first document".into(),
-            },
-            EvidenceAssessment {
-                claim_id: "c1".into(), evidence_id: "e2".into(),
-                relation: EvidenceRelation::DirectSupport, scope_matches: true,
-                rationale: "second document from same publisher".into(),
-            },
-        ]).unwrap();
+        let results = context
+            .evaluate(&[
+                EvidenceAssessment {
+                    claim_id: "c1".into(),
+                    evidence_id: "e1".into(),
+                    relation: EvidenceRelation::DirectSupport,
+                    scope_matches: true,
+                    rationale: "first document".into(),
+                },
+                EvidenceAssessment {
+                    claim_id: "c1".into(),
+                    evidence_id: "e2".into(),
+                    relation: EvidenceRelation::DirectSupport,
+                    scope_matches: true,
+                    rationale: "second document from same publisher".into(),
+                },
+            ])
+            .unwrap();
         assert_eq!(results[0].status, VerificationStatus::Insufficient);
         assert_eq!(results[0].independent_source_count, 1);
     }
@@ -738,23 +750,31 @@ mod tests {
     fn out_of_scope_support_cannot_become_unconditional_support() {
         let mut context = context();
         context.begin_evidence_gathering().unwrap();
-        context.add_evidence(vec![
-            evidence("e1", "ch1", "doc1", "publisher-a"),
-            evidence("e2", "ch2", "doc2", "publisher-b"),
-        ]).unwrap();
+        context
+            .add_evidence(vec![
+                evidence("e1", "ch1", "doc1", "publisher-a"),
+                evidence("e2", "ch2", "doc2", "publisher-b"),
+            ])
+            .unwrap();
         context.begin_cross_check().unwrap();
-        let results = context.evaluate(&[
-            EvidenceAssessment {
-                claim_id: "c1".into(), evidence_id: "e1".into(),
-                relation: EvidenceRelation::DirectSupport, scope_matches: true,
-                rationale: "applies to target environment".into(),
-            },
-            EvidenceAssessment {
-                claim_id: "c1".into(), evidence_id: "e2".into(),
-                relation: EvidenceRelation::DirectSupport, scope_matches: false,
-                rationale: "only applies to a different deployment".into(),
-            },
-        ]).unwrap();
+        let results = context
+            .evaluate(&[
+                EvidenceAssessment {
+                    claim_id: "c1".into(),
+                    evidence_id: "e1".into(),
+                    relation: EvidenceRelation::DirectSupport,
+                    scope_matches: true,
+                    rationale: "applies to target environment".into(),
+                },
+                EvidenceAssessment {
+                    claim_id: "c1".into(),
+                    evidence_id: "e2".into(),
+                    relation: EvidenceRelation::DirectSupport,
+                    scope_matches: false,
+                    rationale: "only applies to a different deployment".into(),
+                },
+            ])
+            .unwrap();
         assert_eq!(results[0].status, VerificationStatus::Conditional);
         assert!(results[0].conditional_scope);
     }
@@ -763,23 +783,31 @@ mod tests {
     fn out_of_scope_contradiction_does_not_override_in_scope_evidence() {
         let mut context = context();
         context.begin_evidence_gathering().unwrap();
-        context.add_evidence(vec![
-            evidence("e1", "ch1", "doc1", "publisher-a"),
-            evidence("e2", "ch2", "doc2", "publisher-b"),
-        ]).unwrap();
+        context
+            .add_evidence(vec![
+                evidence("e1", "ch1", "doc1", "publisher-a"),
+                evidence("e2", "ch2", "doc2", "publisher-b"),
+            ])
+            .unwrap();
         context.begin_cross_check().unwrap();
-        let results = context.evaluate(&[
-            EvidenceAssessment {
-                claim_id: "c1".into(), evidence_id: "e1".into(),
-                relation: EvidenceRelation::DirectSupport, scope_matches: true,
-                rationale: "applies to target environment".into(),
-            },
-            EvidenceAssessment {
-                claim_id: "c1".into(), evidence_id: "e2".into(),
-                relation: EvidenceRelation::Contradiction, scope_matches: false,
-                rationale: "different deployment scope".into(),
-            },
-        ]).unwrap();
+        let results = context
+            .evaluate(&[
+                EvidenceAssessment {
+                    claim_id: "c1".into(),
+                    evidence_id: "e1".into(),
+                    relation: EvidenceRelation::DirectSupport,
+                    scope_matches: true,
+                    rationale: "applies to target environment".into(),
+                },
+                EvidenceAssessment {
+                    claim_id: "c1".into(),
+                    evidence_id: "e2".into(),
+                    relation: EvidenceRelation::Contradiction,
+                    scope_matches: false,
+                    rationale: "different deployment scope".into(),
+                },
+            ])
+            .unwrap();
         assert_eq!(results[0].status, VerificationStatus::Conditional);
         assert!(!results[0].has_contradiction);
         assert!(results[0].conditional_scope);
@@ -789,11 +817,15 @@ mod tests {
     fn conflicting_duplicate_assessments_are_rejected() {
         let mut context = context();
         context.begin_evidence_gathering().unwrap();
-        context.add_evidence(vec![evidence("e1", "ch1", "doc1", "publisher-a")]).unwrap();
+        context
+            .add_evidence(vec![evidence("e1", "ch1", "doc1", "publisher-a")])
+            .unwrap();
         context.begin_cross_check().unwrap();
         let support = EvidenceAssessment {
-            claim_id: "c1".into(), evidence_id: "e1".into(),
-            relation: EvidenceRelation::DirectSupport, scope_matches: true,
+            claim_id: "c1".into(),
+            evidence_id: "e1".into(),
+            relation: EvidenceRelation::DirectSupport,
+            scope_matches: true,
             rationale: "supports".into(),
         };
         let contradiction = EvidenceAssessment {
@@ -811,15 +843,19 @@ mod tests {
     fn verification_trace_records_claim_decisions_and_retry_transitions() {
         let mut context = context();
         context.begin_evidence_gathering().unwrap();
-        context.add_evidence(vec![evidence("e1", "ch1", "doc1", "publisher-a")]).unwrap();
+        context
+            .add_evidence(vec![evidence("e1", "ch1", "doc1", "publisher-a")])
+            .unwrap();
         context.begin_cross_check().unwrap();
-        context.evaluate(&[EvidenceAssessment {
-            claim_id: "c1".into(),
-            evidence_id: "e1".into(),
-            relation: EvidenceRelation::DirectSupport,
-            scope_matches: true,
-            rationale: "one source is not enough".into(),
-        }]).unwrap();
+        context
+            .evaluate(&[EvidenceAssessment {
+                claim_id: "c1".into(),
+                evidence_id: "e1".into(),
+                relation: EvidenceRelation::DirectSupport,
+                scope_matches: true,
+                rationale: "one source is not enough".into(),
+            }])
+            .unwrap();
         context.schedule_retry().unwrap();
 
         assert!(context.trace().iter().any(|event| {
@@ -827,20 +863,36 @@ mod tests {
                 && event.claim_id.as_deref() == Some("c1")
                 && event.status == Some(VerificationStatus::Insufficient)
         }));
-        assert!(context.trace().iter().any(|event| event.event == "retry_scheduled"));
-        assert!(context.trace().windows(2).all(|pair| pair[0].sequence < pair[1].sequence));
+        assert!(context
+            .trace()
+            .iter()
+            .any(|event| event.event == "retry_scheduled"));
+        assert!(context
+            .trace()
+            .windows(2)
+            .all(|pair| pair[0].sequence < pair[1].sequence));
     }
 
     #[test]
     fn policy_rejects_more_than_two_retries_and_unbounded_source_threshold() {
         assert!(VerificationContext::new(
-            "query", vec![claim()],
-            VerificationPolicy { max_retries: 3, min_independent_sources: 2 }
-        ).is_err());
+            "query",
+            vec![claim()],
+            VerificationPolicy {
+                max_retries: 3,
+                min_independent_sources: 2
+            }
+        )
+        .is_err());
         assert!(VerificationContext::new(
-            "query", vec![claim()],
-            VerificationPolicy { max_retries: 2, min_independent_sources: 17 }
-        ).is_err());
+            "query",
+            vec![claim()],
+            VerificationPolicy {
+                max_retries: 2,
+                min_independent_sources: 17
+            }
+        )
+        .is_err());
     }
 
     #[test]

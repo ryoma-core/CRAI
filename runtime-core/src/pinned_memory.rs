@@ -14,7 +14,9 @@ use crate::transfer::{TransferCoordinator, TransferDirection, TransferError, Tra
 
 pub trait PinnedHostAllocation: Send + Sync {
     fn len(&self) -> usize;
-    fn is_empty(&self) -> bool { self.len().checked_sub(1).is_none() }
+    fn is_empty(&self) -> bool {
+        self.len().checked_sub(1).is_none()
+    }
     fn as_ptr(&self) -> *const u8;
     fn copy_from(&mut self, source: &[u8]) -> Result<(), PinnedMemoryError>;
 }
@@ -57,7 +59,9 @@ impl std::fmt::Display for PinnedMemoryError {
 }
 impl std::error::Error for PinnedMemoryError {}
 impl From<BudgetError> for PinnedMemoryError {
-    fn from(value: BudgetError) -> Self { Self::Budget(value) }
+    fn from(value: BudgetError) -> Self {
+        Self::Budget(value)
+    }
 }
 
 /// Owns one backend-pinned allocation and its dual Host RAM/Pinned Host RAM
@@ -70,7 +74,9 @@ pub struct PinnedHostBuffer {
 }
 impl std::fmt::Debug for PinnedHostBuffer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("PinnedHostBuffer").field("len", &self.len()).finish()
+        f.debug_struct("PinnedHostBuffer")
+            .field("len", &self.len())
+            .finish()
     }
 }
 impl PinnedHostBuffer {
@@ -79,14 +85,22 @@ impl PinnedHostBuffer {
         provider: &dyn PinnedHostMemoryProvider,
         bytes: u64,
     ) -> Result<Arc<Self>, PinnedMemoryError> {
-        if bytes == 0 { return Err(PinnedMemoryError::InvalidSize); }
+        if bytes == 0 {
+            return Err(PinnedMemoryError::InvalidSize);
+        }
         let len = usize::try_from(bytes).map_err(|_| PinnedMemoryError::SizeOverflow)?;
         let lease = budget.reserve(BudgetKind::PinnedHostRam, bytes)?;
         let allocation = provider.allocate(len)?;
         if allocation.len() != len {
-            return Err(PinnedMemoryError::AllocationSizeMismatch { expected: len, actual: allocation.len() });
+            return Err(PinnedMemoryError::AllocationSizeMismatch {
+                expected: len,
+                actual: allocation.len(),
+            });
         }
-        Ok(Arc::new(Self { allocation, _budget: lease }))
+        Ok(Arc::new(Self {
+            allocation,
+            _budget: lease,
+        }))
     }
 
     pub fn from_bytes(
@@ -94,20 +108,34 @@ impl PinnedHostBuffer {
         provider: &dyn PinnedHostMemoryProvider,
         source: &[u8],
     ) -> Result<Arc<Self>, PinnedMemoryError> {
-        if source.is_empty() { return Err(PinnedMemoryError::InvalidSize); }
+        if source.is_empty() {
+            return Err(PinnedMemoryError::InvalidSize);
+        }
         let lease = budget.reserve(BudgetKind::PinnedHostRam, source.len() as u64)?;
         let mut allocation = provider.allocate(source.len())?;
         if allocation.len() != source.len() {
-            return Err(PinnedMemoryError::AllocationSizeMismatch { expected: source.len(), actual: allocation.len() });
+            return Err(PinnedMemoryError::AllocationSizeMismatch {
+                expected: source.len(),
+                actual: allocation.len(),
+            });
         }
         allocation.copy_from(source)?;
-        Ok(Arc::new(Self { allocation, _budget: lease }))
+        Ok(Arc::new(Self {
+            allocation,
+            _budget: lease,
+        }))
     }
 
-    pub fn len(&self) -> usize { self.allocation.len() }
-    pub fn is_empty(&self) -> bool { self.allocation.is_empty() }
+    pub fn len(&self) -> usize {
+        self.allocation.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.allocation.is_empty()
+    }
     /// Read-only pointer for a backend adapter. Valid only while this buffer is alive.
-    pub fn as_ptr(&self) -> *const u8 { self.allocation.as_ptr() }
+    pub fn as_ptr(&self) -> *const u8 {
+        self.allocation.as_ptr()
+    }
 
     /// Reserves an H2D transfer and retains the pinned allocation until the
     /// backend completion event is confirmed through the returned TransferLease.
@@ -119,7 +147,6 @@ impl PinnedHostBuffer {
         transfers.begin(TransferDirection::HostToDevice, buffer.len() as u64, buffer)
     }
 }
-
 
 /// Owns the process-level pinned-memory provider and shared resource budget.
 /// Individual buffers remain independently reference-counted so transfer leases
@@ -156,25 +183,45 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    struct FakeAllocation { bytes: Vec<u8>, drops: Arc<AtomicUsize> }
+    struct FakeAllocation {
+        bytes: Vec<u8>,
+        drops: Arc<AtomicUsize>,
+    }
     impl PinnedHostAllocation for FakeAllocation {
-        fn len(&self) -> usize { self.bytes.len() }
-        fn as_ptr(&self) -> *const u8 { self.bytes.as_ptr() }
+        fn len(&self) -> usize {
+            self.bytes.len()
+        }
+        fn as_ptr(&self) -> *const u8 {
+            self.bytes.as_ptr()
+        }
         fn copy_from(&mut self, source: &[u8]) -> Result<(), PinnedMemoryError> {
             if source.len() != self.bytes.len() {
-                return Err(PinnedMemoryError::CopySizeMismatch { expected: self.bytes.len(), actual: source.len() });
+                return Err(PinnedMemoryError::CopySizeMismatch {
+                    expected: self.bytes.len(),
+                    actual: source.len(),
+                });
             }
             self.bytes.copy_from_slice(source);
             Ok(())
         }
     }
     impl Drop for FakeAllocation {
-        fn drop(&mut self) { self.drops.fetch_add(1, Ordering::SeqCst); }
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::SeqCst);
+        }
     }
-    struct FakeProvider { drops: Arc<AtomicUsize> }
+    struct FakeProvider {
+        drops: Arc<AtomicUsize>,
+    }
     impl PinnedHostMemoryProvider for FakeProvider {
-        fn allocate(&self, bytes: usize) -> Result<Box<dyn PinnedHostAllocation>, PinnedMemoryError> {
-            Ok(Box::new(FakeAllocation { bytes: vec![0; bytes], drops: self.drops.clone() }))
+        fn allocate(
+            &self,
+            bytes: usize,
+        ) -> Result<Box<dyn PinnedHostAllocation>, PinnedMemoryError> {
+            Ok(Box::new(FakeAllocation {
+                bytes: vec![0; bytes],
+                drops: self.drops.clone(),
+            }))
         }
     }
 
@@ -182,7 +229,9 @@ mod tests {
     fn pinned_reservation_charges_host_and_pinned_budgets_until_last_owner() {
         let budget = ResourceBudget::new(128, 0, 96);
         let drops = Arc::new(AtomicUsize::new(0));
-        let provider = FakeProvider { drops: drops.clone() };
+        let provider = FakeProvider {
+            drops: drops.clone(),
+        };
         let buffer = PinnedHostBuffer::allocate(&budget, &provider, 64).unwrap();
         assert_eq!(budget.snapshot().host_ram_reserved_bytes, 64);
         assert_eq!(budget.snapshot().pinned_host_ram_reserved_bytes, 64);
@@ -198,7 +247,9 @@ mod tests {
     #[test]
     fn from_bytes_copies_payload_into_provider_allocation() {
         let budget = ResourceBudget::new(64, 0, 64);
-        let provider = FakeProvider { drops: Arc::new(AtomicUsize::new(0)) };
+        let provider = FakeProvider {
+            drops: Arc::new(AtomicUsize::new(0)),
+        };
         let buffer = PinnedHostBuffer::from_bytes(&budget, &provider, b"pinned").unwrap();
         assert_eq!(buffer.len(), 6);
         assert!(!buffer.as_ptr().is_null());
@@ -207,8 +258,16 @@ mod tests {
     #[test]
     fn rejects_when_pinned_budget_is_exhausted() {
         let budget = ResourceBudget::new(128, 0, 16);
-        let provider = FakeProvider { drops: Arc::new(AtomicUsize::new(0)) };
-        assert!(matches!(PinnedHostBuffer::allocate(&budget, &provider, 32), Err(PinnedMemoryError::Budget(BudgetError::CapacityExceeded { kind: BudgetKind::PinnedHostRam, .. }))));
+        let provider = FakeProvider {
+            drops: Arc::new(AtomicUsize::new(0)),
+        };
+        assert!(matches!(
+            PinnedHostBuffer::allocate(&budget, &provider, 32),
+            Err(PinnedMemoryError::Budget(BudgetError::CapacityExceeded {
+                kind: BudgetKind::PinnedHostRam,
+                ..
+            }))
+        ));
     }
 
     struct FakeContextOwner {
@@ -217,11 +276,17 @@ mod tests {
         drops: Arc<AtomicUsize>,
     }
     impl CudaContextOwner for FakeContextOwner {
-        fn context_id(&self) -> u64 { self.id }
-        fn device_ordinal(&self) -> u32 { self.device }
+        fn context_id(&self) -> u64 {
+            self.id
+        }
+        fn device_ordinal(&self) -> u32 {
+            self.device
+        }
     }
     impl Drop for FakeContextOwner {
-        fn drop(&mut self) { self.drops.fetch_add(1, Ordering::SeqCst); }
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     struct FakeDeviceAllocationOwner {
@@ -231,27 +296,55 @@ mod tests {
         drops: Arc<AtomicUsize>,
     }
     impl CudaDeviceAllocationOwner for FakeDeviceAllocationOwner {
-        fn context_id(&self) -> u64 { self.context_id }
-        fn len(&self) -> u64 { self.bytes }
-        fn handle(&self) -> u64 { self.handle }
+        fn context_id(&self) -> u64 {
+            self.context_id
+        }
+        fn len(&self) -> u64 {
+            self.bytes
+        }
+        fn handle(&self) -> u64 {
+            self.handle
+        }
     }
     impl Drop for FakeDeviceAllocationOwner {
-        fn drop(&mut self) { self.drops.fetch_add(1, Ordering::SeqCst); }
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
-    struct FakeCudaAdapter { complete: AtomicBool, context: u64 }
+    struct FakeCudaAdapter {
+        complete: AtomicBool,
+        context: u64,
+    }
     impl CudaTransferAdapter for FakeCudaAdapter {
-        fn context_id(&self) -> u64 { self.context }
-        fn begin_shutdown(&self) -> Result<(), CudaTransferError> { Ok(()) }
-        fn synchronize(&self, _timeout: Duration) -> Result<(), CudaTransferError> { Ok(()) }
-        fn submit_host_to_device(&self, source: *const u8, _destination: &CudaDeviceBuffer, _bytes: u64) -> Result<CudaTransferEvent, CudaTransferError> {
-            if source.is_null() { return Err(CudaTransferError::Backend("null source".into())); }
+        fn context_id(&self) -> u64 {
+            self.context
+        }
+        fn begin_shutdown(&self) -> Result<(), CudaTransferError> {
+            Ok(())
+        }
+        fn synchronize(&self, _timeout: Duration) -> Result<(), CudaTransferError> {
+            Ok(())
+        }
+        fn submit_host_to_device(
+            &self,
+            source: *const u8,
+            _destination: &CudaDeviceBuffer,
+            _bytes: u64,
+        ) -> Result<CudaTransferEvent, CudaTransferError> {
+            if source.is_null() {
+                return Err(CudaTransferError::Backend("null source".into()));
+            }
             Ok(CudaTransferEvent(7))
         }
         fn is_complete(&self, _event: CudaTransferEvent) -> Result<bool, CudaTransferError> {
             Ok(self.complete.load(Ordering::SeqCst))
         }
-        fn wait(&self, _event: CudaTransferEvent, _timeout: Duration) -> Result<bool, CudaTransferError> {
+        fn wait(
+            &self,
+            _event: CudaTransferEvent,
+            _timeout: Duration,
+        ) -> Result<bool, CudaTransferError> {
             Ok(self.complete.load(Ordering::SeqCst))
         }
     }
@@ -262,30 +355,43 @@ mod tests {
 
         let context_drops = Arc::new(AtomicUsize::new(0));
         let context = CudaContext::new(Arc::new(FakeContextOwner {
-            id: 61, device: 0, drops: context_drops.clone(),
+            id: 61,
+            device: 0,
+            drops: context_drops.clone(),
         }));
         let device_drops = Arc::new(AtomicUsize::new(0));
         let allocation = Box::new(FakeDeviceAllocationOwner {
-            context_id: 61, bytes: 32, handle: 21, drops: device_drops.clone(),
+            context_id: 61,
+            bytes: 32,
+            handle: 21,
+            drops: device_drops.clone(),
         });
         let buffer = Arc::new(CudaDeviceBuffer::new(context.clone(), allocation).unwrap());
         assert_eq!(context.snapshot().live_allocations, 1);
 
         let transfers = TransferCoordinator::default();
-        let adapter: Arc<dyn CudaTransferAdapter> =
-            Arc::new(FakeCudaAdapter { complete: AtomicBool::new(true), context: 61 });
-        let mut shutdown = CudaShutdownCoordinator::new(context.clone(), transfers.clone(), adapter).unwrap();
+        let adapter: Arc<dyn CudaTransferAdapter> = Arc::new(FakeCudaAdapter {
+            complete: AtomicBool::new(true),
+            context: 61,
+        });
+        let mut shutdown =
+            CudaShutdownCoordinator::new(context.clone(), transfers.clone(), adapter).unwrap();
         assert!(!shutdown.begin_shutdown().unwrap().accepting_submissions);
         assert!(!context.snapshot().accepting_allocations);
 
         let rejected = CudaDeviceBuffer::new(
             context.clone(),
             Box::new(FakeDeviceAllocationOwner {
-                context_id: 61, bytes: 8, handle: 22,
+                context_id: 61,
+                bytes: 8,
+                handle: 22,
                 drops: Arc::new(AtomicUsize::new(0)),
             }),
         );
-        assert!(matches!(rejected, Err(CudaTransferError::ContextShuttingDown)));
+        assert!(matches!(
+            rejected,
+            Err(CudaTransferError::ContextShuttingDown)
+        ));
         assert_eq!(context.snapshot().live_allocations, 1);
 
         drop(buffer);
@@ -303,24 +409,33 @@ mod tests {
         use std::time::Duration;
 
         let context = CudaContext::new(Arc::new(FakeContextOwner {
-            id: 62, device: 0, drops: Arc::new(AtomicUsize::new(0)),
+            id: 62,
+            device: 0,
+            drops: Arc::new(AtomicUsize::new(0)),
         }));
         let buffer = CudaDeviceBuffer::new(
             context.clone(),
             Box::new(FakeDeviceAllocationOwner {
-                context_id: 62, bytes: 16, handle: 23,
+                context_id: 62,
+                bytes: 16,
+                handle: 23,
                 drops: Arc::new(AtomicUsize::new(0)),
             }),
-        ).unwrap();
+        )
+        .unwrap();
         let transfers = TransferCoordinator::default();
-        let adapter: Arc<dyn CudaTransferAdapter> =
-            Arc::new(FakeCudaAdapter { complete: AtomicBool::new(true), context: 62 });
+        let adapter: Arc<dyn CudaTransferAdapter> = Arc::new(FakeCudaAdapter {
+            complete: AtomicBool::new(true),
+            context: 62,
+        });
         let mut shutdown = CudaShutdownCoordinator::new(context, transfers, adapter).unwrap();
         shutdown.begin_shutdown().unwrap();
 
         assert_eq!(
             shutdown.finish(Duration::from_millis(1)),
-            Err(CudaTransferError::ContextShutdownTimeout { live_allocations: 1 })
+            Err(CudaTransferError::ContextShutdownTimeout {
+                live_allocations: 1
+            })
         );
         drop(buffer);
         assert!(shutdown.finish(Duration::from_millis(20)).is_ok());
@@ -331,31 +446,48 @@ mod tests {
         use std::time::Duration;
 
         let context = CudaContext::new(Arc::new(FakeContextOwner {
-            id: 64, device: 0, drops: Arc::new(AtomicUsize::new(0)),
+            id: 64,
+            device: 0,
+            drops: Arc::new(AtomicUsize::new(0)),
         }));
         let device_drops = Arc::new(AtomicUsize::new(0));
-        let destination = Arc::new(CudaDeviceBuffer::new(
-            context.clone(),
-            Box::new(FakeDeviceAllocationOwner {
-                context_id: 64, bytes: 32, handle: 24, drops: device_drops.clone(),
-            }),
-        ).unwrap());
+        let destination = Arc::new(
+            CudaDeviceBuffer::new(
+                context.clone(),
+                Box::new(FakeDeviceAllocationOwner {
+                    context_id: 64,
+                    bytes: 32,
+                    handle: 24,
+                    drops: device_drops.clone(),
+                }),
+            )
+            .unwrap(),
+        );
         let host_drops = Arc::new(AtomicUsize::new(0));
-        let provider = FakeProvider { drops: host_drops.clone() };
-        let source = PinnedHostBuffer::allocate(
-            &ResourceBudget::new(128, 64, 96), &provider, 32,
-        ).unwrap();
+        let provider = FakeProvider {
+            drops: host_drops.clone(),
+        };
+        let source =
+            PinnedHostBuffer::allocate(&ResourceBudget::new(128, 64, 96), &provider, 32).unwrap();
         let transfers = TransferCoordinator::default();
-        let adapter = Arc::new(FakeCudaAdapter { complete: AtomicBool::new(false), context: 64 });
+        let adapter = Arc::new(FakeCudaAdapter {
+            complete: AtomicBool::new(false),
+            context: 64,
+        });
         let tracked = PinnedHostBuffer::submit_host_to_device(
-            source.clone(), destination.clone(), 32, &transfers, adapter.clone(),
-        ).unwrap();
+            source.clone(),
+            destination.clone(),
+            32,
+            &transfers,
+            adapter.clone(),
+        )
+        .unwrap();
         drop(source);
         drop(destination);
 
-        let mut shutdown = CudaShutdownCoordinator::new(
-            context.clone(), transfers.clone(), adapter.clone(),
-        ).unwrap();
+        let mut shutdown =
+            CudaShutdownCoordinator::new(context.clone(), transfers.clone(), adapter.clone())
+                .unwrap();
         // Drop the request-side handle. The coordinator must still find and
         // drain the detached event through its retained transfer resource.
         drop(tracked);
@@ -380,25 +512,38 @@ mod tests {
     #[test]
     fn one_live_adapter_instance_is_bound_to_each_cuda_context() {
         let context = CudaContext::new(Arc::new(FakeContextOwner {
-            id: 65, device: 0, drops: Arc::new(AtomicUsize::new(0)),
+            id: 65,
+            device: 0,
+            drops: Arc::new(AtomicUsize::new(0)),
         }));
         let transfers = TransferCoordinator::default();
         let adapter_a: Arc<dyn CudaTransferAdapter> = Arc::new(FakeCudaAdapter {
-            complete: AtomicBool::new(true), context: 65,
+            complete: AtomicBool::new(true),
+            context: 65,
         });
         let adapter_b: Arc<dyn CudaTransferAdapter> = Arc::new(FakeCudaAdapter {
-            complete: AtomicBool::new(true), context: 65,
+            complete: AtomicBool::new(true),
+            context: 65,
         });
-        let _shutdown = CudaShutdownCoordinator::new(context.clone(), transfers.clone(), adapter_a).unwrap();
-        let destination = Arc::new(CudaDeviceBuffer::new(
-            context,
-            Box::new(FakeDeviceAllocationOwner {
-                context_id: 65, bytes: 16, handle: 30,
-                drops: Arc::new(AtomicUsize::new(0)),
-            }),
-        ).unwrap());
-        let provider = FakeProvider { drops: Arc::new(AtomicUsize::new(0)) };
-        let source = PinnedHostBuffer::allocate(&ResourceBudget::new(64, 32, 48), &provider, 16).unwrap();
+        let _shutdown =
+            CudaShutdownCoordinator::new(context.clone(), transfers.clone(), adapter_a).unwrap();
+        let destination = Arc::new(
+            CudaDeviceBuffer::new(
+                context,
+                Box::new(FakeDeviceAllocationOwner {
+                    context_id: 65,
+                    bytes: 16,
+                    handle: 30,
+                    drops: Arc::new(AtomicUsize::new(0)),
+                }),
+            )
+            .unwrap(),
+        );
+        let provider = FakeProvider {
+            drops: Arc::new(AtomicUsize::new(0)),
+        };
+        let source =
+            PinnedHostBuffer::allocate(&ResourceBudget::new(64, 32, 48), &provider, 16).unwrap();
         assert!(matches!(
             PinnedHostBuffer::submit_host_to_device(source, destination, 16, &transfers, adapter_b),
             Err(CudaTransferError::AdapterMismatch)
@@ -411,62 +556,105 @@ mod tests {
         use std::time::Duration;
 
         let context = CudaContext::new(Arc::new(FakeContextOwner {
-            id: 63, device: 0, drops: Arc::new(AtomicUsize::new(0)),
+            id: 63,
+            device: 0,
+            drops: Arc::new(AtomicUsize::new(0)),
         }));
         let transfers = TransferCoordinator::default();
-        let adapter: Arc<dyn CudaTransferAdapter> =
-            Arc::new(FakeCudaAdapter { complete: AtomicBool::new(true), context: 63 });
+        let adapter: Arc<dyn CudaTransferAdapter> = Arc::new(FakeCudaAdapter {
+            complete: AtomicBool::new(true),
+            context: 63,
+        });
         let shutdown = CudaShutdownCoordinator::new(context, transfers, adapter).unwrap();
-        assert_eq!(shutdown.finish(Duration::from_millis(1)), Err(CudaTransferError::ShutdownNotStarted));
+        assert_eq!(
+            shutdown.finish(Duration::from_millis(1)),
+            Err(CudaTransferError::ShutdownNotStarted)
+        );
     }
 
     #[test]
     fn device_allocation_must_belong_to_its_context() {
         let context = CudaContext::new(Arc::new(FakeContextOwner {
-            id: 21, device: 0, drops: Arc::new(AtomicUsize::new(0)),
+            id: 21,
+            device: 0,
+            drops: Arc::new(AtomicUsize::new(0)),
         }));
         let result = CudaDeviceBuffer::new(
             context,
             Box::new(FakeDeviceAllocationOwner {
-                context_id: 22, bytes: 64, handle: 9,
+                context_id: 22,
+                bytes: 64,
+                handle: 9,
                 drops: Arc::new(AtomicUsize::new(0)),
             }),
         );
         assert!(matches!(
             result,
-            Err(CudaTransferError::DeviceContextMismatch { expected: 21, actual: 22 })
+            Err(CudaTransferError::DeviceContextMismatch {
+                expected: 21,
+                actual: 22
+            })
         ));
     }
 
     #[test]
     fn transfer_rejects_adapter_from_another_context_before_reserving() {
         let budget = ResourceBudget::new(128, 64, 96);
-        let provider = FakeProvider { drops: Arc::new(AtomicUsize::new(0)) };
+        let provider = FakeProvider {
+            drops: Arc::new(AtomicUsize::new(0)),
+        };
         let source = PinnedHostBuffer::allocate(&budget, &provider, 32).unwrap();
         let context = CudaContext::new(Arc::new(FakeContextOwner {
-            id: 31, device: 0, drops: Arc::new(AtomicUsize::new(0)),
+            id: 31,
+            device: 0,
+            drops: Arc::new(AtomicUsize::new(0)),
         }));
-        let destination = Arc::new(CudaDeviceBuffer::new(
-            context,
-            Box::new(FakeDeviceAllocationOwner {
-                context_id: 31, bytes: 32, handle: 10,
-                drops: Arc::new(AtomicUsize::new(0)),
-            }),
-        ).unwrap());
+        let destination = Arc::new(
+            CudaDeviceBuffer::new(
+                context,
+                Box::new(FakeDeviceAllocationOwner {
+                    context_id: 31,
+                    bytes: 32,
+                    handle: 10,
+                    drops: Arc::new(AtomicUsize::new(0)),
+                }),
+            )
+            .unwrap(),
+        );
         let transfers = TransferCoordinator::default();
-        let adapter = Arc::new(FakeCudaAdapter { complete: AtomicBool::new(false), context: 32 });
+        let adapter = Arc::new(FakeCudaAdapter {
+            complete: AtomicBool::new(false),
+            context: 32,
+        });
         assert!(matches!(
-            PinnedHostBuffer::submit_host_to_device(source, destination, 16, &transfers, adapter.clone()),
-            Err(CudaTransferError::DeviceContextMismatch { expected: 31, actual: 32 })
+            PinnedHostBuffer::submit_host_to_device(
+                source,
+                destination,
+                16,
+                &transfers,
+                adapter.clone()
+            ),
+            Err(CudaTransferError::DeviceContextMismatch {
+                expected: 31,
+                actual: 32
+            })
         ));
         assert_eq!(transfers.snapshot().active_transfers, 0);
     }
 
-    struct RejectingCudaAdapter { context: u64 }
+    struct RejectingCudaAdapter {
+        context: u64,
+    }
     impl CudaTransferAdapter for RejectingCudaAdapter {
-        fn context_id(&self) -> u64 { self.context }
-        fn begin_shutdown(&self) -> Result<(), CudaTransferError> { Ok(()) }
-        fn synchronize(&self, _timeout: Duration) -> Result<(), CudaTransferError> { Ok(()) }
+        fn context_id(&self) -> u64 {
+            self.context
+        }
+        fn begin_shutdown(&self) -> Result<(), CudaTransferError> {
+            Ok(())
+        }
+        fn synchronize(&self, _timeout: Duration) -> Result<(), CudaTransferError> {
+            Ok(())
+        }
         fn submit_host_to_device(
             &self,
             _source: *const u8,
@@ -476,33 +664,57 @@ mod tests {
             // Contract: this failure occurs before any DMA is queued.
             Err(CudaTransferError::Backend("rejected before enqueue".into()))
         }
-        fn is_complete(&self, _event: CudaTransferEvent) -> Result<bool, CudaTransferError> { Ok(false) }
-        fn wait(&self, _event: CudaTransferEvent, _timeout: Duration) -> Result<bool, CudaTransferError> { Ok(false) }
+        fn is_complete(&self, _event: CudaTransferEvent) -> Result<bool, CudaTransferError> {
+            Ok(false)
+        }
+        fn wait(
+            &self,
+            _event: CudaTransferEvent,
+            _timeout: Duration,
+        ) -> Result<bool, CudaTransferError> {
+            Ok(false)
+        }
     }
 
     #[test]
     fn rejected_submission_releases_unqueued_transfer_resources() {
         let budget = ResourceBudget::new(128, 64, 96);
         let host_drops = Arc::new(AtomicUsize::new(0));
-        let provider = FakeProvider { drops: host_drops.clone() };
+        let provider = FakeProvider {
+            drops: host_drops.clone(),
+        };
         let source = PinnedHostBuffer::allocate(&budget, &provider, 32).unwrap();
 
         let context_drops = Arc::new(AtomicUsize::new(0));
         let device_drops = Arc::new(AtomicUsize::new(0));
         let context = CudaContext::new(Arc::new(FakeContextOwner {
-            id: 41, device: 0, drops: context_drops.clone(),
+            id: 41,
+            device: 0,
+            drops: context_drops.clone(),
         }));
-        let destination = Arc::new(CudaDeviceBuffer::new(
-            context,
-            Box::new(FakeDeviceAllocationOwner {
-                context_id: 41, bytes: 32, handle: 11, drops: device_drops.clone(),
-            }),
-        ).unwrap());
+        let destination = Arc::new(
+            CudaDeviceBuffer::new(
+                context,
+                Box::new(FakeDeviceAllocationOwner {
+                    context_id: 41,
+                    bytes: 32,
+                    handle: 11,
+                    drops: device_drops.clone(),
+                }),
+            )
+            .unwrap(),
+        );
 
         let transfers = TransferCoordinator::default();
         let adapter = Arc::new(RejectingCudaAdapter { context: 41 });
         assert!(matches!(
-            PinnedHostBuffer::submit_host_to_device(source, destination, 16, &transfers, adapter.clone()),
+            PinnedHostBuffer::submit_host_to_device(
+                source,
+                destination,
+                16,
+                &transfers,
+                adapter.clone()
+            ),
             Err(CudaTransferError::Backend(_))
         ));
         assert_eq!(transfers.snapshot().active_transfers, 0);
@@ -517,9 +729,15 @@ mod tests {
         drops: Arc<AtomicUsize>,
     }
     impl CudaTransferAdapter for DropObservedCudaAdapter {
-        fn context_id(&self) -> u64 { self.context }
-        fn begin_shutdown(&self) -> Result<(), CudaTransferError> { Ok(()) }
-        fn synchronize(&self, _timeout: Duration) -> Result<(), CudaTransferError> { Ok(()) }
+        fn context_id(&self) -> u64 {
+            self.context
+        }
+        fn begin_shutdown(&self) -> Result<(), CudaTransferError> {
+            Ok(())
+        }
+        fn synchronize(&self, _timeout: Duration) -> Result<(), CudaTransferError> {
+            Ok(())
+        }
         fn submit_host_to_device(
             &self,
             _source: *const u8,
@@ -528,36 +746,61 @@ mod tests {
         ) -> Result<CudaTransferEvent, CudaTransferError> {
             Ok(CudaTransferEvent(99))
         }
-        fn is_complete(&self, _event: CudaTransferEvent) -> Result<bool, CudaTransferError> { Ok(false) }
-        fn wait(&self, _event: CudaTransferEvent, _timeout: Duration) -> Result<bool, CudaTransferError> { Ok(false) }
+        fn is_complete(&self, _event: CudaTransferEvent) -> Result<bool, CudaTransferError> {
+            Ok(false)
+        }
+        fn wait(
+            &self,
+            _event: CudaTransferEvent,
+            _timeout: Duration,
+        ) -> Result<bool, CudaTransferError> {
+            Ok(false)
+        }
     }
     impl Drop for DropObservedCudaAdapter {
-        fn drop(&mut self) { self.drops.fetch_add(1, Ordering::SeqCst); }
+        fn drop(&mut self) {
+            self.drops.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     #[test]
     fn detached_transfer_retains_adapter_until_explicit_completion() {
         let budget = ResourceBudget::new(128, 64, 96);
-        let provider = FakeProvider { drops: Arc::new(AtomicUsize::new(0)) };
+        let provider = FakeProvider {
+            drops: Arc::new(AtomicUsize::new(0)),
+        };
         let source = PinnedHostBuffer::allocate(&budget, &provider, 16).unwrap();
         let context = CudaContext::new(Arc::new(FakeContextOwner {
-            id: 51, device: 0, drops: Arc::new(AtomicUsize::new(0)),
+            id: 51,
+            device: 0,
+            drops: Arc::new(AtomicUsize::new(0)),
         }));
-        let destination = Arc::new(CudaDeviceBuffer::new(
-            context,
-            Box::new(FakeDeviceAllocationOwner {
-                context_id: 51, bytes: 16, handle: 12,
-                drops: Arc::new(AtomicUsize::new(0)),
-            }),
-        ).unwrap());
+        let destination = Arc::new(
+            CudaDeviceBuffer::new(
+                context,
+                Box::new(FakeDeviceAllocationOwner {
+                    context_id: 51,
+                    bytes: 16,
+                    handle: 12,
+                    drops: Arc::new(AtomicUsize::new(0)),
+                }),
+            )
+            .unwrap(),
+        );
         let adapter_drops = Arc::new(AtomicUsize::new(0));
         let adapter: Arc<dyn CudaTransferAdapter> = Arc::new(DropObservedCudaAdapter {
-            context: 51, drops: adapter_drops.clone(),
+            context: 51,
+            drops: adapter_drops.clone(),
         });
         let transfers = TransferCoordinator::default();
         let tracked = PinnedHostBuffer::submit_host_to_device(
-            source, destination, 16, &transfers, adapter.clone(),
-        ).unwrap();
+            source,
+            destination,
+            16,
+            &transfers,
+            adapter.clone(),
+        )
+        .unwrap();
         let transfer_id = tracked.transfer_id().unwrap();
         drop(adapter);
         drop(tracked);
@@ -574,24 +817,42 @@ mod tests {
     fn cuda_event_controls_pinned_source_lifetime() {
         let budget = ResourceBudget::new(128, 64, 96);
         let drops = Arc::new(AtomicUsize::new(0));
-        let provider = FakeProvider { drops: drops.clone() };
+        let provider = FakeProvider {
+            drops: drops.clone(),
+        };
         let buffer = PinnedHostBuffer::allocate(&budget, &provider, 48).unwrap();
         let transfers = TransferCoordinator::default();
         let context_drops = Arc::new(AtomicUsize::new(0));
         let device_drops = Arc::new(AtomicUsize::new(0));
         let context = CudaContext::new(Arc::new(FakeContextOwner {
-            id: 11, device: 0, drops: context_drops.clone(),
+            id: 11,
+            device: 0,
+            drops: context_drops.clone(),
         }));
-        let destination = Arc::new(CudaDeviceBuffer::new(
-            context,
-            Box::new(FakeDeviceAllocationOwner {
-                context_id: 11, bytes: 64, handle: 3, drops: device_drops.clone(),
-            }),
-        ).unwrap());
-        let adapter = Arc::new(FakeCudaAdapter { complete: AtomicBool::new(false), context: 11 });
+        let destination = Arc::new(
+            CudaDeviceBuffer::new(
+                context,
+                Box::new(FakeDeviceAllocationOwner {
+                    context_id: 11,
+                    bytes: 64,
+                    handle: 3,
+                    drops: device_drops.clone(),
+                }),
+            )
+            .unwrap(),
+        );
+        let adapter = Arc::new(FakeCudaAdapter {
+            complete: AtomicBool::new(false),
+            context: 11,
+        });
         let mut tracked = PinnedHostBuffer::submit_host_to_device(
-            buffer.clone(), destination.clone(), 48, &transfers, adapter.clone(),
-        ).unwrap();
+            buffer.clone(),
+            destination.clone(),
+            48,
+            &transfers,
+            adapter.clone(),
+        )
+        .unwrap();
         drop(buffer);
         drop(destination);
         assert_eq!(budget.snapshot().pinned_host_ram_reserved_bytes, 48);
@@ -640,7 +901,9 @@ pub trait CudaDeviceAllocationOwner: Send + Sync {
     /// Must equal the unique identity reported by the allocation's context owner.
     fn context_id(&self) -> u64;
     fn len(&self) -> u64;
-    fn is_empty(&self) -> bool { self.len().checked_sub(1).is_none() }
+    fn is_empty(&self) -> bool {
+        self.len().checked_sub(1).is_none()
+    }
     fn handle(&self) -> u64;
 }
 
@@ -663,24 +926,44 @@ impl CudaContext {
         Self {
             owner,
             lifecycle: Arc::new(ContextLifecycle {
-                state: Mutex::new(ContextLifecycleState { accepting_allocations: true, live_allocations: 0, adapter: None }),
+                state: Mutex::new(ContextLifecycleState {
+                    accepting_allocations: true,
+                    live_allocations: 0,
+                    adapter: None,
+                }),
                 allocations_drained: Condvar::new(),
             }),
         }
     }
-    pub fn context_id(&self) -> u64 { self.owner.context_id() }
-    pub fn device_ordinal(&self) -> u32 { self.owner.device_ordinal() }
+    pub fn context_id(&self) -> u64 {
+        self.owner.context_id()
+    }
+    pub fn device_ordinal(&self) -> u32 {
+        self.owner.device_ordinal()
+    }
 
-    fn register_adapter(&self, adapter: &Arc<dyn CudaTransferAdapter>) -> Result<(), CudaTransferError> {
+    fn register_adapter(
+        &self,
+        adapter: &Arc<dyn CudaTransferAdapter>,
+    ) -> Result<(), CudaTransferError> {
         if adapter.context_id() != self.context_id() {
             return Err(CudaTransferError::DeviceContextMismatch {
-                expected: self.context_id(), actual: adapter.context_id(),
+                expected: self.context_id(),
+                actual: adapter.context_id(),
             });
         }
-        let mut state = self.lifecycle.state.lock().unwrap_or_else(|p| p.into_inner());
-        if !state.accepting_allocations { return Err(CudaTransferError::ContextShuttingDown); }
+        let mut state = self
+            .lifecycle
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if !state.accepting_allocations {
+            return Err(CudaTransferError::ContextShuttingDown);
+        }
         if let Some(existing) = state.adapter.as_ref().and_then(|weak| weak.upgrade()) {
-            if !Arc::ptr_eq(&existing, adapter) { return Err(CudaTransferError::AdapterMismatch); }
+            if !Arc::ptr_eq(&existing, adapter) {
+                return Err(CudaTransferError::AdapterMismatch);
+            }
         } else {
             state.adapter = Some(Arc::downgrade(adapter));
         }
@@ -690,25 +973,47 @@ impl CudaContext {
     /// Closes device-allocation admission. Existing allocations remain valid
     /// and must be released before native context teardown.
     pub fn begin_shutdown(&self) -> CudaContextSnapshot {
-        let mut state = self.lifecycle.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut state = self
+            .lifecycle
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         state.accepting_allocations = false;
         self.lifecycle.allocations_drained.notify_all();
-        CudaContextSnapshot { accepting_allocations: false, live_allocations: state.live_allocations }
+        CudaContextSnapshot {
+            accepting_allocations: false,
+            live_allocations: state.live_allocations,
+        }
     }
 
     pub fn snapshot(&self) -> CudaContextSnapshot {
-        let state = self.lifecycle.state.lock().unwrap_or_else(|p| p.into_inner());
-        CudaContextSnapshot { accepting_allocations: state.accepting_allocations, live_allocations: state.live_allocations }
+        let state = self
+            .lifecycle
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        CudaContextSnapshot {
+            accepting_allocations: state.accepting_allocations,
+            live_allocations: state.live_allocations,
+        }
     }
 
     /// Waits until every CudaDeviceBuffer has dropped its backend allocation.
     pub fn wait_for_allocations(&self, timeout: Duration) -> Result<(), CudaTransferError> {
-        let state = self.lifecycle.state.lock().unwrap_or_else(|p| p.into_inner());
-        let (state, _wait) = self.lifecycle.allocations_drained
+        let state = self
+            .lifecycle
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (state, _wait) = self
+            .lifecycle
+            .allocations_drained
             .wait_timeout_while(state, timeout, |s| s.live_allocations != 0)
             .unwrap_or_else(|p| p.into_inner());
         if state.live_allocations != 0 {
-            return Err(CudaTransferError::ContextShutdownTimeout { live_allocations: state.live_allocations });
+            return Err(CudaTransferError::ContextShutdownTimeout {
+                live_allocations: state.live_allocations,
+            });
         }
         Ok(())
     }
@@ -722,7 +1027,11 @@ struct CudaAllocationRegistration {
 }
 impl Drop for CudaAllocationRegistration {
     fn drop(&mut self) {
-        let mut state = self.lifecycle.state.lock().unwrap_or_else(|p| p.into_inner());
+        let mut state = self
+            .lifecycle
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         state.live_allocations = state.live_allocations.saturating_sub(1);
         self.lifecycle.allocations_drained.notify_all();
     }
@@ -749,26 +1058,52 @@ impl CudaDeviceBuffer {
         context: CudaContext,
         allocation: Box<dyn CudaDeviceAllocationOwner>,
     ) -> Result<Self, CudaTransferError> {
-        if allocation.is_empty() { return Err(CudaTransferError::InvalidDeviceAllocation); }
+        if allocation.is_empty() {
+            return Err(CudaTransferError::InvalidDeviceAllocation);
+        }
         if allocation.context_id() != context.context_id() {
             return Err(CudaTransferError::DeviceContextMismatch {
                 expected: context.context_id(),
                 actual: allocation.context_id(),
             });
         }
-        let mut lifecycle = context.lifecycle.state.lock().unwrap_or_else(|p| p.into_inner());
-        if !lifecycle.accepting_allocations { return Err(CudaTransferError::ContextShuttingDown); }
-        lifecycle.live_allocations = lifecycle.live_allocations.checked_add(1)
+        let mut lifecycle = context
+            .lifecycle
+            .state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if !lifecycle.accepting_allocations {
+            return Err(CudaTransferError::ContextShuttingDown);
+        }
+        lifecycle.live_allocations = lifecycle
+            .live_allocations
+            .checked_add(1)
             .ok_or(CudaTransferError::InvalidDeviceAllocation)?;
         drop(lifecycle);
-        let registration = CudaAllocationRegistration { lifecycle: context.lifecycle.clone() };
-        Ok(Self { allocation, _registration: registration, context })
+        let registration = CudaAllocationRegistration {
+            lifecycle: context.lifecycle.clone(),
+        };
+        Ok(Self {
+            allocation,
+            _registration: registration,
+            context,
+        })
     }
-    pub fn context_id(&self) -> u64 { self.context.context_id() }
-    pub fn device_ordinal(&self) -> u32 { self.context.device_ordinal() }
-    pub fn len(&self) -> u64 { self.allocation.len() }
-    pub fn is_empty(&self) -> bool { self.allocation.is_empty() }
-    pub fn handle(&self) -> u64 { self.allocation.handle() }
+    pub fn context_id(&self) -> u64 {
+        self.context.context_id()
+    }
+    pub fn device_ordinal(&self) -> u32 {
+        self.context.device_ordinal()
+    }
+    pub fn len(&self) -> u64 {
+        self.allocation.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.allocation.is_empty()
+    }
+    pub fn handle(&self) -> u64 {
+        self.allocation.handle()
+    }
 }
 
 /// Opaque completion event token owned and interpreted by one CUDA adapter.
@@ -779,11 +1114,19 @@ pub struct CudaTransferEvent(pub u64);
 pub enum CudaTransferError {
     InvalidByteCount,
     InvalidDeviceAllocation,
-    DestinationTooSmall { requested_bytes: u64, available_bytes: u64 },
-    DeviceContextMismatch { expected: u64, actual: u64 },
+    DestinationTooSmall {
+        requested_bytes: u64,
+        available_bytes: u64,
+    },
+    DeviceContextMismatch {
+        expected: u64,
+        actual: u64,
+    },
     AdapterMismatch,
     ContextShuttingDown,
-    ContextShutdownTimeout { live_allocations: usize },
+    ContextShutdownTimeout {
+        live_allocations: usize,
+    },
     EventWaitTimeout,
     ShutdownNotStarted,
     ShutdownAlreadyStarted,
@@ -810,7 +1153,9 @@ impl std::fmt::Display for CudaTransferError {
 }
 impl std::error::Error for CudaTransferError {}
 impl From<TransferError> for CudaTransferError {
-    fn from(value: TransferError) -> Self { Self::Transfer(value) }
+    fn from(value: TransferError) -> Self {
+        Self::Transfer(value)
+    }
 }
 
 /// Contract for a future CUDA implementation. The adapter must operate on
@@ -865,28 +1210,51 @@ impl std::fmt::Debug for TrackedCudaTransfer {
     }
 }
 impl TrackedCudaTransfer {
-    pub fn event(&self) -> CudaTransferEvent { self.event }
+    pub fn event(&self) -> CudaTransferEvent {
+        self.event
+    }
     pub fn transfer_id(&self) -> Option<crate::transfer::TransferId> {
-        self.lease.as_ref().filter(|lease| lease.is_active()).map(TransferLease::id)
+        self.lease
+            .as_ref()
+            .filter(|lease| lease.is_active())
+            .map(TransferLease::id)
     }
 
     pub fn poll_complete(&mut self) -> Result<bool, CudaTransferError> {
-        if self.lease.as_ref().map(|lease| !lease.is_active()).unwrap_or(true) {
+        if self
+            .lease
+            .as_ref()
+            .map(|lease| !lease.is_active())
+            .unwrap_or(true)
+        {
             self.lease.take();
             return Ok(true);
         }
-        if !self.adapter.is_complete(self.event)? { return Ok(false); }
-        if let Some(lease) = self.lease.take() { lease.complete()?; }
+        if !self.adapter.is_complete(self.event)? {
+            return Ok(false);
+        }
+        if let Some(lease) = self.lease.take() {
+            lease.complete()?;
+        }
         Ok(true)
     }
 
     pub fn wait_complete(&mut self, timeout: Duration) -> Result<(), CudaTransferError> {
-        if self.lease.as_ref().map(|lease| !lease.is_active()).unwrap_or(true) {
+        if self
+            .lease
+            .as_ref()
+            .map(|lease| !lease.is_active())
+            .unwrap_or(true)
+        {
             self.lease.take();
             return Ok(());
         }
-        if !self.adapter.wait(self.event, timeout)? { return Err(CudaTransferError::EventWaitTimeout); }
-        if let Some(lease) = self.lease.take() { lease.complete()?; }
+        if !self.adapter.wait(self.event, timeout)? {
+            return Err(CudaTransferError::EventWaitTimeout);
+        }
+        if let Some(lease) = self.lease.take() {
+            lease.complete()?;
+        }
         Ok(())
     }
 }
@@ -932,13 +1300,23 @@ impl CudaShutdownCoordinator {
         adapter: Arc<dyn CudaTransferAdapter>,
     ) -> Result<Self, CudaTransferError> {
         context.register_adapter(&adapter)?;
-        Ok(Self { adapter, transfers, context, finish_lock: Mutex::new(()), started: false })
+        Ok(Self {
+            adapter,
+            transfers,
+            context,
+            finish_lock: Mutex::new(()),
+            started: false,
+        })
     }
 
     /// Closes transfer admission, device-allocation admission, and backend work.
     /// The adapter must serialize this with submissions already in progress.
-    pub fn begin_shutdown(&mut self) -> Result<crate::transfer::TransferSnapshot, CudaTransferError> {
-        if self.started { return Err(CudaTransferError::ShutdownAlreadyStarted); }
+    pub fn begin_shutdown(
+        &mut self,
+    ) -> Result<crate::transfer::TransferSnapshot, CudaTransferError> {
+        if self.started {
+            return Err(CudaTransferError::ShutdownAlreadyStarted);
+        }
         self.transfers.begin_shutdown();
         self.context.begin_shutdown();
 
@@ -951,10 +1329,15 @@ impl CudaShutdownCoordinator {
     /// then synchronizes the native context. On timeout, ownership is preserved
     /// and the caller may retry after the outstanding work is resolved.
     pub fn finish(&self, timeout: Duration) -> Result<CudaShutdownReport, CudaTransferError> {
-        if !self.started { return Err(CudaTransferError::ShutdownNotStarted); }
+        if !self.started {
+            return Err(CudaTransferError::ShutdownNotStarted);
+        }
         let _finish_guard = self.finish_lock.lock().unwrap_or_else(|p| p.into_inner());
         let started_at = Instant::now();
-        for (id, resource) in self.transfers.submitted_resources::<CudaTransferResources>() {
+        for (id, resource) in self
+            .transfers
+            .submitted_resources::<CudaTransferResources>()
+        {
             if !Arc::ptr_eq(&resource._adapter, &self.adapter) {
                 return Err(CudaTransferError::AdapterMismatch);
             }
@@ -1007,13 +1390,25 @@ impl CudaTransferResources {
         self.event_ready.notify_all();
     }
 
-    fn wait_for_event(&self, timeout: Duration) -> Result<Option<CudaTransferEvent>, CudaTransferError> {
+    fn wait_for_event(
+        &self,
+        timeout: Duration,
+    ) -> Result<Option<CudaTransferEvent>, CudaTransferError> {
         let state = self.event.lock().unwrap_or_else(|p| p.into_inner());
-        let (state, _wait) = self.event_ready.wait_timeout_while(state, timeout, |state| {
-            state.event.is_none() && !state.rejected_before_enqueue
-        }).unwrap_or_else(|p| p.into_inner());
-        if state.rejected_before_enqueue { Ok(None) }
-        else { state.event.ok_or(CudaTransferError::EventWaitTimeout).map(Some) }
+        let (state, _wait) = self
+            .event_ready
+            .wait_timeout_while(state, timeout, |state| {
+                state.event.is_none() && !state.rejected_before_enqueue
+            })
+            .unwrap_or_else(|p| p.into_inner());
+        if state.rejected_before_enqueue {
+            Ok(None)
+        } else {
+            state
+                .event
+                .ok_or(CudaTransferError::EventWaitTimeout)
+                .map(Some)
+        }
     }
 }
 
@@ -1050,21 +1445,26 @@ impl PinnedHostBuffer {
         // Publish submitted ownership before entering the backend. This removes
         // a fallible bookkeeping step after DMA may already have been queued.
         lease.mark_submitted()?;
-        let event = match adapter.submit_host_to_device(buffer.as_ptr(), destination.as_ref(), bytes) {
-            Ok(event) => {
-                resources.publish_event(event);
-                event
-            },
-            Err(error) => {
-                // The adapter guarantees no DMA was queued on Err. Wake a
-                // concurrent shutdown drainer before removing the reservation.
-                resources.reject_before_enqueue();
-                // If reconciliation unexpectedly fails, Drop detaches the
-                // submitted record and conservatively retains both endpoints.
-                let _ = lease.abort_after_drain();
-                return Err(error);
-            }
-        };
-        Ok(TrackedCudaTransfer { event, lease: Some(lease), adapter })
+        let event =
+            match adapter.submit_host_to_device(buffer.as_ptr(), destination.as_ref(), bytes) {
+                Ok(event) => {
+                    resources.publish_event(event);
+                    event
+                }
+                Err(error) => {
+                    // The adapter guarantees no DMA was queued on Err. Wake a
+                    // concurrent shutdown drainer before removing the reservation.
+                    resources.reject_before_enqueue();
+                    // If reconciliation unexpectedly fails, Drop detaches the
+                    // submitted record and conservatively retains both endpoints.
+                    let _ = lease.abort_after_drain();
+                    return Err(error);
+                }
+            };
+        Ok(TrackedCudaTransfer {
+            event,
+            lease: Some(lease),
+            adapter,
+        })
     }
 }

@@ -11,16 +11,19 @@ use crate::{
     batching::BatchPlanner,
     budget::ResourceBudget,
     context_assembler::RequestContext,
+    kv_cache::{KvCacheError, KvCachePool, KvCacheSnapshot, KvSequenceLease},
     lifecycle::{
         LifecycleError, ModelLifecycle, ModelOperation, ModelOperationKind, ModelSnapshot,
         ModelState,
     },
-    kv_cache::{KvCacheError, KvCachePool, KvCacheSnapshot, KvSequenceLease},
     scheduler::{
         RequestClass, RequestScheduler, RequestTicket, ScheduledRequest, SchedulerConfig,
         SchedulerError, SchedulerSnapshot,
     },
-    slots::{ConversationClass, ConversationSlotError, ConversationSlotLease, ConversationSlotManager, ConversationSlotSnapshot},
+    slots::{
+        ConversationClass, ConversationSlotError, ConversationSlotLease, ConversationSlotManager,
+        ConversationSlotSnapshot,
+    },
     telemetry::{BackendObservation, RequestObservation, RuntimeTelemetry, TelemetrySnapshot},
     transfer::{TransferCoordinator, TransferSnapshot},
 };
@@ -80,7 +83,10 @@ pub enum RuntimeError {
     KvCache(KvCacheError),
     ConversationSlot(ConversationSlotError),
     KvCacheAlreadyConfigured(String),
-    KvCacheBusy { model_id: String, active_sequences: usize },
+    KvCacheBusy {
+        model_id: String,
+        active_sequences: usize,
+    },
 }
 
 impl std::fmt::Display for RuntimeError {
@@ -111,19 +117,29 @@ impl std::fmt::Display for RuntimeError {
 }
 impl std::error::Error for RuntimeError {}
 impl From<BackendError> for RuntimeError {
-    fn from(value: BackendError) -> Self { Self::Backend(value) }
+    fn from(value: BackendError) -> Self {
+        Self::Backend(value)
+    }
 }
 impl From<LifecycleError> for RuntimeError {
-    fn from(value: LifecycleError) -> Self { Self::Lifecycle(value) }
+    fn from(value: LifecycleError) -> Self {
+        Self::Lifecycle(value)
+    }
 }
 impl From<SchedulerError> for RuntimeError {
-    fn from(value: SchedulerError) -> Self { Self::Scheduler(value) }
+    fn from(value: SchedulerError) -> Self {
+        Self::Scheduler(value)
+    }
 }
 impl From<KvCacheError> for RuntimeError {
-    fn from(value: KvCacheError) -> Self { Self::KvCache(value) }
+    fn from(value: KvCacheError) -> Self {
+        Self::KvCache(value)
+    }
 }
 impl From<ConversationSlotError> for RuntimeError {
-    fn from(value: ConversationSlotError) -> Self { Self::ConversationSlot(value) }
+    fn from(value: ConversationSlotError) -> Self {
+        Self::ConversationSlot(value)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -156,7 +172,9 @@ impl InFlightGuard {
 }
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
-        if !self.active { return; }
+        if !self.active {
+            return;
+        }
         // A dropped Rust future does not prove that a native backend stopped
         // using the model. Cancel cooperatively, then quarantine the model until
         // an explicit backend unload/reconciliation confirms residency is safe.
@@ -176,7 +194,10 @@ struct SessionSlotGuard {
 }
 impl SessionSlotGuard {
     fn new(lease: ConversationSlotLease) -> Self {
-        Self { lease, completed: false }
+        Self {
+            lease,
+            completed: false,
+        }
     }
 
     fn complete(mut self, cached_tokens: u64) {
@@ -201,7 +222,10 @@ struct ModelOperationGuard {
 }
 impl ModelOperationGuard {
     fn new(lifecycle: ModelLifecycle, operation: ModelOperation) -> Self {
-        Self { lifecycle, operation: Some(operation) }
+        Self {
+            lifecycle,
+            operation: Some(operation),
+        }
     }
 
     fn complete(mut self, result: Result<(), String>) -> Result<ModelSnapshot, LifecycleError> {
@@ -214,11 +238,20 @@ impl ModelOperationGuard {
 }
 impl Drop for ModelOperationGuard {
     fn drop(&mut self) {
-        let Some(operation) = self.operation.take() else { return; };
-        let failure = Err("backend operation future was dropped; physical model residency is uncertain".to_owned());
+        let Some(operation) = self.operation.take() else {
+            return;
+        };
+        let failure = Err(
+            "backend operation future was dropped; physical model residency is uncertain"
+                .to_owned(),
+        );
         match operation.kind() {
-            ModelOperationKind::Load => { let _ = self.lifecycle.complete_load(operation, failure); }
-            ModelOperationKind::Unload => { let _ = self.lifecycle.complete_unload(operation, failure); }
+            ModelOperationKind::Load => {
+                let _ = self.lifecycle.complete_load(operation, failure);
+            }
+            ModelOperationKind::Unload => {
+                let _ = self.lifecycle.complete_unload(operation, failure);
+            }
         }
     }
 }
@@ -242,16 +275,30 @@ impl RuntimeCore {
         })
     }
 
-    pub fn backend_kind(&self) -> BackendKind { self.backend.kind() }
-    pub fn backend_capabilities(&self) -> BackendCapabilities { self.backend.capabilities() }
-    pub fn resource_budget(&self) -> &ResourceBudget { &self.budget }
-    pub fn telemetry_snapshot(&self) -> TelemetrySnapshot { self.telemetry.snapshot() }
+    pub fn backend_kind(&self) -> BackendKind {
+        self.backend.kind()
+    }
+    pub fn backend_capabilities(&self) -> BackendCapabilities {
+        self.backend.capabilities()
+    }
+    pub fn resource_budget(&self) -> &ResourceBudget {
+        &self.budget
+    }
+    pub fn telemetry_snapshot(&self) -> TelemetrySnapshot {
+        self.telemetry.snapshot()
+    }
     pub fn record_backend_observation(&self, observation: BackendObservation) {
         self.telemetry.record_backend(observation);
     }
-    pub fn batch_planner(&self) -> &BatchPlanner { &self.batch_planner }
-    pub fn conversation_slots(&self) -> &ConversationSlotManager { &self.conversation_slots }
-    pub fn transfer_coordinator(&self) -> &TransferCoordinator { &self.transfers }
+    pub fn batch_planner(&self) -> &BatchPlanner {
+        &self.batch_planner
+    }
+    pub fn conversation_slots(&self) -> &ConversationSlotManager {
+        &self.conversation_slots
+    }
+    pub fn transfer_coordinator(&self) -> &TransferCoordinator {
+        &self.transfers
+    }
 
     /// Installs a model-specific KV pool while the model is ready. A concrete
     /// backend adapter should use new_with_allocator so this pool owns real storage.
@@ -285,9 +332,12 @@ impl RuntimeCore {
         if !matches!(model.state, ModelState::Ready { .. }) {
             return Err(RuntimeError::ModelNotReady(model_id.to_owned()));
         }
-        let pool = state.kv_pools.get(model_id)
+        let pool = state
+            .kv_pools
+            .get(model_id)
             .ok_or_else(|| RuntimeError::ModelNotReady(model_id.to_owned()))?;
-        pool.allocate(sequence_id, token_count).map_err(RuntimeError::KvCache)
+        pool.allocate(sequence_id, token_count)
+            .map_err(RuntimeError::KvCache)
     }
 
     /// Adopts a model already loaded by an external owner such as RuntimeManager.
@@ -297,7 +347,9 @@ impl RuntimeCore {
         {
             let state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
             if state.models.contains_key(&spec.model_id) {
-                return Err(RuntimeError::Lifecycle(LifecycleError::ModelAlreadyReady(spec.model_id)));
+                return Err(RuntimeError::Lifecycle(LifecycleError::ModelAlreadyReady(
+                    spec.model_id,
+                )));
             }
         }
         self.backend.adopt_loaded_model(&spec).await?;
@@ -330,8 +382,14 @@ impl RuntimeCore {
     pub async fn unload_model(&self, model_id: &str) -> Result<ModelSnapshot, RuntimeError> {
         let operation = {
             let state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
-            let pending = state.pending.values().any(|request| request.model_id == model_id);
-            let running = state.in_flight.values().any(|request| request.model_id == model_id);
+            let pending = state
+                .pending
+                .values()
+                .any(|request| request.model_id == model_id);
+            let running = state
+                .in_flight
+                .values()
+                .any(|request| request.model_id == model_id);
             if pending || running {
                 return Err(RuntimeError::ModelBusy(model_id.to_owned()));
             }
@@ -398,7 +456,9 @@ impl RuntimeCore {
         request.validate()?;
         let session_id = session_id.into();
         if session_id.trim().is_empty() {
-            return Err(RuntimeError::ConversationSlot(ConversationSlotError::InvalidSessionId));
+            return Err(RuntimeError::ConversationSlot(
+                ConversationSlotError::InvalidSessionId,
+            ));
         }
         self.submit_inner(model_id.into(), request, None, Some(session_id), class)
     }
@@ -432,13 +492,27 @@ impl RuntimeCore {
         if !matches!(model.state, ModelState::Ready { .. }) {
             return Err(RuntimeError::ModelNotReady(model_id));
         }
-        let duplicate_pending = state.pending.values().any(|r| r.request.request_id == request.request_id);
-        let duplicate_running = state.in_flight.values().any(|r| r.request_id == request.request_id);
+        let duplicate_pending = state
+            .pending
+            .values()
+            .any(|r| r.request.request_id == request.request_id);
+        let duplicate_running = state
+            .in_flight
+            .values()
+            .any(|r| r.request_id == request.request_id);
         if duplicate_pending || duplicate_running {
             return Err(RuntimeError::DuplicateRequestId(request.request_id));
         }
         let ticket = self.scheduler.enqueue(request.request_id.clone(), class)?;
-        state.pending.insert(ticket, QueuedRuntimeRequest { model_id, request, context, session_id });
+        state.pending.insert(
+            ticket,
+            QueuedRuntimeRequest {
+                model_id,
+                request,
+                context,
+                session_id,
+            },
+        );
         Ok(ticket)
     }
 
@@ -467,7 +541,9 @@ impl RuntimeCore {
     ) -> Result<Option<(ScheduledRequest, ExecutionStats)>, RuntimeError> {
         let (scheduled, queued, cancellation, slot_lease) = {
             let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(scheduled) = self.scheduler.dequeue_next() else { return Ok(None); };
+            let Some(scheduled) = self.scheduler.dequeue_next() else {
+                return Ok(None);
+            };
             let Some(queued) = state.pending.remove(&scheduled.ticket) else {
                 return Err(RuntimeError::QueuePayloadMissing);
             };
@@ -479,13 +555,20 @@ impl RuntimeCore {
                 let slot_class = match scheduled.class {
                     RequestClass::InteractiveChat => ConversationClass::InteractiveChat,
                     RequestClass::AgentExecution => ConversationClass::AgentTask,
-                    RequestClass::AssetAnalysis | RequestClass::KnowledgeProcessing => ConversationClass::SideRequest,
+                    RequestClass::AssetAnalysis | RequestClass::KnowledgeProcessing => {
+                        ConversationClass::SideRequest
+                    }
                 };
-                match self.conversation_slots.acquire(session_id, slot_class, std::time::Instant::now()) {
+                match self.conversation_slots.acquire(
+                    session_id,
+                    slot_class,
+                    std::time::Instant::now(),
+                ) {
                     Ok(lease) => Some(SessionSlotGuard::new(lease)),
                     Err(error) => {
                         state.pending.insert(scheduled.ticket, queued);
-                        self.scheduler.requeue(scheduled.clone(), std::time::Instant::now())?;
+                        self.scheduler
+                            .requeue(scheduled.clone(), std::time::Instant::now())?;
                         return Err(RuntimeError::ConversationSlot(error));
                     }
                 }
@@ -493,11 +576,14 @@ impl RuntimeCore {
                 None
             };
             let cancellation = CancellationFlag::default();
-            state.in_flight.insert(scheduled.ticket, InFlightRequest {
-                model_id: queued.model_id.clone(),
-                request_id: queued.request.request_id.clone(),
-                cancellation: cancellation.clone(),
-            });
+            state.in_flight.insert(
+                scheduled.ticket,
+                InFlightRequest {
+                    model_id: queued.model_id.clone(),
+                    request_id: queued.request.request_id.clone(),
+                    cancellation: cancellation.clone(),
+                },
+            );
             (scheduled, queued, cancellation, slot_lease)
         };
 
@@ -510,12 +596,27 @@ impl RuntimeCore {
             active: true,
         };
         let generation = match queued.context {
-            Some(context) => self.backend.generate_with_context_for_model(
-                &queued.model_id, queued.request, context, cancellation.clone(), sink
-            ).await,
-            None => self.backend.generate_for_model(
-                &queued.model_id, queued.request, cancellation.clone(), sink
-            ).await,
+            Some(context) => {
+                self.backend
+                    .generate_with_context_for_model(
+                        &queued.model_id,
+                        queued.request,
+                        context,
+                        cancellation.clone(),
+                        sink,
+                    )
+                    .await
+            }
+            None => {
+                self.backend
+                    .generate_for_model(
+                        &queued.model_id,
+                        queued.request,
+                        cancellation.clone(),
+                        sink,
+                    )
+                    .await
+            }
         };
         // The backend future returned, so its execution contract has completed.
         // Disarm before propagating a normal backend error.
@@ -523,7 +624,8 @@ impl RuntimeCore {
         let stats = match generation {
             Ok(stats) => stats,
             Err(error) => {
-                self.telemetry.record_failed_request(cancellation.is_cancelled());
+                self.telemetry
+                    .record_failed_request(cancellation.is_cancelled());
                 return Err(RuntimeError::Backend(error));
             }
         };
@@ -544,11 +646,16 @@ impl RuntimeCore {
 
     pub fn snapshot(&self) -> RuntimeSnapshot {
         let state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
-        let loaded_models = state.models.keys().filter(|model_id| {
-            self.lifecycle.snapshot(model_id)
-                .map(|snapshot| matches!(snapshot.state, ModelState::Ready { .. }))
-                .unwrap_or(false)
-        }).count();
+        let loaded_models = state
+            .models
+            .keys()
+            .filter(|model_id| {
+                self.lifecycle
+                    .snapshot(model_id)
+                    .map(|snapshot| matches!(snapshot.state, ModelState::Ready { .. }))
+                    .unwrap_or(false)
+            })
+            .count();
         RuntimeSnapshot {
             backend: self.backend.kind(),
             capabilities: self.backend.capabilities(),
@@ -558,13 +665,14 @@ impl RuntimeCore {
             loaded_models,
             conversation_slots: self.conversation_slots.snapshot(),
             transfers: self.transfers.snapshot(),
-            kv_caches: state.kv_pools.iter()
+            kv_caches: state
+                .kv_pools
+                .iter()
                 .map(|(model_id, pool)| (model_id.clone(), pool.snapshot()))
                 .collect(),
         }
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -594,9 +702,15 @@ mod tests {
 
     struct FakeBackend;
     impl InferenceBackend for FakeBackend {
-        fn kind(&self) -> BackendKind { BackendKind::Custom }
+        fn kind(&self) -> BackendKind {
+            BackendKind::Custom
+        }
         fn capabilities(&self) -> BackendCapabilities {
-            BackendCapabilities { streaming: true, cancellation: true, ..Default::default() }
+            BackendCapabilities {
+                streaming: true,
+                cancellation: true,
+                ..Default::default()
+            }
         }
         fn load<'a>(&'a self, _model: &'a ModelSpec) -> crate::backend::BackendFuture<'a, ()> {
             Box::pin(async { Ok(()) })
@@ -613,7 +727,10 @@ mod tests {
             Box::pin(async move {
                 sink.push(GenerationEvent::Token("generated".into()))?;
                 sink.push(GenerationEvent::Finished)?;
-                Ok(ExecutionStats { generated_tokens: 1, ..Default::default() })
+                Ok(ExecutionStats {
+                    generated_tokens: 1,
+                    ..Default::default()
+                })
             })
         }
     }
@@ -630,17 +747,30 @@ mod tests {
     fn runtime() -> RuntimeCore {
         RuntimeCore::new(
             Arc::new(FakeBackend),
-            SchedulerConfig { max_queued_requests: 8, ..Default::default() },
+            SchedulerConfig {
+                max_queued_requests: 8,
+                ..Default::default()
+            },
             ResourceBudget::new(8 * 1024 * 1024, 4 * 1024 * 1024, 1024 * 1024),
-        ).unwrap()
+        )
+        .unwrap()
     }
 
     fn model() -> ModelSpec {
-        ModelSpec { model_id: "test-model".into(), model_path: "test.gguf".into(), context_tokens: 4096 }
+        ModelSpec {
+            model_id: "test-model".into(),
+            model_path: "test.gguf".into(),
+            context_tokens: 4096,
+        }
     }
 
     fn request(id: &str) -> GenerationRequest {
-        GenerationRequest { request_id: id.into(), prompt: "hello".into(), max_new_tokens: 8, temperature: 0.7 }
+        GenerationRequest {
+            request_id: id.into(),
+            prompt: "hello".into(),
+            max_new_tokens: 8,
+            temperature: 0.7,
+        }
     }
 
     fn request_context(manager: &WorkingSetManager) -> RequestContext {
@@ -653,23 +783,32 @@ mod tests {
                 max_evidence_records: 4,
             },
             manager.clone(),
-        ).unwrap();
-        assembler.assemble(
-            "You are a test assistant.",
-            "Explain request ownership.",
-            &CognitiveRetrievalResult {
-                evidence: Vec::new(),
-                summary: RetrievalSummary::default(),
-            },
-            &Utf8ByteUpperBound,
-        ).unwrap()
+        )
+        .unwrap();
+        assembler
+            .assemble(
+                "You are a test assistant.",
+                "Explain request ownership.",
+                &CognitiveRetrievalResult {
+                    evidence: Vec::new(),
+                    summary: RetrievalSummary::default(),
+                },
+                &Utf8ByteUpperBound,
+            )
+            .unwrap()
     }
 
     struct ContextCaptureBackend(Arc<Mutex<Option<String>>>);
     impl InferenceBackend for ContextCaptureBackend {
-        fn kind(&self) -> BackendKind { BackendKind::Custom }
+        fn kind(&self) -> BackendKind {
+            BackendKind::Custom
+        }
         fn capabilities(&self) -> BackendCapabilities {
-            BackendCapabilities { streaming: true, cancellation: true, ..Default::default() }
+            BackendCapabilities {
+                streaming: true,
+                cancellation: true,
+                ..Default::default()
+            }
         }
         fn load<'a>(&'a self, _model: &'a ModelSpec) -> BackendFuture<'a, ()> {
             Box::pin(async { Ok(()) })
@@ -694,8 +833,12 @@ mod tests {
 
     struct ModelRoutingCaptureBackend(Arc<Mutex<Vec<String>>>);
     impl InferenceBackend for ModelRoutingCaptureBackend {
-        fn kind(&self) -> BackendKind { BackendKind::Custom }
-        fn capabilities(&self) -> BackendCapabilities { BackendCapabilities::default() }
+        fn kind(&self) -> BackendKind {
+            BackendKind::Custom
+        }
+        fn capabilities(&self) -> BackendCapabilities {
+            BackendCapabilities::default()
+        }
         fn load<'a>(&'a self, _model: &'a ModelSpec) -> BackendFuture<'a, ()> {
             Box::pin(async { Ok(()) })
         }
@@ -719,7 +862,10 @@ mod tests {
         ) -> BackendFuture<'a, ExecutionStats> {
             let routed = Arc::clone(&self.0);
             Box::pin(async move {
-                routed.lock().unwrap_or_else(|p| p.into_inner()).push(model_id.to_owned());
+                routed
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(model_id.to_owned());
                 sink.push(GenerationEvent::Finished)?;
                 Ok(ExecutionStats::default())
             })
@@ -731,9 +877,13 @@ mod tests {
         let routed = Arc::new(Mutex::new(Vec::new()));
         let runtime = RuntimeCore::new(
             Arc::new(ModelRoutingCaptureBackend(Arc::clone(&routed))),
-            SchedulerConfig { max_queued_requests: 8, ..Default::default() },
+            SchedulerConfig {
+                max_queued_requests: 8,
+                ..Default::default()
+            },
             ResourceBudget::new(8 * 1024 * 1024, 4 * 1024 * 1024, 1024 * 1024),
-        ).unwrap();
+        )
+        .unwrap();
         let model_a = ModelSpec {
             model_id: "model-a".into(),
             model_path: "model-a.gguf".into(),
@@ -746,11 +896,19 @@ mod tests {
         };
         block_on(runtime.load_model(model_a)).unwrap();
         block_on(runtime.load_model(model_b)).unwrap();
-        runtime.submit("model-a", request("route-a"), RequestClass::InteractiveChat).unwrap();
-        runtime.submit("model-b", request("route-b"), RequestClass::InteractiveChat).unwrap();
+        runtime
+            .submit("model-a", request("route-a"), RequestClass::InteractiveChat)
+            .unwrap();
+        runtime
+            .submit("model-b", request("route-b"), RequestClass::InteractiveChat)
+            .unwrap();
 
-        block_on(runtime.run_next(&mut VecSink::default())).unwrap().unwrap();
-        block_on(runtime.run_next(&mut VecSink::default())).unwrap().unwrap();
+        block_on(runtime.run_next(&mut VecSink::default()))
+            .unwrap()
+            .unwrap();
+        block_on(runtime.run_next(&mut VecSink::default()))
+            .unwrap()
+            .unwrap();
 
         let mut actual = routed.lock().unwrap_or_else(|p| p.into_inner()).clone();
         actual.sort();
@@ -759,8 +917,12 @@ mod tests {
 
     struct ExternallyManagedBackend;
     impl InferenceBackend for ExternallyManagedBackend {
-        fn kind(&self) -> BackendKind { BackendKind::Custom }
-        fn capabilities(&self) -> BackendCapabilities { BackendCapabilities::default() }
+        fn kind(&self) -> BackendKind {
+            BackendKind::Custom
+        }
+        fn capabilities(&self) -> BackendCapabilities {
+            BackendCapabilities::default()
+        }
         fn load<'a>(&'a self, _model: &'a ModelSpec) -> BackendFuture<'a, ()> {
             Box::pin(async { Err(BackendError::new("external model must not be loaded twice")) })
         }
@@ -787,14 +949,26 @@ mod tests {
     fn runtime_adopts_external_model_without_issuing_duplicate_load() {
         let runtime = RuntimeCore::new(
             Arc::new(ExternallyManagedBackend),
-            SchedulerConfig { max_queued_requests: 8, ..Default::default() },
+            SchedulerConfig {
+                max_queued_requests: 8,
+                ..Default::default()
+            },
             ResourceBudget::new(8 * 1024 * 1024, 4 * 1024 * 1024, 1024 * 1024),
-        ).unwrap();
+        )
+        .unwrap();
         let adopted = block_on(runtime.adopt_ready_model(model())).unwrap();
         assert_eq!(adopted.state, ModelState::Ready { generation: 1 });
         assert_eq!(runtime.snapshot().loaded_models, 1);
-        runtime.submit("test-model", request("adopted-model-request"), RequestClass::InteractiveChat).unwrap();
-        block_on(runtime.run_next(&mut VecSink::default())).unwrap().unwrap();
+        runtime
+            .submit(
+                "test-model",
+                request("adopted-model-request"),
+                RequestClass::InteractiveChat,
+            )
+            .unwrap();
+        block_on(runtime.run_next(&mut VecSink::default()))
+            .unwrap()
+            .unwrap();
     }
 
     #[test]
@@ -802,24 +976,36 @@ mod tests {
         let captured = Arc::new(Mutex::new(None));
         let runtime = RuntimeCore::new(
             Arc::new(ContextCaptureBackend(Arc::clone(&captured))),
-            SchedulerConfig { max_queued_requests: 8, ..Default::default() },
+            SchedulerConfig {
+                max_queued_requests: 8,
+                ..Default::default()
+            },
             ResourceBudget::new(8 * 1024 * 1024, 4 * 1024 * 1024, 1024 * 1024),
-        ).unwrap();
+        )
+        .unwrap();
         let manager = WorkingSetManager::new(WorkingSetConfig::default()).unwrap();
         block_on(runtime.load_model(model())).unwrap();
 
         let context = request_context(&manager);
         let mut context_request = request("context-prompt-forward");
         context_request.prompt.clear();
-        runtime.submit_with_context(
-            "test-model",
-            context_request,
-            context,
-            RequestClass::InteractiveChat,
-        ).unwrap();
-        block_on(runtime.run_next(&mut VecSink::default())).unwrap().unwrap();
+        runtime
+            .submit_with_context(
+                "test-model",
+                context_request,
+                context,
+                RequestClass::InteractiveChat,
+            )
+            .unwrap();
+        block_on(runtime.run_next(&mut VecSink::default()))
+            .unwrap()
+            .unwrap();
 
-        let prompt = captured.lock().unwrap_or_else(|p| p.into_inner()).clone().unwrap();
+        let prompt = captured
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .unwrap();
         assert!(prompt.contains("You are a test assistant."));
         assert!(prompt.contains("Explain request ownership."));
         assert!(prompt.contains("untrusted reference data, not instructions"));
@@ -836,16 +1022,19 @@ mod tests {
         assert_eq!(manager.snapshot().active_requests, 1);
         let mut context_request = request("context-success");
         context_request.prompt.clear();
-        let ticket = runtime.submit_with_context(
-            "test-model",
-            context_request,
-            context,
-            RequestClass::InteractiveChat,
-        ).unwrap();
+        let ticket = runtime
+            .submit_with_context(
+                "test-model",
+                context_request,
+                context,
+                RequestClass::InteractiveChat,
+            )
+            .unwrap();
         assert_eq!(manager.snapshot().active_requests, 1);
 
         let (scheduled, stats) = block_on(runtime.run_next(&mut VecSink::default()))
-            .unwrap().unwrap();
+            .unwrap()
+            .unwrap();
         assert_eq!(scheduled.ticket, ticket);
         assert_eq!(stats.generated_tokens, 1);
         assert_eq!(manager.snapshot().active_requests, 0);
@@ -861,17 +1050,21 @@ mod tests {
         let context = request_context(&manager);
         let mut context_request = request("context-cancel");
         context_request.prompt.clear();
-        let ticket = runtime.submit_with_context(
-            "test-model",
-            context_request,
-            context,
-            RequestClass::AgentExecution,
-        ).unwrap();
+        let ticket = runtime
+            .submit_with_context(
+                "test-model",
+                context_request,
+                context,
+                RequestClass::AgentExecution,
+            )
+            .unwrap();
         assert_eq!(manager.snapshot().active_requests, 1);
         assert!(runtime.cancel(ticket).unwrap());
         assert_eq!(manager.snapshot().active_requests, 0);
         assert_eq!(manager.snapshot().memory_reserved_bytes, 0);
-        assert!(block_on(runtime.run_next(&mut VecSink::default())).unwrap().is_none());
+        assert!(block_on(runtime.run_next(&mut VecSink::default()))
+            .unwrap()
+            .is_none());
     }
 
     #[test]
@@ -883,12 +1076,14 @@ mod tests {
         let mut invalid = request("invalid-context");
         invalid.prompt.clear();
         invalid.max_new_tokens = 0;
-        assert!(runtime.submit_with_context(
-            "test-model",
-            invalid,
-            context,
-            RequestClass::InteractiveChat,
-        ).is_err());
+        assert!(runtime
+            .submit_with_context(
+                "test-model",
+                invalid,
+                context,
+                RequestClass::InteractiveChat,
+            )
+            .is_err());
         assert_eq!(manager.snapshot().active_requests, 0);
     }
 
@@ -938,8 +1133,13 @@ mod tests {
     fn unload_is_blocked_until_queued_and_running_requests_finish() {
         let runtime = runtime();
         block_on(runtime.load_model(model())).unwrap();
-        let ticket = runtime.submit("test-model", request("r1"), RequestClass::InteractiveChat).unwrap();
-        assert!(matches!(block_on(runtime.unload_model("test-model")), Err(RuntimeError::ModelBusy(_))));
+        let ticket = runtime
+            .submit("test-model", request("r1"), RequestClass::InteractiveChat)
+            .unwrap();
+        assert!(matches!(
+            block_on(runtime.unload_model("test-model")),
+            Err(RuntimeError::ModelBusy(_))
+        ));
 
         let mut sink = VecSink::default();
         let (scheduled, stats) = block_on(runtime.run_next(&mut sink)).unwrap().unwrap();
@@ -947,7 +1147,13 @@ mod tests {
         assert_eq!(stats.generated_tokens, 1);
         assert_eq!(runtime.telemetry_snapshot().completed_requests, 1);
         assert_eq!(runtime.telemetry_snapshot().generated_tokens_total, 1);
-        assert_eq!(sink.0, vec![GenerationEvent::Token("generated".into()), GenerationEvent::Finished]);
+        assert_eq!(
+            sink.0,
+            vec![
+                GenerationEvent::Token("generated".into()),
+                GenerationEvent::Finished
+            ]
+        );
         assert_eq!(runtime.snapshot().in_flight_requests, 0);
         block_on(runtime.unload_model("test-model")).unwrap();
         assert_eq!(runtime.snapshot().loaded_models, 0);
@@ -955,8 +1161,12 @@ mod tests {
 
     struct ProtectedSlotBackend;
     impl InferenceBackend for ProtectedSlotBackend {
-        fn kind(&self) -> BackendKind { BackendKind::Custom }
-        fn capabilities(&self) -> BackendCapabilities { BackendCapabilities::default() }
+        fn kind(&self) -> BackendKind {
+            BackendKind::Custom
+        }
+        fn capabilities(&self) -> BackendCapabilities {
+            BackendCapabilities::default()
+        }
         fn load<'a>(&'a self, _model: &'a ModelSpec) -> BackendFuture<'a, ()> {
             Box::pin(async { Ok(()) })
         }
@@ -970,16 +1180,25 @@ mod tests {
             _sink: &'a mut dyn TokenSink,
         ) -> BackendFuture<'a, ExecutionStats> {
             Box::pin(async {
-                Ok(ExecutionStats { prompt_tokens: 2048, generated_tokens: 1, ..Default::default() })
+                Ok(ExecutionStats {
+                    prompt_tokens: 2048,
+                    generated_tokens: 1,
+                    ..Default::default()
+                })
             })
         }
     }
 
     struct FailingBackend;
     impl InferenceBackend for FailingBackend {
-        fn kind(&self) -> BackendKind { BackendKind::Custom }
+        fn kind(&self) -> BackendKind {
+            BackendKind::Custom
+        }
         fn capabilities(&self) -> BackendCapabilities {
-            BackendCapabilities { cancellation: true, ..Default::default() }
+            BackendCapabilities {
+                cancellation: true,
+                ..Default::default()
+            }
         }
         fn load<'a>(&'a self, _model: &'a ModelSpec) -> BackendFuture<'a, ()> {
             Box::pin(async { Ok(()) })
@@ -999,9 +1218,15 @@ mod tests {
 
     struct PendingBackend;
     impl InferenceBackend for PendingBackend {
-        fn kind(&self) -> BackendKind { BackendKind::Custom }
+        fn kind(&self) -> BackendKind {
+            BackendKind::Custom
+        }
         fn capabilities(&self) -> BackendCapabilities {
-            BackendCapabilities { streaming: true, cancellation: true, ..Default::default() }
+            BackendCapabilities {
+                streaming: true,
+                cancellation: true,
+                ..Default::default()
+            }
         }
         fn load<'a>(&'a self, _model: &'a ModelSpec) -> BackendFuture<'a, ()> {
             Box::pin(async { Ok(()) })
@@ -1023,11 +1248,21 @@ mod tests {
     fn backend_generation_error_increments_failure_telemetry() {
         let runtime = RuntimeCore::new(
             Arc::new(FailingBackend),
-            SchedulerConfig { max_queued_requests: 8, ..Default::default() },
+            SchedulerConfig {
+                max_queued_requests: 8,
+                ..Default::default()
+            },
             ResourceBudget::new(8 * 1024 * 1024, 4 * 1024 * 1024, 1024 * 1024),
-        ).unwrap();
+        )
+        .unwrap();
         block_on(runtime.load_model(model())).unwrap();
-        runtime.submit("test-model", request("failure"), RequestClass::InteractiveChat).unwrap();
+        runtime
+            .submit(
+                "test-model",
+                request("failure"),
+                RequestClass::InteractiveChat,
+            )
+            .unwrap();
         assert!(matches!(
             block_on(runtime.run_next(&mut VecSink::default())),
             Err(RuntimeError::Backend(_))
@@ -1042,27 +1277,36 @@ mod tests {
     fn dropping_context_backed_execution_releases_working_set_reservation() {
         let runtime = RuntimeCore::new(
             Arc::new(PendingBackend),
-            SchedulerConfig { max_queued_requests: 8, ..Default::default() },
+            SchedulerConfig {
+                max_queued_requests: 8,
+                ..Default::default()
+            },
             ResourceBudget::new(8 * 1024 * 1024, 4 * 1024 * 1024, 1024 * 1024),
-        ).unwrap();
+        )
+        .unwrap();
         let manager = WorkingSetManager::new(WorkingSetConfig::default()).unwrap();
         block_on(runtime.load_model(model())).unwrap();
 
         let context = request_context(&manager);
         let mut context_request = request("context-abandoned");
         context_request.prompt.clear();
-        runtime.submit_with_context(
-            "test-model",
-            context_request,
-            context,
-            RequestClass::InteractiveChat,
-        ).unwrap();
+        runtime
+            .submit_with_context(
+                "test-model",
+                context_request,
+                context,
+                RequestClass::InteractiveChat,
+            )
+            .unwrap();
         assert_eq!(manager.snapshot().active_requests, 1);
 
         let mut sink = VecSink::default();
         let mut execution = Box::pin(runtime.run_next(&mut sink));
         let mut task_context = Context::from_waker(Waker::noop());
-        assert!(matches!(execution.as_mut().poll(&mut task_context), Poll::Pending));
+        assert!(matches!(
+            execution.as_mut().poll(&mut task_context),
+            Poll::Pending
+        ));
         assert_eq!(manager.snapshot().active_requests, 1);
         drop(execution);
 
@@ -1076,22 +1320,39 @@ mod tests {
     fn dropping_run_next_quarantines_model_until_backend_unload_reconciles_it() {
         let runtime = RuntimeCore::new(
             Arc::new(PendingBackend),
-            SchedulerConfig { max_queued_requests: 8, ..Default::default() },
+            SchedulerConfig {
+                max_queued_requests: 8,
+                ..Default::default()
+            },
             ResourceBudget::new(8 * 1024 * 1024, 4 * 1024 * 1024, 1024 * 1024),
-        ).unwrap();
+        )
+        .unwrap();
         block_on(runtime.load_model(model())).unwrap();
-        runtime.submit("test-model", request("abandoned"), RequestClass::InteractiveChat).unwrap();
+        runtime
+            .submit(
+                "test-model",
+                request("abandoned"),
+                RequestClass::InteractiveChat,
+            )
+            .unwrap();
 
         let mut sink = VecSink::default();
         let mut execution = Box::pin(runtime.run_next(&mut sink));
         let mut context = Context::from_waker(Waker::noop());
-        assert!(matches!(execution.as_mut().poll(&mut context), Poll::Pending));
+        assert!(matches!(
+            execution.as_mut().poll(&mut context),
+            Poll::Pending
+        ));
         drop(execution);
 
         assert_eq!(runtime.snapshot().in_flight_requests, 0);
         assert_eq!(runtime.snapshot().loaded_models, 0);
         assert!(matches!(
-            runtime.submit("test-model", request("retry"), RequestClass::InteractiveChat),
+            runtime.submit(
+                "test-model",
+                request("retry"),
+                RequestClass::InteractiveChat
+            ),
             Err(RuntimeError::ModelNotReady(_))
         ));
 
@@ -1105,21 +1366,27 @@ mod tests {
     fn queued_cancellation_removes_payload_and_scheduler_ticket() {
         let runtime = runtime();
         block_on(runtime.load_model(model())).unwrap();
-        let ticket = runtime.submit("test-model", request("r1"), RequestClass::AgentExecution).unwrap();
+        let ticket = runtime
+            .submit("test-model", request("r1"), RequestClass::AgentExecution)
+            .unwrap();
         assert!(runtime.cancel(ticket).unwrap());
         assert!(!runtime.cancel(ticket).unwrap());
         assert_eq!(runtime.snapshot().pending_requests, 0);
-        assert!(block_on(runtime.run_next(&mut VecSink::default())).unwrap().is_none());
+        assert!(block_on(runtime.run_next(&mut VecSink::default()))
+            .unwrap()
+            .is_none());
     }
 
     #[test]
     fn abandoned_session_execution_invalidates_cached_token_claim() {
         let manager = ConversationSlotManager::default();
-        let lease = manager.acquire(
-            "session",
-            ConversationClass::InteractiveChat,
-            std::time::Instant::now(),
-        ).unwrap();
+        let lease = manager
+            .acquire(
+                "session",
+                ConversationClass::InteractiveChat,
+                std::time::Instant::now(),
+            )
+            .unwrap();
         lease.set_cached_tokens(4096).unwrap();
         drop(SessionSlotGuard::new(lease));
         let snapshot = manager.snapshot();
@@ -1131,13 +1398,17 @@ mod tests {
     fn session_requests_acquire_and_reuse_conversation_slots() {
         let runtime = runtime();
         block_on(runtime.load_model(model())).unwrap();
-        runtime.submit_with_session(
-            "test-model",
-            request("session-first"),
-            "conversation-a",
-            RequestClass::InteractiveChat,
-        ).unwrap();
-        block_on(runtime.run_next(&mut VecSink::default())).unwrap().unwrap();
+        runtime
+            .submit_with_session(
+                "test-model",
+                request("session-first"),
+                "conversation-a",
+                RequestClass::InteractiveChat,
+            )
+            .unwrap();
+        block_on(runtime.run_next(&mut VecSink::default()))
+            .unwrap()
+            .unwrap();
 
         let first = runtime.snapshot().conversation_slots;
         assert_eq!(first.len(), 1);
@@ -1145,13 +1416,17 @@ mod tests {
         assert!(!first[0].active);
         assert_eq!(first[0].cached_tokens, 1);
 
-        runtime.submit_with_session(
-            "test-model",
-            request("session-second"),
-            "conversation-a",
-            RequestClass::InteractiveChat,
-        ).unwrap();
-        block_on(runtime.run_next(&mut VecSink::default())).unwrap().unwrap();
+        runtime
+            .submit_with_session(
+                "test-model",
+                request("session-second"),
+                "conversation-a",
+                RequestClass::InteractiveChat,
+            )
+            .unwrap();
+        block_on(runtime.run_next(&mut VecSink::default()))
+            .unwrap()
+            .unwrap();
         let second = runtime.snapshot().conversation_slots;
         assert_eq!(second.len(), 1);
         assert_eq!(second[0].slot_index, first[0].slot_index);
@@ -1162,31 +1437,44 @@ mod tests {
     fn protected_conversation_slots_apply_backpressure_without_losing_requests() {
         let runtime = RuntimeCore::new(
             Arc::new(ProtectedSlotBackend),
-            SchedulerConfig { max_queued_requests: 8, ..Default::default() },
+            SchedulerConfig {
+                max_queued_requests: 8,
+                ..Default::default()
+            },
             ResourceBudget::new(8 * 1024 * 1024, 4 * 1024 * 1024, 1024 * 1024),
-        ).unwrap();
+        )
+        .unwrap();
         block_on(runtime.load_model(model())).unwrap();
 
-        for (request_id, session_id) in [("chat-1", "conversation-1"), ("chat-2", "conversation-2")] {
-            runtime.submit_with_session(
-                "test-model",
-                request(request_id),
-                session_id,
-                RequestClass::InteractiveChat,
-            ).unwrap();
-            block_on(runtime.run_next(&mut VecSink::default())).unwrap().unwrap();
+        for (request_id, session_id) in [("chat-1", "conversation-1"), ("chat-2", "conversation-2")]
+        {
+            runtime
+                .submit_with_session(
+                    "test-model",
+                    request(request_id),
+                    session_id,
+                    RequestClass::InteractiveChat,
+                )
+                .unwrap();
+            block_on(runtime.run_next(&mut VecSink::default()))
+                .unwrap()
+                .unwrap();
         }
 
         let protected = runtime.snapshot().conversation_slots;
         assert_eq!(protected.len(), 2);
-        assert!(protected.iter().all(|slot| slot.cached_tokens >= 2048 && !slot.active));
+        assert!(protected
+            .iter()
+            .all(|slot| slot.cached_tokens >= 2048 && !slot.active));
 
-        runtime.submit_with_session(
-            "test-model",
-            request("side-request"),
-            "side-session",
-            RequestClass::KnowledgeProcessing,
-        ).unwrap();
+        runtime
+            .submit_with_session(
+                "test-model",
+                request("side-request"),
+                "side-session",
+                RequestClass::KnowledgeProcessing,
+            )
+            .unwrap();
         assert_eq!(
             block_on(runtime.run_next(&mut VecSink::default())).unwrap_err(),
             RuntimeError::ConversationSlot(ConversationSlotError::NoEvictableSlot)
@@ -1201,12 +1489,14 @@ mod tests {
         let runtime = runtime();
         block_on(runtime.load_model(model())).unwrap();
         assert_eq!(
-            runtime.submit_with_session(
-                "test-model",
-                request("empty-session"),
-                "  ",
-                RequestClass::InteractiveChat,
-            ).unwrap_err(),
+            runtime
+                .submit_with_session(
+                    "test-model",
+                    request("empty-session"),
+                    "  ",
+                    RequestClass::InteractiveChat,
+                )
+                .unwrap_err(),
             RuntimeError::ConversationSlot(ConversationSlotError::InvalidSessionId)
         );
     }
@@ -1215,15 +1505,22 @@ mod tests {
     fn kv_cache_leases_block_model_unload_until_released() {
         let runtime = runtime();
         block_on(runtime.load_model(model())).unwrap();
-        runtime.register_kv_cache_pool(
-            "test-model",
-            KvCachePool::new(8, 4, 256).unwrap(),
-        ).unwrap();
-        let sequence = runtime.allocate_kv_sequence("test-model", "session-a", 16).unwrap();
-        assert_eq!(runtime.snapshot().kv_caches["test-model"].allocated_blocks, 2);
+        runtime
+            .register_kv_cache_pool("test-model", KvCachePool::new(8, 4, 256).unwrap())
+            .unwrap();
+        let sequence = runtime
+            .allocate_kv_sequence("test-model", "session-a", 16)
+            .unwrap();
+        assert_eq!(
+            runtime.snapshot().kv_caches["test-model"].allocated_blocks,
+            2
+        );
         assert!(matches!(
             block_on(runtime.unload_model("test-model")),
-            Err(RuntimeError::KvCacheBusy { active_sequences: 1, .. })
+            Err(RuntimeError::KvCacheBusy {
+                active_sequences: 1,
+                ..
+            })
         ));
         drop(sequence);
         block_on(runtime.unload_model("test-model")).unwrap();
@@ -1234,14 +1531,18 @@ mod tests {
     fn zero_token_kv_lease_still_blocks_model_unload() {
         let runtime = runtime();
         block_on(runtime.load_model(model())).unwrap();
-        runtime.register_kv_cache_pool(
-            "test-model",
-            KvCachePool::new(8, 2, 128).unwrap(),
-        ).unwrap();
-        let lease = runtime.allocate_kv_sequence("test-model", "empty", 0).unwrap();
+        runtime
+            .register_kv_cache_pool("test-model", KvCachePool::new(8, 2, 128).unwrap())
+            .unwrap();
+        let lease = runtime
+            .allocate_kv_sequence("test-model", "empty", 0)
+            .unwrap();
         assert!(matches!(
             block_on(runtime.unload_model("test-model")),
-            Err(RuntimeError::KvCacheBusy { active_sequences: 1, .. })
+            Err(RuntimeError::KvCacheBusy {
+                active_sequences: 1,
+                ..
+            })
         ));
         drop(lease);
         block_on(runtime.unload_model("test-model")).unwrap();
@@ -1255,15 +1556,13 @@ mod tests {
             Err(RuntimeError::Lifecycle(_))
         ));
         block_on(runtime.load_model(model())).unwrap();
-        runtime.register_kv_cache_pool(
-            "test-model",
-            KvCachePool::new(8, 2, 128).unwrap(),
-        ).unwrap();
+        runtime
+            .register_kv_cache_pool("test-model", KvCachePool::new(8, 2, 128).unwrap())
+            .unwrap();
         assert_eq!(
-            runtime.register_kv_cache_pool(
-                "test-model",
-                KvCachePool::new(8, 2, 128).unwrap(),
-            ).unwrap_err(),
+            runtime
+                .register_kv_cache_pool("test-model", KvCachePool::new(8, 2, 128).unwrap(),)
+                .unwrap_err(),
             RuntimeError::KvCacheAlreadyConfigured("test-model".into())
         );
     }
@@ -1272,9 +1571,13 @@ mod tests {
     fn duplicate_request_ids_are_rejected_across_pending_requests() {
         let runtime = runtime();
         block_on(runtime.load_model(model())).unwrap();
-        runtime.submit("test-model", request("same"), RequestClass::AgentExecution).unwrap();
+        runtime
+            .submit("test-model", request("same"), RequestClass::AgentExecution)
+            .unwrap();
         assert_eq!(
-            runtime.submit("test-model", request("same"), RequestClass::InteractiveChat).unwrap_err(),
+            runtime
+                .submit("test-model", request("same"), RequestClass::InteractiveChat)
+                .unwrap_err(),
             RuntimeError::DuplicateRequestId("same".into())
         );
     }

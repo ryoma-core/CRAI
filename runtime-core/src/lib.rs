@@ -19,8 +19,8 @@ pub mod host_staging;
 pub mod kv_cache;
 pub mod lifecycle;
 pub mod mapping;
-pub mod placement;
 pub mod pinned_memory;
+pub mod placement;
 pub mod runtime;
 pub mod scheduler;
 pub mod slots;
@@ -70,7 +70,10 @@ pub use gguf::{
 };
 #[cfg(windows)]
 pub use host_staging::{HostStagingBuffer, StagingError};
-pub use kv_cache::{KvBackingAllocation, KvBackingAllocator, KvCacheError, KvCachePool, KvCacheSnapshot, KvSequenceLease};
+pub use kv_cache::{
+    KvBackingAllocation, KvBackingAllocator, KvCacheError, KvCachePool, KvCacheSnapshot,
+    KvSequenceLease,
+};
 pub use lifecycle::{
     LifecycleError, ModelLifecycle, ModelOperation, ModelOperationKind, ModelSnapshot, ModelState,
 };

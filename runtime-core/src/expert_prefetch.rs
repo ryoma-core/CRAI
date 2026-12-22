@@ -484,7 +484,8 @@ mod tests {
             max_queued_bytes: 128,
             max_in_flight_items: 1,
             max_in_flight_bytes: 64,
-        }).unwrap();
+        })
+        .unwrap();
         let large = ExpertId::new(0, 8);
         let small = ExpertId::new(0, 9);
         s.enqueue(large, 80, PrefetchPriority::Imminent).unwrap();

@@ -21,7 +21,10 @@ pub enum KvCacheError {
     },
     ArithmeticOverflow,
     BackingProvider(String),
-    BackingSizeMismatch { expected_bytes: u64, actual_bytes: u64 },
+    BackingSizeMismatch {
+        expected_bytes: u64,
+        actual_bytes: u64,
+    },
 }
 impl std::fmt::Display for KvCacheError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -57,7 +60,10 @@ impl std::fmt::Display for KvCacheError {
             ),
             Self::ArithmeticOverflow => f.write_str("KV cache arithmetic overflow"),
             Self::BackingProvider(message) => write!(f, "KV backing allocator failed: {message}"),
-            Self::BackingSizeMismatch { expected_bytes, actual_bytes } => write!(
+            Self::BackingSizeMismatch {
+                expected_bytes,
+                actual_bytes,
+            } => write!(
                 f,
                 "KV backing allocator returned {actual_bytes} bytes, expected {expected_bytes}"
             ),
@@ -146,7 +152,9 @@ impl KvCachePool {
         let total_bytes = block_bytes
             .checked_mul(u64::try_from(block_count).map_err(|_| KvCacheError::ArithmeticOverflow)?)
             .ok_or(KvCacheError::ArithmeticOverflow)?;
-        let backing = allocator.allocate(total_bytes).map_err(KvCacheError::BackingProvider)?;
+        let backing = allocator
+            .allocate(total_bytes)
+            .map_err(KvCacheError::BackingProvider)?;
         if backing.len_bytes() != total_bytes {
             return Err(KvCacheError::BackingSizeMismatch {
                 expected_bytes: total_bytes,
@@ -199,7 +207,9 @@ impl KvCachePool {
                 free_blocks: state.free.len(),
             });
         }
-        let active_sequences = state.active_sequences.checked_add(1)
+        let active_sequences = state
+            .active_sequences
+            .checked_add(1)
             .ok_or(KvCacheError::ArithmeticOverflow)?;
         let blocks = take_blocks(&mut state, required);
         state.active_sequences = active_sequences;
@@ -225,7 +235,11 @@ impl KvCachePool {
             shared_blocks: shared,
             block_bytes,
             allocated_bytes: block_bytes.saturating_mul(allocated as u64),
-            backing_allocated_bytes: self.inner.backing.as_ref().map_or(0, |backing| backing.len_bytes()),
+            backing_allocated_bytes: self
+                .inner
+                .backing
+                .as_ref()
+                .map_or(0, |backing| backing.len_bytes()),
             active_sequences: s.active_sequences,
         }
     }
@@ -327,7 +341,9 @@ impl KvSequenceLease {
             })?
             .to_vec();
         let mut s = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
-        let active_sequences = s.active_sequences.checked_add(1)
+        let active_sequences = s
+            .active_sequences
+            .checked_add(1)
             .ok_or(KvCacheError::ArithmeticOverflow)?;
         if shared.iter().any(|id| s.references[*id] == u32::MAX) {
             return Err(KvCacheError::ArithmeticOverflow);
@@ -373,9 +389,13 @@ mod tests {
     #[derive(Debug)]
     struct FakeBacking(u64);
     impl KvBackingAllocation for FakeBacking {
-        fn len_bytes(&self) -> u64 { self.0 }
+        fn len_bytes(&self) -> u64 {
+            self.0
+        }
     }
-    struct FakeAllocator { returned_bytes: Option<u64> }
+    struct FakeAllocator {
+        returned_bytes: Option<u64>,
+    }
     impl KvBackingAllocator for FakeAllocator {
         fn allocate(&self, bytes: u64) -> Result<Arc<dyn KvBackingAllocation>, String> {
             Ok(Arc::new(FakeBacking(self.returned_bytes.unwrap_or(bytes))))
@@ -385,8 +405,14 @@ mod tests {
     #[test]
     fn backend_backing_is_retained_and_reported() {
         let pool = KvCachePool::new_with_allocator(
-            16, 4, 1024, &FakeAllocator { returned_bytes: None }
-        ).unwrap();
+            16,
+            4,
+            1024,
+            &FakeAllocator {
+                returned_bytes: None,
+            },
+        )
+        .unwrap();
         assert!(pool.has_backing_storage());
         assert_eq!(pool.snapshot().backing_allocated_bytes, 65_536);
         let sequence = pool.allocate("session", 32).unwrap();
@@ -399,8 +425,14 @@ mod tests {
     fn backend_backing_size_mismatch_is_rejected() {
         assert_eq!(
             KvCachePool::new_with_allocator(
-                16, 4, 1024, &FakeAllocator { returned_bytes: Some(1) }
-            ).unwrap_err(),
+                16,
+                4,
+                1024,
+                &FakeAllocator {
+                    returned_bytes: Some(1)
+                }
+            )
+            .unwrap_err(),
             KvCacheError::BackingSizeMismatch {
                 expected_bytes: 65_536,
                 actual_bytes: 1,
