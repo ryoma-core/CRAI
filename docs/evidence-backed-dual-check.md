@@ -52,5 +52,5 @@ The existing workspace TTL and delivery ACK cleanup remain the final safety net 
 - Streaming responses return before post-generation verification and are not currently verified by this adapter.
 - The feature defaults to disabled until accuracy, latency, and Elasticsearch cleanup behavior have been evaluated.
 - The two verifier roles can use separate model IDs, but currently share one runtime URL.
-- A failed verification does not replace or rewrite the generated answer. The response includes a `crai_verification` status describing the result or failure.
+- When any factual claim is Conditional, Insufficient, or Contradicted, the finalizer reconstructs the factual portion from Supported claims only and reports the number of excluded claims. If every claim is Supported or no factual claims were extracted, the original answer is preserved. Verification errors and timeouts never modify the generated answer. The response includes a `crai_verification` status and decision trace.
 - Elasticsearch E2E and full Chat E2E still need a dedicated integration test environment. Unit tests currently cover the deterministic CrossCheck decision rules and lifecycle transitions.
