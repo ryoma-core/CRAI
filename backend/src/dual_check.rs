@@ -715,6 +715,43 @@ mod tests {
     }
 
     #[test]
+    fn agreed_support_with_a_disputed_evidence_item_remains_conditional() {
+        let mut second = evidence();
+        second.0.evidence_id = "e2".into();
+        second.0.chunk_id = "ch2".into();
+        second.0.source_family = "family2".into();
+        let mut maker_second = assessment(EvidencePolarity::Supports, "maker");
+        maker_second.evidence_id = "e2".into();
+        let mut checker_second = assessment(EvidencePolarity::Contradicts, "checker");
+        checker_second.evidence_id = "e2".into();
+        let result = cross_check(
+            &[claim()],
+            &[evidence(), second],
+            &[
+                assessment(EvidencePolarity::Supports, "maker"),
+                maker_second,
+            ],
+            &[
+                assessment(EvidencePolarity::Supports, "checker"),
+                checker_second,
+            ],
+            0,
+        )
+        .unwrap();
+        assert_eq!(result[0].status, ClaimDecisionStatus::Conditional);
+    }
+
+    #[test]
+    fn mutually_irrelevant_evidence_does_not_create_a_conditional_claim() {
+        let mut maker = assessment(EvidencePolarity::Neutral, "maker");
+        let mut checker = assessment(EvidencePolarity::Neutral, "checker");
+        maker.directly_relevant = false;
+        checker.directly_relevant = false;
+        let result = cross_check(&[claim()], &[evidence()], &[maker], &[checker], 0).unwrap();
+        assert_eq!(result[0].status, ClaimDecisionStatus::Insufficient);
+    }
+
+    #[test]
     fn same_source_family_is_not_counted_as_independent() {
         let mut second = evidence();
         second.0.evidence_id = "e2".into();
