@@ -240,6 +240,12 @@ impl Drop for ConversationSlotLease {
     }
 }
 
+impl Default for ConversationSlotManager {
+    fn default() -> Self {
+        Self::new(ConversationSlotConfig::default()).expect("default slot config is valid")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,8 +352,3 @@ mod tests {
     }
 }
 
-impl Default for ConversationSlotManager {
-    fn default() -> Self {
-        Self::new(ConversationSlotConfig::default()).expect("default slot config is valid")
-    }
-}
