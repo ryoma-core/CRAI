@@ -1374,3 +1374,14 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Fix committed on `crazy-ai/runtime-core`: 46a0ac6990a79b60f8294d030516a74d7d16b8fe.
 - The latest backend Windows test job was still running at inspection time. This correction requires a fresh backend/Elasticsearch CI run; no WP8 pass is claimed yet.
 - Master was not modified. No Knowledge Sync or canonical Knowledge data operation was performed.
+
+## WP8 Elasticsearch claim cleanup keyword mapping fix (2026-12-22)
+
+- Inspected Backend/Elasticsearch CI run 50976233882, job `Elasticsearch claim lifecycle E2E`.
+- Elasticsearch started successfully and created the workspace indices. The test failed at `backend/src/cognitive_workspace.rs:3058`: `cleanup_claim_payload("claim-one")` returned 0 deleted records while the test expected 1.
+- Root cause: the shared index mapping explicitly declared `workspace_id`, `execution_id`, and `record_kind`, but omitted `claim_id`. With dynamic mapping, string `claim_id` values become analyzed `text` fields, while cleanup used an exact `term` query against `claim_id`. The exact lookup therefore did not match the analyzed field.
+- Added explicit `keyword` mapping for `claim_id` and explicit `boolean` mapping for `temporary_payload` on newly created workspace indices.
+- Made cleanup compatible with both the corrected keyword mapping and existing dynamically mapped indices by matching either `claim_id` or `claim_id.keyword` in a bounded `should` clause. Workspace scope and `temporary_payload=true` filters remain mandatory.
+- Code fix committed on `crazy-ai/runtime-core`: `f8e02f7f1d73af6ceb7c58f7956057e0cd8a8a5a`.
+- A fresh Backend/Elasticsearch CI run is required to validate the fix. No pass is claimed yet.
+- Master was not modified. No Knowledge Sync or canonical Knowledge data operation was performed.
