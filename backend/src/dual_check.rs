@@ -800,4 +800,133 @@ mod tests {
         .unwrap();
         assert_eq!(result[0].source_families.len(), 2);
     }
+
+    #[tokio::test]
+    async fn dual_check_e2e_maker_checker_crosscheck_and_cleanup() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        if std::env::var("CRAI_ELASTICSEARCH_URL").is_err() {
+            if std::env::var("CRAI_ELASTICSEARCH_REQUIRED").is_ok() {
+                panic!("CRAI_ELASTICSEARCH_REQUIRED is enabled but no Elasticsearch URL is configured.");
+            }
+            eprintln!("Skipping Maker/Checker E2E because Elasticsearch is not configured.");
+            return;
+        }
+
+        let manager = crate::cognitive_workspace::WorkspaceManager::from_env().unwrap();
+        for kind in crate::cognitive_workspace::WORKSPACE_INDEX_KINDS {
+            manager.ensure_index(kind).await.unwrap();
+        }
+        let execution_id = format!("dual-check-e2e-{}", uuid::Uuid::new_v4());
+        let lease = manager.create_workspace(execution_id.clone()).await.unwrap();
+        let source = json!({
+            "record_kind":"retrieved_chunk",
+            "title":"TLS service documentation",
+            "content":"dualchecktlsfixtureunique: The service supports TLS encryption.",
+            "source_id":"dual-check-e2e-chunk",
+            "claim_id":Value::Null,
+            "temporary_payload":false,
+            "metadata":{
+                "document_id":"dual-check-e2e-document",
+                "source_family":"dual-check-e2e-source-family",
+                "content_hash":"sha256:dual-check-e2e"
+            }
+        });
+        lease.index_records(WorkspaceIndex::Documents,vec![source.clone()]).await.unwrap();
+        lease.index_records(WorkspaceIndex::Evidence,vec![source]).await.unwrap();
+        lease.refresh(WorkspaceIndex::Documents).await.unwrap();
+        lease.refresh(WorkspaceIndex::Evidence).await.unwrap();
+
+        let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address=listener.local_addr().unwrap();
+        let mock_server=tokio::spawn(async move {
+            for _ in 0..3 {
+                let (mut stream,_)=listener.accept().await.unwrap();
+                let mut request=Vec::new();
+                let mut buffer=[0u8;4096];
+                let body_start;
+                let content_length;
+                loop {
+                    let read=stream.read(&mut buffer).await.unwrap();
+                    assert!(read>0,"mock runtime request ended before headers/body completed");
+                    request.extend_from_slice(&buffer[..read]);
+                    if let Some(header_end)=request.windows(4).position(|window|window==b"\r\n\r\n") {
+                        let headers=String::from_utf8_lossy(&request[..header_end]);
+                        content_length=headers.lines()
+                            .find_map(|line| {
+                                let (name,value)=line.split_once(':')?;
+                                name.eq_ignore_ascii_case("content-length")
+                                    .then(||value.trim().parse::<usize>().ok())
+                                    .flatten()
+                            }).unwrap_or(0);
+                        body_start=header_end+4;
+                        if request.len()>=body_start+content_length { break; }
+                    }
+                }
+                let payload:Value=serde_json::from_slice(&request[body_start..body_start+content_length]).unwrap();
+                let system=payload.pointer("/messages/0/content").and_then(Value::as_str).unwrap_or_default();
+                let user=payload.pointer("/messages/1/content").and_then(Value::as_str).unwrap_or_default();
+                let response_content=if system.contains("answer decomposition agent") {
+                    json!({"claims":[{
+                        "claim_id":"c1",
+                        "text":"The service supports TLS encryption.",
+                        "scope":null,
+                        "required_conditions":[]
+                    }]})
+                } else {
+                    let input:Value=serde_json::from_str(user).unwrap();
+                    let evidence_id=input.pointer("/evidence/0/evidence_id").and_then(Value::as_str).unwrap();
+                    let role=if system.contains("You are Checker") {"checker"} else {"maker"};
+                    json!({"assessments":[{
+                        "claim_id":"c1",
+                        "evidence_id":evidence_id,
+                        "polarity":"supports",
+                        "directly_relevant":true,
+                        "scope_matches":true,
+                        "rationale":"The source directly states that the service supports TLS encryption.",
+                        "assessor":role
+                    }]})
+                }.to_string();
+                let response_body=json!({"choices":[{"message":{"content":response_content}}]}).to_string();
+                let response=format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    response_body.len(),response_body
+                );
+                stream.write_all(response.as_bytes()).await.unwrap();
+                stream.shutdown().await.unwrap();
+            }
+        });
+
+        let report=verify_completed_answer(
+            &reqwest::Client::new(),
+            &format!("http://{address}"),
+            "test-maker-model",
+            "test-checker-model",
+            "Does the service support TLS encryption?",
+            "The service supports TLS encryption.",
+            Some(&lease),
+        ).await.unwrap();
+        mock_server.await.unwrap();
+
+        assert_eq!(report.status,"verified");
+        assert_eq!(report.claims.len(),1);
+        assert_eq!(report.claims[0].status,ClaimDecisionStatus::Supported);
+        assert!(report.evidence_cleaned>0,"resolved claim payload must be reclaimed");
+        let remaining=lease.search(WorkspaceIndex::Evidence,"dualchecktlsfixtureunique",10).await.unwrap();
+        assert!(
+            remaining.iter().all(|record| {
+                record.get("temporary_payload").and_then(Value::as_bool)!=Some(true)
+            }),
+            "only canonical source evidence may remain after claim cleanup"
+        );
+        assert!(
+            !lease.search(WorkspaceIndex::Metadata,"claim verification decision",10).await.unwrap().is_empty(),
+            "compact decision ledger must remain after temporary payload cleanup"
+        );
+
+        drop(lease);
+        manager.cleanup_execution_after_delivery(&execution_id).await.unwrap();
+    }
+
 }
