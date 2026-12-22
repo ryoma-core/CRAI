@@ -274,7 +274,7 @@ const MAX_CHAT_AND_CONVERSATION_BODY_BYTES: usize = 16 * 1024 * 1024;
 const PROJECT_MANIFEST_CONTEXT_LIMIT: usize = 32 * 1024;
 const PROJECT_MANIFEST_FILE_LIMIT: usize = 16 * 1024;
 
-struct RuntimeBatchChannel {
+pub(crate) struct RuntimeBatchChannel {
     event_sender: tokio::sync::mpsc::UnboundedSender<
         Result<crazy_ai_runtime_core::GenerationEvent, String>,
     >,
@@ -8003,12 +8003,12 @@ async fn start_runtime_core_chat(
     } else {
         RequestClass::InteractiveChat
     };
+    let request_id = request.request_id.clone();
     let ticket = state
         .runtime_core
         .submit(model_id.to_owned(), request, class)
         .map_err(|error| format!("RuntimeCore admission failed: {error}"))?;
 
-    let request_id = request.request_id.clone();
     let (event_sender, event_receiver) = tokio::sync::mpsc::unbounded_channel();
     let (stats_sender, stats_receiver) = tokio::sync::oneshot::channel();
     let batch_channels = Arc::clone(&state.runtime_batch_channels);
