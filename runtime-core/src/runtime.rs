@@ -1598,6 +1598,7 @@ mod tests {
             Poll::Pending
         ));
         assert_eq!(runtime.snapshot().in_flight_requests, 2);
+        assert!(block_on(runtime.run_batch(&sink)).unwrap().is_empty());
         assert!(runtime.cancel(first).unwrap());
 
         let flags = flags.lock().unwrap_or_else(|poison| poison.into_inner());
