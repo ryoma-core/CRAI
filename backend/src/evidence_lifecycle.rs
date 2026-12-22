@@ -6,9 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::evidence_contract::{
-    Claim, ClaimDecision, ClaimDecisionStatus, EvidenceReference,
-};
+use crate::evidence_contract::{Claim, ClaimDecision, ClaimDecisionStatus, EvidenceReference};
 
 pub const DEFAULT_MAX_RETRIES: u8 = 2;
 pub const DEFAULT_MAX_EVIDENCE_PER_CLAIM: usize = 16;
@@ -120,10 +118,7 @@ pub struct EvidenceLifecycle {
 }
 
 impl EvidenceLifecycle {
-    pub fn new(
-        claims: Vec<Claim>,
-        config: ClaimLifecycleConfig,
-    ) -> Result<Self, LifecycleError> {
+    pub fn new(claims: Vec<Claim>, config: ClaimLifecycleConfig) -> Result<Self, LifecycleError> {
         config.validate()?;
         if claims.is_empty() || claims.len() > crate::evidence_contract::MAX_CLAIMS {
             return Err(LifecycleError::InvalidConfiguration);
@@ -219,7 +214,9 @@ impl EvidenceLifecycle {
             .ok_or_else(|| LifecycleError::UnknownClaim(claim_id.to_owned()))?;
         state.seen_chunks.insert(evidence.chunk_id.clone());
         state.seen_documents.insert(evidence.document_id.clone());
-        state.evidence.insert(evidence.evidence_id.clone(), evidence.clone());
+        state
+            .evidence
+            .insert(evidence.evidence_id.clone(), evidence.clone());
         state.state = ClaimLifecycleState::EvidenceGathering;
         self.total_evidence = next_total;
         let evidence_id = evidence.evidence_id;
@@ -245,10 +242,7 @@ impl EvidenceLifecycle {
 
     /// Document IDs are diversity hints, not hard exclusions. A second chunk
     /// from the same document may be relevant when it is independently useful.
-    pub fn document_diversity_hints(
-        &self,
-        claim_id: &str,
-    ) -> Result<Vec<String>, LifecycleError> {
+    pub fn document_diversity_hints(&self, claim_id: &str) -> Result<Vec<String>, LifecycleError> {
         let state = self
             .claims
             .get(claim_id)
@@ -280,10 +274,7 @@ impl EvidenceLifecycle {
         Ok(())
     }
 
-    pub fn apply_decision(
-        &mut self,
-        decision: ClaimDecision,
-    ) -> Result<bool, LifecycleError> {
+    pub fn apply_decision(&mut self, decision: ClaimDecision) -> Result<bool, LifecycleError> {
         let claim_id = decision.claim_id.clone();
         let state = self
             .claims
@@ -347,7 +338,8 @@ impl EvidenceLifecycle {
             detail: if resolved {
                 "Claim decision is terminal; temporary claim payloads may now be reclaimed.".into()
             } else {
-                "Claim remains conditional or insufficient; retain bounded conflict evidence.".into()
+                "Claim remains conditional or insufficient; retain bounded conflict evidence."
+                    .into()
             },
         });
         Ok(resolved)
@@ -395,7 +387,10 @@ impl EvidenceLifecycle {
         }
         decisions.sort_by(|a, b| a.claim_id.cmp(&b.claim_id));
         for decision in &decisions {
-            let state = self.claims.get_mut(&decision.claim_id).expect("claim exists");
+            let state = self
+                .claims
+                .get_mut(&decision.claim_id)
+                .expect("claim exists");
             state.state = ClaimLifecycleState::Finalized;
             self.push_trace(
                 &decision.claim_id,
@@ -432,7 +427,10 @@ impl EvidenceLifecycle {
             .ok_or_else(|| LifecycleError::IncompleteFinalization(claim_id.to_owned()))
     }
 
-    pub fn evidence_snapshot(&self, claim_id: &str) -> Result<Vec<EvidenceReference>, LifecycleError> {
+    pub fn evidence_snapshot(
+        &self,
+        claim_id: &str,
+    ) -> Result<Vec<EvidenceReference>, LifecycleError> {
         let state = self
             .claims
             .get(claim_id)
@@ -456,7 +454,11 @@ impl EvidenceLifecycle {
             state,
             event,
             evidence_ids,
-            retry_count: self.claims.get(claim_id).map(|s| s.retry_count).unwrap_or(0),
+            retry_count: self
+                .claims
+                .get(claim_id)
+                .map(|s| s.retry_count)
+                .unwrap_or(0),
             detail: detail.to_owned(),
         });
     }
@@ -510,7 +512,10 @@ mod tests {
         assert!(!lifecycle
             .add_evidence("claim-1", evidence("ev-2", "chunk-1", "doc-2", "family-b"))
             .unwrap());
-        assert_eq!(lifecycle.seen_chunk_ids("claim-1").unwrap(), vec!["chunk-1"]);
+        assert_eq!(
+            lifecycle.seen_chunk_ids("claim-1").unwrap(),
+            vec!["chunk-1"]
+        );
     }
 
     #[test]
@@ -537,10 +542,12 @@ mod tests {
             .add_evidence("claim-1", evidence("ev-1", "chunk-1", "doc-1", "family-a"))
             .unwrap();
         lifecycle.begin_cross_check("claim-1").unwrap();
-        assert!(lifecycle
-            .apply_decision(decision(ClaimDecisionStatus::Conditional, vec!["ev-1"]))
-            .unwrap()
-            == false);
+        assert!(
+            lifecycle
+                .apply_decision(decision(ClaimDecisionStatus::Conditional, vec!["ev-1"]))
+                .unwrap()
+                == false
+        );
         assert_eq!(
             lifecycle.state("claim-1").unwrap(),
             ClaimLifecycleState::Conflict
@@ -569,10 +576,7 @@ mod tests {
             .add_evidence("claim-1", evidence("ev-1", "chunk-1", "doc-1", "family-a"))
             .unwrap();
         assert_eq!(
-            lifecycle.add_evidence(
-                "claim-1",
-                evidence("ev-2", "chunk-2", "doc-2", "family-b")
-            ),
+            lifecycle.add_evidence("claim-1", evidence("ev-2", "chunk-2", "doc-2", "family-b")),
             Err(LifecycleError::EvidenceLimitReached)
         );
         lifecycle.begin_cross_check("claim-1").unwrap();

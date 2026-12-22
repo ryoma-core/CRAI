@@ -1888,7 +1888,6 @@ impl WorkspaceManager {
         Ok(())
     }
 
-
     /// Delete temporary records for a single claim without touching the
     /// canonical Knowledge corpus or records belonging to another claim.
     /// The caller must provide a claim id created by this execution.
@@ -1947,9 +1946,19 @@ impl WorkspaceManager {
                         kind.suffix()
                     ));
                 }
-                if payload.get("failures").and_then(Value::as_array).is_some_and(|items| !items.is_empty())
-                    || payload.get("version_conflicts").and_then(Value::as_u64).unwrap_or(0) > 0
-                    || payload.get("timed_out").and_then(Value::as_bool).unwrap_or(false)
+                if payload
+                    .get("failures")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| !items.is_empty())
+                    || payload
+                        .get("version_conflicts")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                        > 0
+                    || payload
+                        .get("timed_out")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
                 {
                     return Err(format!(
                         "Claim workspace cleanup was partial or timed out for {}: {payload}",
@@ -2151,7 +2160,9 @@ impl WorkspaceLease {
         query: &str,
         limit: usize,
     ) -> Result<Vec<Value>, String> {
-        self.manager.search(kind, &self.workspace_id, query, limit).await
+        self.manager
+            .search(kind, &self.workspace_id, query, limit)
+            .await
     }
 }
 
@@ -2403,7 +2414,6 @@ mod tests {
         assert_eq!(filters[2]["term"]["temporary_payload"], true);
         assert_ne!(filters[1]["term"]["claim_id"], "claim-2");
     }
-
 
     use super::*;
 

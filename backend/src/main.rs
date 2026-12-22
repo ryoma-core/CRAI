@@ -35,11 +35,11 @@ mod database;
 mod disk_bm25;
 mod disk_io_pressure;
 mod domain_intelligence;
+mod dual_check;
 mod embedding;
 mod embedding_pipeline;
 mod engineering_intelligence;
 mod evaluation;
-mod dual_check;
 mod evidence_contract;
 mod evidence_envelope;
 mod evidence_lifecycle;
@@ -10787,14 +10787,23 @@ async fn chat(
     // Dual Check is enabled explicitly while its accuracy/latency evaluation
     // is being established. It runs only on completed non-streaming responses.
     let dual_check_enabled = std::env::var("CRAI_DUAL_CHECK_ENABLED")
-        .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
         .unwrap_or(false);
     if dual_check_enabled {
         if let (Some(workspace), Some(answer)) = (
             cognitive_workspace_lease.as_ref(),
-            body.pointer("/choices/0/message/content").and_then(Value::as_str),
+            body.pointer("/choices/0/message/content")
+                .and_then(Value::as_str),
         ) {
-            let model = payload.get("model").and_then(Value::as_str).unwrap_or("default");
+            let model = payload
+                .get("model")
+                .and_then(Value::as_str)
+                .unwrap_or("default");
             match dual_check::verify_completed_answer(
                 &state.client,
                 &chat_runtime_url,
@@ -10802,7 +10811,9 @@ async fn chat(
                 &question,
                 answer,
                 Some(workspace),
-            ).await {
+            )
+            .await
+            {
                 Ok(report) => {
                     body["crai_verification"] = json!({
                         "status": report.status,
@@ -10815,7 +10826,9 @@ async fn chat(
                     });
                 }
                 Err(error) => {
-                    eprintln!("CRAI Dual Check failed without modifying the generated answer: {error}");
+                    eprintln!(
+                        "CRAI Dual Check failed without modifying the generated answer: {error}"
+                    );
                     body["crai_verification"] = json!({
                         "status":"verification_error",
                         "error":error,

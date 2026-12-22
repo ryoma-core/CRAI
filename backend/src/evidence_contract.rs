@@ -91,7 +91,10 @@ pub enum ContractError {
     FieldTooLong(&'static str),
     DuplicateClaimId(String),
     DuplicateEvidenceId(String),
-    DuplicateAssessment { claim_id: String, evidence_id: String },
+    DuplicateAssessment {
+        claim_id: String,
+        evidence_id: String,
+    },
     UnknownClaim(String),
     UnknownEvidence(String),
     EvidenceNotInWorkspace(String),
@@ -114,7 +117,11 @@ fn valid_token(value: &str, max: usize) -> bool {
         && !value.chars().any(char::is_control)
 }
 
-fn validate_optional(value: Option<&str>, max: usize, field: &'static str) -> Result<(), ContractError> {
+fn validate_optional(
+    value: Option<&str>,
+    max: usize,
+    field: &'static str,
+) -> Result<(), ContractError> {
     if let Some(value) = value {
         if !valid_token(value, max) {
             return Err(if value.len() > max {
@@ -148,7 +155,9 @@ pub fn validate_claims(claims: &[Claim]) -> Result<(), ContractError> {
         }
         for condition in &claim.required_conditions {
             if !valid_token(condition, MAX_SCOPE_CHARS) {
-                return Err(ContractError::EmptyOrInvalidField("claim.required_conditions"));
+                return Err(ContractError::EmptyOrInvalidField(
+                    "claim.required_conditions",
+                ));
             }
         }
     }
@@ -162,10 +171,18 @@ pub fn validate_evidence(evidence: &[EvidenceReference]) -> Result<(), ContractE
     let mut ids = HashSet::with_capacity(evidence.len());
     for item in evidence {
         for (field, value, max) in [
-            ("evidence_id", item.evidence_id.as_str(), MAX_EVIDENCE_ID_CHARS),
+            (
+                "evidence_id",
+                item.evidence_id.as_str(),
+                MAX_EVIDENCE_ID_CHARS,
+            ),
             ("chunk_id", item.chunk_id.as_str(), 128),
             ("document_id", item.document_id.as_str(), 128),
-            ("source_family", item.source_family.as_str(), MAX_SOURCE_FAMILY_CHARS),
+            (
+                "source_family",
+                item.source_family.as_str(),
+                MAX_SOURCE_FAMILY_CHARS,
+            ),
             ("content_hash", item.content_hash.as_str(), 128),
         ] {
             if !valid_token(value, max) {
@@ -194,25 +211,39 @@ pub fn validate_assessments(
     if assessments.len() > MAX_ASSESSMENTS {
         return Err(ContractError::TooManyAssessments);
     }
-    let claim_ids = claims.iter().map(|claim| claim.claim_id.as_str()).collect::<HashSet<_>>();
-    let evidence_by_id = evidence.iter().map(|item| (item.evidence_id.as_str(), item)).collect::<HashMap<_, _>>();
+    let claim_ids = claims
+        .iter()
+        .map(|claim| claim.claim_id.as_str())
+        .collect::<HashSet<_>>();
+    let evidence_by_id = evidence
+        .iter()
+        .map(|item| (item.evidence_id.as_str(), item))
+        .collect::<HashMap<_, _>>();
     let mut seen = HashSet::with_capacity(assessments.len());
     for assessment in assessments {
         if !claim_ids.contains(assessment.claim_id.as_str()) {
             return Err(ContractError::UnknownClaim(assessment.claim_id.clone()));
         }
-        let source = evidence_by_id.get(assessment.evidence_id.as_str())
+        let source = evidence_by_id
+            .get(assessment.evidence_id.as_str())
             .ok_or_else(|| ContractError::UnknownEvidence(assessment.evidence_id.clone()))?;
         if !source.temporary_payload {
-            return Err(ContractError::EvidenceNotInWorkspace(assessment.evidence_id.clone()));
+            return Err(ContractError::EvidenceNotInWorkspace(
+                assessment.evidence_id.clone(),
+            ));
         }
-        if assessment.rationale.trim().is_empty() || assessment.rationale.chars().count() > MAX_RATIONALE_CHARS {
+        if assessment.rationale.trim().is_empty()
+            || assessment.rationale.chars().count() > MAX_RATIONALE_CHARS
+        {
             return Err(ContractError::FieldTooLong("assessment.rationale"));
         }
         if !valid_token(&assessment.assessor, 64) {
             return Err(ContractError::EmptyOrInvalidField("assessment.assessor"));
         }
-        let key = (assessment.claim_id.as_str(), assessment.evidence_id.as_str());
+        let key = (
+            assessment.claim_id.as_str(),
+            assessment.evidence_id.as_str(),
+        );
         if !seen.insert(key) {
             return Err(ContractError::DuplicateAssessment {
                 claim_id: assessment.claim_id.clone(),
@@ -231,17 +262,24 @@ pub fn validate_decision(
     if decision.retry_count > 2 {
         return Err(ContractError::InvalidRetryCount);
     }
-    if !claims.iter().any(|claim| claim.claim_id == decision.claim_id) {
+    if !claims
+        .iter()
+        .any(|claim| claim.claim_id == decision.claim_id)
+    {
         return Err(ContractError::UnknownClaim(decision.claim_id.clone()));
     }
-    let by_id = evidence.iter().map(|item| (item.evidence_id.as_str(), item)).collect::<HashMap<_, _>>();
+    let by_id = evidence
+        .iter()
+        .map(|item| (item.evidence_id.as_str(), item))
+        .collect::<HashMap<_, _>>();
     if decision.evidence_ids.len() > MAX_EVIDENCE_PER_CLAIM {
         return Err(ContractError::TooManyEvidence);
     }
     let mut seen_ids = HashSet::new();
     let mut families = HashSet::new();
     for evidence_id in &decision.evidence_ids {
-        let item = by_id.get(evidence_id.as_str())
+        let item = by_id
+            .get(evidence_id.as_str())
             .ok_or_else(|| ContractError::UnknownEvidence(evidence_id.clone()))?;
         if !item.temporary_payload {
             return Err(ContractError::EvidenceNotInWorkspace(evidence_id.clone()));
@@ -250,10 +288,18 @@ pub fn validate_decision(
             families.insert(item.source_family.as_str());
         }
     }
-    if decision.source_families.iter().any(|family| !families.contains(family.as_str())) {
-        return Err(ContractError::EmptyOrInvalidField("decision.source_families"));
+    if decision
+        .source_families
+        .iter()
+        .any(|family| !families.contains(family.as_str()))
+    {
+        return Err(ContractError::EmptyOrInvalidField(
+            "decision.source_families",
+        ));
     }
-    if decision.rationale.trim().is_empty() || decision.rationale.chars().count() > MAX_RATIONALE_CHARS {
+    if decision.rationale.trim().is_empty()
+        || decision.rationale.chars().count() > MAX_RATIONALE_CHARS
+    {
         return Err(ContractError::FieldTooLong("decision.rationale"));
     }
     Ok(())
@@ -298,13 +344,19 @@ mod tests {
         assert!(validate_claims(&[claim()]).is_ok());
         let mut invalid = claim();
         invalid.claim_id.clear();
-        assert_eq!(validate_claims(&[invalid]), Err(ContractError::EmptyOrInvalidField("claim_id")));
+        assert_eq!(
+            validate_claims(&[invalid]),
+            Err(ContractError::EmptyOrInvalidField("claim_id"))
+        );
     }
 
     #[test]
     fn rejects_duplicate_evidence_identity() {
         let item = evidence(true);
-        assert_eq!(validate_evidence(&[item.clone(), item]), Err(ContractError::DuplicateEvidenceId("ev-1".into())));
+        assert_eq!(
+            validate_evidence(&[item.clone(), item]),
+            Err(ContractError::DuplicateEvidenceId("ev-1".into()))
+        );
     }
 
     #[test]
@@ -323,7 +375,10 @@ mod tests {
         assert!(validate_assessments(&[c.clone()], &[e.clone()], &[assessment.clone()]).is_ok());
         assert_eq!(
             validate_assessments(&[c], &[e], &[assessment.clone(), assessment]),
-            Err(ContractError::DuplicateAssessment { claim_id: "claim-1".into(), evidence_id: "ev-1".into() })
+            Err(ContractError::DuplicateAssessment {
+                claim_id: "claim-1".into(),
+                evidence_id: "ev-1".into()
+            })
         );
     }
 
@@ -356,7 +411,10 @@ mod tests {
         };
         assert!(validate_decision(&[claim()], &[evidence(true)], &decision).is_ok());
         decision.retry_count = 3;
-        assert_eq!(validate_decision(&[claim()], &[evidence(true)], &decision), Err(ContractError::InvalidRetryCount));
+        assert_eq!(
+            validate_decision(&[claim()], &[evidence(true)], &decision),
+            Err(ContractError::InvalidRetryCount)
+        );
     }
 
     #[test]
@@ -367,6 +425,7 @@ mod tests {
             "text":"A valid claim",
             "scope":null,
             "required_conditions":[]
-        }])).is_ok());
+        }]))
+        .is_ok());
     }
 }

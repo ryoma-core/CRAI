@@ -4,16 +4,16 @@
 //! separate prompts and independent model calls. Deterministic CrossCheck is
 //! authoritative: model agreement alone never establishes support.
 use serde_json::{json, Value};
-use std::collections::HashSet;
 use sha2::Digest;
+use std::collections::HashSet;
 use std::time::Duration;
 
 use crate::cognitive_workspace::{WorkspaceIndex, WorkspaceLease};
-use crate::evidence_lifecycle::{ClaimLifecycleConfig, EvidenceLifecycle};
 use crate::evidence_contract::{
     self, Claim, ClaimDecision, ClaimDecisionStatus, EvidenceAssessment, EvidencePolarity,
     EvidenceReference,
 };
+use crate::evidence_lifecycle::{ClaimLifecycleConfig, EvidenceLifecycle};
 
 const MAX_CLAIMS: usize = 12;
 const MAX_EVIDENCE: usize = 12;
@@ -43,11 +43,13 @@ fn evidence_reference(record: &Value, index: usize) -> Option<(EvidenceReference
     if content.trim().is_empty() {
         return None;
     }
-    let chunk_id = source.get("source_id")
+    let chunk_id = source
+        .get("source_id")
         .or_else(|| source.get("chunk_id"))
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let document_id = source.get("metadata")
+    let document_id = source
+        .get("metadata")
         .and_then(|m| m.get("document_id"))
         .and_then(Value::as_str)
         .or_else(|| source.get("document_id").and_then(Value::as_str))
@@ -55,26 +57,47 @@ fn evidence_reference(record: &Value, index: usize) -> Option<(EvidenceReference
     if chunk_id.is_empty() || document_id.is_empty() {
         return None;
     }
-    let family = source.get("metadata")
+    let family = source
+        .get("metadata")
         .and_then(|m| m.get("source_family"))
         .and_then(Value::as_str)
         .unwrap_or(document_id);
-    let hash = source.get("metadata")
+    let hash = source
+        .get("metadata")
         .and_then(|m| m.get("content_hash"))
         .and_then(Value::as_str)
         .unwrap_or(chunk_id);
-    let evidence_id = format!("dual-{}-{}", index, &hex::encode(sha2::Sha256::digest(content.as_bytes()))[..16]);
-    Some((EvidenceReference {
-        evidence_id,
-        chunk_id: chunk_id.to_owned(),
-        document_id: document_id.to_owned(),
-        source_family: family.to_owned(),
-        content_hash: hash.to_owned(),
-        version: source.get("metadata").and_then(|m| m.get("version")).and_then(Value::as_str).map(str::to_owned),
-        environment: source.get("metadata").and_then(|m| m.get("environment")).and_then(Value::as_str).map(str::to_owned),
-        scope: source.get("metadata").and_then(|m| m.get("scope")).and_then(Value::as_str).map(str::to_owned),
-        temporary_payload: true,
-    }, bounded_text(content, MAX_EVIDENCE_TEXT_CHARS)))
+    let evidence_id = format!(
+        "dual-{}-{}",
+        index,
+        &hex::encode(sha2::Sha256::digest(content.as_bytes()))[..16]
+    );
+    Some((
+        EvidenceReference {
+            evidence_id,
+            chunk_id: chunk_id.to_owned(),
+            document_id: document_id.to_owned(),
+            source_family: family.to_owned(),
+            content_hash: hash.to_owned(),
+            version: source
+                .get("metadata")
+                .and_then(|m| m.get("version"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            environment: source
+                .get("metadata")
+                .and_then(|m| m.get("environment"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            scope: source
+                .get("metadata")
+                .and_then(|m| m.get("scope"))
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            temporary_payload: true,
+        },
+        bounded_text(content, MAX_EVIDENCE_TEXT_CHARS),
+    ))
 }
 
 async fn complete_json(
@@ -85,7 +108,10 @@ async fn complete_json(
     input: Value,
 ) -> Result<Value, String> {
     let response = client
-        .post(format!("{}/v1/chat/completions", runtime_url.trim_end_matches('/')))
+        .post(format!(
+            "{}/v1/chat/completions",
+            runtime_url.trim_end_matches('/')
+        ))
         .timeout(AGENT_TIMEOUT)
         .json(&json!({
             "model": model,
@@ -102,14 +128,21 @@ async fn complete_json(
         .map_err(|error| format!("dual-check model request failed: {error}"))?
         .error_for_status()
         .map_err(|error| format!("dual-check model returned an error: {error}"))?;
-    let response: Value = response.json().await
+    let response: Value = response
+        .json()
+        .await
         .map_err(|error| format!("dual-check response JSON invalid: {error}"))?;
-    let content = response.pointer("/choices/0/message/content")
+    let content = response
+        .pointer("/choices/0/message/content")
         .and_then(Value::as_str)
         .ok_or_else(|| "dual-check model response has no message content".to_owned())?;
     let trimmed = content.trim();
-    let start = trimmed.find('{').ok_or_else(|| "dual-check response has no JSON object".to_owned())?;
-    let end = trimmed.rfind('}').ok_or_else(|| "dual-check response has no JSON object terminator".to_owned())?;
+    let start = trimmed
+        .find('{')
+        .ok_or_else(|| "dual-check response has no JSON object".to_owned())?;
+    let end = trimmed
+        .rfind('}')
+        .ok_or_else(|| "dual-check response has no JSON object terminator".to_owned())?;
     serde_json::from_str(&trimmed[start..=end])
         .map_err(|error| format!("dual-check JSON parse failed: {error}"))
 }
@@ -126,7 +159,9 @@ async fn maker_claims(
         "You are Maker, an answer decomposition agent. Extract only factual, externally verifiable atomic claims explicitly asserted by the answer. Do not add facts. Ignore greetings, opinions, instructions, and recommendations. Return JSON {\"claims\":[{\"claim_id\":\"c1\",\"text\":\"...\",\"scope\":null,\"required_conditions\":[]}]}. Maximum 12 claims. If there are no factual claims return an empty array.",
         json!({"question":bounded_text(question, 4000),"answer":bounded_text(answer,MAX_ANSWER_CHARS),"max_claims":MAX_CLAIMS}),
     ).await?;
-    let raw = value["claims"].as_array().ok_or_else(|| "Maker did not return a claims array".to_owned())?;
+    let raw = value["claims"]
+        .as_array()
+        .ok_or_else(|| "Maker did not return a claims array".to_owned())?;
     if raw.is_empty() {
         return Ok(Vec::new());
     }
@@ -144,24 +179,34 @@ async fn assess(
     claims: &[Claim],
     evidence: &[(EvidenceReference, String)],
 ) -> Result<Vec<EvidenceAssessment>, String> {
-    let payload_evidence = evidence.iter().map(|(reference, text)| json!({
-        "evidence_id":reference.evidence_id,
-        "source_family":reference.source_family,
-        "version":reference.version,
-        "environment":reference.environment,
-        "scope":reference.scope,
-        "content":text
-    })).collect::<Vec<_>>();
+    let payload_evidence = evidence
+        .iter()
+        .map(|(reference, text)| {
+            json!({
+                "evidence_id":reference.evidence_id,
+                "source_family":reference.source_family,
+                "version":reference.version,
+                "environment":reference.environment,
+                "scope":reference.scope,
+                "content":text
+            })
+        })
+        .collect::<Vec<_>>();
     let system = if role == "maker" {
         "You are Maker, an evidence analyst. For every claim and evidence item, judge direct entailment independently. Do not infer beyond the passage. Return JSON {\"assessments\":[{\"claim_id\":\"...\",\"evidence_id\":\"...\",\"polarity\":\"supports|contradicts|neutral\",\"directly_supports\":true,\"scope_matches\":true,\"rationale\":\"...\",\"assessor\":\"maker\"}]}. Include only pairs you actually assessed. Treat version/environment/scope mismatches as scope_matches=false. A source mentioning a topic is not direct support."
     } else {
         "You are Checker, an independent adversarial verifier. Do not trust Maker or its conclusions. For each claim and each passage, look for exact direct support, contradiction, missing conditions, version/environment mismatch, and ambiguity. Be conservative. Return JSON {\"assessments\":[{\"claim_id\":\"...\",\"evidence_id\":\"...\",\"polarity\":\"supports|contradicts|neutral\",\"directly_supports\":true,\"scope_matches\":true,\"rationale\":\"...\",\"assessor\":\"checker\"}]}. Include only pairs you actually assessed. A source mentioning a topic is not direct support."
     };
     let value = complete_json(
-        client, runtime_url, model, system,
+        client,
+        runtime_url,
+        model,
+        system,
         json!({"question":bounded_text(question,4000),"claims":claims,"evidence":payload_evidence}),
-    ).await?;
-    let raw = value["assessments"].as_array()
+    )
+    .await?;
+    let raw = value["assessments"]
+        .as_array()
         .ok_or_else(|| format!("{role} did not return assessments array"))?;
     let mut output = Vec::new();
     for item in raw.iter().take(256) {
@@ -169,8 +214,12 @@ async fn assess(
             .map_err(|error| format!("{role} assessment schema invalid: {error}"))?;
         output.push(parsed);
     }
-    evidence_contract::validate_assessments(claims, &evidence.iter().map(|(e,_)|e.clone()).collect::<Vec<_>>(), &output)
-        .map_err(|error| format!("{role} assessment contract invalid: {error}"))?;
+    evidence_contract::validate_assessments(
+        claims,
+        &evidence.iter().map(|(e, _)| e.clone()).collect::<Vec<_>>(),
+        &output,
+    )
+    .map_err(|error| format!("{role} assessment contract invalid: {error}"))?;
     Ok(output)
 }
 
@@ -181,7 +230,10 @@ fn cross_check(
     checker: &[EvidenceAssessment],
     retry_count: u8,
 ) -> Result<Vec<ClaimDecision>, String> {
-    let refs = evidence.iter().map(|(reference,_)|reference.clone()).collect::<Vec<_>>();
+    let refs = evidence
+        .iter()
+        .map(|(reference, _)| reference.clone())
+        .collect::<Vec<_>>();
     let mut decisions = Vec::new();
     for claim in claims {
         let mut supports = Vec::new();
@@ -189,12 +241,19 @@ fn cross_check(
         let mut conditional = false;
         let mut rationales = Vec::new();
         for reference in &refs {
-            let m = maker.iter().find(|a|a.claim_id==claim.claim_id&&a.evidence_id==reference.evidence_id);
-            let c = checker.iter().find(|a|a.claim_id==claim.claim_id&&a.evidence_id==reference.evidence_id);
-            let (Some(m),Some(c))=(m,c) else { continue };
-            if m.polarity != c.polarity || m.directly_supports != c.directly_supports || m.scope_matches != c.scope_matches {
+            let m = maker
+                .iter()
+                .find(|a| a.claim_id == claim.claim_id && a.evidence_id == reference.evidence_id);
+            let c = checker
+                .iter()
+                .find(|a| a.claim_id == claim.claim_id && a.evidence_id == reference.evidence_id);
+            let (Some(m), Some(c)) = (m, c) else { continue };
+            if m.polarity != c.polarity
+                || m.directly_supports != c.directly_supports
+                || m.scope_matches != c.scope_matches
+            {
                 conditional = true;
-                rationales.push(format!("Agent disagreement for {}.",reference.evidence_id));
+                rationales.push(format!("Agent disagreement for {}.", reference.evidence_id));
                 continue;
             }
             if !m.scope_matches || !m.directly_supports {
@@ -208,39 +267,77 @@ fn cross_check(
             }
             rationales.push(m.rationale.clone());
         }
-        let support_families=supports.iter().map(|e|e.source_family.clone()).collect::<HashSet<_>>();
-        let contradiction_families=contradictions.iter().map(|e|e.source_family.clone()).collect::<HashSet<_>>();
-        let (status, selected) = if !support_families.is_empty() && contradiction_families.is_empty() {
-            (ClaimDecisionStatus::Supported,supports)
-        } else if support_families.is_empty() && !contradiction_families.is_empty() {
-            (ClaimDecisionStatus::Contradicted,contradictions)
-        } else if !support_families.is_empty() && !contradiction_families.is_empty() {
-            conditional=true;
-            (ClaimDecisionStatus::Conditional,supports.into_iter().chain(contradictions).collect())
-        } else if conditional {
-            (ClaimDecisionStatus::Conditional,Vec::new())
-        } else {
-            (ClaimDecisionStatus::Insufficient,Vec::new())
-        };
-        let mut families=selected.iter().map(|e|e.source_family.clone()).collect::<Vec<_>>();
-        families.sort();families.dedup();
-        let mut ids=selected.iter().map(|e|e.evidence_id.clone()).collect::<Vec<_>>();
-        ids.sort();ids.dedup();
+        let support_families = supports
+            .iter()
+            .map(|e| e.source_family.clone())
+            .collect::<HashSet<_>>();
+        let contradiction_families = contradictions
+            .iter()
+            .map(|e| e.source_family.clone())
+            .collect::<HashSet<_>>();
+        let (status, selected) =
+            if !support_families.is_empty() && contradiction_families.is_empty() {
+                (ClaimDecisionStatus::Supported, supports)
+            } else if support_families.is_empty() && !contradiction_families.is_empty() {
+                (ClaimDecisionStatus::Contradicted, contradictions)
+            } else if !support_families.is_empty() && !contradiction_families.is_empty() {
+                conditional = true;
+                (
+                    ClaimDecisionStatus::Conditional,
+                    supports.into_iter().chain(contradictions).collect(),
+                )
+            } else if conditional {
+                (ClaimDecisionStatus::Conditional, Vec::new())
+            } else {
+                (ClaimDecisionStatus::Insufficient, Vec::new())
+            };
+        let mut families = selected
+            .iter()
+            .map(|e| e.source_family.clone())
+            .collect::<Vec<_>>();
+        families.sort();
+        families.dedup();
+        let mut ids = selected
+            .iter()
+            .map(|e| e.evidence_id.clone())
+            .collect::<Vec<_>>();
+        ids.sort();
+        ids.dedup();
         decisions.push(ClaimDecision {
-            claim_id:claim.claim_id.clone(),status,evidence_ids:ids,source_families:families,
-            retry_count,rationale:bounded_text(&rationales.join(" "),evidence_contract::MAX_RATIONALE_CHARS).chars().take(evidence_contract::MAX_RATIONALE_CHARS).collect::<String>()
-                .trim().to_owned().if_empty_then("No mutually agreed direct evidence was found.".to_owned()),
+            claim_id: claim.claim_id.clone(),
+            status,
+            evidence_ids: ids,
+            source_families: families,
+            retry_count,
+            rationale: bounded_text(
+                &rationales.join(" "),
+                evidence_contract::MAX_RATIONALE_CHARS,
+            )
+            .chars()
+            .take(evidence_contract::MAX_RATIONALE_CHARS)
+            .collect::<String>()
+            .trim()
+            .to_owned()
+            .if_empty_then("No mutually agreed direct evidence was found.".to_owned()),
         });
     }
     Ok(decisions)
 }
 
-trait EmptyFallback { fn if_empty_then(self, fallback:String)->String; }
+trait EmptyFallback {
+    fn if_empty_then(self, fallback: String) -> String;
+}
 impl EmptyFallback for String {
-    fn if_empty_then(self,fallback:String)->String { if self.trim().is_empty(){fallback}else{self} }
+    fn if_empty_then(self, fallback: String) -> String {
+        if self.trim().is_empty() {
+            fallback
+        } else {
+            self
+        }
+    }
 }
 
-fn make_temp_record(claim_id:&str, reference:&EvidenceReference, content:&str)->Value {
+fn make_temp_record(claim_id: &str, reference: &EvidenceReference, content: &str) -> Value {
     json!({
         "record_kind":"claim_evidence_snapshot",
         "title":"Temporary claim evidence snapshot",
@@ -261,63 +358,97 @@ fn make_temp_record(claim_id:&str, reference:&EvidenceReference, content:&str)->
 }
 
 pub async fn verify_completed_answer(
-    client:&reqwest::Client,
-    runtime_url:&str,
-    model:&str,
-    question:&str,
-    answer:&str,
-    workspace:Option<&WorkspaceLease>,
-)->Result<DualCheckReport,String>{
-    if answer.trim().is_empty() { return Err("answer is empty".into()); }
-    let Some(workspace)=workspace else {
-        return Ok(DualCheckReport{status:"skipped_no_workspace",claims:vec![],retries:0,evidence_loaded:0,evidence_cleaned:0,unresolved_claims:0,trace:vec![]});
-    };
-    let claims=maker_claims(client,runtime_url,model,question,answer).await?;
-    if claims.is_empty() {
-        return Ok(DualCheckReport{status:"no_factual_claims",claims:vec![],retries:0,evidence_loaded:0,evidence_cleaned:0,unresolved_claims:0,trace:vec![]});
+    client: &reqwest::Client,
+    runtime_url: &str,
+    model: &str,
+    question: &str,
+    answer: &str,
+    workspace: Option<&WorkspaceLease>,
+) -> Result<DualCheckReport, String> {
+    if answer.trim().is_empty() {
+        return Err("answer is empty".into());
     }
-    let mut all_decisions=Vec::new();
-    let mut trace=Vec::new();
-    let mut retries=0usize;
-    let mut evidence_loaded=0usize;
-    let mut evidence_cleaned=0usize;
+    let Some(workspace) = workspace else {
+        return Ok(DualCheckReport {
+            status: "skipped_no_workspace",
+            claims: vec![],
+            retries: 0,
+            evidence_loaded: 0,
+            evidence_cleaned: 0,
+            unresolved_claims: 0,
+            trace: vec![],
+        });
+    };
+    let claims = maker_claims(client, runtime_url, model, question, answer).await?;
+    if claims.is_empty() {
+        return Ok(DualCheckReport {
+            status: "no_factual_claims",
+            claims: vec![],
+            retries: 0,
+            evidence_loaded: 0,
+            evidence_cleaned: 0,
+            unresolved_claims: 0,
+            trace: vec![],
+        });
+    }
+    let mut all_decisions = Vec::new();
+    let mut trace = Vec::new();
+    let mut retries = 0usize;
+    let mut evidence_loaded = 0usize;
+    let mut evidence_cleaned = 0usize;
     for claim in claims {
-        let mut lifecycle=EvidenceLifecycle::new(
+        let mut lifecycle = EvidenceLifecycle::new(
             vec![claim.clone()],
-            ClaimLifecycleConfig{max_retries:MAX_RETRY_ROUNDS as u8,max_evidence_per_claim:MAX_EVIDENCE,max_total_evidence:MAX_EVIDENCE},
-        ).map_err(|error|format!("claim lifecycle initialization failed: {error}"))?;
-        let claim_trace_start=trace.len();
-        let mut seen_chunks=HashSet::new();
-        let mut evidence=Vec::<(EvidenceReference,String)>::new();
-        let mut query=claim.text.clone();
-        let mut final_decision=None;
+            ClaimLifecycleConfig {
+                max_retries: MAX_RETRY_ROUNDS as u8,
+                max_evidence_per_claim: MAX_EVIDENCE,
+                max_total_evidence: MAX_EVIDENCE,
+            },
+        )
+        .map_err(|error| format!("claim lifecycle initialization failed: {error}"))?;
+        let claim_trace_start = trace.len();
+        let mut seen_chunks = HashSet::new();
+        let mut evidence = Vec::<(EvidenceReference, String)>::new();
+        let mut query = claim.text.clone();
+        let mut final_decision = None;
         for round in 0..=MAX_RETRY_ROUNDS {
             // Maker and Checker both receive the same immutable union of source
             // Documents and extracted Evidence returned by the ES workspace.
-            let mut records=workspace.search(WorkspaceIndex::Evidence,&query,MAX_EVIDENCE*2).await?;
-            records.extend(workspace.search(WorkspaceIndex::Documents,&query,MAX_EVIDENCE*2).await?);
-            let seen_documents=lifecycle.document_diversity_hints(&claim.claim_id)
-                .map_err(|error|format!("claim diversity lookup failed: {error}"))?
-                .into_iter().collect::<HashSet<_>>();
-            let mut candidates=Vec::new();
+            let mut records = workspace
+                .search(WorkspaceIndex::Evidence, &query, MAX_EVIDENCE * 2)
+                .await?;
+            records.extend(
+                workspace
+                    .search(WorkspaceIndex::Documents, &query, MAX_EVIDENCE * 2)
+                    .await?,
+            );
+            let seen_documents = lifecycle
+                .document_diversity_hints(&claim.claim_id)
+                .map_err(|error| format!("claim diversity lookup failed: {error}"))?
+                .into_iter()
+                .collect::<HashSet<_>>();
+            let mut candidates = Vec::new();
             for record in records {
-                if let Some((reference,content))=evidence_reference(&record,evidence.len()+candidates.len()) {
+                if let Some((reference, content)) =
+                    evidence_reference(&record, evidence.len() + candidates.len())
+                {
                     if !seen_chunks.contains(&reference.chunk_id) {
-                        candidates.push((reference,content));
+                        candidates.push((reference, content));
                     }
                 }
             }
             // Prefer a new document family, but never hard-exclude a relevant
             // second chunk from a previously seen document.
-            candidates.sort_by_key(|(reference,_)|seen_documents.contains(&reference.document_id));
-            let remaining=MAX_EVIDENCE.saturating_sub(evidence.len());
-            let mut additions=Vec::new();
-            for (reference,content) in candidates.into_iter().take(remaining) {
+            candidates
+                .sort_by_key(|(reference, _)| seen_documents.contains(&reference.document_id));
+            let remaining = MAX_EVIDENCE.saturating_sub(evidence.len());
+            let mut additions = Vec::new();
+            for (reference, content) in candidates.into_iter().take(remaining) {
                 if seen_chunks.insert(reference.chunk_id.clone()) {
-                    additions.push((reference,content));
+                    additions.push((reference, content));
                 }
             }
-            if round>0 && additions.is_empty() {
+            if round > 0 && additions.is_empty() {
                 trace.push(json!({"claim_id":claim.claim_id,"round":round,"event":"no_new_independent_chunk","decision":"retain_conflict"}));
                 break;
             }
@@ -328,58 +459,128 @@ pub async fn verify_completed_answer(
                     evidence_ids:vec![],source_families:vec![],retry_count:round as u8,
                     rationale:"No source document or extracted evidence was available in the Elasticsearch workspace.".into()
                 };
-                final_decision=Some(decision);
+                final_decision = Some(decision);
                 break;
             }
-            for (reference,_) in &additions {
-                lifecycle.add_evidence(&claim.claim_id,reference.clone())
-                    .map_err(|error|format!("claim evidence staging failed: {error}"))?;
+            for (reference, _) in &additions {
+                lifecycle
+                    .add_evidence(&claim.claim_id, reference.clone())
+                    .map_err(|error| format!("claim evidence staging failed: {error}"))?;
             }
-            evidence_loaded=evidence_loaded.saturating_add(additions.len());
-            let staged=additions.iter().map(|(r,c)|make_temp_record(&claim.claim_id,r,c)).collect::<Vec<_>>();
+            evidence_loaded = evidence_loaded.saturating_add(additions.len());
+            let staged = additions
+                .iter()
+                .map(|(r, c)| make_temp_record(&claim.claim_id, r, c))
+                .collect::<Vec<_>>();
             if !staged.is_empty() {
-                workspace.index_records(WorkspaceIndex::Evidence,staged).await?;
+                workspace
+                    .index_records(WorkspaceIndex::Evidence, staged)
+                    .await?;
                 workspace.refresh(WorkspaceIndex::Evidence).await?;
             }
             evidence.extend(additions);
-            lifecycle.begin_cross_check(&claim.claim_id)
-                .map_err(|error|format!("claim CrossCheck transition failed: {error}"))?;
-            let maker=assess(client,runtime_url,model,"maker",question,std::slice::from_ref(&claim),&evidence).await?;
-            let checker=assess(client,runtime_url,model,"checker",question,std::slice::from_ref(&claim),&evidence).await?;
-            let mut decisions=cross_check(std::slice::from_ref(&claim),&evidence,&maker,&checker,round as u8)?;
-            let decision=decisions.remove(0);
-            let resolved=lifecycle.apply_decision(decision.clone())
-                .map_err(|error|format!("claim decision transition failed: {error}"))?;
+            lifecycle
+                .begin_cross_check(&claim.claim_id)
+                .map_err(|error| format!("claim CrossCheck transition failed: {error}"))?;
+            let maker = assess(
+                client,
+                runtime_url,
+                model,
+                "maker",
+                question,
+                std::slice::from_ref(&claim),
+                &evidence,
+            )
+            .await?;
+            let checker = assess(
+                client,
+                runtime_url,
+                model,
+                "checker",
+                question,
+                std::slice::from_ref(&claim),
+                &evidence,
+            )
+            .await?;
+            let mut decisions = cross_check(
+                std::slice::from_ref(&claim),
+                &evidence,
+                &maker,
+                &checker,
+                round as u8,
+            )?;
+            let decision = decisions.remove(0);
+            let resolved = lifecycle
+                .apply_decision(decision.clone())
+                .map_err(|error| format!("claim decision transition failed: {error}"))?;
             trace.push(json!({"claim_id":claim.claim_id,"round":round,"maker_assessments":maker.len(),"checker_assessments":checker.len(),"decision":decision}));
             if resolved {
-                evidence_contract::validate_decision(std::slice::from_ref(&claim),&evidence.iter().map(|(r,_)|r.clone()).collect::<Vec<_>>(),&decision)
-                    .map_err(|error|format!("final decision validation failed: {error}"))?;
-                workspace.record_claim_decision(&claim.claim_id,&json!({
-                    "decision":decision,
-                    "trace":trace[claim_trace_start..].to_vec()
-                })).await?;
-                evidence_cleaned=evidence_cleaned.saturating_add(workspace.cleanup_claim_payload(&claim.claim_id).await?);
-                final_decision=Some(decision);
+                evidence_contract::validate_decision(
+                    std::slice::from_ref(&claim),
+                    &evidence.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>(),
+                    &decision,
+                )
+                .map_err(|error| format!("final decision validation failed: {error}"))?;
+                workspace
+                    .record_claim_decision(
+                        &claim.claim_id,
+                        &json!({
+                            "decision":decision,
+                            "trace":trace[claim_trace_start..].to_vec()
+                        }),
+                    )
+                    .await?;
+                evidence_cleaned = evidence_cleaned
+                    .saturating_add(workspace.cleanup_claim_payload(&claim.claim_id).await?);
+                final_decision = Some(decision);
                 break;
             }
-            final_decision=Some(decision);
-            if round==MAX_RETRY_ROUNDS { break; }
-            lifecycle.schedule_retry(&claim.claim_id)
-                .map_err(|error|format!("claim retry transition failed: {error}"))?;
-            retries+=1;
+            final_decision = Some(decision);
+            if round == MAX_RETRY_ROUNDS {
+                break;
+            }
+            lifecycle
+                .schedule_retry(&claim.claim_id)
+                .map_err(|error| format!("claim retry transition failed: {error}"))?;
+            retries += 1;
             query=format!("{} Find additional independent sources and resolve conflicting evidence; avoid previously seen chunks.",claim.text);
         }
-        if let Some(decision)=final_decision {
-            if !matches!(decision.status,ClaimDecisionStatus::Supported|ClaimDecisionStatus::Contradicted) {
-                workspace.record_claim_decision(&claim.claim_id,&serde_json::to_value(&decision).map_err(|e|e.to_string())?).await?;
+        if let Some(decision) = final_decision {
+            if !matches!(
+                decision.status,
+                ClaimDecisionStatus::Supported | ClaimDecisionStatus::Contradicted
+            ) {
+                workspace
+                    .record_claim_decision(
+                        &claim.claim_id,
+                        &serde_json::to_value(&decision).map_err(|e| e.to_string())?,
+                    )
+                    .await?;
             }
             all_decisions.push(decision);
         }
     }
-    let unresolved_claims=all_decisions.iter().filter(|d|matches!(d.status,ClaimDecisionStatus::Conditional|ClaimDecisionStatus::Insufficient)).count();
-    Ok(DualCheckReport{
-        status:if unresolved_claims==0{"verified"}else{"partially_verified"},
-        claims:all_decisions,retries,evidence_loaded,evidence_cleaned,unresolved_claims,trace
+    let unresolved_claims = all_decisions
+        .iter()
+        .filter(|d| {
+            matches!(
+                d.status,
+                ClaimDecisionStatus::Conditional | ClaimDecisionStatus::Insufficient
+            )
+        })
+        .count();
+    Ok(DualCheckReport {
+        status: if unresolved_claims == 0 {
+            "verified"
+        } else {
+            "partially_verified"
+        },
+        claims: all_decisions,
+        retries,
+        evidence_loaded,
+        evidence_cleaned,
+        unresolved_claims,
+        trace,
     })
 }
 
@@ -387,67 +588,139 @@ pub async fn verify_completed_answer(
 mod tests {
     use super::*;
 
-    fn assessment(polarity:EvidencePolarity,role:&str)->EvidenceAssessment {
-        EvidenceAssessment{claim_id:"c1".into(),evidence_id:"e1".into(),polarity,directly_supports:true,scope_matches:true,rationale:"The passage directly states the claim.".into(),assessor:role.into()}
+    fn assessment(polarity: EvidencePolarity, role: &str) -> EvidenceAssessment {
+        EvidenceAssessment {
+            claim_id: "c1".into(),
+            evidence_id: "e1".into(),
+            polarity,
+            directly_supports: true,
+            scope_matches: true,
+            rationale: "The passage directly states the claim.".into(),
+            assessor: role.into(),
+        }
     }
-    fn claim()->Claim { Claim{claim_id:"c1".into(),text:"The service supports TLS.".into(),scope:None,required_conditions:vec![]} }
-    fn evidence()->(EvidenceReference,String) { (EvidenceReference{evidence_id:"e1".into(),chunk_id:"ch1".into(),document_id:"doc1".into(),source_family:"family1".into(),content_hash:"sha256:abc".into(),version:None,environment:None,scope:None,temporary_payload:true},"The service supports TLS.".into()) }
+    fn claim() -> Claim {
+        Claim {
+            claim_id: "c1".into(),
+            text: "The service supports TLS.".into(),
+            scope: None,
+            required_conditions: vec![],
+        }
+    }
+    fn evidence() -> (EvidenceReference, String) {
+        (
+            EvidenceReference {
+                evidence_id: "e1".into(),
+                chunk_id: "ch1".into(),
+                document_id: "doc1".into(),
+                source_family: "family1".into(),
+                content_hash: "sha256:abc".into(),
+                version: None,
+                environment: None,
+                scope: None,
+                temporary_payload: true,
+            },
+            "The service supports TLS.".into(),
+        )
+    }
 
     #[test]
     fn agreement_on_direct_support_is_supported() {
-        let result=cross_check(&[claim()],&[evidence()],&[assessment(EvidencePolarity::Supports,"maker")],&[assessment(EvidencePolarity::Supports,"checker")],0).unwrap();
-        assert_eq!(result[0].status,ClaimDecisionStatus::Supported);
+        let result = cross_check(
+            &[claim()],
+            &[evidence()],
+            &[assessment(EvidencePolarity::Supports, "maker")],
+            &[assessment(EvidencePolarity::Supports, "checker")],
+            0,
+        )
+        .unwrap();
+        assert_eq!(result[0].status, ClaimDecisionStatus::Supported);
     }
     #[test]
     fn agent_disagreement_is_conditional_not_consensus() {
-        let result=cross_check(&[claim()],&[evidence()],&[assessment(EvidencePolarity::Supports,"maker")],&[assessment(EvidencePolarity::Contradicts,"checker")],0).unwrap();
-        assert_eq!(result[0].status,ClaimDecisionStatus::Conditional);
+        let result = cross_check(
+            &[claim()],
+            &[evidence()],
+            &[assessment(EvidencePolarity::Supports, "maker")],
+            &[assessment(EvidencePolarity::Contradicts, "checker")],
+            0,
+        )
+        .unwrap();
+        assert_eq!(result[0].status, ClaimDecisionStatus::Conditional);
     }
     #[test]
     fn agreed_contradiction_is_contradicted() {
-        let result=cross_check(&[claim()],&[evidence()],&[assessment(EvidencePolarity::Contradicts,"maker")],&[assessment(EvidencePolarity::Contradicts,"checker")],0).unwrap();
-        assert_eq!(result[0].status,ClaimDecisionStatus::Contradicted);
+        let result = cross_check(
+            &[claim()],
+            &[evidence()],
+            &[assessment(EvidencePolarity::Contradicts, "maker")],
+            &[assessment(EvidencePolarity::Contradicts, "checker")],
+            0,
+        )
+        .unwrap();
+        assert_eq!(result[0].status, ClaimDecisionStatus::Contradicted);
     }
 
     #[test]
     fn scope_mismatch_cannot_become_supported() {
-        let mut maker=assessment(EvidencePolarity::Supports,"maker");
-        let mut checker=assessment(EvidencePolarity::Supports,"checker");
-        maker.scope_matches=false;
-        checker.scope_matches=false;
-        let result=cross_check(&[claim()],&[evidence()],&[maker],&[checker],0).unwrap();
-        assert_eq!(result[0].status,ClaimDecisionStatus::Conditional);
+        let mut maker = assessment(EvidencePolarity::Supports, "maker");
+        let mut checker = assessment(EvidencePolarity::Supports, "checker");
+        maker.scope_matches = false;
+        checker.scope_matches = false;
+        let result = cross_check(&[claim()], &[evidence()], &[maker], &[checker], 0).unwrap();
+        assert_eq!(result[0].status, ClaimDecisionStatus::Conditional);
     }
 
     #[test]
     fn missing_assessments_are_insufficient() {
-        let result=cross_check(&[claim()],&[evidence()],&[],&[],0).unwrap();
-        assert_eq!(result[0].status,ClaimDecisionStatus::Insufficient);
+        let result = cross_check(&[claim()], &[evidence()], &[], &[], 0).unwrap();
+        assert_eq!(result[0].status, ClaimDecisionStatus::Insufficient);
     }
 
     #[test]
     fn same_source_family_is_not_counted_as_independent() {
-        let mut second=evidence();
-        second.0.evidence_id="e2".into();
-        second.0.chunk_id="ch2".into();
-        let mut maker_second=assessment(EvidencePolarity::Supports,"maker");
-        maker_second.evidence_id="e2".into();
-        let mut checker_second=assessment(EvidencePolarity::Supports,"checker");
-        checker_second.evidence_id="e2".into();
-        let result=cross_check(
-            &[claim()],&[evidence(),second],
-            &[assessment(EvidencePolarity::Supports,"maker"),maker_second],
-            &[assessment(EvidencePolarity::Supports,"checker"),checker_second],0
-        ).unwrap();
-        assert_eq!(result[0].source_families.len(),1);
+        let mut second = evidence();
+        second.0.evidence_id = "e2".into();
+        second.0.chunk_id = "ch2".into();
+        let mut maker_second = assessment(EvidencePolarity::Supports, "maker");
+        maker_second.evidence_id = "e2".into();
+        let mut checker_second = assessment(EvidencePolarity::Supports, "checker");
+        checker_second.evidence_id = "e2".into();
+        let result = cross_check(
+            &[claim()],
+            &[evidence(), second],
+            &[
+                assessment(EvidencePolarity::Supports, "maker"),
+                maker_second,
+            ],
+            &[
+                assessment(EvidencePolarity::Supports, "checker"),
+                checker_second,
+            ],
+            0,
+        )
+        .unwrap();
+        assert_eq!(result[0].source_families.len(), 1);
     }
 
     #[test]
     fn evidence_from_distinct_families_is_counted_once_each() {
-        let mut second=evidence();second.0.evidence_id="e2".into();second.0.chunk_id="ch2".into();second.0.source_family="family2".into();
-        let mut m=assessment(EvidencePolarity::Supports,"maker");m.evidence_id="e2".into();
-        let mut c=assessment(EvidencePolarity::Supports,"checker");c.evidence_id="e2".into();
-        let result=cross_check(&[claim()],&[evidence(),second],&[assessment(EvidencePolarity::Supports,"maker"),m],&[assessment(EvidencePolarity::Supports,"checker"),c],0).unwrap();
-        assert_eq!(result[0].source_families.len(),2);
+        let mut second = evidence();
+        second.0.evidence_id = "e2".into();
+        second.0.chunk_id = "ch2".into();
+        second.0.source_family = "family2".into();
+        let mut m = assessment(EvidencePolarity::Supports, "maker");
+        m.evidence_id = "e2".into();
+        let mut c = assessment(EvidencePolarity::Supports, "checker");
+        c.evidence_id = "e2".into();
+        let result = cross_check(
+            &[claim()],
+            &[evidence(), second],
+            &[assessment(EvidencePolarity::Supports, "maker"), m],
+            &[assessment(EvidencePolarity::Supports, "checker"), c],
+            0,
+        )
+        .unwrap();
+        assert_eq!(result[0].source_families.len(), 2);
     }
 }
