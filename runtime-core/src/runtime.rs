@@ -1352,14 +1352,18 @@ mod tests {
         ) -> BackendFuture<'a, Vec<crate::backend::BatchGenerationResult>> {
             let captured = Arc::clone(&self.0);
             Box::pin(async move {
-                let mut flags = captured.lock().unwrap_or_else(|poison| poison.into_inner());
-                flags.extend(
-                    requests
-                        .into_iter()
-                        .map(|item| (item.request.request_id, item.cancellation)),
-                );
-                drop(flags);
-                std::future::pending().await
+                {
+                    let mut flags = captured.lock().unwrap_or_else(|poison| poison.into_inner());
+                    flags.extend(
+                        requests
+                            .into_iter()
+                            .map(|item| (item.request.request_id, item.cancellation)),
+                    );
+                }
+                std::future::pending::<
+                    Result<Vec<crate::backend::BatchGenerationResult>, BackendError>,
+                >()
+                .await
             })
         }
     }
