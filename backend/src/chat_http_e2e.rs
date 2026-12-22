@@ -268,6 +268,9 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
         runtime_core,
         runtime_http_adapter,
         runtime_model_registration: tokio::sync::Mutex::new(std::collections::HashSet::new()),
+        runtime_batch_channels: Arc::new(std::sync::Mutex::new(
+            std::collections::HashMap::new(),
+        )),
         client: Client::builder()
             .timeout(Duration::from_secs(30))
             .build()
