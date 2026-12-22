@@ -100,6 +100,9 @@ pub enum ContractError {
     UnknownEvidence(String),
     EvidenceNotInWorkspace(String),
     InvalidRetryCount,
+    DecisionRequiresEvidence,
+    DuplicateDecisionEvidence(String),
+    DecisionSourceFamiliesMismatch,
     MissingClaimDecision(String),
 }
 
@@ -276,6 +279,13 @@ pub fn validate_decision(
     if decision.evidence_ids.len() > MAX_EVIDENCE_PER_CLAIM {
         return Err(ContractError::TooManyEvidence);
     }
+    if matches!(
+        decision.status,
+        ClaimDecisionStatus::Supported | ClaimDecisionStatus::Contradicted
+    ) && decision.evidence_ids.is_empty()
+    {
+        return Err(ContractError::DecisionRequiresEvidence);
+    }
     let mut seen_ids = HashSet::new();
     let mut families = HashSet::new();
     for evidence_id in &decision.evidence_ids {
@@ -285,18 +295,22 @@ pub fn validate_decision(
         if !item.temporary_payload {
             return Err(ContractError::EvidenceNotInWorkspace(evidence_id.clone()));
         }
-        if seen_ids.insert(evidence_id.as_str()) {
-            families.insert(item.source_family.as_str());
+        if !seen_ids.insert(evidence_id.as_str()) {
+            return Err(ContractError::DuplicateDecisionEvidence(
+                evidence_id.clone(),
+            ));
         }
+        families.insert(item.source_family.as_str());
     }
-    if decision
+    let declared_families = decision
         .source_families
         .iter()
-        .any(|family| !families.contains(family.as_str()))
+        .map(String::as_str)
+        .collect::<HashSet<_>>();
+    if declared_families.len() != decision.source_families.len()
+        || declared_families != families
     {
-        return Err(ContractError::EmptyOrInvalidField(
-            "decision.source_families",
-        ));
+        return Err(ContractError::DecisionSourceFamiliesMismatch);
     }
     if decision.rationale.trim().is_empty()
         || decision.rationale.chars().count() > MAX_RATIONALE_CHARS
@@ -415,6 +429,43 @@ mod tests {
         assert_eq!(
             validate_decision(&[claim()], &[evidence(true)], &decision),
             Err(ContractError::InvalidRetryCount)
+        );
+    }
+
+    #[test]
+    fn supported_decision_requires_at_least_one_evidence_reference() {
+        let decision = ClaimDecision {
+            claim_id: "claim-1".into(),
+            status: ClaimDecisionStatus::Supported,
+            evidence_ids: vec![],
+            source_families: vec![],
+            retry_count: 0,
+            rationale: "No source was provided.".into(),
+        };
+        assert_eq!(
+            validate_decision(&[claim()], &[], &decision),
+            Err(ContractError::DecisionRequiresEvidence)
+        );
+    }
+
+    #[test]
+    fn decision_source_families_must_exactly_match_unique_cited_sources() {
+        let mut decision = ClaimDecision {
+            claim_id: "claim-1".into(),
+            status: ClaimDecisionStatus::Supported,
+            evidence_ids: vec!["ev-1".into()],
+            source_families: vec!["elastic-docs".into(), "invented-family".into()],
+            retry_count: 0,
+            rationale: "Direct source support.".into(),
+        };
+        assert_eq!(
+            validate_decision(&[claim()], &[evidence(true)], &decision),
+            Err(ContractError::DecisionSourceFamiliesMismatch)
+        );
+        decision.source_families = vec!["elastic-docs".into(), "elastic-docs".into()];
+        assert_eq!(
+            validate_decision(&[claim()], &[evidence(true)], &decision),
+            Err(ContractError::DecisionSourceFamiliesMismatch)
         );
     }
 
