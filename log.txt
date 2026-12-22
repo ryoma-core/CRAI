@@ -1278,3 +1278,38 @@ Validation note: the existing Runtime Core workflow covers only `runtime-core`, 
 6. Integrate into Chat behind shadow/feature gating, evaluate against existing answers, then decide rollout.
 
 No claim is made that WP3-WP8 are complete.
+
+
+## Evidence-Backed Dual Check: implementation expansion (2026-12-22)
+
+### WP3-WP7 implementation
+- Added `backend/src/dual_check.rs` with separate Maker claim extraction, Maker assessment, Checker adversarial assessment, and deterministic claim-level CrossCheck.
+- Maker and Checker are separate model calls with distinct prompts and role identity validation. Optional model selection:
+  - `CRAI_DUAL_CHECK_MAKER_MODEL`
+  - `CRAI_DUAL_CHECK_CHECKER_MODEL`
+  - both fall back to the request model when unset.
+- Both agents receive the same evidence snapshot built from the current execution's Elasticsearch `Evidence` and `Documents` indices.
+- CrossCheck verifies agent agreement, direct evidence relevance, scope compatibility, support/contradiction polarity, and source-family uniqueness. Disagreement or scope mismatch cannot be promoted to Supported.
+- Evidence retrieval hard-excludes previously seen Chunk IDs and ranks unseen Document IDs first without hard-excluding useful second chunks from the same Document.
+- Conflict retrieval is bounded to two retries and 12 evidence items per claim. Temporary claim snapshots are tagged with `claim_id` and `temporary_payload=true`.
+- Resolved Supported/Contradicted claims persist a compact Metadata ledger and then delete only their temporary claim payloads. Conditional/Insufficient evidence remains subject to existing Workspace ACK/TTL cleanup.
+- Chat integration is implemented after completed non-streaming generation, behind `CRAI_DUAL_CHECK_ENABLED=1`. Verification does not rewrite the generated answer; it adds `crai_verification` response metadata. A 90-second total timeout bounds request latency.
+- Streaming responses currently bypass post-generation Dual Check.
+
+### Evaluation and E2E
+- Added deterministic CrossCheck tests for supported, contradicted, conditional, insufficient, scope mismatch, agent disagreement, source-family independence, and irrelevant evidence.
+- Added lifecycle tests for bounded retry/evidence handling and finalization of evidence-free Insufficient claims.
+- Added Elasticsearch claim cleanup E2E coverage proving Claim 1 cleanup preserves Claim 2 payloads, canonical source records, and Metadata decision ledger.
+- Added a full Maker/Checker Elasticsearch E2E test with a mock OpenAI-compatible runtime, exercising claim extraction, both independent agent calls, CrossCheck, decision ledger persistence, and resolved payload cleanup.
+- Added `docs/evidence-backed-dual-check.md` documenting architecture, configuration, resource limits, and rollout constraints.
+
+### CI
+- `.github/workflows/crai-backend-windows.yml` now runs Windows Rust formatting, full backend tests, and Clippy.
+- The same workflow runs Elasticsearch-backed claim cleanup and Maker/Checker E2E tests against a single-node Elasticsearch service.
+- CI formatting is applied before checks; concurrent branch runs are serialized/cancelled to avoid stale jobs and conflicting formatting pushes.
+- Current validation is in progress; no Backend or Elasticsearch E2E success is claimed until the latest workflow completes.
+
+### Safety
+- All changes target `crazy-ai/runtime-core`; Master remains untouched.
+- No Knowledge Sync was run. No canonical Knowledge source, embeddings, chunks, BM25/HNSW, or Generation data was changed.
+- Dual Check remains opt-in pending final Windows CI and Elasticsearch E2E results.
