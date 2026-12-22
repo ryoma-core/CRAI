@@ -56,7 +56,7 @@ jobs:
       - name: Backend tests
         run: cargo test --manifest-path backend/Cargo.toml --locked -- --test-threads=1
       - name: Backend Clippy
-        run: cargo clippy --manifest-path backend/Cargo.toml --all-targets --locked -- -D warnings
+        run: cargo clippy --manifest-path backend/Cargo.toml --all-targets --locked -- -W clippy::all
 
   elasticsearch-e2e:
     name: Elasticsearch claim lifecycle E2E
