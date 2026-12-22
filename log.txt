@@ -1632,3 +1632,10 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - The first completed integration CI passed Runtime Core formatting, unit tests, and Clippy, and passed Backend formatting after the E2E assertion layout was corrected.
 - Backend cargo check found one missing stats-receiver tuple element in the RuntimeCore SSE stream-close error branch and an obsolete StreamExt import left after removing direct reqwest streaming from the Chat handler.
 - Added the missing receiver state and removed the obsolete import. Backend tests were skipped by that run because cargo check failed; the corrected branch is being validated in the final rerun.
+
+
+## RuntimeCore Chat response validation fix (2026-12-22)
+
+- The second Backend compile reached the Chat handler and found that the synthesized non-streaming response body must remain mutable for the existing citation, completeness, hook, and Agent response validators.
+- Changed the binding to mutable; no response validation behavior was removed. Runtime Core formatting, tests, and Clippy passed again in the same run before Backend cargo check.
+- Running the final validation pass against this correction.
