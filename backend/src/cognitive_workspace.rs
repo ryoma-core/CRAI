@@ -1982,7 +1982,8 @@ impl WorkspaceManager {
             WorkspaceIndex::Reasoning,
             WorkspaceIndex::Relationships,
         ] {
-            loop {
+            let mut drained = false;
+            for _batch in 0..MAX_CLAIM_CLEANUP_BATCHES {
                 let url = self.url(&format!(
                     "{}/_delete_by_query?conflicts=proceed&refresh=true&max_docs=500",
                     self.index_name(kind)
@@ -2038,8 +2039,15 @@ impl WorkspaceManager {
                 let removed = payload.get("deleted").and_then(Value::as_u64).unwrap_or(0);
                 deleted = deleted.saturating_add(removed as usize);
                 if removed < 500 {
+                    drained = true;
                     break;
                 }
+            }
+            if !drained {
+                return Err(format!(
+                    "Claim workspace cleanup exceeded the {MAX_CLAIM_CLEANUP_BATCHES}-batch safety limit for {}",
+                    kind.suffix()
+                ));
             }
         }
         Ok(deleted)
