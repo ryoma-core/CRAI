@@ -1002,3 +1002,17 @@ Date: 2026-12-18
 - cargo fmt/check/test/clippy and GitHub Actions have not been run.
 
 - Follow-up source review caught and corrected two integration issues before validation: imported RequestContext into runtime.rs and removed Clone from QueuedRuntimeRequest because RequestContext intentionally has unique request ownership. The context is not cloned when queued or dispatched.
+
+
+## RuntimeCore Context lifecycle verification (2026-12-22)
+
+- Extended the default backend context adapter to retain the RequestContext/WorkingSet reservation until the backend generation future returns, not merely until prompt materialization.
+- Added RuntimeCore tests covering:
+  - Context reservation remains active while queued and is released after successful generation.
+  - Queued cancellation releases context memory reservations.
+  - Invalid generation options reject context-backed submission and release the moved context.
+  - The assembled system/user prompt reaches a legacy backend through the compatibility adapter, including the untrusted-evidence policy marker.
+  - Dropping a pending context-backed generation future releases WorkingSet reservations while RuntimeCore quarantines uncertain model residency.
+- Updated the Runtime Core workflow to run on pushes to `crazy-ai/runtime-core` only, while retaining manual dispatch. This keeps CI on the temporary development branch and does not change master.
+- No concrete tokenizer/native inference adapter exists in this runtime-core crate. Therefore direct tokenizer integration and a true streaming-tokenizer/zero-copy path cannot be completed honestly at this layer; the new backend override is the supported integration seam. The compatibility adapter still materializes a String and temporarily holds both the bounded context and that String.
+- Windows CI is now configured to trigger on the next push. No local Linux build/test was run, in accordance with the Windows-native Runtime constraint.
