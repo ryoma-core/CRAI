@@ -21,6 +21,7 @@ pub mod lifecycle;
 pub mod mapping;
 pub mod pinned_memory;
 pub mod placement;
+pub mod prefix_cache;
 pub mod runtime;
 pub mod scheduler;
 pub mod slots;
@@ -85,6 +86,7 @@ pub use pinned_memory::{
     CudaTransferError, CudaTransferEvent, PinnedHostAllocation, PinnedHostBuffer,
     PinnedHostMemoryManager, PinnedHostMemoryProvider, PinnedMemoryError, TrackedCudaTransfer,
 };
+pub use prefix_cache::{KvPrefixCache, KvPrefixCacheSnapshot};
 pub use placement::{
     MemoryPlacementConfig, MemoryPlacementPlan, MemoryPlacementPlanner, MemoryPlacementUsage,
     MemoryTier, PlacementEntry, PlacementError, PlacementRequest,
