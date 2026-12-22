@@ -1887,3 +1887,12 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Second compile issue: the RuntimeCore pending-batch test held a `std::sync::MutexGuard` across an await. Restricted the guard to a lexical scope before awaiting the pending future.
 - Final test issue: the existing adapter capability test still expected `continuous_batching=false` after concurrent batch dispatch was implemented. Updated it to assert the supported capability and renamed the test accordingly.
 - These were test-only corrections; production batch dispatch compiled and the RuntimeCore test suite passed.
+
+
+## Batch Execution CI green (2026-12-22)
+
+- Runtime Core Windows CI run 51017435589 completed successfully on commit `3a368c9c7b2d4e28e7afa811a032e9f7e0c1b26f`.
+- Passed: llama.cpp patch syntax validation, PowerShell KV verification script parse, RuntimeCore formatting, Backend formatting, RuntimeCore unit tests, RuntimeCore Clippy, Backend compile with RuntimeCore adapter, and Backend tests.
+- Backend + Elasticsearch CI run 51017398501 completed successfully on commit `3fffcd0656b2f4a1080af122a5c5470d27b501af`.
+- Passed: Backend Windows formatting, Backend tests, Backend Clippy, Elasticsearch claim cleanup E2E, unresolved conflict retention E2E, and Maker-Checker Elasticsearch E2E.
+- The batch integration tests now cover concurrent backend dispatch, request-scoped token routing, per-request cancellation, and bounded RuntimeCore batch planning.
