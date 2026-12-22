@@ -75,7 +75,7 @@ impl ChatMessage {
     pub fn validate(&self) -> Result<(), BackendError> {
         if !matches!(
             self.role.as_str(),
-            "system" | "developer" | "user" | "assistant" | "tool"
+            "system" | "developer" | "user" | "assistant" | "tool" | "function"
         ) {
             return Err(BackendError::new(format!(
                 "unsupported chat message role: {}",
