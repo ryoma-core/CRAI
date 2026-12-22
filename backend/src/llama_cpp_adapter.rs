@@ -17,7 +17,7 @@ const MAX_SSE_LINE_BYTES: usize = 1024 * 1024;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LlamaCppKvTelemetry {
     pub capacity_bytes: u64,
-    pub used_bytes: u64,
+    pub occupied_bytes_estimate: u64,
     pub occupied_cells: u64,
     pub total_cells: u64,
     pub type_k: Option<String>,
@@ -103,13 +103,13 @@ fn parse_native_kv_telemetry(body: &Value) -> Result<Option<LlamaCppKvTelemetry>
     };
     let telemetry = LlamaCppKvTelemetry {
         capacity_bytes: required("capacity_bytes")?,
-        used_bytes: required("used_bytes")?,
+        used_bytes: required("occupied_bytes_estimate")?,
         occupied_cells: required("occupied_cells")?,
         total_cells: required("total_cells")?,
         type_k: kv.get("type_k").and_then(Value::as_str).map(str::to_owned),
         type_v: kv.get("type_v").and_then(Value::as_str).map(str::to_owned),
     };
-    if telemetry.used_bytes > telemetry.capacity_bytes
+    if telemetry.occupied_bytes_estimate > telemetry.capacity_bytes
         || telemetry.occupied_cells > telemetry.total_cells
     {
         return Err(BackendError::new(
@@ -678,7 +678,7 @@ mod tests {
             "crai_native_telemetry": {
                 "kv": {
                     "capacity_bytes": 8_192,
-                    "used_bytes": 4_096,
+                    "occupied_bytes_estimate": 4_096,
                     "occupied_cells": 12,
                     "total_cells": 32,
                     "type_k": "q8_0",
@@ -690,7 +690,7 @@ mod tests {
             parse_native_kv_telemetry(&body).unwrap(),
             Some(LlamaCppKvTelemetry {
                 capacity_bytes: 8_192,
-                used_bytes: 4_096,
+                occupied_bytes_estimate: 4_096,
                 occupied_cells: 12,
                 total_cells: 32,
                 type_k: Some("q8_0".into()),
@@ -720,7 +720,7 @@ mod tests {
             "crai_native_telemetry": {
                 "kv": {
                     "capacity_bytes": 10,
-                    "used_bytes": 11,
+                    "occupied_bytes_estimate": 11,
                     "occupied_cells": 1,
                     "total_cells": 2
                 }
