@@ -1018,3 +1018,12 @@ Date: 2026-12-18
 - Windows CI is now configured to trigger on the next push. No local Linux build/test was run, in accordance with the Windows-native Runtime constraint.
 
 - Post-push verification: branch comparison reports Runtime ahead 283 / behind 0. The GitHub connector reports no workflow run for the pushed commit; CI execution is therefore unconfirmed and no test pass is claimed. The workflow_dispatch API is not exposed by the connected GitHub actions in this session.
+
+
+## Runtime Core Windows CI formatting failure (2026-12-22)
+
+- The push-triggered Windows workflow did execute for commit `51227f34a700d09149d5985518b1e1ff5388c84e` (run 7, run ID `50945578912`).
+- Checkout and stable Rust toolchain setup succeeded. The first validation step, `cargo fmt --manifest-path runtime-core/Cargo.toml --all -- --check`, failed; tests and Clippy were skipped by the workflow because formatting is a prerequisite.
+- The rustfmt output identifies formatting differences across 22 Runtime Core Rust source files: batching, budget, cognitive, context_assembler, expert_cache, expert_dispatch, expert_prefetch, expert_store, expert_weights, gguf, host_staging, lib, lifecycle, mapping, pinned_memory, placement, runtime, scheduler, slots, telemetry, transfer, and working_set.
+- This is a formatting gate failure, not evidence of a Rust compile or test failure. Compilation, unit tests, and Clippy remain unverified.
+- Remediation required: apply rustfmt output to the Runtime branch, then rerun Windows CI. Master remains untouched.
