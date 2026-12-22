@@ -54,7 +54,7 @@ jobs:
       - name: Verify Rust formatting
         run: cargo fmt --manifest-path backend/Cargo.toml --all -- --check
       - name: Backend tests
-        run: cargo test --manifest-path backend/Cargo.toml --locked
+        run: cargo test --manifest-path backend/Cargo.toml --locked -- --test-threads=1
       - name: Backend Clippy
         run: cargo clippy --manifest-path backend/Cargo.toml --all-targets --locked -- -D warnings
 
