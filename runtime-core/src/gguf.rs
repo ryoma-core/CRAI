@@ -86,10 +86,18 @@ pub enum GgufDescriptorError {
 impl std::fmt::Display for GgufDescriptorError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::MissingArchitecture => f.write_str("GGUF general.architecture metadata is missing"),
-            Self::InvalidMetadataType(key) => write!(f, "GGUF metadata has an unexpected type: {key}"),
-            Self::InvalidMetadataValue(key) => write!(f, "GGUF metadata has an invalid value: {key}"),
-            Self::InvalidExpertConfiguration => f.write_str("GGUF expert_count/expert_used_count configuration is inconsistent"),
+            Self::MissingArchitecture => {
+                f.write_str("GGUF general.architecture metadata is missing")
+            }
+            Self::InvalidMetadataType(key) => {
+                write!(f, "GGUF metadata has an unexpected type: {key}")
+            }
+            Self::InvalidMetadataValue(key) => {
+                write!(f, "GGUF metadata has an invalid value: {key}")
+            }
+            Self::InvalidExpertConfiguration => {
+                f.write_str("GGUF expert_count/expert_used_count configuration is inconsistent")
+            }
             Self::ArithmeticOverflow => f.write_str("GGUF descriptor arithmetic overflow"),
         }
     }
@@ -122,11 +130,29 @@ pub enum GgufError {
     DuplicateTensorName(String),
     ArithmeticOverflow,
     HeaderOutOfBounds,
-    TensorOffsetOutOfBounds { name: String, offset: u64 },
-    TensorExtentOutOfBounds { name: String, offset: u64, length: u64 },
-    OverlappingTensorExtents { first: String, second: String },
-    InvalidTensorAlignment { name: String, offset: u64, alignment: u32 },
-    InvalidTensorShape { name: String, first_dimension: u64, block_size: u64 },
+    TensorOffsetOutOfBounds {
+        name: String,
+        offset: u64,
+    },
+    TensorExtentOutOfBounds {
+        name: String,
+        offset: u64,
+        length: u64,
+    },
+    OverlappingTensorExtents {
+        first: String,
+        second: String,
+    },
+    InvalidTensorAlignment {
+        name: String,
+        offset: u64,
+        alignment: u32,
+    },
+    InvalidTensorShape {
+        name: String,
+        first_dimension: u64,
+        block_size: u64,
+    },
 }
 impl std::fmt::Display for GgufError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -169,7 +195,8 @@ impl GgufFile {
         let kv_head_count = metadata_u64(&self.metadata, &key("attention.head_count_kv"))?;
         let expert_count = metadata_u64(&self.metadata, &key("expert_count"))?;
         let experts_used_per_token = metadata_u64(&self.metadata, &key("expert_used_count"))?;
-        let expert_feed_forward_length = metadata_u64(&self.metadata, &key("expert_feed_forward_length"))?;
+        let expert_feed_forward_length =
+            metadata_u64(&self.metadata, &key("expert_feed_forward_length"))?;
         let mtp_predict_layers = metadata_u64(&self.metadata, &key("nextn_predict_layers"))?;
         if context_length == Some(0) || block_count == Some(0) || embedding_length == Some(0) {
             return Err(GgufDescriptorError::InvalidMetadataValue(architecture));
@@ -181,13 +208,18 @@ impl GgufFile {
             return Err(GgufDescriptorError::InvalidExpertConfiguration);
         }
 
-        let known_tensor_bytes = self.tensors.iter().try_fold(0u64, |total, tensor| {
-            match tensor.byte_len {
-                Some(bytes) => total.checked_add(bytes).ok_or(GgufDescriptorError::ArithmeticOverflow),
-                None => Ok(total),
-            }
-        })?;
-        let mut unknown_tensor_types: Vec<u32> = self.tensors.iter()
+        let known_tensor_bytes =
+            self.tensors
+                .iter()
+                .try_fold(0u64, |total, tensor| match tensor.byte_len {
+                    Some(bytes) => total
+                        .checked_add(bytes)
+                        .ok_or(GgufDescriptorError::ArithmeticOverflow),
+                    None => Ok(total),
+                })?;
+        let mut unknown_tensor_types: Vec<u32> = self
+            .tensors
+            .iter()
             .filter(|tensor| tensor.byte_len.is_none())
             .map(|tensor| tensor.ggml_type)
             .collect();
@@ -240,7 +272,8 @@ impl GgufFile {
         }
 
         let header_start = reader.stream_position().map_err(io_error)?;
-        let metadata_capacity = usize::try_from(metadata_count).map_err(|_| GgufError::ArithmeticOverflow)?;
+        let metadata_capacity =
+            usize::try_from(metadata_count).map_err(|_| GgufError::ArithmeticOverflow)?;
         let mut metadata = HashMap::with_capacity(metadata_capacity);
         for _ in 0..metadata_count {
             let key = read_string(reader, limits.max_string_bytes)?;
@@ -252,7 +285,8 @@ impl GgufFile {
             check_header_limit(reader, header_start, limits.max_header_bytes)?;
         }
 
-        let tensor_capacity = usize::try_from(tensor_count).map_err(|_| GgufError::ArithmeticOverflow)?;
+        let tensor_capacity =
+            usize::try_from(tensor_count).map_err(|_| GgufError::ArithmeticOverflow)?;
         let mut tensors = Vec::with_capacity(tensor_capacity);
         let mut names = std::collections::HashSet::with_capacity(tensor_capacity);
         for _ in 0..tensor_count {
@@ -264,7 +298,8 @@ impl GgufFile {
             if dimension_count == 0 || dimension_count > limits.max_dimensions {
                 return Err(GgufError::InvalidDimensionCount(dimension_count));
             }
-            let dimension_capacity = usize::try_from(dimension_count).map_err(|_| GgufError::ArithmeticOverflow)?;
+            let dimension_capacity =
+                usize::try_from(dimension_count).map_err(|_| GgufError::ArithmeticOverflow)?;
             let mut dimensions = Vec::with_capacity(dimension_capacity);
             for _ in 0..dimension_count {
                 let dimension = read_u64(reader)?;
@@ -288,7 +323,9 @@ impl GgufFile {
         }
 
         let header_end = reader.stream_position().map_err(io_error)?;
-        if header_end > file_size || header_end.saturating_sub(header_start) > limits.max_header_bytes {
+        if header_end > file_size
+            || header_end.saturating_sub(header_start) > limits.max_header_bytes
+        {
             return Err(GgufError::HeaderOutOfBounds);
         }
 
@@ -321,7 +358,10 @@ impl GgufFile {
                 });
             }
             if let Some(byte_len) = tensor.byte_len {
-                let tensor_end = tensor.relative_offset.checked_add(byte_len).ok_or(GgufError::ArithmeticOverflow)?;
+                let tensor_end = tensor
+                    .relative_offset
+                    .checked_add(byte_len)
+                    .ok_or(GgufError::ArithmeticOverflow)?;
                 if tensor_end > data_len {
                     return Err(GgufError::TensorExtentOutOfBounds {
                         name: tensor.name.clone(),
@@ -343,16 +383,21 @@ impl GgufFile {
 
         // Known tensor extents must not alias one another. GGUF offsets are
         // relative to the data section, so compare ranges in that coordinate space.
-        let mut extents: Vec<(&str, u64, u64)> = tensors.iter()
-            .filter_map(|tensor| tensor.byte_len.map(|length| {
-                (tensor.name.as_str(), tensor.relative_offset, length)
-            }))
+        let mut extents: Vec<(&str, u64, u64)> = tensors
+            .iter()
+            .filter_map(|tensor| {
+                tensor
+                    .byte_len
+                    .map(|length| (tensor.name.as_str(), tensor.relative_offset, length))
+            })
             .collect();
         extents.sort_unstable_by_key(|(_, offset, _)| *offset);
         for pair in extents.windows(2) {
             let (first_name, first_offset, first_len) = pair[0];
             let (second_name, second_offset, _) = pair[1];
-            let first_end = first_offset.checked_add(first_len).ok_or(GgufError::ArithmeticOverflow)?;
+            let first_end = first_offset
+                .checked_add(first_len)
+                .ok_or(GgufError::ArithmeticOverflow)?;
             if first_end > second_offset {
                 return Err(GgufError::OverlappingTensorExtents {
                     first: first_name.to_owned(),
@@ -361,43 +406,92 @@ impl GgufFile {
             }
         }
 
-        Ok(Self { version, metadata, tensors, alignment: alignment_u32, data_offset, file_size })
+        Ok(Self {
+            version,
+            metadata,
+            tensors,
+            alignment: alignment_u32,
+            data_offset,
+            file_size,
+        })
     }
 }
-
 
 /// GGML block size and encoded byte size for formats whose layout is known here.
 /// The initial table is checked against ggml-org/llama.cpp commit
 /// f76d439510885e6a3eff9a8cb58a05a58db589c4. Unknown/newer formats return None.
 pub fn ggml_type_layout(ggml_type: u32) -> Option<(u64, u64)> {
     Some(match ggml_type {
-        0 => (1, 4), 1 => (1, 2),
-        2 => (32, 18), 3 => (32, 20),
-        6 => (32, 22), 7 => (32, 24),
-        8 => (32, 34), 9 => (32, 40),
-        10 => (256, 84), 11 => (256, 110), 12 => (256, 144),
-        13 => (256, 176), 14 => (256, 210), 15 => (256, 292),
-        16 => (256, 66), 17 => (256, 74), 18 => (256, 98),
-        19 => (256, 50), 20 => (32, 18), 21 => (256, 110),
-        22 => (256, 82), 23 => (256, 136),
-        24 => (1, 1), 25 => (1, 2), 26 => (1, 4), 27 => (1, 8),
-        28 => (1, 8), 29 => (256, 56), 30 => (1, 2),
-        34 => (256, 54), 35 => (256, 66), 43 => (1, 1),
+        0 => (1, 4),
+        1 => (1, 2),
+        2 => (32, 18),
+        3 => (32, 20),
+        6 => (32, 22),
+        7 => (32, 24),
+        8 => (32, 34),
+        9 => (32, 40),
+        10 => (256, 84),
+        11 => (256, 110),
+        12 => (256, 144),
+        13 => (256, 176),
+        14 => (256, 210),
+        15 => (256, 292),
+        16 => (256, 66),
+        17 => (256, 74),
+        18 => (256, 98),
+        19 => (256, 50),
+        20 => (32, 18),
+        21 => (256, 110),
+        22 => (256, 82),
+        23 => (256, 136),
+        24 => (1, 1),
+        25 => (1, 2),
+        26 => (1, 4),
+        27 => (1, 8),
+        28 => (1, 8),
+        29 => (256, 56),
+        30 => (1, 2),
+        34 => (256, 54),
+        35 => (256, 66),
+        43 => (1, 1),
         _ => return None,
     })
 }
 
-fn ggml_tensor_byte_len(ggml_type: u32, dimensions: &[u64], name: &str) -> Result<Option<u64>, GgufError> {
-    let Some((block_size, type_size)) = ggml_type_layout(ggml_type) else { return Ok(None); };
-    let first_dimension = *dimensions.first().ok_or(GgufError::InvalidDimensionCount(0))?;
+fn ggml_tensor_byte_len(
+    ggml_type: u32,
+    dimensions: &[u64],
+    name: &str,
+) -> Result<Option<u64>, GgufError> {
+    let Some((block_size, type_size)) = ggml_type_layout(ggml_type) else {
+        return Ok(None);
+    };
+    let first_dimension = *dimensions
+        .first()
+        .ok_or(GgufError::InvalidDimensionCount(0))?;
     if first_dimension % block_size != 0 {
-        return Err(GgufError::InvalidTensorShape { name: name.to_owned(), first_dimension, block_size });
+        return Err(GgufError::InvalidTensorShape {
+            name: name.to_owned(),
+            first_dimension,
+            block_size,
+        });
     }
-    let row_bytes = (first_dimension / block_size).checked_mul(type_size).ok_or(GgufError::ArithmeticOverflow)?;
-    let rows = dimensions.iter().skip(1).try_fold(1u64, |total, dimension| {
-        total.checked_mul(*dimension).ok_or(GgufError::ArithmeticOverflow)
-    })?;
-    Ok(Some(row_bytes.checked_mul(rows).ok_or(GgufError::ArithmeticOverflow)?))
+    let row_bytes = (first_dimension / block_size)
+        .checked_mul(type_size)
+        .ok_or(GgufError::ArithmeticOverflow)?;
+    let rows = dimensions
+        .iter()
+        .skip(1)
+        .try_fold(1u64, |total, dimension| {
+            total
+                .checked_mul(*dimension)
+                .ok_or(GgufError::ArithmeticOverflow)
+        })?;
+    Ok(Some(
+        row_bytes
+            .checked_mul(rows)
+            .ok_or(GgufError::ArithmeticOverflow)?,
+    ))
 }
 
 fn metadata_string(
@@ -430,22 +524,34 @@ fn value_as_u64(value: &GgufValue) -> Option<u64> {
         _ => None,
     }
 }
-fn io_error(error: std::io::Error) -> GgufError { GgufError::Io(error.to_string()) }
+fn io_error(error: std::io::Error) -> GgufError {
+    GgufError::Io(error.to_string())
+}
 fn read_u8<R: Read>(reader: &mut R) -> Result<u8, GgufError> {
-    let mut b = [0u8; 1]; reader.read_exact(&mut b).map_err(io_error)?; Ok(b[0])
+    let mut b = [0u8; 1];
+    reader.read_exact(&mut b).map_err(io_error)?;
+    Ok(b[0])
 }
 fn read_u16<R: Read>(reader: &mut R) -> Result<u16, GgufError> {
-    let mut b = [0u8; 2]; reader.read_exact(&mut b).map_err(io_error)?; Ok(u16::from_le_bytes(b))
+    let mut b = [0u8; 2];
+    reader.read_exact(&mut b).map_err(io_error)?;
+    Ok(u16::from_le_bytes(b))
 }
 fn read_u32<R: Read>(reader: &mut R) -> Result<u32, GgufError> {
-    let mut b = [0u8; 4]; reader.read_exact(&mut b).map_err(io_error)?; Ok(u32::from_le_bytes(b))
+    let mut b = [0u8; 4];
+    reader.read_exact(&mut b).map_err(io_error)?;
+    Ok(u32::from_le_bytes(b))
 }
 fn read_u64<R: Read>(reader: &mut R) -> Result<u64, GgufError> {
-    let mut b = [0u8; 8]; reader.read_exact(&mut b).map_err(io_error)?; Ok(u64::from_le_bytes(b))
+    let mut b = [0u8; 8];
+    reader.read_exact(&mut b).map_err(io_error)?;
+    Ok(u64::from_le_bytes(b))
 }
 fn read_string<R: Read>(reader: &mut R, max_bytes: u64) -> Result<String, GgufError> {
     let len = read_u64(reader)?;
-    if len > max_bytes { return Err(GgufError::LimitExceeded("string length")); }
+    if len > max_bytes {
+        return Err(GgufError::LimitExceeded("string length"));
+    }
     let size = usize::try_from(len).map_err(|_| GgufError::ArithmeticOverflow)?;
     let mut bytes = vec![0u8; size];
     reader.read_exact(&mut bytes).map_err(io_error)?;
@@ -453,11 +559,22 @@ fn read_string<R: Read>(reader: &mut R, max_bytes: u64) -> Result<String, GgufEr
 }
 fn skip_string<R: Read + Seek>(reader: &mut R, max_bytes: u64) -> Result<(), GgufError> {
     let len = read_u64(reader)?;
-    if len > max_bytes { return Err(GgufError::LimitExceeded("string length")); }
-    reader.seek(SeekFrom::Current(i64::try_from(len).map_err(|_| GgufError::ArithmeticOverflow)?)).map_err(io_error)?;
+    if len > max_bytes {
+        return Err(GgufError::LimitExceeded("string length"));
+    }
+    reader
+        .seek(SeekFrom::Current(
+            i64::try_from(len).map_err(|_| GgufError::ArithmeticOverflow)?,
+        ))
+        .map_err(io_error)?;
     Ok(())
 }
-fn read_value<R: Read + Seek>(reader: &mut R, kind: u32, limits: GgufLimits, depth: u32) -> Result<GgufValue, GgufError> {
+fn read_value<R: Read + Seek>(
+    reader: &mut R,
+    kind: u32,
+    limits: GgufLimits,
+    depth: u32,
+) -> Result<GgufValue, GgufError> {
     match kind {
         0 => Ok(GgufValue::U64(read_u8(reader)? as u64)),
         1 => Ok(GgufValue::I64(read_u8(reader)? as i8 as i64)),
@@ -468,9 +585,16 @@ fn read_value<R: Read + Seek>(reader: &mut R, kind: u32, limits: GgufLimits, dep
         6 => Ok(GgufValue::F64(f32::from_bits(read_u32(reader)?) as f64)),
         7 => {
             let value = read_u8(reader)?;
-            match value { 0 => Ok(GgufValue::Bool(false)), 1 => Ok(GgufValue::Bool(true)), other => Err(GgufError::InvalidBoolean(other)) }
+            match value {
+                0 => Ok(GgufValue::Bool(false)),
+                1 => Ok(GgufValue::Bool(true)),
+                other => Err(GgufError::InvalidBoolean(other)),
+            }
         }
-        8 => Ok(GgufValue::String(read_string(reader, limits.max_string_bytes)?)),
+        8 => Ok(GgufValue::String(read_string(
+            reader,
+            limits.max_string_bytes,
+        )?)),
         9 => {
             if depth >= limits.max_nesting_depth {
                 return Err(GgufError::LimitExceeded("array nesting depth"));
@@ -485,7 +609,10 @@ fn read_value<R: Read + Seek>(reader: &mut R, kind: u32, limits: GgufLimits, dep
                 skip_value(reader, element_type, limits, depth + 1)?;
                 check_header_limit(reader, array_start, limits.max_header_bytes)?;
             }
-            Ok(GgufValue::ArraySummary { element_type, count })
+            Ok(GgufValue::ArraySummary {
+                element_type,
+                count,
+            })
         }
         10 => Ok(GgufValue::U64(read_u64(reader)?)),
         11 => Ok(GgufValue::I64(read_u64(reader)? as i64)),
@@ -493,11 +620,25 @@ fn read_value<R: Read + Seek>(reader: &mut R, kind: u32, limits: GgufLimits, dep
         other => Err(GgufError::InvalidValueType(other)),
     }
 }
-fn skip_value<R: Read + Seek>(reader: &mut R, kind: u32, limits: GgufLimits, depth: u32) -> Result<(), GgufError> {
+fn skip_value<R: Read + Seek>(
+    reader: &mut R,
+    kind: u32,
+    limits: GgufLimits,
+    depth: u32,
+) -> Result<(), GgufError> {
     match kind {
-        0 | 1 | 7 => { let value = read_u8(reader)?; if kind == 7 && value > 1 { return Err(GgufError::InvalidBoolean(value)); } }
-        2 | 3 => { read_u16(reader)?; }
-        4 | 5 | 6 => { read_u32(reader)?; }
+        0 | 1 | 7 => {
+            let value = read_u8(reader)?;
+            if kind == 7 && value > 1 {
+                return Err(GgufError::InvalidBoolean(value));
+            }
+        }
+        2 | 3 => {
+            read_u16(reader)?;
+        }
+        4 | 5 | 6 => {
+            read_u32(reader)?;
+        }
         8 => skip_string(reader, limits.max_string_bytes)?,
         9 => {
             if depth >= limits.max_nesting_depth {
@@ -514,18 +655,24 @@ fn skip_value<R: Read + Seek>(reader: &mut R, kind: u32, limits: GgufLimits, dep
                 check_header_limit(reader, array_start, limits.max_header_bytes)?;
             }
         }
-        10 | 11 | 12 => { read_u64(reader)?; }
+        10 | 11 | 12 => {
+            read_u64(reader)?;
+        }
         other => return Err(GgufError::InvalidValueType(other)),
     }
     Ok(())
 }
 fn check_header_limit<R: Seek>(reader: &mut R, start: u64, limit: u64) -> Result<(), GgufError> {
     let position = reader.stream_position().map_err(io_error)?;
-    if position.saturating_sub(start) > limit { return Err(GgufError::LimitExceeded("header bytes")); }
+    if position.saturating_sub(start) > limit {
+        return Err(GgufError::LimitExceeded("header bytes"));
+    }
     Ok(())
 }
 fn align_up(value: u64, alignment: u64) -> Result<u64, GgufError> {
-    let rounded = value.checked_add(alignment - 1).ok_or(GgufError::ArithmeticOverflow)?;
+    let rounded = value
+        .checked_add(alignment - 1)
+        .ok_or(GgufError::ArithmeticOverflow)?;
     Ok((rounded / alignment) * alignment)
 }
 
@@ -534,8 +681,12 @@ mod tests {
     use super::*;
     use std::io::Cursor;
 
-    fn push_u32(data: &mut Vec<u8>, value: u32) { data.extend_from_slice(&value.to_le_bytes()); }
-    fn push_u64(data: &mut Vec<u8>, value: u64) { data.extend_from_slice(&value.to_le_bytes()); }
+    fn push_u32(data: &mut Vec<u8>, value: u32) {
+        data.extend_from_slice(&value.to_le_bytes());
+    }
+    fn push_u64(data: &mut Vec<u8>, value: u64) {
+        data.extend_from_slice(&value.to_le_bytes());
+    }
     fn push_string(data: &mut Vec<u8>, value: &str) {
         push_u64(data, value.len() as u64);
         data.extend_from_slice(value.as_bytes());
@@ -554,7 +705,9 @@ mod tests {
         push_u64(&mut data, 2);
         push_u32(&mut data, 0);
         push_u64(&mut data, relative_offset);
-        while data.len() % 32 != 0 { data.push(0); }
+        while data.len() % 32 != 0 {
+            data.push(0);
+        }
         data.extend_from_slice(&[0u8; 16]);
         data
     }
@@ -578,7 +731,6 @@ mod tests {
             Err(GgufError::TensorOffsetOutOfBounds { .. })
         ));
     }
-
 
     #[test]
     fn extracts_moe_model_capabilities_from_architecture_metadata() {
@@ -612,7 +764,9 @@ mod tests {
         push_u64(&mut data, 1);
         push_u32(&mut data, 0);
         push_u64(&mut data, 0);
-        while data.len() % 32 != 0 { data.push(0); }
+        while data.len() % 32 != 0 {
+            data.push(0);
+        }
         data.extend_from_slice(&[0u8; 4]);
 
         let file = GgufFile::parse(&mut Cursor::new(data), GgufLimits::default()).unwrap();
@@ -637,12 +791,13 @@ mod tests {
         push_u64(&mut data, 32);
         push_u32(&mut data, 2);
         push_u64(&mut data, 0);
-        while data.len() % 32 != 0 { data.push(0); }
+        while data.len() % 32 != 0 {
+            data.push(0);
+        }
         data.extend_from_slice(&[0u8; 18]);
         let parsed = GgufFile::parse(&mut Cursor::new(data), GgufLimits::default()).unwrap();
         assert_eq!(parsed.tensors[0].byte_len, Some(18));
     }
-
 
     #[test]
     fn rejects_overlapping_known_tensor_payloads() {
@@ -657,7 +812,9 @@ mod tests {
             push_u32(&mut data, 2);
             push_u64(&mut data, 0);
         }
-        while data.len() % 32 != 0 { data.push(0); }
+        while data.len() % 32 != 0 {
+            data.push(0);
+        }
         data.extend_from_slice(&[0u8; 18]);
         assert!(matches!(
             GgufFile::parse(&mut Cursor::new(data), GgufLimits::default()),
@@ -676,7 +833,9 @@ mod tests {
         push_u64(&mut data, 32);
         push_u32(&mut data, 2);
         push_u64(&mut data, 0);
-        while data.len() % 32 != 0 { data.push(0); }
+        while data.len() % 32 != 0 {
+            data.push(0);
+        }
         data.extend_from_slice(&[0u8; 17]);
         assert!(matches!(
             GgufFile::parse(&mut Cursor::new(data), GgufLimits::default()),
@@ -703,7 +862,10 @@ mod tests {
         push_u32(&mut bytes, 3);
         push_u64(&mut bytes, 10);
         push_u64(&mut bytes, 0);
-        let limits = GgufLimits { max_tensors: 2, ..GgufLimits::default() };
+        let limits = GgufLimits {
+            max_tensors: 2,
+            ..GgufLimits::default()
+        };
         assert_eq!(
             GgufFile::parse(&mut Cursor::new(bytes), limits).unwrap_err(),
             GgufError::LimitExceeded("tensor count")
