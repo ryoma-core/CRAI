@@ -1530,3 +1530,12 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Added a regression test proving an abandoned session execution clears a previously cached-token claim.
 - Commits: 0e6cb262aceb8c1fa9b3276acb3f564c9b86cde3, 2aeedd67dfef44ce1663f319bc90e13d345dfe71.
 - Validation: pending Runtime Core Windows CI.
+
+## 2026-12-22 - llama.cpp HTTP adapter foundation
+
+- Added a backend-side `LlamaCppHttpAdapter` implementing Runtime Core's `InferenceBackend` contract using the existing llama.cpp router endpoints: `/models/load`, `/models/unload`, and `/v1/chat/completions`.
+- Added the local path dependency from CRAI Backend to `runtime-core` and registered the adapter module.
+- The adapter intentionally reports only the capabilities it actually implements. It does not claim streaming, in-flight cancellation, continuous batching, paged KV, prefix caching, or backend KV telemetry.
+- Generation currently uses non-streaming OpenAI-compatible chat completions and emits the completed response through the Runtime Core token sink. Prompt/completion token counts are read from the backend usage object when supplied.
+- This is an adapter foundation only. It is not yet wired into Backend startup or the chat request path; existing RuntimeManager and direct HTTP request paths remain active until an explicit integration pass preserves admission, failover, routing, and streaming behavior.
+- Verification: source and dependency wiring committed; CI/build result must be checked after this commit. No CRAI services or model files were started or modified.
