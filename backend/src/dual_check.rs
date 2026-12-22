@@ -1004,6 +1004,13 @@ mod tests {
     }
 
     #[test]
+    fn verifier_outage_response_withholds_factual_claims() {
+        let response = verification_unavailable_answer("The service is available.");
+        assert!(response.contains("Evidence verification could not be completed"));
+        assert!(!response.contains("The service is available."));
+    }
+
+    #[test]
     fn finalizer_keeps_only_supported_factual_claims_when_exclusions_exist() {
         let report = DualCheckReport {
             status: "partially_verified",
