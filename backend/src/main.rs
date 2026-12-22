@@ -8406,6 +8406,9 @@ async fn chat(
     let mut retrieval_run_metadata: Option<Value> = None;
     let mut llm_intent_analysis_metadata: Option<Value> = None;
     let mut evidence_selection_metadata: Option<Value> = None;
+    // Claim lifecycle is currently shadow-only. It consumes no Knowledge Sync
+    // artifacts and is intentionally not wired into answer generation yet.
+    let mut evidence_lifecycle_shadow_summary: Option<Value> = None;
     let mut query_execution_guard: Option<database::QueryExecutionGuard> = None;
     let mut query_ledger_event_id: Option<String> = None;
     let cognitive_workspace_lease: Option<cognitive_workspace::WorkspaceLease>;
