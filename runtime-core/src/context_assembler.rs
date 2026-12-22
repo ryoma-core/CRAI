@@ -406,7 +406,7 @@ mod tests {
     fn rejected_candidate_rolls_back_before_later_evidence() {
         let asm = ContextAssembler::new(
             ContextAssemblyConfig {
-                context_window_tokens: 128,
+                context_window_tokens: 96,
                 generation_reserve_tokens: 8,
                 max_evidence_bytes: 128,
                 max_prompt_bytes: 2048,
