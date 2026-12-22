@@ -95,3 +95,5 @@ jobs:
         run: cargo test --manifest-path backend/Cargo.toml --locked unresolved_claim_payload_survives_delivery_ack_until_ttl -- --nocapture
       - name: Run Maker Checker Elasticsearch E2E
         run: cargo test --manifest-path backend/Cargo.toml --locked dual_check_e2e_maker_checker_crosscheck_and_cleanup -- --nocapture
+      - name: Run conflict workspace TTL reclamation E2E
+        run: cargo test --manifest-path backend/Cargo.toml --locked unresolved_claim_payload_survives_delivery_ack_until_ttl -- --nocapture
