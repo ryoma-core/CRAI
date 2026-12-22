@@ -103,7 +103,7 @@ fn parse_native_kv_telemetry(body: &Value) -> Result<Option<LlamaCppKvTelemetry>
     };
     let telemetry = LlamaCppKvTelemetry {
         capacity_bytes: required("capacity_bytes")?,
-        used_bytes: required("occupied_bytes_estimate")?,
+        occupied_bytes_estimate: required("occupied_bytes_estimate")?,
         occupied_cells: required("occupied_cells")?,
         total_cells: required("total_cells")?,
         type_k: kv.get("type_k").and_then(Value::as_str).map(str::to_owned),
