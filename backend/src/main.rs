@@ -13304,18 +13304,34 @@ mod execution_trace_http_contract_tests {
         .await
         .unwrap();
 
+        let test_runtime_url = "http://127.0.0.1:1".to_string();
+        let runtime_http_adapter = Arc::new(
+            llama_cpp_adapter::LlamaCppHttpAdapter::new(Client::new(), test_runtime_url.clone())
+                .expect("test RuntimeCore HTTP adapter should initialize"),
+        );
+        let runtime_core = Arc::new(
+            crazy_ai_runtime_core::RuntimeCore::new(
+                runtime_http_adapter.clone(),
+                crazy_ai_runtime_core::SchedulerConfig::default(),
+                crazy_ai_runtime_core::ResourceBudget::new(0, 0, 0),
+            )
+            .expect("test RuntimeCore should initialize"),
+        );
         let state = Arc::new(AppState {
             backend_instance_id: Uuid::new_v4().to_string(),
             knowledge_root: root.join("Knowledge"),
             archive_root: root.join("Archives").join("Cold"),
             runtime_manager: Arc::new(runtime_manager::RuntimeManager::new(
                 Client::new(),
-                "http://127.0.0.1:1".to_string(),
+                test_runtime_url.clone(),
                 String::new(),
                 String::new(),
             )),
+            runtime_core,
+            runtime_http_adapter,
+            runtime_model_registration: tokio::sync::Mutex::new(std::collections::HashSet::new()),
             client: Client::new(),
-            runtime_url: "http://127.0.0.1:1".to_string(),
+            runtime_url: test_runtime_url,
             system_prompt: String::new(),
             knowledge_status: Arc::new(tokio::sync::RwLock::new("ready".to_string())),
             embedding_provider: None,
