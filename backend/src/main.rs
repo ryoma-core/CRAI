@@ -39,6 +39,7 @@ mod embedding;
 mod embedding_pipeline;
 mod engineering_intelligence;
 mod evaluation;
+mod evidence_contract;
 mod evidence_envelope;
 mod evidence_reasoning;
 mod execution_risk;
