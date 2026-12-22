@@ -4,7 +4,6 @@ use std::{
 };
 
 use crate::{
-    context_assembler::RequestContext,
     backend::{
         BackendCapabilities, BackendError, BackendKind, CancellationFlag, ExecutionStats,
         GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
