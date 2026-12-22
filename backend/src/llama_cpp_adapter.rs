@@ -276,7 +276,14 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                 .post(self.endpoint_for_model(model_id, "/v1/chat/completions")?)
                 .json(&json!({
                     "model": model_id,
-                    "messages": [{ "role": "user", "content": request.prompt }],
+                    "messages": if request.messages.is_empty() {
+                        vec![json!({ "role": "user", "content": request.prompt })]
+                    } else {
+                        request.messages.iter().map(|message| json!({
+                            "role": message.role,
+                            "content": message.content
+                        })).collect::<Vec<_>>()
+                    },
                     "max_tokens": request.max_new_tokens,
                     "temperature": request.temperature,
                     "stream": true
