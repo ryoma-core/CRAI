@@ -479,6 +479,12 @@ impl RuntimeCore {
         let stats = match generation {
             Ok(stats) => stats,
             Err(error) => {
+                // A failed generation may have partially mutated backend KV state.
+                // Do not preserve a cached-token claim for a context that was not
+                // confirmed by successful backend completion.
+                if let Some(slot) = slot_lease.as_ref() {
+                    let _ = slot.set_cached_tokens(0);
+                }
                 self.telemetry.record_failed_request(cancellation.is_cancelled());
                 return Err(RuntimeError::Backend(error));
             }
