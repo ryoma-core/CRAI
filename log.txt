@@ -1549,3 +1549,11 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Hardened the HTTP adapter so successful /models/load and /models/unload responses are not treated as completed lifecycle transitions until GET /models confirms the expected residency.
 - Added bounded timeouts to model load, unload, status polling, and generation requests. Failed/incomplete model states now fail explicitly instead of being advertised as ready.
 - CI was explicitly skipped as requested. No claim of compilation or runtime success is made for these latest changes.
+
+## Model-aware Runtime dispatch
+
+- Added an explicit model-aware backend execution method with compatibility defaults, so a shared RuntimeCore can dispatch each queued request to the model selected at admission rather than relying on mutable single-model adapter state.
+- Added model-aware context execution so bounded RequestContext dispatch preserves the same model identity.
+- Updated llama.cpp HTTP adapter to track a set of loaded model IDs and route completion requests using the model ID carried by RuntimeCore dispatch. The compatibility generate method now rejects ambiguous multi-model state rather than silently sending a request to the wrong model.
+- RuntimeCore now invokes the model-aware execution boundary for both plain and context-backed requests.
+- CI intentionally skipped per user instruction. No runtime, services, databases, Knowledge index, or model files were touched.
