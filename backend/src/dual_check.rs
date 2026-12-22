@@ -682,6 +682,15 @@ pub async fn verify_completed_answer(
     })
 }
 
+pub fn verification_unavailable_answer(original: &str) -> String {
+    let korean = original.chars().any(|character| ('가'..='힣').contains(&character));
+    if korean {
+        "근거 검증을 완료하지 못해 사실 주장을 제공하지 않습니다. 잠시 후 다시 시도하거나 검증이 가능한 상태에서 질문해 주세요.".into()
+    } else {
+        "Evidence verification could not be completed, so factual claims are withheld. Please retry when the verification service is available.".into()
+    }
+}
+
 pub fn finalize_verified_answer(original: &str, report: &DualCheckReport) -> String {
     if report.claims.is_empty() || report.excluded_claims.is_empty() {
         return original.to_owned();
@@ -763,6 +772,12 @@ mod tests {
             },
             "The service supports TLS.".into(),
         )
+    }
+
+    #[test]
+    fn verification_failure_uses_a_safe_abstention() {
+        assert!(verification_unavailable_answer("이 기능은 지원됩니다.").contains("검증을 완료하지 못해"));
+        assert!(verification_unavailable_answer("This feature is supported.").contains("verification could not be completed"));
     }
 
     #[test]
