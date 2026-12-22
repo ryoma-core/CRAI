@@ -165,7 +165,9 @@ impl ExpertWeightReader {
                 tensor_name: tensor_name.to_owned(),
             })?;
 
-        let region = self.manager.region(&self.path, tensor.offset, tensor.byte_len)?;
+        let region = self
+            .manager
+            .region(&self.path, tensor.offset, tensor.byte_len)?;
         Ok(MappedExpertTensor {
             expert,
             tensor_name: tensor.tensor_name.clone(),
@@ -197,8 +199,7 @@ mod tests {
         path
     }
 
-    static NEXT_FILE: std::sync::atomic::AtomicU64 =
-        std::sync::atomic::AtomicU64::new(1);
+    static NEXT_FILE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
     fn manifest(file_size: u64) -> ExpertWeightManifest {
         let mut manifest = ExpertWeightManifest::new(file_size).unwrap();
