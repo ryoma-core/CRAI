@@ -20,6 +20,8 @@ pub enum KvCacheError {
         free_blocks: usize,
     },
     ArithmeticOverflow,
+    BackingProvider(String),
+    BackingSizeMismatch { expected_bytes: u64, actual_bytes: u64 },
 }
 impl std::fmt::Display for KvCacheError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -54,6 +56,11 @@ impl std::fmt::Display for KvCacheError {
                 "KV cache needs {requested_blocks} blocks but only {free_blocks} are free"
             ),
             Self::ArithmeticOverflow => f.write_str("KV cache arithmetic overflow"),
+            Self::BackingProvider(message) => write!(f, "KV backing allocator failed: {message}"),
+            Self::BackingSizeMismatch { expected_bytes, actual_bytes } => write!(
+                f,
+                "KV backing allocator returned {actual_bytes} bytes, expected {expected_bytes}"
+            ),
         }
     }
 }
@@ -64,10 +71,23 @@ struct PoolState {
     references: Vec<u32>,
     free: Vec<usize>,
 }
+/// Backend-owned allocation containing the actual KV tensor storage. The runtime
+/// retains this object for the lifetime of every pool/sequence lease.
+pub trait KvBackingAllocation: Send + Sync + std::fmt::Debug {
+    fn len_bytes(&self) -> u64;
+}
+
+/// Concrete inference adapters implement this using their supported KV allocator.
+/// A successful allocation must remain valid until the returned Arc is dropped.
+pub trait KvBackingAllocator: Send + Sync {
+    fn allocate(&self, bytes: u64) -> Result<Arc<dyn KvBackingAllocation>, String>;
+}
+
 #[derive(Debug)]
 struct PoolInner {
     block_tokens: u32,
     bytes_per_token: u64,
+    backing: Option<Arc<dyn KvBackingAllocation>>,
     state: Mutex<PoolState>,
 }
 
@@ -85,6 +105,8 @@ pub struct KvCacheSnapshot {
     pub shared_blocks: usize,
     pub block_bytes: u64,
     pub allocated_bytes: u64,
+    /// Full physical backing capacity, zero for metadata-only pools.
+    pub backing_allocated_bytes: u64,
 }
 
 impl KvCachePool {
@@ -101,10 +123,54 @@ impl KvCachePool {
         (block_tokens as u64)
             .checked_mul(bytes_per_token)
             .ok_or(KvCacheError::ArithmeticOverflow)?;
+        Self::new_inner(block_tokens, block_count, bytes_per_token, None)
+    }
+
+    /// Creates a pool backed by an allocation owned by the selected inference
+    /// backend. This is the bridge from metadata-only block ownership to real KV
+    /// storage; the adapter remains responsible for tensor layout and device memory.
+    pub fn new_with_allocator(
+        block_tokens: u32,
+        block_count: usize,
+        bytes_per_token: u64,
+        allocator: &dyn KvBackingAllocator,
+    ) -> Result<Self, KvCacheError> {
+        if block_tokens == 0 || block_count == 0 || bytes_per_token == 0 {
+            return Err(KvCacheError::InvalidConfiguration);
+        }
+        let block_bytes = u64::from(block_tokens)
+            .checked_mul(bytes_per_token)
+            .ok_or(KvCacheError::ArithmeticOverflow)?;
+        let total_bytes = block_bytes
+            .checked_mul(u64::try_from(block_count).map_err(|_| KvCacheError::ArithmeticOverflow)?)
+            .ok_or(KvCacheError::ArithmeticOverflow)?;
+        let backing = allocator.allocate(total_bytes).map_err(KvCacheError::BackingProvider)?;
+        if backing.len_bytes() != total_bytes {
+            return Err(KvCacheError::BackingSizeMismatch {
+                expected_bytes: total_bytes,
+                actual_bytes: backing.len_bytes(),
+            });
+        }
+        Self::new_inner(block_tokens, block_count, bytes_per_token, Some(backing))
+    }
+
+    fn new_inner(
+        block_tokens: u32,
+        block_count: usize,
+        bytes_per_token: u64,
+        backing: Option<Arc<dyn KvBackingAllocation>>,
+    ) -> Result<Self, KvCacheError> {
+        if block_tokens == 0 || block_count == 0 || bytes_per_token == 0 {
+            return Err(KvCacheError::InvalidConfiguration);
+        }
+        u64::from(block_tokens)
+            .checked_mul(bytes_per_token)
+            .ok_or(KvCacheError::ArithmeticOverflow)?;
         Ok(Self {
             inner: Arc::new(PoolInner {
                 block_tokens,
                 bytes_per_token,
+                backing,
                 state: Mutex::new(PoolState {
                     references: vec![0; block_count],
                     free: (0..block_count).rev().collect(),
@@ -112,6 +178,11 @@ impl KvCachePool {
             }),
         })
     }
+
+    pub fn has_backing_storage(&self) -> bool {
+        self.inner.backing.is_some()
+    }
+
     pub fn allocate(
         &self,
         sequence_id: impl Into<String>,
@@ -148,6 +219,7 @@ impl KvCachePool {
             shared_blocks: shared,
             block_bytes,
             allocated_bytes: block_bytes.saturating_mul(allocated as u64),
+            backing_allocated_bytes: self.inner.backing.as_ref().map_or(0, |backing| backing.len_bytes()),
         }
     }
     fn blocks_for_tokens(&self, tokens: u64) -> Result<usize, KvCacheError> {
