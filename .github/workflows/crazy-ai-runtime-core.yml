@@ -1,6 +1,9 @@
 name: CRazy AI Runtime Core CI - Manual Only
 
 on:
+  push:
+    branches:
+      - crazy-ai/runtime-core
   workflow_dispatch:
 
 permissions:
