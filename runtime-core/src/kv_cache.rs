@@ -1,8 +1,6 @@
 use std::sync::{Arc, Mutex};
 
-use crate::pinned_memory::{
-    CudaContext, CudaDeviceBuffer, CudaDeviceMemoryProvider,
-};
+use crate::pinned_memory::{CudaContext, CudaDeviceBuffer, CudaDeviceMemoryProvider};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum KvCacheError {
@@ -32,7 +30,10 @@ pub enum KvCacheError {
     InvalidPrefixKey,
     EmptyPrefix,
     PrefixCacheDisabled,
-    InvalidBlockId { block_id: usize, total_blocks: usize },
+    InvalidBlockId {
+        block_id: usize,
+        total_blocks: usize,
+    },
 }
 impl std::fmt::Display for KvCacheError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -78,8 +79,14 @@ impl std::fmt::Display for KvCacheError {
             Self::InvalidPrefixKey => f.write_str("KV prefix cache key must not be empty"),
             Self::EmptyPrefix => f.write_str("KV prefix cache cannot retain an empty prefix"),
             Self::PrefixCacheDisabled => f.write_str("KV prefix cache is disabled"),
-            Self::InvalidBlockId { block_id, total_blocks } => {
-                write!(f, "KV block {block_id} is outside pool capacity {total_blocks}")
+            Self::InvalidBlockId {
+                block_id,
+                total_blocks,
+            } => {
+                write!(
+                    f,
+                    "KV block {block_id} is outside pool capacity {total_blocks}"
+                )
             }
         }
     }
@@ -96,8 +103,12 @@ struct PoolState {
 /// retains this object for the lifetime of every pool/sequence lease.
 pub trait KvBackingAllocation: Send + Sync + std::fmt::Debug {
     fn len_bytes(&self) -> u64;
-    fn device_handle(&self) -> Option<u64> { None }
-    fn device_context_id(&self) -> Option<u64> { None }
+    fn device_handle(&self) -> Option<u64> {
+        None
+    }
+    fn device_context_id(&self) -> Option<u64> {
+        None
+    }
 }
 
 /// Concrete inference adapters implement this using their supported KV allocator.
@@ -158,10 +169,7 @@ impl std::fmt::Debug for CudaKvBackingAllocator {
     }
 }
 impl CudaKvBackingAllocator {
-    pub fn new(
-        context: CudaContext,
-        provider: Arc<dyn CudaDeviceMemoryProvider>,
-    ) -> Self {
+    pub fn new(context: CudaContext, provider: Arc<dyn CudaDeviceMemoryProvider>) -> Self {
         Self { context, provider }
     }
     pub fn context(&self) -> &CudaContext {
@@ -325,10 +333,24 @@ impl KvCachePool {
     /// Returns the byte offset of a block in the contiguous backend allocation.
     /// A backend may use this with the opaque device handle to address its block.
     pub fn block_offset_bytes(&self, block_id: usize) -> Result<u64, KvCacheError> {
-        if block_id >= self.inner.state.lock().unwrap_or_else(|p| p.into_inner()).references.len() {
+        if block_id
+            >= self
+                .inner
+                .state
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .references
+                .len()
+        {
             return Err(KvCacheError::InvalidBlockId {
                 block_id,
-                total_blocks: self.inner.state.lock().unwrap_or_else(|p| p.into_inner()).references.len(),
+                total_blocks: self
+                    .inner
+                    .state
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .references
+                    .len(),
             });
         }
         let block_bytes = u64::from(self.inner.block_tokens)

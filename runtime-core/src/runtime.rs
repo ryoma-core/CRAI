@@ -12,11 +12,11 @@ use crate::{
     budget::ResourceBudget,
     context_assembler::RequestContext,
     kv_cache::{KvBackingAllocator, KvCacheError, KvCachePool, KvCacheSnapshot, KvSequenceLease},
-    prefix_cache::{KvPrefixCache, KvPrefixCacheSnapshot},
     lifecycle::{
         LifecycleError, ModelLifecycle, ModelOperation, ModelOperationKind, ModelSnapshot,
         ModelState,
     },
+    prefix_cache::{KvPrefixCache, KvPrefixCacheSnapshot},
     scheduler::{
         RequestClass, RequestScheduler, RequestTicket, ScheduledRequest, SchedulerConfig,
         SchedulerError, SchedulerSnapshot,
@@ -397,12 +397,8 @@ impl RuntimeCore {
         bytes_per_token: u64,
         allocator: &dyn KvBackingAllocator,
     ) -> Result<(), RuntimeError> {
-        let pool = KvCachePool::new_with_allocator(
-            block_tokens,
-            block_count,
-            bytes_per_token,
-            allocator,
-        )?;
+        let pool =
+            KvCachePool::new_with_allocator(block_tokens, block_count, bytes_per_token, allocator)?;
         self.register_kv_cache_pool(model_id, pool)
     }
 
@@ -448,7 +444,9 @@ impl RuntimeCore {
             .kv_prefix_caches
             .get(model_id)
             .ok_or_else(|| RuntimeError::KvPrefixCacheNotConfigured(model_id.to_owned()))?;
-        cache.insert(key, source, prefix_tokens).map_err(RuntimeError::KvCache)
+        cache
+            .insert(key, source, prefix_tokens)
+            .map_err(RuntimeError::KvCache)
     }
 
     /// Acquires an independent sequence lease sharing a cached prefix.
@@ -467,7 +465,9 @@ impl RuntimeCore {
             .kv_prefix_caches
             .get(model_id)
             .ok_or_else(|| RuntimeError::KvPrefixCacheNotConfigured(model_id.to_owned()))?;
-        cache.acquire(key, sequence_id).map_err(RuntimeError::KvCache)
+        cache
+            .acquire(key, sequence_id)
+            .map_err(RuntimeError::KvCache)
     }
 
     pub fn kv_prefix_cache_snapshot(

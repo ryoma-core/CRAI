@@ -83,9 +83,10 @@ pub use lifecycle::{
 pub use mapping::{MappedFile, MappedRegion, MappingError, WeightManager, WeightManagerSnapshot};
 pub use pinned_memory::{
     CudaContext, CudaContextOwner, CudaContextSnapshot, CudaDeviceAllocationOwner,
-    CudaDeviceBuffer, CudaDeviceMemoryProvider, CudaShutdownCoordinator, CudaShutdownReport, CudaTransferAdapter,
-    CudaTransferError, CudaTransferEvent, PinnedHostAllocation, PinnedHostBuffer,
-    PinnedHostMemoryManager, PinnedHostMemoryProvider, PinnedMemoryError, TrackedCudaTransfer,
+    CudaDeviceBuffer, CudaDeviceMemoryProvider, CudaShutdownCoordinator, CudaShutdownReport,
+    CudaTransferAdapter, CudaTransferError, CudaTransferEvent, PinnedHostAllocation,
+    PinnedHostBuffer, PinnedHostMemoryManager, PinnedHostMemoryProvider, PinnedMemoryError,
+    TrackedCudaTransfer,
 };
 pub use placement::{
     MemoryPlacementConfig, MemoryPlacementPlan, MemoryPlacementPlanner, MemoryPlacementUsage,
