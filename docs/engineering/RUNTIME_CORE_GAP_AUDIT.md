@@ -34,7 +34,8 @@ Runtime Core has a substantial backend-neutral control-plane and ownership-polic
 
 - Added model-aware backend dispatch methods, including context-backed dispatch, while retaining default compatibility for existing single-model adapters.
 - RuntimeCore passes the selected model ID to backend execution. This closes the prior ambiguity where a shared adapter could only infer a single globally loaded model.
-- LlamaCppHttpAdapter now tracks multiple loaded model IDs and validates that the selected model is loaded before sending completion requests.
+- LlamaCppHttpAdapter now tracks multiple loaded model IDs, verifies externally loaded model adoption, and supports per-model endpoint bindings so a RuntimeManager-selected primary/failover endpoint can be pinned to a model identity.
+- RuntimeCore and ModelLifecycle now support verified adoption of a model already loaded by an external lifecycle owner, avoiding a duplicate load request. Adoption tests assert that the backend load method is not called.
 - This remains adapter-level capability. CRAI Backend's existing chat path and RuntimeManager are not yet routed through RuntimeCore. RuntimeManager remains the owner of primary/failover selection, distributed admission, and resource-pressure policy; integration must preserve those controls.
 
 ## Required remaining implementation
