@@ -428,14 +428,20 @@ impl RuntimeCore {
         };
         let generation = match queued.context {
             Some(context) => self.backend.generate_with_context(
-                queued.request, context, cancellation, sink
+                queued.request, context, cancellation.clone(), sink
             ).await,
-            None => self.backend.generate(queued.request, cancellation, sink).await,
+            None => self.backend.generate(queued.request, cancellation.clone(), sink).await,
         };
         // The backend future returned, so its execution contract has completed.
         // Disarm before propagating a normal backend error.
         guard.complete();
-        let stats = generation?;
+        let stats = match generation {
+            Ok(stats) => stats,
+            Err(error) => {
+                self.telemetry.record_failed_request(cancellation.is_cancelled());
+                return Err(RuntimeError::Backend(error));
+            }
+        };
         self.telemetry.record_request(RequestObservation {
             queue_wait: scheduled.waited,
             time_to_first_token: stats.time_to_first_token,
