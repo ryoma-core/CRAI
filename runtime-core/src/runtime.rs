@@ -15,6 +15,7 @@ use crate::{
         LifecycleError, ModelLifecycle, ModelOperation, ModelOperationKind, ModelSnapshot,
         ModelState,
     },
+    kv_cache::{KvCachePool, KvCacheSnapshot, KvSequenceLease},
     scheduler::{
         RequestClass, RequestScheduler, RequestTicket, ScheduledRequest, SchedulerConfig,
         SchedulerError, SchedulerSnapshot,
@@ -43,6 +44,7 @@ struct RuntimeState {
     models: HashMap<String, ModelSpec>,
     pending: HashMap<RequestTicket, QueuedRuntimeRequest>,
     in_flight: HashMap<RequestTicket, InFlightRequest>,
+    kv_pools: HashMap<String, KvCachePool>,
 }
 
 /// Coordinates model lifecycle, admission, scheduling, and backend execution.
@@ -74,6 +76,8 @@ pub enum RuntimeError {
     DuplicateRequestId(String),
     CancellationUnsupported,
     QueuePayloadMissing,
+    KvCacheAlreadyConfigured(String),
+    KvCacheBusy { model_id: String, allocated_blocks: usize },
 }
 
 impl std::fmt::Display for RuntimeError {
@@ -93,6 +97,10 @@ impl std::fmt::Display for RuntimeError {
             Self::DuplicateRequestId(id) => write!(f, "request ID is already active: {id}"),
             Self::CancellationUnsupported => f.write_str("backend does not support in-flight cancellation"),
             Self::QueuePayloadMissing => f.write_str("scheduler ticket has no matching runtime request payload"),
+            Self::KvCacheAlreadyConfigured(id) => write!(f, "KV cache pool is already configured for model: {id}"),
+            Self::KvCacheBusy { model_id, allocated_blocks } => write!(
+                f, "cannot unload model {model_id}: {allocated_blocks} KV cache blocks are still leased"
+            ),
         }
     }
 }
@@ -117,6 +125,7 @@ pub struct RuntimeSnapshot {
     pub loaded_models: usize,
     pub conversation_slots: Vec<ConversationSlotSnapshot>,
     pub transfers: TransferSnapshot,
+    pub kv_caches: HashMap<String, KvCacheSnapshot>,
 }
 
 struct InFlightGuard {
@@ -208,6 +217,45 @@ impl RuntimeCore {
     pub fn conversation_slots(&self) -> &ConversationSlotManager { &self.conversation_slots }
     pub fn transfer_coordinator(&self) -> &TransferCoordinator { &self.transfers }
 
+    /// Installs a model-specific KV pool while the model is ready. A concrete
+    /// backend adapter should use new_with_allocator so this pool owns real storage.
+    pub fn register_kv_cache_pool(
+        &self,
+        model_id: &str,
+        pool: KvCachePool,
+    ) -> Result<(), RuntimeError> {
+        let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+        let model = self.lifecycle.snapshot(model_id)?;
+        if !matches!(model.state, ModelState::Ready { .. }) {
+            return Err(RuntimeError::ModelNotReady(model_id.to_owned()));
+        }
+        if state.kv_pools.contains_key(model_id) {
+            return Err(RuntimeError::KvCacheAlreadyConfigured(model_id.to_owned()));
+        }
+        state.kv_pools.insert(model_id.to_owned(), pool);
+        Ok(())
+    }
+
+    /// Allocates logical sequence blocks under the same admission gate used by
+    /// unload, preventing a new KV lease from racing model teardown.
+    pub fn allocate_kv_sequence(
+        &self,
+        model_id: &str,
+        sequence_id: impl Into<String>,
+        token_count: u64,
+    ) -> Result<KvSequenceLease, RuntimeError> {
+        let state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+        let model = self.lifecycle.snapshot(model_id)?;
+        if !matches!(model.state, ModelState::Ready { .. }) {
+            return Err(RuntimeError::ModelNotReady(model_id.to_owned()));
+        }
+        let pool = state.kv_pools.get(model_id)
+            .ok_or_else(|| RuntimeError::ModelNotReady(model_id.to_owned()))?;
+        pool.allocate(sequence_id, token_count).map_err(|error| {
+            RuntimeError::Backend(BackendError::new(format!("KV cache allocation failed: {error}")))
+        })
+    }
+
     pub async fn load_model(&self, spec: ModelSpec) -> Result<ModelSnapshot, RuntimeError> {
         spec.validate()?;
         let operation = {
@@ -236,6 +284,15 @@ impl RuntimeCore {
             if pending || running {
                 return Err(RuntimeError::ModelBusy(model_id.to_owned()));
             }
+            if let Some(pool) = state.kv_pools.get(model_id) {
+                let allocated_blocks = pool.snapshot().allocated_blocks;
+                if allocated_blocks > 0 {
+                    return Err(RuntimeError::KvCacheBusy {
+                        model_id: model_id.to_owned(),
+                        allocated_blocks,
+                    });
+                }
+            }
             self.lifecycle.begin_unload(model_id)?
         };
 
@@ -245,6 +302,7 @@ impl RuntimeCore {
                 let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
                 let snapshot = operation.complete(Ok(()))?;
                 state.models.remove(model_id);
+                state.kv_pools.remove(model_id);
                 Ok(snapshot)
             }
             Err(error) => {
@@ -402,6 +460,9 @@ impl RuntimeCore {
             loaded_models,
             conversation_slots: self.conversation_slots.snapshot(),
             transfers: self.transfers.snapshot(),
+            kv_caches: state.kv_pools.iter()
+                .map(|(model_id, pool)| (model_id.clone(), pool.snapshot()))
+                .collect(),
         }
     }
 }
