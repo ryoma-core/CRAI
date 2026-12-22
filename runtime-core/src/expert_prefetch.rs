@@ -19,7 +19,9 @@ pub enum PrefetchPriority {
 pub struct PrefetchId(u64);
 
 impl PrefetchId {
-    pub const fn value(self) -> u64 { self.0 }
+    pub const fn value(self) -> u64 {
+        self.0
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
