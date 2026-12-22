@@ -1,0 +1,31 @@
+name: CRAI Backend Windows CI - Manual Only
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backend-windows:
+    name: Backend Windows format, tests, and Clippy
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            backend -> target
+      - name: Rust formatting
+        run: cargo fmt --manifest-path backend/Cargo.toml --all -- --check
+      - name: Backend tests
+        run: cargo test --manifest-path backend/Cargo.toml --locked
+      - name: Backend Clippy
+        run: cargo clippy --manifest-path backend/Cargo.toml --all-targets --locked -- -D warnings
