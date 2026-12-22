@@ -1230,3 +1230,17 @@ Target: `crazy-ai/runtime-core` only. Master remains untouched.
 - `3fdebec64e39b7e578bf5713d6116e1e89005bb1` feat(verification): register evidence lifecycle module
 
 Validation note: the existing Runtime Core workflow covers only `runtime-core`, not the backend crate. A backend Windows validation workflow/job must be added or an available Windows backend CI must be invoked before these new modules can be considered validated. The last known Runtime Core CI compile error was fixed at `e5b8565d1fc0caa999802bd295f5869962b2bebf`, but post-fix CI remains unverified.
+
+
+## Evidence lifecycle implementation status and safety corrections (2026-12-22)
+
+- Added bounded contract and lifecycle modules under `backend/src/evidence_contract.rs` and `backend/src/evidence_lifecycle.rs`; both are registered in `backend/src/main.rs`.
+- Added WorkspaceLease APIs for claim-scoped temporary payload cleanup and compact claim decision ledger persistence.
+- Claim cleanup is constrained by workspace_id + claim_id + temporary_payload=true and excludes Metadata. The delete path is bounded and rejects partial failures/version conflicts/timeouts.
+- Protected base Knowledge retrieval chunks, follow-up source chunks, and query-evidence relationship records as non-claim temporary records so claim cleanup cannot delete the source snapshot or provenance links.
+- Corrected WorkspaceLease method placement and lifecycle decision ownership after source review.
+- Added manual-only Windows backend CI workflow `.github/workflows/crai-backend-windows.yml` for backend fmt check, locked tests, and Clippy. It does not run Knowledge Sync or start CRAI services.
+- Runtime Core CI for cleanup commits is separately running; run 50969247141 at SHA `632bf9ef5e42a1eb5678dc0d310eb73ae393b603` was in progress at log time. Earlier run 50969147019 at SHA `701d70cd7db2982878403604d8ea97bbef164ce` succeeded.
+- Backend validation has not yet been invoked because the repository's backend workflow is manual-only and the available Actions workflow surface does not expose dispatch in this session. Do not report backend compilation/tests as passing.
+- The lifecycle module and cleanup APIs are still not integrated into live Chat. Maker/Checker adapter and claim-driven retrieval remain unimplemented.
+- No Knowledge Sync, embedding, chunking, extractor, DB migration, or canonical Knowledge rewrite was performed.
