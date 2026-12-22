@@ -1514,3 +1514,10 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Failing CI: https://github.com/ryoma-core/CRAI/actions/runs/50984635506
 - Fix commit: b82793788a5171a1f2c2bc0ab994be2bf79e6cba.
 - Validation: follow-up Runtime Core Windows CI pending.
+
+
+## 2026-12-22 Session cache invalidation on generation failure
+
+- RuntimeCore now clears the conversation slot's cached-token accounting when backend generation returns an error. A partially failed generation is not treated as a reusable cached prefix.
+- Commit: 19ce34da4f90cf04c1f8f1553e1509bd6c9bc6ab.
+- Validation: pending Runtime Core Windows CI.
