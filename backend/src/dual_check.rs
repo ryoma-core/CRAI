@@ -428,6 +428,8 @@ pub async fn verify_completed_answer(
             evidence_loaded: 0,
             evidence_cleaned: 0,
             unresolved_claims: 0,
+            verified_claims: vec![],
+            excluded_claims: vec![],
             trace: vec![],
         });
     }
