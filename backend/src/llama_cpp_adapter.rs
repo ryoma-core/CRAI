@@ -122,7 +122,8 @@ fn parse_native_kv_telemetry(body: &Value) -> Result<Option<LlamaCppKvTelemetry>
 /// OpenAI-compatible HTTP adapter for a llama.cpp server/router.
 ///
 /// This adapter reports only capabilities implemented by the HTTP transport.
-/// Streaming cancellation drops the upstream response body; KV telemetry remains unavailable.
+/// Streaming cancellation drops the upstream response body. Physical KV telemetry is available
+/// when the server is built with the CRAI patch series; otherwise the endpoint returns None.
 pub struct LlamaCppHttpAdapter {
     client: Client,
     base_url: String,
