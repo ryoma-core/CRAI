@@ -25,9 +25,17 @@ pub enum ExpertWeightError {
     EmptyExpert(ExpertId),
     ZeroTensorBytes(String),
     DuplicateExpert(ExpertId),
-    DuplicateTensorName { expert: ExpertId, tensor_name: String },
+    DuplicateTensorName {
+        expert: ExpertId,
+        tensor_name: String,
+    },
     UnknownExpert(ExpertId),
-    TensorOutOfBounds { tensor_name: String, offset: u64, byte_len: u64, file_size: u64 },
+    TensorOutOfBounds {
+        tensor_name: String,
+        offset: u64,
+        byte_len: u64,
+        file_size: u64,
+    },
     ArithmeticOverflow,
 }
 impl std::fmt::Display for ExpertWeightError {
