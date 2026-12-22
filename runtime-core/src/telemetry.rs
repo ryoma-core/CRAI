@@ -34,6 +34,8 @@ pub struct BackendObservation {
     pub kv_cache_used_bytes: u64,
     pub kv_cache_occupied_cells: u64,
     pub kv_cache_total_cells: u64,
+    pub kv_cache_active_sequences: u64,
+    pub kv_cache_resident_sequences: u64,
     pub transfer_host_to_device_bytes: u64,
     pub transfer_device_to_host_bytes: u64,
     pub expert_cache_hits: u64,
@@ -187,6 +189,8 @@ impl RuntimeTelemetry {
         used_bytes: u64,
         occupied_cells: u64,
         total_cells: u64,
+        active_sequences: Option<u64>,
+        resident_sequences: Option<u64>,
     ) -> bool {
         if used_bytes > capacity_bytes || occupied_cells > total_cells {
             return false;
@@ -196,6 +200,12 @@ impl RuntimeTelemetry {
         state.kv_cache_used_bytes = used_bytes;
         state.kv_cache_occupied_cells = occupied_cells;
         state.kv_cache_total_cells = total_cells;
+        if let Some(active_sequences) = active_sequences {
+            state.kv_cache_active_sequences = active_sequences;
+        }
+        if let Some(resident_sequences) = resident_sequences {
+            state.kv_cache_resident_sequences = resident_sequences;
+        }
         true
     }
 
