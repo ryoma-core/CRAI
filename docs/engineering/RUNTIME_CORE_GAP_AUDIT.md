@@ -16,7 +16,7 @@ Runtime Core has a substantial backend-neutral control-plane and ownership-polic
 | Conversation Slots | Bounded slots, LRU selection, interactive keep-alive protection, active lease safety, RuntimeCore submit_with_session binding, dispatch-time lease acquisition, lossless backpressure/requeue | Slot cached-token accounting uses backend-reported prompt/generated counts; actual backend KV prefix reuse and backend-confirmed KV eviction remain unimplemented |
 | Runtime Telemetry | Request EWMA, TTFT/prefill/decode rates, backend RAM/VRAM/KV gauges, transfer/expert counters, failed/cancelled request counters | Real memory and KV values depend on a concrete backend reporting observed values; no native allocator/process sampling integration in Runtime Core itself |
 | Working Set | Request-scoped RAM buffers, bounded spill, streaming copy, cleanup accounting, spill quota and orphan accounting; RequestContext integration | No crash-recovery scavenger for stale spill files; Windows ACL hardening of spill directory is explicitly outside this module |
-| RuntimeCore Orchestrator | Model lifecycle, admission queue, cancellation, backend dispatch, unload guard, context integration, telemetry, transfer snapshot, model-scoped KV pool ownership | BatchPlanner is exposed but not used to dispatch a backend batch; no worker pool/continuous batching; conversation slots are not attached to request lifecycle |
+| RuntimeCore Orchestrator | Model lifecycle, admission queue, cancellation, model-aware backend dispatch, unload guard, context integration, telemetry, transfer snapshot, model-scoped KV pool ownership, dispatch-time conversation slots | BatchPlanner is exposed but not used to dispatch a backend batch; no worker pool/continuous batching |
 | Scheduler | Bounded queue, priorities, aging, FIFO tie-break, cancellation | Scheduling is currently one request per run_next call; no backend iteration scheduler |
 | Weight / Expert Placement | GGUF parser, tensor inventory, Windows file mapping, placement/cache/prefetch policy, staging and transfer ownership | No production model-family router adapter feeding actual expert route IDs and no complete CPU/GPU overlap execution path |
 | Verification | Claim/evidence state machine and bounded retry policy | Model calls and retrieval are intentionally external; not a runtime inference engine feature |
@@ -30,12 +30,19 @@ Runtime Core has a substantial backend-neutral control-plane and ownership-polic
 - Bound explicit session IDs to RuntimeCore generation requests, acquired slots only at dispatch, and preserved queued requests/tickets when protected slots are unavailable.
 - Added regression tests for backing ownership, mismatch rejection, KV unload coordination, zero-token leases, and backend failure accounting.
 
+## Latest integration progress (2026-12-22)
+
+- Added model-aware backend dispatch methods, including context-backed dispatch, while retaining default compatibility for existing single-model adapters.
+- RuntimeCore passes the selected model ID to backend execution. This closes the prior ambiguity where a shared adapter could only infer a single globally loaded model.
+- LlamaCppHttpAdapter now tracks multiple loaded model IDs and validates that the selected model is loaded before sending completion requests.
+- This is adapter-level capability only. CRAI Backend's existing chat path and RuntimeManager are not yet routed through RuntimeCore. RuntimeManager remains the owner of primary/failover selection, distributed admission, and resource-pressure policy; integration must preserve those controls.
+
 ## Required remaining implementation
 
 ### 1. Concrete inference adapter
-- Select and implement the first supported llama.cpp integration boundary (server HTTP adapter or native C API adapter).
-- Map model load/unload, generation, streaming, cancellation, exact model identity, and observed metrics.
-- Keep capability flags truthful; do not advertise continuous batching, paged KV, prefix cache, or speculative decoding unless the adapter actually supports them.
+- The llama.cpp HTTP adapter foundation is implemented and now supports explicit model-aware dispatch for multiple loaded model IDs.
+- Load/unload are status-confirmed through `/models`; generation uses the model ID selected by RuntimeCore rather than mutable single-model global state.
+- Streaming and in-flight cancellation remain unsupported by this non-streaming HTTP implementation; capability flags remain false. Add streaming/cancellation only with an actual transport implementation and cancellation semantics.
 
 ### 2. Real KV execution
 - Implement a backend-specific allocator for the exact model's K/V layout and device.
