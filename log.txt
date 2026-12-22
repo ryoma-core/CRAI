@@ -1489,3 +1489,12 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Verified that two recently used interactive sessions remain protected from a side request, and that RuntimeCore returns a slot-backpressure error while preserving both the pending payload and original scheduler queue entry.
 - Commit: 2e2f54b21e2c8ac4d79b2922d3a07bf57851de71.
 - Validation: pending Runtime Core Windows CI.
+
+
+## 2026-12-22 CI failure and correction: scheduler requeue age test
+
+- Runtime Core CI #259 failed one new scheduler regression assertion. The implementation restored the original enqueue timestamp correctly; the test expected 9 seconds even though the scheduled request had waited 7 seconds at dequeue and only 1 additional second elapsed before requeue plus 1 second afterward (8 seconds total).
+- Corrected the test expectation from 9 seconds to 8 seconds. No production scheduling behavior was changed.
+- Failing CI: https://github.com/ryoma-core/CRAI/actions/runs/50984492231
+- Fix commit: 7a827defd7ba1557cf81a984b6884d3aea8e0139.
+- Validation: follow-up Runtime Core CI pending.
