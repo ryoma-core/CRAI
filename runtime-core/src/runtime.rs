@@ -1684,6 +1684,24 @@ mod tests {
     }
 
     #[test]
+    fn backend_kv_operations_require_ready_model_and_use_backend_contract() {
+        let runtime = runtime();
+        assert!(matches!(
+            block_on(runtime.backend_kv_cache_snapshot("test-model")),
+            Err(RuntimeError::ModelNotReady(_))
+        ));
+        block_on(runtime.adopt_ready_model(model())).unwrap();
+        assert_eq!(
+            block_on(runtime.backend_kv_cache_snapshot("test-model")).unwrap(),
+            None
+        );
+        assert!(matches!(
+            block_on(runtime.evict_idle_kv_sequence("test-model", 0)),
+            Err(RuntimeError::Backend(_))
+        ));
+    }
+
+    #[test]
     fn kv_cache_registration_requires_ready_model_and_rejects_duplicates() {
         let runtime = runtime();
         assert!(matches!(
