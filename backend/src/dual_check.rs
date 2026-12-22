@@ -818,18 +818,10 @@ mod tests {
             return;
         }
 
-        let manager = crate::cognitive_workspace::WorkspaceManager::from_env().unwrap();
-        for kind in [
-            WorkspaceIndex::Documents,
-            WorkspaceIndex::Evidence,
-            WorkspaceIndex::Problems,
-            WorkspaceIndex::AgentResults,
-            WorkspaceIndex::Reasoning,
-            WorkspaceIndex::Relationships,
-            WorkspaceIndex::Metadata,
-        ] {
-            manager.ensure_index(kind).await.unwrap();
-        }
+        let manager = std::sync::Arc::new(
+            crate::cognitive_workspace::WorkspaceManager::from_env().unwrap(),
+        );
+        manager.initialize().await.unwrap();
         let execution_id = format!("dual-check-e2e-{}", uuid::Uuid::new_v4());
         let lease = manager
             .create_workspace(execution_id.clone())
