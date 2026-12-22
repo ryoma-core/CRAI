@@ -869,7 +869,10 @@ mod tests {
     #[tokio::test]
     async fn batch_dispatch_runs_concurrently_and_keeps_cancellation_request_scoped() {
         use axum::{http::header, routing::post, Router};
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{
+            atomic::{AtomicUsize, Ordering},
+            Arc,
+        };
 
         let received = Arc::new(AtomicUsize::new(0));
         let received_handler = Arc::clone(&received);
