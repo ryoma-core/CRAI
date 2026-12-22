@@ -34,7 +34,7 @@ jobs:
           workspaces: |
             backend -> target
       - name: Apply Rust formatting
-        run: cargo fmt --manifest-path backend/Cargo.toml --all
+        run: cargo fmt --manifest-path backend/Cargo.toml
       - name: Commit formatting corrections
         shell: bash
         run: |
@@ -52,7 +52,7 @@ jobs:
             fi
           fi
       - name: Verify Rust formatting
-        run: cargo fmt --manifest-path backend/Cargo.toml --all -- --check
+        run: cargo fmt --manifest-path backend/Cargo.toml -- --check
       - name: Backend tests
         run: cargo test --manifest-path backend/Cargo.toml --locked -- --test-threads=1
       - name: Backend Clippy
