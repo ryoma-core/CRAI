@@ -1498,3 +1498,10 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Failing CI: https://github.com/ryoma-core/CRAI/actions/runs/50984492231
 - Fix commit: 7a827defd7ba1557cf81a984b6884d3aea8e0139.
 - Validation: follow-up Runtime Core CI pending.
+
+
+## 2026-12-22 Runtime Core audit synchronization
+
+- Updated the gap audit to reflect the newly implemented submit_with_session contract, dispatch-time slot leases, and lossless backpressure/requeue behavior.
+- Clarified that backend-confirmed KV prefix identity/reuse and frontend/API session identity integration remain open.
+- Commit: 6cc0c63327db2a2853a099be81c9f66a20940a2b.
