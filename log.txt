@@ -1896,3 +1896,12 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Backend + Elasticsearch CI run 51017398501 completed successfully on commit `3fffcd0656b2f4a1080af122a5c5470d27b501af`.
 - Passed: Backend Windows formatting, Backend tests, Backend Clippy, Elasticsearch claim cleanup E2E, unresolved conflict retention E2E, and Maker-Checker Elasticsearch E2E.
 - The batch integration tests now cover concurrent backend dispatch, request-scoped token routing, per-request cancellation, and bounded RuntimeCore batch planning.
+
+
+## Chat request path now uses RuntimeCore batches (2026-12-22)
+
+- Replaced per-Chat `run_ticket` worker dispatch with shared RuntimeCore batch workers. Chat handlers register request-scoped event/stat channels; any batch worker can deliver results to each request by request ID.
+- Added a 4 ms coalescing window so requests admitted in the same scheduling turn can be planned together.
+- Added RuntimeCore `has_ticket` and global in-flight capacity accounting so overlapping batch workers cannot exceed the configured active-sequence budget. Requests waiting for capacity remain queued and are retried by their worker.
+- Batch stream events are routed only to the owning Chat channel. A dropped client still cancels only its RuntimeCore ticket; queued cancellation removes the pending payload, and in-flight cancellation reaches the matching backend request flag.
+- Backend batch-level failures are converted into per-request results so every registered Chat request receives completion/error notification.
