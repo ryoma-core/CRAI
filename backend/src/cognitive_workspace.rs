@@ -2469,6 +2469,8 @@ fn unix_time_ms() -> i64 {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
     #[test]
     fn search_response_buffer_never_exceeds_its_byte_budget() {
         let mut buffer = Vec::new();
