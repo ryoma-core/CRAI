@@ -38,11 +38,19 @@ impl std::fmt::Display for PinnedMemoryError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidSize => f.write_str("pinned host allocation size must be non-zero"),
-            Self::SizeOverflow => f.write_str("pinned host allocation size does not fit this process"),
+            Self::SizeOverflow => {
+                f.write_str("pinned host allocation size does not fit this process")
+            }
             Self::Budget(error) => write!(f, "pinned host memory budget error: {error}"),
             Self::Provider(message) => write!(f, "pinned host memory provider failed: {message}"),
-            Self::AllocationSizeMismatch { expected, actual } => write!(f, "pinned provider returned {actual} bytes, expected {expected}"),
-            Self::CopySizeMismatch { expected, actual } => write!(f, "pinned host copy has {actual} bytes, expected {expected}"),
+            Self::AllocationSizeMismatch { expected, actual } => write!(
+                f,
+                "pinned provider returned {actual} bytes, expected {expected}"
+            ),
+            Self::CopySizeMismatch { expected, actual } => write!(
+                f,
+                "pinned host copy has {actual} bytes, expected {expected}"
+            ),
         }
     }
 }
