@@ -791,6 +791,7 @@ mod tests {
             request_id: id.into(),
             prompt: "hello".into(),
             messages: Vec::new(),
+            extra_json: "{}".into(),
             max_new_tokens: 8,
             temperature: 0.7,
         }
