@@ -198,7 +198,7 @@ mod tests {
         assert!(cache.acquire("first", "still-cached").unwrap().is_some());
 
         // Evicting the cache reference cannot free blocks still owned by a request.
-        assert_eq!(retained.block_ids(), &first.block_ids());
+        assert_eq!(retained.block_ids(), first.block_ids());
         assert_eq!(cache.snapshot().evictions, 1);
     }
 
