@@ -8,7 +8,7 @@ index 0000000..0000000 100644
 +struct llama_crai_native_telemetry {
 +    bool kv_available = false;
 +    size_t kv_capacity_bytes = 0;
-+    size_t kv_used_bytes = 0;
++    size_t kv_occupied_bytes_estimate = 0;
 +    size_t kv_occupied_cells = 0;
 +    size_t kv_total_cells = 0;
 +    int32_t kv_type_k = -1;
@@ -91,7 +91,7 @@ index 0000000..0000000 100644
 +        if (telemetry.kv_available) {
 +            kv = {
 +                {"capacity_bytes", telemetry.kv_capacity_bytes},
-+                {"used_bytes", telemetry.kv_used_bytes},
++                {"occupied_bytes_estimate", telemetry.kv_occupied_bytes_estimate},
 +                {"occupied_cells", telemetry.kv_occupied_cells},
 +                {"total_cells", telemetry.kv_total_cells},
 +                {"type_k", ggml_type_name((ggml_type) telemetry.kv_type_k)},
