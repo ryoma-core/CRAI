@@ -964,10 +964,10 @@ mod tests {
         }))
         .unwrap();
         let first = runtime
-            .submit("model-a", request("first"), RequestClass::AgentExecution)
+            .submit("model-a", request("first"), RequestClass::InteractiveChat)
             .unwrap();
         let second = runtime
-            .submit("model-b", request("second"), RequestClass::InteractiveChat)
+            .submit("model-b", request("second"), RequestClass::AgentExecution)
             .unwrap();
 
         block_on(runtime.run_ticket(second, &mut VecSink::default()))
