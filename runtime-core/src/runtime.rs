@@ -768,6 +768,7 @@ mod tests {
         GenerationRequest {
             request_id: id.into(),
             prompt: "hello".into(),
+            messages: Vec::new(),
             max_new_tokens: 8,
             temperature: 0.7,
         }
