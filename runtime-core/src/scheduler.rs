@@ -340,6 +340,18 @@ mod tests {
     }
 
     #[test]
+    fn dequeue_ticket_selects_only_the_requested_work_item() {
+        let s = scheduler(4);
+        let first = s.enqueue("first", RequestClass::AgentExecution).unwrap();
+        let second = s.enqueue("second", RequestClass::InteractiveChat).unwrap();
+        let selected = s.dequeue_ticket(first).unwrap();
+        assert_eq!(selected.ticket, first);
+        assert_eq!(selected.request_id, "first");
+        assert_eq!(s.dequeue_next().unwrap().ticket, second);
+        assert!(s.dequeue_ticket(first).is_none());
+    }
+
+    #[test]
     fn cancellation_releases_capacity() {
         let s = scheduler(1);
         let id = s.enqueue("x", RequestClass::AssetAnalysis).unwrap();
