@@ -591,7 +591,7 @@ impl RuntimeCore {
             state: self.gate.clone(),
             lifecycle: self.lifecycle.clone(),
             ticket: scheduled.ticket,
-            model_id: queued.model_id,
+            model_id: queued.model_id.clone(),
             cancellation: cancellation.clone(),
             active: true,
         };
