@@ -86,6 +86,7 @@ pub enum RuntimeError {
     ConversationSlot(ConversationSlotError),
     KvCacheAlreadyConfigured(String),
     KvPrefixCacheNotConfigured(String),
+    KvBackingAllocatorUnavailable(String),
     KvCacheBusy {
         model_id: String,
         active_sequences: usize,
@@ -113,6 +114,7 @@ impl std::fmt::Display for RuntimeError {
             Self::ConversationSlot(error) => write!(f, "conversation slot error: {error}"),
             Self::KvCacheAlreadyConfigured(id) => write!(f, "KV cache pool is already configured for model: {id}"),
             Self::KvPrefixCacheNotConfigured(id) => write!(f, "KV prefix cache is not configured for model: {id}"),
+            Self::KvBackingAllocatorUnavailable(id) => write!(f, "backend does not expose an external KV backing allocator for model: {id}"),
             Self::KvCacheBusy { model_id, active_sequences } => write!(
                 f, "cannot unload model {model_id}: {active_sequences} KV sequence leases are still active"
             ),
@@ -330,10 +332,22 @@ impl RuntimeCore {
                 return Err(RuntimeError::ModelNotReady(model_id.to_owned()));
             }
         }
-        self.backend
+        let snapshot = self
+            .backend
             .kv_cache_snapshot(model_id)
             .await
-            .map_err(RuntimeError::Backend)
+            .map_err(RuntimeError::Backend)?;
+        if let Some(observed) = snapshot.as_ref() {
+            let _ = self.record_kv_cache_observation(
+                observed.capacity_bytes,
+                observed.occupied_bytes_estimate,
+                observed.occupied_cells,
+                observed.total_cells,
+                observed.active_sequences,
+                observed.resident_sequences,
+            );
+        }
+        Ok(snapshot)
     }
 
     /// Requests backend-confirmed eviction of one idle KV sequence.
@@ -385,6 +399,29 @@ impl RuntimeCore {
         }
         state.kv_pools.insert(model_id.to_owned(), pool);
         Ok(())
+    }
+
+    /// Uses the selected inference backend's allocator contract to create a
+    /// real backing pool. Returns an explicit error rather than silently falling
+    /// back to metadata-only accounting when the backend cannot expose storage.
+    pub fn register_backend_kv_cache_pool(
+        &self,
+        model_id: &str,
+        block_tokens: u32,
+        block_count: usize,
+        bytes_per_token: u64,
+    ) -> Result<(), RuntimeError> {
+        let allocator = self
+            .backend
+            .kv_backing_allocator(model_id)
+            .ok_or_else(|| RuntimeError::KvBackingAllocatorUnavailable(model_id.to_owned()))?;
+        self.register_kv_cache_pool_with_allocator(
+            model_id,
+            block_tokens,
+            block_count,
+            bytes_per_token,
+            allocator.as_ref(),
+        )
     }
 
     /// Creates a model-specific KV pool using the inference backend's actual
