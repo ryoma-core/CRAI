@@ -630,8 +630,8 @@ impl WorkspaceManager {
                 },
                 "_source": [
                     "workspace_id", "execution_id", "record_kind", "title", "content",
-                    "source_id", "project_id", "metadata", "created_at_unix",
-                    "lease_expires_at_unix"
+                    "source_id", "project_id", "claim_id", "temporary_payload", "metadata",
+                    "created_at_unix", "lease_expires_at_unix"
                 ]
             }))
             .send()
