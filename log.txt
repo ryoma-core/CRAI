@@ -1363,3 +1363,14 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 ### Conflict retention TTL verification addendum
 - Extended the unresolved-conflict Elasticsearch E2E to force the retained workspace lease into the expired state, run the real TTL reclaimer, and assert the workspace metadata, unresolved evidence payload, and ledger are all removed afterward.
 - Backend/Elasticsearch CI was restarted for the final test addition: run `50975084471`, SHA `519defa553e0cb85fc1b5769a68a3bc26e8b3eee`.
+
+
+## WP8 CI correction: duplicate finalizer test (2026-12-22)
+
+- Inspected Backend/Elasticsearch CI run 50975629102 at branch SHA 668ec8283fb12454017b40aa8860b4e9196e0fcc.
+- Elasticsearch service startup succeeded. The first E2E step did not reach its test body because the backend test target failed to compile.
+- Compiler error E0428 identified duplicate test function `finalizer_preserves_answer_when_all_claims_are_supported` in `backend/src/dual_check.rs` (definitions at lines 796 and 1065).
+- Removed only the later duplicate test block, preserving the original complete-answer regression test.
+- Fix committed on `crazy-ai/runtime-core`: 46a0ac6990a79b60f8294d030516a74d7d16b8fe.
+- The latest backend Windows test job was still running at inspection time. This correction requires a fresh backend/Elasticsearch CI run; no WP8 pass is claimed yet.
+- Master was not modified. No Knowledge Sync or canonical Knowledge data operation was performed.
