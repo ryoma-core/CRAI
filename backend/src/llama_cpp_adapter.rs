@@ -15,9 +15,15 @@ use std::{
 const MAX_SSE_LINE_BYTES: usize = 1024 * 1024;
 const MAX_TRACKED_SLOT_OWNERS: usize = 4096;
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct SlotOwner {
+    model_id: String,
+    slot_id: u64,
+}
+
 #[derive(Default)]
 struct SlotOwnershipState {
-    by_request: HashMap<String, u64>,
+    by_request: HashMap<String, SlotOwner>,
     order: VecDeque<String>,
 }
 
@@ -192,7 +198,12 @@ impl LlamaCppHttpAdapter {
         Ok(())
     }
 
-    fn record_slot_owner(&self, request_id: &str, slot_id: u64) -> Result<(), BackendError> {
+    fn record_slot_owner(
+        &self,
+        model_id: &str,
+        request_id: &str,
+        slot_id: u64,
+    ) -> Result<(), BackendError> {
         let mut owners = self
             .slot_owners
             .lock()
@@ -200,7 +211,13 @@ impl LlamaCppHttpAdapter {
         if owners.by_request.contains_key(request_id) {
             owners.order.retain(|existing| existing != request_id);
         }
-        owners.by_request.insert(request_id.to_owned(), slot_id);
+        owners.by_request.insert(
+            request_id.to_owned(),
+            SlotOwner {
+                model_id: model_id.to_owned(),
+                slot_id,
+            },
+        );
         owners.order.push_back(request_id.to_owned());
         while owners.by_request.len() > MAX_TRACKED_SLOT_OWNERS {
             if let Some(expired) = owners.order.pop_front() {
@@ -218,17 +235,35 @@ impl LlamaCppHttpAdapter {
             .slot_owners
             .lock()
             .map_err(|_| BackendError::new("KV slot ownership lock poisoned"))?;
-        Ok(owners.by_request.get(request_id).copied())
+        Ok(owners.by_request.get(request_id).map(|owner| owner.slot_id))
     }
 
-    fn forget_slot_owners_for_slot(&self, slot_id: u64) -> Result<(), BackendError> {
+    pub fn slot_owner_for_request(
+        &self,
+        request_id: &str,
+    ) -> Result<Option<(String, u64)>, BackendError> {
+        let owners = self
+            .slot_owners
+            .lock()
+            .map_err(|_| BackendError::new("KV slot ownership lock poisoned"))?;
+        Ok(owners
+            .by_request
+            .get(request_id)
+            .map(|owner| (owner.model_id.clone(), owner.slot_id)))
+    }
+
+    fn forget_slot_owners_for_slot(
+        &self,
+        model_id: &str,
+        slot_id: u64,
+    ) -> Result<(), BackendError> {
         let mut owners = self
             .slot_owners
             .lock()
             .map_err(|_| BackendError::new("KV slot ownership lock poisoned"))?;
-        owners
-            .by_request
-            .retain(|_, owned_slot| *owned_slot != slot_id);
+        owners.by_request.retain(|_, owner| {
+            owner.model_id != model_id || owner.slot_id != slot_id
+        });
         let retained_requests = owners.by_request.keys().cloned().collect::<HashSet<_>>();
         owners
             .order
@@ -297,7 +332,7 @@ impl LlamaCppHttpAdapter {
             .get("n_erased")
             .and_then(Value::as_u64)
             .ok_or_else(|| BackendError::new("llama.cpp KV eviction response omitted n_erased"))?;
-        self.forget_slot_owners_for_slot(slot_id)?;
+        self.forget_slot_owners_for_slot(model_id, slot_id)?;
         Ok(erased)
     }
 
@@ -612,7 +647,7 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                         BackendError::new(format!("invalid llama.cpp SSE event: {error}"))
                     })?;
                     if let Some(slot_id) = event.get("id_slot").and_then(Value::as_u64) {
-                        self.record_slot_owner(&request_id, slot_id)?;
+                        self.record_slot_owner(model_id, &request_id, slot_id)?;
                     }
                     if let Some(message) = event.get("error") {
                         return Err(BackendError::new(format!(
@@ -874,10 +909,10 @@ mod tests {
     fn request_slot_ownership_is_bounded_and_cleared_on_eviction() {
         let adapter = LlamaCppHttpAdapter::new(Client::new(), "http://127.0.0.1:8080")
             .expect("valid HTTP URL");
-        adapter.record_slot_owner("request-a", 3).unwrap();
-        adapter.record_slot_owner("request-b", 4).unwrap();
+        adapter.record_slot_owner("model-a", "request-a", 3).unwrap();
+        adapter.record_slot_owner("model-b", "request-b", 4).unwrap();
         assert_eq!(adapter.slot_for_request("request-a").unwrap(), Some(3));
-        adapter.forget_slot_owners_for_slot(3).unwrap();
+        adapter.forget_slot_owners_for_slot("model-a", 3).unwrap();
         assert_eq!(adapter.slot_for_request("request-a").unwrap(), None);
         assert_eq!(adapter.slot_for_request("request-b").unwrap(), Some(4));
     }
