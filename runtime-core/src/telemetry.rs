@@ -26,12 +26,12 @@ pub struct BackendObservation {
     pub host_working_set_bytes: u64,
     pub host_committed_bytes: u64,
     pub pinned_host_bytes: u64,
-    pub device_vram_used_bytes: u64,
+    pub device_vram_occupied_bytes_estimate: u64,
     pub kv_host_bytes: u64,
     pub kv_device_bytes: u64,
     /// Physical KV allocator observations reported by the inference backend.
     pub kv_cache_capacity_bytes: u64,
-    pub kv_cache_used_bytes: u64,
+    pub kv_cache_occupied_bytes_estimate: u64,
     pub kv_cache_occupied_cells: u64,
     pub kv_cache_total_cells: u64,
     pub kv_cache_active_sequences: u64,
@@ -196,7 +196,7 @@ impl RuntimeTelemetry {
         active_sequences: Option<u64>,
         resident_sequences: Option<u64>,
     ) -> bool {
-        if used_bytes > capacity_bytes || occupied_cells > total_cells {
+        if occupied_bytes_estimate > capacity_bytes || occupied_cells > total_cells {
             return false;
         }
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -280,7 +280,7 @@ mod tests {
         });
         let s = telemetry.snapshot();
         assert_eq!(s.host_working_set_bytes, 120);
-        assert_eq!(s.device_vram_used_bytes, 180);
+        assert_eq!(s.device_vram_occupied_bytes_estimate, 180);
         assert_eq!(s.transfer_host_to_device_bytes_total, 75);
         assert_eq!(s.expert_cache_hits_total, 3);
         assert_eq!(s.expert_cache_misses_total, 2);
