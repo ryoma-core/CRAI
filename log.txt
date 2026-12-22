@@ -989,3 +989,14 @@ Date: 2026-12-18
 - Imported master-only log entries from the common merge base without replacing the Runtime branch's independent development history.
 - Restored the three PowerShell scripts modified on master but deleted on this Runtime branch: Elasticsearch installer, launcher installer, and Knowledge Sync monitor. The master versions are preserved verbatim.
 - Runtime-specific source and design changes remain intact. The master branch is not modified.
+
+
+## RuntimeCore RequestContext ownership integration (2026-12-22)
+
+- Confirmed Runtime branch is synchronized with master: master...crazy-ai/runtime-core reports ahead 272 / behind 0.
+- Added RuntimeCore::submit_with_context so callers can queue a prompt stored in the bounded WorkingSet without first creating a duplicate GenerationRequest.prompt String.
+- Queued requests own an optional RequestContext. It is moved into backend execution and remains alive across the backend future; normal completion, queued cancellation, and dropped execution futures release it through Rust ownership/RAII.
+- Added InferenceBackend::generate_with_context as a backward-compatible extension point. The default implementation materializes a String for existing adapters; native adapters can override it to consume the context directly.
+- Added context-aware request validation. Existing submit still rejects empty inline prompts.
+- This is not yet zero-copy tokenizer integration: no concrete inference adapter overrides the new method, and tokenizer APIs may require contiguous input.
+- cargo fmt/check/test/clippy and GitHub Actions have not been run.
