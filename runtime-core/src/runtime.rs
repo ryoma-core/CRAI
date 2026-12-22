@@ -86,6 +86,7 @@ pub enum RuntimeError {
     ConversationSlot(ConversationSlotError),
     KvCacheAlreadyConfigured(String),
     KvPrefixCacheNotConfigured(String),
+    KvPrefixCacheAlreadyConfigured(String),
     KvBackingAllocatorUnavailable(String),
     KvCacheBusy {
         model_id: String,
@@ -114,6 +115,7 @@ impl std::fmt::Display for RuntimeError {
             Self::ConversationSlot(error) => write!(f, "conversation slot error: {error}"),
             Self::KvCacheAlreadyConfigured(id) => write!(f, "KV cache pool is already configured for model: {id}"),
             Self::KvPrefixCacheNotConfigured(id) => write!(f, "KV prefix cache is not configured for model: {id}"),
+            Self::KvPrefixCacheAlreadyConfigured(id) => write!(f, "KV prefix cache is already configured for model: {id}"),
             Self::KvBackingAllocatorUnavailable(id) => write!(f, "backend does not expose an external KV backing allocator for model: {id}"),
             Self::KvCacheBusy { model_id, active_sequences } => write!(
                 f, "cannot unload model {model_id}: {active_sequences} KV sequence leases are still active"
@@ -454,9 +456,7 @@ impl RuntimeCore {
             return Err(RuntimeError::ModelNotReady(model_id.to_owned()));
         }
         if state.kv_prefix_caches.contains_key(model_id) {
-            return Err(RuntimeError::KvPrefixCacheNotConfigured(format!(
-                "{model_id} (already configured)"
-            )));
+            return Err(RuntimeError::KvPrefixCacheAlreadyConfigured(model_id.to_owned()));
         }
         state
             .kv_prefix_caches
@@ -476,6 +476,13 @@ impl RuntimeCore {
         let model = self.lifecycle.snapshot(model_id)?;
         if !matches!(model.state, ModelState::Ready { .. }) {
             return Err(RuntimeError::ModelNotReady(model_id.to_owned()));
+        }
+        let pool = state
+            .kv_pools
+            .get(model_id)
+            .ok_or_else(|| RuntimeError::ModelNotReady(model_id.to_owned()))?;
+        if !source.belongs_to_pool(pool) {
+            return Err(RuntimeError::KvCache(KvCacheError::SequencePoolMismatch));
         }
         let cache = state
             .kv_prefix_caches
@@ -1844,6 +1851,60 @@ mod tests {
             block_on(runtime.evict_idle_kv_sequence("test-model", 0)),
             Err(RuntimeError::Backend(_))
         ));
+    }
+
+    #[test]
+    fn runtime_prefix_cache_shares_sequences_and_unload_releases_idle_cache_owners() {
+        let runtime = runtime();
+        block_on(runtime.load_model(model())).unwrap();
+        runtime
+            .register_kv_cache_pool("test-model", KvCachePool::new(8, 8, 128).unwrap())
+            .unwrap();
+        runtime.register_kv_prefix_cache("test-model", 2).unwrap();
+
+        let source = runtime
+            .allocate_kv_sequence("test-model", "source", 24)
+            .unwrap();
+        runtime
+            .cache_kv_prefix("test-model", "prompt", &source, 16)
+            .unwrap();
+        let hit = runtime
+            .acquire_kv_prefix("test-model", "prompt", "hit")
+            .unwrap()
+            .unwrap();
+        assert_eq!(hit.block_ids(), &source.block_ids()[..2]);
+        assert_eq!(
+            runtime.kv_prefix_cache_snapshot("test-model").unwrap().hits,
+            1
+        );
+        assert_eq!(runtime.snapshot().kv_caches["test-model"].shared_blocks, 2);
+
+        drop(source);
+        assert!(matches!(
+            block_on(runtime.unload_model("test-model")),
+            Err(RuntimeError::KvCacheBusy { active_sequences: 1, .. })
+        ));
+        drop(hit);
+        block_on(runtime.unload_model("test-model")).unwrap();
+        assert!(!runtime.snapshot().kv_prefix_caches.contains_key("test-model"));
+    }
+
+    #[test]
+    fn runtime_rejects_prefix_leases_from_another_model_pool() {
+        let runtime = runtime();
+        block_on(runtime.load_model(model())).unwrap();
+        runtime
+            .register_kv_cache_pool("test-model", KvCachePool::new(8, 4, 128).unwrap())
+            .unwrap();
+        runtime.register_kv_prefix_cache("test-model", 1).unwrap();
+        let foreign_pool = KvCachePool::new(8, 4, 128).unwrap();
+        let foreign_sequence = foreign_pool.allocate("foreign", 8).unwrap();
+        assert_eq!(
+            runtime
+                .cache_kv_prefix("test-model", "wrong-pool", &foreign_sequence, 8)
+                .unwrap_err(),
+            RuntimeError::KvCache(KvCacheError::SequencePoolMismatch)
+        );
     }
 
     #[test]
