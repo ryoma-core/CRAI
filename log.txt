@@ -1837,3 +1837,11 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Added `InvalidSequenceId`, `DuplicateSequenceId`, and `SequencePoolMismatch` to the actual formatted enum plus Display arms. This resolves the observed E0599 references; a fresh CI run is required to reveal any subsequent issues.
 - Bounded best-effort physical KV telemetry sampling after successful generation and after explicit slot eviction to 2 seconds. Telemetry timeout/failure is ignored and cannot turn a completed generation or eviction into a request failure or introduce an unbounded response delay.
 - Latest source fix: `15fad8b9411befbcc5517581178c62a69a933088` (`[skip ci]`). The next push is the fresh item-2 validation run.
+
+
+## KV Cache telemetry timeout dependency correction (2026-12-22)
+
+- Runtime Core CI run `51012524556`, job `157492130981`, passed patch syntax validation, PowerShell parsing, Rust formatting, and Backend formatting. Runtime Core tests then failed to compile with E0433 at `runtime-core/src/runtime.rs:378` and `:893`: `tokio` is not a dependency of the backend-neutral RuntimeCore crate.
+- Root cause: the best-effort 2-second telemetry timeout was implemented with `tokio::time::timeout` inside RuntimeCore, introducing an undeclared runtime dependency. RuntimeCore must remain executor/backend-neutral.
+- Fix: removed Tokio usage from RuntimeCore and bounded the HTTP adapter's `/props` and `/slots` probes to two seconds instead. Also removed an unnecessary `mut` warning from the unload gate. Commits: `1b25797c40f6b21a9253fc5bd1e3c65d93271886` and `2287448783fd13e3223dae3a69cc0c874b171ea9` (`[skip ci]`).
+- Next validation must rerun Runtime Core tests/Clippy and Backend tests after this correction.
