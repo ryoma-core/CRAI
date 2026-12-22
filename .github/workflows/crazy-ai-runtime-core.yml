@@ -55,7 +55,20 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add runtime-core
             git commit -m "CI: apply Runtime Core formatting"
-            git push
+            git fetch origin "$env:GITHUB_REF_NAME"
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to fetch the current Runtime Core branch before pushing formatting."
+            }
+            git rebase "origin/$env:GITHUB_REF_NAME"
+            if ($LASTEXITCODE -eq 0) {
+              git push origin "HEAD:$env:GITHUB_REF_NAME"
+              if ($LASTEXITCODE -ne 0) {
+                Write-Host "Formatting push skipped because another CI run updated the branch."
+              }
+            } else {
+              git rebase --abort
+              Write-Host "Formatting push skipped because concurrent source changes prevented a clean rebase."
+            }
           } else {
             Write-Host "Runtime Core formatting is already clean."
           }
