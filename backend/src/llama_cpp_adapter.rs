@@ -14,6 +14,7 @@ use std::{
 
 const MAX_SSE_LINE_BYTES: usize = 1024 * 1024;
 const MAX_TRACKED_SLOT_OWNERS: usize = 4096;
+// The /props and /slots probes run concurrently, bounding telemetry-only latency.
 const KV_TELEMETRY_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
