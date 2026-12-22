@@ -1639,3 +1639,14 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - The second Backend compile reached the Chat handler and found that the synthesized non-streaming response body must remain mutable for the existing citation, completeness, hook, and Agent response validators.
 - Changed the binding to mutable; no response validation behavior was removed. Runtime Core formatting, tests, and Clippy passed again in the same run before Backend cargo check.
 - Running the final validation pass against this correction.
+
+
+## RuntimeCore Chat CI failure analysis and fix (2026-12-22)
+
+- Failed workflow: CRazy AI Runtime Core CI, run 50998317085, commit 8e452292aef5313e36cc7753ce1a4223d13326da.
+- Runtime Core format, tests, Clippy, Backend format, and Backend cargo check all passed. Backend test-target compilation failed with two Rust E0063 errors.
+- Exact errors: backend/src/main.rs:12447 and :13291, both `missing fields runtime_core, runtime_http_adapter and runtime_model_registration in initializer of AppState`.
+- Root cause: two existing HTTP contract test fixtures construct AppState directly. The production AppState initializer had been updated for RuntimeCore, but those test-only initializers were not migrated.
+- Fix: both fixtures now initialize a test LlamaCppHttpAdapter and RuntimeCore using the fixture's local mock URL, retain the shared adapter instance, initialize the model-registration mutex, and pass the same URL to RuntimeManager and AppState.
+- No production behavior or test assertions were removed. This fixes the concrete E0063 compile failure. The correction is committed as 75261677973c964f13dd50b20c4c85728bb5cbb6.
+- Validation: rerun CI is required. Backend tests and Full Chat HTTP E2E are not yet confirmed passing.
