@@ -9,6 +9,12 @@ on:
 permissions:
   contents: write
 
+# Formatting commits can trigger another run. Serialize branch CI and cancel stale runs
+# so concurrent auto-format pushes cannot race and reject each other.
+concurrency:
+  group: runtime-core-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   runtime-core-windows:
     name: Runtime Core Windows format, tests, and Clippy
