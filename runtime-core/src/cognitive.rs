@@ -131,13 +131,24 @@ impl std::fmt::Display for CognitiveError {
             Self::InvalidRequest(message) => write!(f, "invalid cognitive request: {message}"),
             Self::InvalidEvidence(message) => write!(f, "invalid evidence: {message}"),
             Self::SourceContractViolation { expected, actual } => {
-                write!(f, "evidence source mismatch: expected {expected:?}, got {actual:?}")
+                write!(
+                    f,
+                    "evidence source mismatch: expected {expected:?}, got {actual:?}"
+                )
             }
-            Self::CandidateLimitExceeded { source, candidates, limit } => write!(
+            Self::CandidateLimitExceeded {
+                source,
+                candidates,
+                limit,
+            } => write!(
                 f,
                 "{source:?} returned {candidates} candidates, limit is {limit}"
             ),
-            Self::CandidateBytesExceeded { source, bytes, limit } => write!(
+            Self::CandidateBytesExceeded {
+                source,
+                bytes,
+                limit,
+            } => write!(
                 f,
                 "{source:?} returned {bytes} candidate bytes, limit is {limit}"
             ),
@@ -221,9 +232,8 @@ impl CognitiveRetrievalCoordinator {
             ..RetrievalSummary::default()
         };
 
-        let mut candidates = Vec::with_capacity(
-            set_candidates.len().saturating_add(kb_candidates.len()),
-        );
+        let mut candidates =
+            Vec::with_capacity(set_candidates.len().saturating_add(kb_candidates.len()));
         let mut identities: HashSet<(EvidenceSourceKind, String)> = HashSet::new();
         let mut set_bytes = 0u64;
         let mut kb_bytes = 0u64;
@@ -274,12 +284,15 @@ impl CognitiveRetrievalCoordinator {
         }
 
         summary.indexed_candidates = candidates.len();
-        let evidence = self.workspace.fuse_and_select(
-            &request.request_id,
-            &request.query,
-            &candidates,
-            request.max_workspace_results,
-        ).await?;
+        let evidence = self
+            .workspace
+            .fuse_and_select(
+                &request.request_id,
+                &request.query,
+                &candidates,
+                request.max_workspace_results,
+            )
+            .await?;
 
         if evidence.len() > request.max_workspace_results {
             return Err(CognitiveError::Workspace(format!(
@@ -309,9 +322,9 @@ impl CognitiveRetrievalCoordinator {
                 .checked_add(u64::try_from(record.content.len()).map_err(|_| {
                     CognitiveError::Workspace("selected evidence byte length overflow".into())
                 })?)
-                .ok_or_else(|| CognitiveError::Workspace(
-                    "selected evidence byte accounting overflow".into(),
-                ))?;
+                .ok_or_else(|| {
+                    CognitiveError::Workspace("selected evidence byte accounting overflow".into())
+                })?;
         }
 
         summary.selected_evidence = evidence.len();
