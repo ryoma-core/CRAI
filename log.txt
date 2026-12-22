@@ -457,3 +457,535 @@ Date: 2026-12-18
 - Candidate evidence is now appended in place, token-estimated, and rolled back to the previous prompt length when it exceeds the token budget. This preserves whole-record rejection and keeps the existing prompt-byte ceiling while avoiding a second prompt-sized allocation on each candidate.
 - Added a regression test proving a rejected candidate is rolled back cleanly and a later smaller evidence record can still be selected.
 - Source-level change and test authored; Cargo fmt/check/test, Clippy, and GitHub Actions were not run in this environment. No model, CRAI service, Knowledge sync, database/index, embedding, or master branch was touched.
+
+
+## Imported master branch work (2026-12-21)
+
+
+
+## Knowledge Sync disk-pressure and resume tuning (2026-12-18)
+
+- Reviewed the actual incremental pipeline and confirmed it already reuses per-document durable checkpoints: a checkpoint is accepted only when its source version, document identity, artifact path, artifact existence, and journal entry match. A retry therefore does not re-extract valid checkpointed documents.
+- Identified excessive storage concurrency and frequent journal durability barriers as avoidable pressure during the remaining work.
+- Updated `backend/src/pipeline.rs`:
+  - Default extraction workers reduced from 4 to 2.
+  - Operator override capped at 4 workers (previous cap 8).
+  - Checkpoint journal group-commit batch increased from 32 to 256 records. The journal remains append-only and fsync-backed; after an abrupt stop, records not yet committed may be safely reprocessed from their per-document checkpoint/artifact validation rather than treated as durable.
+- Existing active Generation, staging Generation, per-document checkpoints, journal, embeddings, BM25, HNSW and Navigation data are not deleted or reset.
+- This is a conservative I/O-pressure reduction, not a claim that the full pipeline has become Navigation-only. Source inventory and one-time aggregate/index preparation remain in the current architecture and require a separate architectural change to eliminate.
+- CI verification is required before local deployment. Do not launch another Sync until the current process is known to have stopped and the new build is installed.
+
+
+## Elasticsearch bounded relationship traversal response (2026-12-18)
+
+- Reviewed the user's latest local Elasticsearch diagnostics. The cluster is green on one node; OS memory reported about 21.5 GB used and 46.3 GB free at the sample, while Windows swap/pagefile reported about 57.6 GB used. This is a point-in-time OS counter and does not by itself prove active memory pressure or identify Elasticsearch as the consumer.
+- The _nodes/jvm PowerShell projection returned empty fields, and Get-Process elasticsearch* returned no process because the Elasticsearch JVM process is normally hosted by a Java process. Therefore no heap reconfiguration was made from that incomplete process-level evidence.
+- The node-level indexing/search counters show only 34 indexing operations, 112 queries, no current indexing/search operations, no search failures, and one version-conflict indexing failure. These low-volume counters are insufficient for throughput tuning.
+- Identified an unbounded response path in WorkspaceManager::traverse_relationships_for_execution: it requested _source: true and deserialized the complete Elasticsearch response with an unbounded JSON read, bypassing the existing 3 MiB workspace response budget.
+- Fixed this path in commit d4611e83f7b780149e8827d82023dd220a1e70ed:
+  - Restrict relationship traversal _source to the workspace fields used by the returned relationship records.
+  - Read response chunks incrementally and reject responses exceeding MAX_WORKSPACE_RESPONSE_BYTES before JSON deserialization.
+  - Preserve the existing traversal depth/result caps, workspace isolation filter, relationship semantics, and durable SQLite/Knowledge data.
+- GitHub Actions returned no workflow runs for this push at the time of this log update. The change is committed but not yet CI-verified. Do not claim CI success until a matching run is available and passes.
+- Follow-up optimization remains: audit other task/workspace JSON response paths for strict response bounds; measure actual Java process RSS/working set and JVM heap under representative CRAI indexing/search load before changing JVM heap, refresh interval, or index mappings.
+
+
+## One-shot Knowledge Sync service lifecycle orchestration (2026-12-18)
+
+- Updated the tracked Windows launcher `bin/crai.ps1` in commits:
+  - `d31fe564326971f570d21aa23761844a51d90e62`: replace the previous fire-and-return Sync call with dependency startup, readiness checks, job tracking, and cleanup.
+  - `fc0d657de3d1e42b021e9fe413237faf4586aff4`: make owned-service shutdown deterministic in reverse startup order.
+- `crai sync` in the tracked launcher now:
+  1. Starts/adopts the existing Elasticsearch 9.6.0 instance and requires green/yellow cluster health.
+  2. Starts only stopped `CRAI-Embedding` and `CRAI-Backend` Windows services; already-running services are adopted and never stopped by this invocation.
+  3. Waits for Backend health and validates the primary embedding provider with the existing embedding status/test APIs.
+  4. Attaches to an already-running Sync job or starts the existing incremental `/api/knowledge/sync/start` job.
+  5. Polls the persistent job status until completed/failed/paused/interrupted, rather than returning immediately after the asynchronous POST.
+  6. Stops only services started by this invocation, in reverse order, after a terminal Sync state. If timeout leaves a job potentially active, owned services are deliberately left running to avoid interrupting it.
+- Elasticsearch remains running after Sync. The current installed instance is launched as a console-managed JVM rather than a Windows service, and the repository does not yet have a verified graceful-stop controller for that process. Force-killing Java or guessing a shutdown API could interrupt shard recovery or corrupt the running datastore; no such unsafe termination was added. A separately managed Elasticsearch service lifecycle is still needed to satisfy automatic ES shutdown safely.
+- No SQLite, Knowledge, Item, Chunk, Generation, Embedding, BM25, ANN/HNSW, or Elasticsearch index/data files are reset, deleted, or rebuilt by this orchestration.
+- Important deployment caveat: the user's current PowerShell profile function handles `crai sync` directly and bypasses `$CRAI_HOME\\bin\\crai.ps1`. This GitHub update therefore becomes active for `crai sync` only after the profile dispatch is routed to the tracked launcher, or when invoking the tracked launcher directly. The previous launcher installer preserves the old launcher but does not currently rewrite the user's profile. Do not claim the user's bare profile command is fixed until that routing is deployed and verified.
+- CI and local Windows service integration have not yet been run for these commits. PowerShell syntax and actual service names/status behavior must be confirmed by the Windows CI run and local deployment. Do not claim verified runtime success yet.
+
+
+### Sync launcher profile dispatch and CI status follow-up
+
+- Updated `scripts/Install-CraiLauncher.ps1` in commit `b96d078cb8cb5610d313885f9ad59603875e6bef`.
+- On deployment, the installer now locates the current-user PowerShell profile containing the existing `crai` function (or uses CurrentUserAllHosts), preserves a one-time `.pre-crai-launcher.bak` backup, and appends an idempotent `global:crai` dispatcher to the tracked launcher. This routes bare `crai sync` through the same lifecycle implementation instead of the previously documented profile bypass. The current interactive shell must reload its profile (or be reopened) after installation.
+- The installer still preserves the old installed launcher as `crai-legacy.ps1` and verifies the deployed launcher hash.
+- CI runs associated with the first two orchestration commits (Runs 928 and 929) were cancelled as subsequent pushes superseded them. No completed CI run is currently established for the final profile-dispatch commit. Do not deploy until a fresh final-commit Windows CI run completes successfully.
+- Operational limitation remains explicit: CRAI-Embedding and CRAI-Backend are stopped after a terminal Sync only if this invocation started them. Elasticsearch remains running because the existing console-managed JVM has no verified graceful shutdown integration in the tracked launcher; it is not force-killed.
+
+
+### Sync cleanup fail-closed correction (2026-12-18)
+
+- Follow-up review of the deployed `bin/crai.ps1` found a cleanup safety edge case: if the final Sync status request failed, a null status value could be interpreted as proof that no job was active, causing this invocation to stop services while a backend Sync might still be running.
+- Changed cleanup to default to `$safeToStop = $false` and permit shutdown only after a successful status read proves there is no job or the reported job is in a terminal state (`completed`, `failed`, `paused`, `interrupted`).
+- If the status endpoint is unavailable, the launcher now warns and leaves services started by this invocation online. This deliberately favors avoiding Sync interruption over automatic cleanup.
+- No durable data, indexes, checkpoints, or existing service states are modified by this code change.
+- GitHub Actions validation is pending for this correction; do not run `crai sync` until the matching Windows CI run completes successfully.
+
+
+## Dedicated Knowledge Sync throughput tuning and Asset Agent CI parser fix (2026-12-18)
+
+- Confirmed the latest CRAI CI run (#934, head SHA d0ec1e4726d59b36d055dbfca3ecf77c3e473adc): Backend Windows, Frontend, and Game E2E SDK passed. Asset Agent alone failed before Rust checks, in repository-wide PowerShell parser validation.
+- Identified the parser defect in `bin/crai.ps1`: the interpolated string `$serviceName:` was parsed as an invalid scoped-variable reference. Changed it to `${serviceName}:`; no runtime behavior or service lifecycle semantics changed.
+- Tuned Knowledge extraction for a dedicated workstation Sync run: default extraction workers increased from 2 to 16, with an operator override capped at 32 and always bounded by the available logical CPU count. The per-document checkpoint and journal synchronization semantics are unchanged.
+- Increased the default embedding batch payload memory budget from 64 MiB to 1024 MiB, with a hard configurable ceiling of 2048 MiB. The RAM governor now allocates at most one-sixteenth of memory above the configured reserve, clamped to 32..2048 MiB. The default OS reserve remains 4096 MiB; operators can raise it with `CRAI_EMBEDDING_RAM_RESERVE_MIB`.
+- GPU request batch sizing remains VRAM-governed and capped at 512 inputs; no forced CUDA allocation, model residency change, or unbounded request concurrency was introduced. This avoids guessing at the actual free VRAM and embedding server capacity.
+- Existing streaming, bounded queues, checkpoint validation, append-only journal, fsync/group-commit, resume behavior, and incremental generation identity remain intact. No SQLite, Knowledge, Item, Chunk, Generation, embedding checkpoint, BM25, ANN/HNSW, Navigation, or Elasticsearch data was deleted, reset, or rebuilt.
+- CI verification is pending for this commit. Do not launch the next Sync until the matching Windows CI run passes and the updated backend binary is deployed.
+
+
+### RAM batch governor test expectation correction (2026-12-18)
+
+- Investigated CI Run #938 (50298709425). Asset Agent, Frontend (including Vercel production build contracts), and Game E2E SDK all passed.
+- Backend formatting, cargo check, and Clippy passed. Elasticsearch 9.6.0 started successfully and reported green health; the failure was not Elasticsearch startup.
+- Backend tests reported 1,150 passed, 1 failed, 4 ignored. The sole failure was embedding_pipeline::tests::ram_batch_budget_respects_reserve_and_configured_ceiling: the assertions still expected the previous RAM governor scaling after the implementation changed from headroom/64 with an 8..512 MiB clamp to headroom/16 with a 32..2048 MiB clamp.
+- Updated only the test expectations to match the implemented governor outputs for the four fixtures: 64, 256, 64, and 32 MiB. No production logic or Knowledge data was changed.
+- Commit: c13dc62770263d20b867cf4139e87e122c626504.
+- CI verification for this correction is pending. Do not deploy or start Knowledge Sync until the new Windows backend test and release build pass.
+
+
+## Backend cold-start HDD write amplification: Disk BM25 artifact build (2026-12-18)
+
+### Root-cause trace
+
+- User measured the D: physical disk at approximately 93-103% active time with sustained writes around 7.8-9.0 MB/s and almost no reads. The D: device is a 4TB SATA HDD (ST4000DM004-2U9104).
+- Windows process I/O counters identified crai-backend as the dominant process during the same interval (approximately 97.56 MB/s reported read I/O and 92.07 MB/s reported write I/O averaged by the process counter; these process counters are not identical to physical-device throughput).
+- Traced Backend startup in backend/src/main.rs: after binding the HTTP listener, deferred Knowledge Retriever initialization calls Retriever::load_generation_with_providers for the active Generation.
+- Retriever::load() unconditionally calls DiskBm25Index::build_for_chunks(). If the derived bm25-v4.sqlite artifact is absent or fails metadata validation, Backend scans the entire immutable chunks.jsonl and builds a SQLite BM25 artifact in the Generation directory. The build inserts Chunk offsets, normalized document content, term postings, and term statistics. This is a legacy Knowledge retrieval index build at Backend startup; it is not the new SQLite Item metadata lookup or Elasticsearch Cognitive Workspace evidence ingestion.
+- While that build is running, knowledge_status remains loading, explaining /ready = 503 and /api/knowledge/index/status = loading. Sync Job remains null because Sync has not started.
+- This code path explains the Backend-originated disk writes and startup delay. The precise target file can still be corroborated with Resource Monitor, but the implementation path is confirmed from source.
+
+### Implemented mitigation
+
+- Changed only the disposable BM25 staging-artifact builder in backend/src/disk_bm25.rs; existing published BM25 artifacts and all source Chunk/Item/Generation/Embedding/ANN/Elasticsearch data remain untouched.
+- Added a separate bounded build page-cache budget: default 512 MiB, configurable via CRAI_BM25_BUILD_CACHE_MIB, clamped to 128-2048 MiB. Query-time cache remains unchanged (64 MiB default, 8-256 MiB bounds).
+- Changed the private staging database to journal_mode=OFF, synchronous=OFF, and temp_store=MEMORY. The uniquely named staging file is not published until the complete transaction commits, the file is synced, and metadata validation succeeds. A crash can leave only an unpublished staging artifact; it cannot alter the active Generation or an already published BM25 database.
+- Deferred secondary B-tree creation until after the bulk row load instead of maintaining category and document indexes on every inserted row.
+- Replaced per-posting random term_stats upserts with one grouped INSERT ... SELECT term, COUNT(*) FROM postings GROUP BY term after the postings load. This preserves document-frequency semantics while reducing random write amplification.
+- Added a completion diagnostic with Chunk/document counts, source size, elapsed time, and configured build-cache budget, plus bounded-cache unit tests.
+- Commit: 1c11ec78ae8257f605888661dd0cdb23daa18a4c.
+- CI and local Windows runtime verification are pending. Do not start a new Knowledge Sync until CI passes and the updated Backend binary is deployed. The current running Backend is not changed by this source commit.
+
+- 2026-12-18 follow-up: Trigger the full GitHub Actions push workflow for commit 1c11ec78ae8257f605888661dd0cdb23daa18a4c and inspect Windows Backend format/check/Clippy/tests/Release build before deployment. This commit is intentionally not marked skip-ci.
+
+
+## Navigation direct Chunk byte-range locator (2026-12-18)
+
+- Updated `backend/src/navigation.rs` so Navigation catalog synchronization records a direct byte-range locator for every indexed Chunk: immutable Generation artifact (`chunks.jsonl`), byte offset, byte length, document ID, and Generation ID.
+- The sync reader now uses a bounded line buffer with `BufReader::read_until` and tracks the stream position. It does not retain the full Chunk corpus in memory.
+- Knowledge Chunk resolution now requires a matching SQLite catalog locator, seeks directly to the recorded byte offset, reads only the selected byte range, and validates the decoded Chunk ID and document ID before returning content. It no longer scans the per-document JSONL file line by line.
+- Locator validation rejects missing/stale Generation metadata, out-of-range offsets, integer overflow, and identity mismatches. Existing Generation and Chunk artifacts are read-only; no existing Knowledge data is rewritten.
+- Added/updated the direct-read unit fixture to exercise exact locator reads and invalid-range rejection.
+- This is the first isolated migration slice. It does not yet remove the Retriever from Navigation search, Chat retrieval, Backend startup, or the Sync activation pipeline. Those paths remain explicitly outstanding and must not be described as migrated.
+- Commit sequence: `5fc048f602913cc0502995e614d22858cc9b309d` (locator implementation), `74e5066f88812d2896bc0797f8da8d1a62d3f897` (unit fixture update).
+- Verification status: source-level changes committed; Windows `cargo fmt`, `cargo check`, and backend tests have not yet been run. CI was intentionally skipped on these intermediate commits; run the Windows validation suite after the next cohesive migration slice.
+
+- Follow-up commit `36cf7026d71b981af6f97c3b684640a19ce85eff`: removed the Navigation `knowledge` search adapter's direct `state.retriever` call. Candidate Chunk references are now selected from `navigation_source_catalog` by SQLite metadata/path matching; bodies are not loaded during search and are resolved only through the direct locator path. This intentionally changes Navigation's knowledge candidate matching to catalog lexical metadata; it is not a replacement for full-text/semantic content ranking. Chat still has separate Retriever calls and remains outstanding.
+
+
+## Navigation/Chat/Startup/Sync Retriever decoupling (2026-12-18)
+
+- Chat's primary planned-query search now obtains ranked Chunk identities from the SQLite Navigation catalog through `search_knowledge_chunk_refs`; it no longer calls the in-memory Retriever's hybrid search.
+- Chat's initial Workspace ingestion, selected-evidence fallback, optional Workspace fallback, and follow-up evidence reads now use `load_knowledge_chunk_batch_bounded`. That path resolves SQLite locators and performs bounded direct byte-range reads from the immutable Generation `chunks.jsonl`.
+- Chat no longer reads `AppState.retriever`. A lightweight empty Retriever value remains temporarily local only to satisfy legacy retrieval telemetry fields and the empty trace shape; it is not populated from Knowledge files and is not used to search or load Chunk bodies.
+- Backend startup no longer invokes `Retriever::load_generation_with_providers` or `Retriever::load_latest_with_providers`. It no longer constructs the Disk BM25 index or scans the active Generation to initialize an in-memory search index. Startup marks the Navigation-based Knowledge API ready and retains only bounded stale-staging/pointer-temp recovery.
+- Sync's no-op Generation check now compares the durable `State/active-generation.txt` pointer rather than inspecting the in-memory Retriever's source path.
+- Sync no longer loads a new Retriever, builds/activates BM25 as a prerequisite, or swaps an in-memory Retriever during Generation activation. It publishes the Generation pointer and then reconciles the Navigation Catalog/Chunk locators.
+- Embedding artifact generation remains in the existing Sync pipeline for artifact compatibility and preservation; it is not loaded into a runtime Retriever. ANN artifact generation remains governed by its existing explicit opt-in setting.
+- The standalone legacy evaluation and vector-diagnostic endpoints still reference the Retriever abstraction and require a separate compatibility decision. They are not used by the Chat/Navigation runtime path. The AppState field is retained for those remaining callers, but startup leaves it uninitialized/empty.
+- Existing Generation, Chunk, Item, Embedding, checkpoint, BM25, ANN/HNSW, SQLite, and Elasticsearch data are not deleted or reset by these code changes.
+- Commits: `0dfa2dffe6f9652d2e284dfd9124484c91a909df` (Chat catalog/locator path), `7579a5257c7940c179e1771c62486299b752c3ce` (remove eager startup Retriever load), `f84eff88875922f4e503ed19357402e532f7bdf8` (Sync activation without Retriever), `960039a215b3aa02a75309a2b8074c127a27d711` (no-op detection from active pointer), `82a41a976ab9040c092d11fe8e3a48cca87f77a3` (Chat no longer accesses AppState Retriever).
+- Verification: no Windows build/test has yet been run for this migration series. A cohesive Windows CI validation is required before deployment. Do not start a new local Sync or deploy these binaries until that validation passes.
+
+
+## SQLite FTS5 Knowledge retrieval and public API migration (2026-12-18)
+
+- Extended Navigation initialization with a SQLite FTS5 virtual table containing tokenized Chunk source paths and content, while keeping Generation/Chunk bodies in immutable JSONL artifacts.
+- Navigation Catalog sync indexes FTS rows in bounded batches (maximum 100 Chunk rows or approximately 4 MiB of content per batch). Each catalog record still stores the direct byte-range locator; FTS results return only Chunk identities/scores.
+- Chat's planned-query and follow-up retrieval now use SQLite FTS5 instead of BM25/ANN Retriever search. Candidate Chunk bodies are read only after selection through the bounded locator reader and are staged into the execution-scoped Cognitive Workspace as before.
+- `POST /api/knowledge/search` now uses the same FTS5 + direct locator path. The old vector-only Retriever endpoint returns HTTP 410 with the replacement route and explains that ANN artifacts are not loaded by the runtime.
+- Embedding status and Knowledge index status now report durable Generation artifact presence and SQLite Navigation Catalog/FTS counts, rather than querying an in-memory Retriever.
+- Updated `scripts/Watch-CRAIKnowledgeSync.ps1` to remove the retired `retriever_preparation` stage. The tracked `bin/crai.ps1 sync` already calls the existing Backend endpoints `GET /api/knowledge/sync/status` and `POST /api/knowledge/sync/start`; those route contracts were retained, so the launcher does not require a new endpoint path.
+- Added an integration assertion to the Navigation catalog synchronization test: verify persisted byte offset/length, FTS search by Chunk body text, and bounded direct Chunk resolution.
+- Commits: `c7cb7a5bde0e184db8e58c944320f7abf909e948` (FTS5 index), `f8db39b8ea09f6d9450f2652c3f0d210027e82ea` (FTS5/locator integration test), `1cd071e5ca6904ce160870e9bf54d901bf7b26c8` and `4e90e076fa4c6c6126226db1a6ee3069cd8e22a4` (Chat no longer uses Retriever telemetry), `324139f2b13733cac4a2458c4cbd7f07d0886e6b` (public Knowledge search API migration), `431a4b477b88b602a11b6062a52ee58e9075440e` (status APIs), `a5eaf83402206e0a38bab2d1c5cafda7b2d66449` (Sync monitor stage).
+- Verification is not complete: no matching GitHub Actions run has been returned for the migration commits. The only status check returned for the test commit is a Vercel failure caused by its reported build-rate limit; it is not a Backend Rust test result. Windows `cargo fmt`, `cargo check`, Clippy, tests, and Release build remain required before deployment.
+
+
+## Retriever-free AppState and explicit offline evaluation isolation (2026-12-18)
+
+- Removed the process-wide Retriever field from AppState, its startup initialization, and its test fixtures. Backend runtime handlers no longer access state.retriever.
+- Chat uses SQLite FTS5 candidate search and Navigation byte-range Chunk reads. Chat's retrieval trace and vector-channel metadata explicitly report the Navigation/FTS5 path.
+- The general Knowledge Search API shares the Navigation FTS5 + bounded direct-read implementation. The legacy vector-only search endpoint returns HTTP 410 rather than querying an in-memory ANN Retriever.
+- Legacy Intent Top-K and retrieval-evaluation endpoints use an explicit on-demand evaluation loader. A Retriever is constructed only when an operator invokes those offline evaluation APIs; this path is not used by startup, Chat, Navigation, Sync, or normal Knowledge Search.
+- Embedding status and Knowledge index status report Generation artifact readiness, Catalog Chunk count, and FTS searchable Chunk count without a runtime Retriever.
+- Added a 4 MiB hard upper bound to direct Chunk locator reads, including Navigation resolve, preventing malformed locator metadata from causing unbounded allocations.
+- FTS5 indexes Chunk content in bounded batches (100 rows or approximately 4 MiB content per batch); Chunk bodies remain in immutable Generation JSONL and are loaded only by byte-range locator.
+- Windows format/check/Clippy/tests/Release build remain required before deployment.
+
+
+## Navigation Retriever removal: Windows CI failure follow-up (2026-12-18)
+
+- Reviewed Windows CI run #953 for commit 9b4b57ad26a0a1dbf6ed4e8c22c357eb95afc4dc. Backend Rust formatting, cargo check, and Clippy passed. Elasticsearch 9.6.0 started successfully and reported GREEN with one node; the Elasticsearch startup probe was not the failure.
+- Backend tests completed with 1,151 passed, 1 failed, and 4 ignored. The only failure was `cognitive_workspace::elasticsearch_workspace_e2e_tests::elasticsearch_workspace_isolates_retrieves_and_cleans_execution_context`: cross-index retrieval returned two records instead of the expected evidence, agent-result, and relationship records.
+- Root-cause hypothesis: the cross-index `multi_match` expanded the dynamic `metadata.*` field family across separately mapped workspace indices. Those fields are not a stable shared search schema. The shared context query now searches only the common `title` and `content` fields and uses lenient multi-field handling. Per-index assertions were added so a missing fixture is identified independently before the cross-index assertion.
+- This change does not alter workspace writes, record IDs, TTL/cleanup, Knowledge Generation, Chunk, Embedding, Navigation Catalog, or Elasticsearch persisted data. It changes only the cross-index retrieval field set and its E2E assertions.
+- Commit: `06b8f40c2aa06a59c24e115a5e644f3a2d6758b2`.
+- Verification remains pending for the final master HEAD: Windows backend tests, Release build, and full CI. Do not deploy or run a production Knowledge Sync until the final CI passes. The user will perform the final local real-world validation after receiving the verified commit.
+
+
+### Final Windows CI verification (2026-12-18)
+
+- Final code HEAD under validation: `c947c9a77e24b81a0505ed9ee1678e5c6c4fc33d` (`fix(test): use workspace lease identity in retrieval checks`).
+- GitHub Actions run #956 completed successfully: `50318901819`.
+- Backend Windows: Rust format PASS, cargo check PASS, Clippy PASS, Elasticsearch 9.6.0 startup/health PASS (GREEN, one node), Backend tests PASS (`1152 passed; 0 failed; 4 ignored`), Release build PASS.
+- Frontend lint/contracts/production build/Vercel path contracts: PASS.
+- Asset Agent Windows syntax/format/check/Clippy/tests/Release build: PASS.
+- Game E2E SDK format/check/tests/Release build: PASS.
+- The prior cross-index Cognitive Workspace E2E failure is resolved by restricting the shared multi-index query to stable `title`/`content` fields; per-index fixture checks and the cross-index retrieval test now pass.
+- This verifies the committed code in GitHub Actions. It does not execute a full local `crai sync` against the user's Knowledge root. No local Sync, Generation rebuild, or data reset was initiated; preserve that final operational validation for the user after updating/deploying the verified Backend binary.
+
+### Clippy cleanup pass (2026-12-18)
+
+- User-provided Windows backend validation log reported `cargo clippy --workspace --all-targets --locked -- -D warnings` failing with 369 previous errors under local Rust/Clippy 1.100.0. The same local log showed format/check/tests/Release build passing; Clippy is a separate lint gate.
+- Began behavior-preserving Clippy cleanup directly on `master`: corrected orphaned doc-comment placement in `ann_hnsw.rs`, `cross_system_policy.rs`, and `project_evidence.rs`; removed an unused test import; aligned `AgentAction` visibility with crate-visible command structs; removed an unnecessary `mut` and an overwritten test assignment.
+- Applied Clippy's redundant mutable auto-deref suggestions in `sqlite_writer.rs`, `agent_execution.rs`, `engineering_intelligence.rs`, `asset.rs`, `compiler_check.rs`, and `semantic_repair_lineage.rs`.
+- Applied behavior-preserving idiom fixes for boolean assertions, `repeat_n`, and several arithmetic/string/map idioms where the current master source still contained the reported pattern. Some diagnostics from the supplied local log were already fixed on current master and were not changed again.
+- Latest code commit at the time of this entry: `6207fec1fd019306460e0e1a640ee882c9d68bce`.
+- GitHub Actions run #981 (`50323676506`) is running against the updated master. Backend format/check and component CI are in progress; Backend Clippy step has not completed yet. Do not mark Clippy cleanup complete until the workflow and a fresh local Windows Clippy run are both verified.
+- Remaining work: inspect the current CI Clippy result, continue addressing real diagnostics (especially argument-count/API-shape and remaining borrow/dead-code findings) without suppressing lints or removing active functionality, then rerun tests and Release build. No Knowledge Sync, Generation rebuild, or persistent data mutation was performed.
+
+### Mutable connection reborrow correction (2026-12-18)
+
+- CI #981 exposed a compile regression from the broad redundant-auto-deref cleanup: seven calls in `compiler_check.rs` passed `&mut connection` where `connection` was already an `&mut SqliteConnection` parameter. Those calls require an explicit reborrow (`&mut *connection`) to avoid moving the mutable reference on the first call.
+- Restored the explicit reborrow at those seven sites in commit `0ff16e5d5a19c32f0c50fe6265e878d470be7d17`. Owned `Transaction` bindings in other files retain `&mut transaction`.
+- CI #981 Backend failed at cargo check before Clippy could run. Frontend and Game E2E SDK passed; Asset Agent release build was still running at the time of inspection.
+- Revalidation against the corrected master is required before any claim of success. Continue with Clippy only after Backend cargo check is green.
+
+### Follow-up Clippy cleanup and borrow-safety audit (2026-12-19)
+
+- Inspected the Windows CI #981 backend failure logs. The first compile regression was caused by replacing mutable reborrows on `&mut SqliteConnection` parameters with `&mut binding`. Restored explicit reborrows in `compiler_check.rs`, `agent_execution.rs`, and `asset.rs`; retained `&mut transaction` where the binding is an owned SQLx Transaction.
+- Audited the transaction call sites touched by the cleanup and corrected the shared Agent Workspace call to pass an already-borrowed `&mut SqliteConnection` directly.
+- Additional behavior-preserving Clippy cleanups: reverse iteration via `next_back()`, stable `sort_by_key(Reverse(...))`, negated boolean predicate, map-key iteration, modern char-array patterns, explicit `.truncate(false)` for append-only checkpoint journal opening, Option propagation with `?`, and collapsed task lease validation condition.
+- Converted owned audit write helpers to `async fn` and restricted the legacy v1 audit hash helper to test builds because it is only used by compatibility tests.
+- Latest code changes include `b5c7e6b`, `0520425`, `70f60dd`, and the preceding Clippy cleanup commits. These are source edits only; no Knowledge/Generation/Chunk/Embedding data was touched.
+- Important verification boundary: CI #981 ran against the earlier code SHA `6207fec` and failed Backend cargo check due the reborrow regression. The correction and later cleanup commits have not yet produced a matching GitHub Actions run in the connector's commit-run lookup. Therefore current master has NOT been verified by CI after these edits, and the local Windows fmt/check/Clippy/tests/Release build still must be rerun. Do not deploy or start Knowledge Sync based on this partial cleanup.
+- Remaining Clippy work is not just cosmetic: the original local diagnostic set includes several too-many-arguments APIs, unused legacy Retriever/runtime/task APIs, and additional lint findings. Refactor APIs into explicit command/config structs and audit each unused API's live callers before removing anything. Do not blanket-allow lints or delete legacy evaluation functionality without proving it is obsolete.
+
+### Checkpoint journal OpenOptions syntax fix (2026-12-19)
+
+- CI #997 (run `50324843624`, code SHA `70f60dd7b0bf3ca9e3b1dfb50350858a9ba5da9e`) caught a syntax error in the new checkpoint journal `OpenOptions` chain: the `.write(true)` call lost its closing parenthesis during the `.truncate(false)` lint fix.
+- Restored the valid chain as `.create(true).truncate(false).read(true).write(true).open(path)` in commit `24ee22d8db16f3c6a042a9d1abc96b70a77e1dde`. The explicit `.truncate(false)` preserves existing append-only journal contents and prevents accidental truncation.
+- CI #998 (`50325141040`) has been queued/running against the corrected code SHA. Its final Windows format/check/Clippy/tests/Release results are still pending.
+- The Clippy cleanup is not complete until Backend Clippy diagnostics and the complete Windows suite pass. Continue using CI #998 as the next validation gate before making additional code pushes, so active runs are not needlessly cancelled.
+
+
+### Backend CI #998 Clippy test-compilation failure and correction (2026-12-19)
+
+- CI #998 (`50325141040`) completed: Frontend, Asset Agent, and Game E2E SDK all PASS. Backend Rust formatting and `cargo check` PASS; Backend Clippy diagnostics failed while compiling the test target, so Elasticsearch E2E, Backend tests, and Release build were skipped.
+- Exact compiler errors were in `backend/src/runtime_budget.rs` test `kv_cache_estimate_accounts_for_key_and_value_tensors`: `actual` is `u64`, while `expected_bytes.div_ceil(...)` inferred `u128`; `assert_eq!` therefore failed with E0308/E0277. This is a test-only type mismatch, not a production KV-cache calculation failure.
+- Corrected the expected test value with checked-domain conversion: `u64::try_from(expected_bytes.div_ceil(1024 * 1024)).unwrap()`, matching the production function's `Option<u64>` result type. Commit: `0d827412586c85de2c7c83a96da01d78f4fc78bd`.
+- The CI log also reports numerous non-fatal Clippy warnings (including too-many-arguments and dead-code diagnostics). They are not the immediate cause of this run's failure; the test-target compile errors are. Continue with a fresh CI run before addressing warning cleanup.
+- No Knowledge Sync, Elasticsearch data mutation, Generation/Chunk/Embedding modification, or runtime startup was performed.
+- Verification after the correction is pending; do not claim Backend Clippy/tests/Release pass until a workflow for this exact commit completes.
+
+### Clippy/API refactor and dead-code audit batch (2026-12-19)
+
+- CI #999 (50325994937, source SHA `0d827412586c85de2c7c83a96da01d78f4fc78bd`) completed successfully across all four Windows jobs:
+  - Backend: Rust formatting PASS, `cargo check` PASS, Clippy diagnostics PASS, Elasticsearch 9.6.0 E2E PASS, Backend tests PASS, Release build PASS.
+  - Frontend install/lint/contracts/production build/Vercel path checks PASS.
+  - Asset Agent Windows format/check/Clippy/tests/Release PASS.
+  - Game E2E SDK format/check/Clippy/tests/Release PASS.
+- CI #998's immediate Backend failure was a test-only integer-domain mismatch in `runtime_budget.rs` (`u64` actual versus `u128` expected). Converted the expected MiB result with `u64::try_from(...)`; this is included in the validated #999 source SHA above.
+- Prepared the next Clippy cleanup batch directly on top of the validated code, without starting a new Knowledge Sync or changing persistent Knowledge artifacts. Current prepared code commit: `01e16e29cff57ef91999e034b4178fb9d50a8e36`.
+- Replaced high-arity argument lists with typed request/command structures across shared Agent Workspace writes, audit hashing, action dispatch, tool follow-up, finalization, role-state persistence, round planning, action checkpoints, repair claims/outcomes, resumable rounds, additional action cycles, asset job creation, ANN paired-search evaluation, claim relation classification, cognitive experience scoring, compiler-check persistence, engineering observability events, answer gating, source-document processing, and QueryExecution/RetrievalRun writes.
+- Converted additional manually boxed `async move` wrappers to `async fn`, simplified iterator/Option/string/range/arithmetic patterns, introduced type aliases for complex types, and corrected unnecessary borrow/clone patterns where ownership was verified.
+- Dead-code audit:
+  - Removed the unused blocking project-search path and its private limits; active Chat/Knowledge retrieval remains on SQLite FTS5 + bounded direct Chunk locator reads.
+  - Removed unused legacy BM25/category-scoring and Project Evidence query-term helpers, unused Cognitive Workspace wrapper/response helpers, and duplicate in-memory runtime-probe health logic. Runtime probe failure counters remain persisted in the database for the active SQL circuit-breaker policy.
+  - Removed unused runtime convenience methods that had no production call sites; the active request-scoped runtime lease path remains.
+  - Removed obsolete test-only Agent Execution helper functions. Moved memory lifecycle helpers that are only exercised by tests behind `#[cfg(test)]`; removed unreferenced legacy wrappers.
+  - Preserved the on-demand Retriever loading/search path used by offline evaluation. No Retriever was reintroduced into normal startup, Chat, Navigation, or Sync.
+  - Preserved Task Protocol envelope/state semantics. The live writer-dispatch path now validates the TaskEnvelope before enqueueing it; the protocol transition model was not deleted merely because its future lifecycle hooks are not yet wired into the dispatcher.
+  - Preserved Cognitive Workspace execution-scoped search/relationship APIs and Agent IPC transport contracts rather than deleting capabilities that are not currently on the primary Chat call path.
+- No existing Item, Chunk, Generation, Embedding, BM25, ANN/HNSW, SQLite, or Elasticsearch persistent data was deleted, rewritten, migrated, or reset. No CRAI runtime startup or Knowledge Sync was performed.
+- Verification boundary: CI #999 validates the preceding source SHA, not this prepared batch. A fresh full Windows CI run is required for the prepared code SHA before deployment or local Knowledge Sync. The next push will trigger that validation.
+
+- 2026-12-19: The prepared refactor batch was pushed to `master` in commit `29bd431c5fc420d784e22dc166ebf3acab2d24cd`. That documentation commit intentionally carried `[skip ci]`; a separate non-skipped validation marker commit follows so GitHub Actions runs against the exact final source tree.
+
+
+### CI #1000 formatting failure and immediate correction (2026-12-19)
+
+- CI #1000 (`50331384357`, source SHA `9172935306d78b84a8d4899f307a42622418a0a1`) started after the Clippy/API refactor batch was pushed.
+- Backend stopped at the Rust formatting/parser stage before cargo check or Clippy. Exact error: `backend/src/runtime_manager.rs:321:5: expected item after doc comment`.
+- Root cause: removing the unused `DistributedAdmissionLease::release` method left its two doc-comment lines and an empty `impl DistributedAdmissionLease` block.
+- Removed the orphaned documentation and empty impl block. No runtime lease/drop behavior changed; the `Drop` implementation remains intact.
+- Frontend and Game E2E SDK jobs passed. Asset Agent was still completing its Release build when the Backend failure was inspected; the full workflow will be rerun against the corrected source.
+- No Knowledge Sync or persistent Knowledge data changes.
+
+### CI #1001 compile failure follow-up (2026-12-19)
+
+- CI #1001 (`50331804820`, source SHA `62122b58c66dd38b78df1387ea08298950bd461e`) passed Backend formatting, Frontend, Asset Agent, and Game E2E SDK. Backend `cargo check` failed on incomplete call-site migration and two over-aggressive dead-code removals.
+- Corrected the request-struct migration end-to-end: restored `AgentExecutionSpanStart` and `LlmRuntimeMetricsInput` definitions/signatures; migrated Agent runtime-event and internal engineering-event callers in Agent Execution and Compiler Check; migrated cross-module experience-provenance callers; exposed the provenance request fields at crate visibility.
+- Restored `read_json_response_limited`, which is still required by Cognitive Workspace relationship traversal, and `DiskBm25Index::search_in_category`, which is still required by the on-demand Retriever used for offline evaluation. These were not dead code and must remain.
+- Corrected the `FunctionCallIndex` derive placement after introducing its type alias, restored the required `VectorSearchResult` comparison borrow, and removed the now-unused `io::Read` import from Agent Execution.
+- The exact correction source commit is `173b525943bd34dc030a1274126c6d26d7ea8435`. A new full Windows CI run is required against this source before considering the refactor batch validated.
+- No Item/Chunk/Generation/Embedding/ANN/BM25 persistent artifacts or Elasticsearch data were modified. No CRAI runtime startup or Knowledge Sync was performed.
+
+### CI #1002 compile failure and deterministic comparator correction (2026-12-19)
+
+- CI #1002 (`50333121607`, source SHA `5139323000c86aba31da62bfdc03ac673bedc2bb`) passed Backend formatting, Frontend, Asset Agent, and Game E2E SDK. Backend `cargo check` failed in `backend/src/vector_search.rs:237` after a comparator cleanup passed `right.document_id` by value where `Ord::cmp` requires a reference.
+- Restored the required borrow in the deterministic tie-break: `left.document_id.cmp(&right.document_id)`. Commit: `667b9b8ad65a9fb2ad039efe90678fdddf530b51`.
+- This is a compile-time borrow/type correction only; result ordering semantics remain unchanged. CI #1003 is running against the corrected code. No persistent Knowledge data or runtime state was touched.
+
+## CI #1003 Backend Clippy failure and corrective work (2026-12-19)
+
+- Workflow: https://github.com/ryoma-core/CRAI/actions/runs/50366819857 (source SHA `667b9b8ad65a9fb2ad039efe90678fdddf530b51`).
+- Results: Backend Rust formatting PASS; Backend `cargo check` PASS; Backend Clippy diagnostics FAIL. Because the Backend job stops at Clippy, Elasticsearch E2E and Backend Release Build were SKIPPED. Frontend (lint/contracts/production build/Vercel path checks), Asset Agent (format/check/Clippy/tests/Release), and Game E2E SDK (format/check/Clippy/tests/Release) all PASS.
+- Backend Clippy test-target compilation reports 57 errors. The log identifies missing test/helper symbols and incomplete API migrations:
+  - `agent_control.rs`: `AuditEventHashInput` missing at production/test call sites.
+  - `cognitive_memory.rs`: `ExperienceRelevanceInput` and `ExperienceOutcomeProvenance` missing from experience scoring/provenance tests.
+  - `engineering_intelligence.rs`: `AgentRuntimeEventInput` missing; two test-only compatibility wrappers still call migrated queued APIs with positional arguments.
+  - `project_evidence.rs`: `query_terms` helper missing although tests still exercise its bounded tokenization behavior.
+  - `compiler_check.rs`: two callers still pass eight positional arguments to the new two-argument `auto_attach_acceptance_evidence` API.
+  - `bm25.rs`: `document_frequency` removed while unit tests still verify case-insensitive document-frequency behavior.
+  - `cognitive_workspace.rs`: `workspace_metadata_record_id` removed while deterministic execution-scoped ID tests still require it.
+  - `knowledge_search.rs`: `candidate_score` removed while ranking tests still exercise the compatibility helper.
+  - `runtime_manager.rs`: `DistributedAdmissionLease::release` and `RuntimeManager::lease` removed while concurrency/failover tests still exercise explicit release and request lease behavior.
+- Remaining Clippy warnings in the same run include one 11-argument Agent Execution function, redundant field names, unused imports, unnecessary borrows, collapsible conditionals, and iterator idioms. These are warnings, not the reason the job failed.
+- Corrective policy: restore test-required compatibility helpers behind `#[cfg(test)]` where they are not production APIs; retain production APIs where live callers/tests prove they are required; migrate stale call sites to the typed request structs rather than weakening the new API. Preserve Retriever offline Evaluation, Task Protocol semantics, Cognitive Workspace execution-scoped APIs, and existing persistent Knowledge data.
+- No Elasticsearch E2E, full Backend tests, or Backend Release Build result is claimed from this run. Corrective implementation and a fresh full Windows CI run remain pending.
+
+
+### CI #1003 compile-error corrections (2026-12-19)
+
+- Restored test-only bounded-query and scoring compatibility helpers in Project Evidence and Knowledge Search. Restored deterministic Cognitive Workspace metadata ID helper for its unit tests and BM25 document-frequency lookup for its statistical tests.
+- Fixed test-module imports for the existing typed `AuditEventHashInput`, `ExperienceRelevanceInput`, `ExperienceOutcomeProvenance`, and `AgentRuntimeEventInput` definitions. The production request-struct APIs remain intact.
+- Migrated the test-only Agent Execution span and LLM telemetry wrappers to `AgentExecutionSpanStart` and `LlmRuntimeMetricsInput` rather than restoring the obsolete positional APIs.
+- Migrated both Compiler Check acceptance-evidence call sites to `AcceptanceEvidenceAttachment`, preserving project/check/command/test/output/timestamp values and the existing freshness checks.
+- Restored test-only `RuntimeManager::lease` compatibility by delegating to the current priority-aware lease path. Restored explicit test-only distributed lease release using the same SQLite lease row deletion and stop signal; production lease ownership/drop behavior is unchanged.
+- Code corrections committed directly to master with intermediate commits marked `[skip ci]` to avoid cancelling an in-flight validation run: `6ea6ede8`, `f378ff2f`, `adf4934b`, `c473c43f`, `c4474fa3`, `8c0dd70d`, `575d3062`, `68a2e495`, `423ec0f2`, `dd49c9bd`.
+- These are source-level corrections based on the #1003 compiler diagnostics. They are not yet considered verified until the next full Windows CI run passes. The Backend test suite, Elasticsearch E2E, and Release Build must all execute on that run.
+
+
+### CI #1005 test-module import correction (2026-12-19)
+
+- Inspected the actual Windows Backend Clippy job log for CI #1005 (run 50368223140). Backend formatting and `cargo check` passed; Clippy stopped while compiling the test target with five E0422 errors.
+- Root cause: the typed request structs still existed in their parent modules, but nested test modules did not import them. This was a test-scope visibility/import omission, not a missing production implementation.
+- Updated `agent_control.rs` test module to import the existing `AuditEventHashInput` used by the audit hash-chain tests.
+- Updated `compiler_check.rs` acceptance auto-link test module to import the existing `AcceptanceEvidenceAttachment` used by its test.
+- Production APIs, hash-chain behavior, acceptance evidence behavior, and persistent data semantics are unchanged. No Knowledge Sync, runtime startup, or persistent Knowledge mutation was performed.
+- Source corrections were committed directly to `master` with `[skip ci]` while preparing one validation run against the complete corrected source tree. Full Windows CI is the next gate; do not claim Backend Clippy/tests/Release pass until it completes.
+
+
+### Master follow-up: CI #1005 test import and warning cleanup (2026-12-19)
+
+- Applied the two test-scope import corrections identified from the CI #1005 Windows Backend job:
+  - `agent_control.rs`: imported the existing parent-module `AuditEventHashInput` into `audit_order_tests`.
+  - `compiler_check.rs`: imported the existing parent-module `AcceptanceEvidenceAttachment` into `acceptance_auto_link_tests`.
+- Follow-up source commits on `master`: `b2f0827619d46f1081fcc51b55716572185a7fc2` and `9d1ff48117044e58020e8d1831162a17cf805be0`.
+- Applied seven behavior-preserving Rust struct-field shorthand cleanups in the audit test module to address Clippy's redundant-field-name diagnostics. Commit: `939f24fa81f694447a5144247aea4e16a623385b`.
+- The original CI #1005 log also showed 104 Clippy warnings in the production backend target and 67 warnings in the test target. These warnings were not the immediate job failure; the test-target compile errors were. The most notable remaining lint is `publish_terminal_role_message` with 11 arguments. Other warnings include unused APIs/imports, redundant field names, collapsible conditions, and borrow/iterator idioms. Continue auditing live callers before removing any API; preserve offline Retriever Evaluation and Task Protocol/Cognitive Workspace contracts.
+- The GitHub Actions lookup currently returns no push workflow run for the new correction commits. Therefore the fixes are committed but not yet validated by a new CI run. Do not claim Clippy, Backend tests, Elasticsearch E2E, or Release Build pass until a workflow runs against the corrected HEAD.
+- No existing Item, Chunk, Generation, Embedding, BM25, ANN/HNSW, SQLite, or Elasticsearch persistent data was changed. No CRAI runtime startup or Knowledge Sync was performed.
+
+
+### Master Clippy follow-up: terminal role message request (2026-12-19)
+
+- Refactored `publish_terminal_role_message` from an 11-argument helper to a typed `TerminalRoleMessage` request structure.
+- Migrated all four call sites: the queued role-state persistence path, the fenced role-state persistence path, and both terminal handoff unit-test invocations.
+- The SQL transaction handle remains a separate parameter; all message fields are moved into the request and destructured at function entry. Status filtering, recipient routing/failover, idempotent delivery insertion, shared-workspace persistence, and audit/observability behavior remain unchanged.
+- Direct-to-master source commit: `615fcd1b1834b70d3fafb23468e29cd90662cdcb`.
+- Validation status: source-level migration and call-site count were checked during the edit. Rust formatting, Clippy, Backend tests, Elasticsearch E2E, and Release Build have not yet been run against this commit. Do not treat this as CI-verified.
+- Existing Knowledge/Item/Chunk/Generation/Embedding/ANN/BM25/SQLite/Elasticsearch data was not touched. No CRAI runtime startup or Knowledge Sync was performed.
+
+- Validation trigger: this log-only commit is intentionally not marked `[skip ci]`, so the repository's push workflow can validate the complete current `master` tree including `615fcd1b1834b70d3fafb23468e29cd90662cdcb`. It changes no source or persistent runtime data.
+
+
+### Master Clippy warning batch: struct field shorthand (2026-12-19)
+
+- Re-read the CI #1005 Windows Backend job log and extracted the compiler's exact redundant-field suggestions rather than applying broad formatting changes.
+- Applied the 58 behavior-preserving field-shorthand corrections in `agent_execution.rs` (23), `ann_hnsw.rs` (16), `cognitive_memory.rs` (4), `pipeline.rs` (5), and `main.rs` (10). The seven `agent_control.rs` suggestions were already corrected in the earlier master cleanup.
+- Commits were applied directly to `master`: `3708323a`, `b1afea28`, `7431a496`, `881533a7`, and `867bcd64`.
+- These are syntax-only Rust struct initializer simplifications. No values, evaluation order, ownership, or runtime behavior were changed.
+- The warning locations originate from CI #1005's pre-refactor source snapshot. The current source was edited by matching the compiler-suggested `field: field` initializer form, not by blindly editing stale line numbers.
+- Validation is pending on the current master tree. CI #1005 is historical and does not validate these changes. No runtime startup, Knowledge Sync, or persistent Knowledge data mutation was performed.
+
+- Validation trigger for the shorthand batch: this non-`[skip ci]` log-only commit is intended to start the Windows workflow against the exact current `master` tree. It does not alter source or runtime data.
+
+
+### Master Clippy follow-up: idiomatic Rust warnings (2026-12-19)
+
+- Applied low-risk compiler-suggested cleanups from the historical CI #1005 Clippy output:
+  - Elided the explicit lifetime in the private `unique_prefix` helper.
+  - Replaced the `Command::spawn` error match with `?`, preserving the same `io::Error` propagation.
+  - Replaced `if let Err(_)` with `.is_err()` for the queued compiler-result persistence failure path; the existing permit release and HTTP error response remain unchanged.
+  - Replaced fixed-width UTF-16 `chunks_exact(2)` iteration with `as_chunks::<2>()`; the existing odd-byte-length detection and lossy-decoding behavior remain unchanged.
+- Commits on `master`: `63d79408` (`ann_evaluation.rs`), `df319533` (`compiler_check.rs`), and `9be560de` (`pipeline.rs`).
+- Deliberately did not apply stale Clippy suggestions that conflict with later compiler fixes or require ownership/API changes. In particular, the deterministic vector-search tie-break keeps its required borrow; process-tree attachment retains its fail-closed Windows behavior.
+- These changes are not yet verified by a workflow on the current HEAD. No runtime startup, Knowledge Sync, or persistent Knowledge data mutation was performed.
+
+- Validation trigger for the idiomatic Rust cleanup: non-`[skip ci]` commit requests a fresh push workflow on the current complete `master` tree; this log-only change does not modify source or runtime data.
+
+
+### Master Knowledge retrieval correction: SQLite Item-first on-demand navigation (2026-12-19)
+
+- Replaced the interactive Knowledge FTS5/BM25 content-mirror path with SQLite Item-first navigation.
+- Root cause found in the previous implementation: Navigation catalog synchronization streamed the entire aggregate `chunks.jsonl`, inserted every Chunk locator, and also copied each Chunk's full `content` into the SQLite FTS5 virtual table. This duplicated the Knowledge payload in the Agent DB and made the runtime depend on a corpus-wide text index.
+- Navigation initialization no longer creates the FTS5 table. It best-effort drops the legacy derived `navigation_knowledge_fts` table. No VACUUM is run automatically; SQLite can retain freed pages in the database file, so physical file compaction remains a separate maintenance task.
+- Catalog synchronization now indexes only each Item's metadata: document ID, generation, source path/classification, chunk count, and `documents/{document_id}.jsonl` artifact locator. It no longer opens or scans aggregate `chunks.jsonl`, creates per-Chunk catalog rows, or stores Chunk body text in SQLite. Legacy `knowledge_chunk` catalog rows are removed as derived navigation records.
+- Interactive search now:
+  1. Finds candidate Items from SQLite using their classified source paths/metadata.
+  2. Inspects only those selected Item JSONL artifacts, with an 8 MiB per-Item and 32 MiB total query read budget.
+  3. Ranks matching Chunk references using their actual content inside the selected Items.
+  4. Resolves `{document_id}:{chunk_index}` against the owning `documents/{document_id}.jsonl` artifact.
+- Batch loading, Navigation search, `/api/knowledge/search`, and `/api/navigation/resolve` now follow Item identity and Chunk number rather than the legacy aggregate byte-offset catalog.
+- Offline Retriever Evaluation remains intact. Existing aggregate `chunks.jsonl`, Embedding, ANN, Item, Chunk, and Generation artifacts are not deleted or rewritten by this change. No Knowledge Sync or CRAI runtime startup was performed.
+- Updated Navigation architecture and Knowledge resource policy documents to describe the Item-first runtime contract.
+- Main source commits on `master` include: `0c12a8ea`, `bfb5606c`, `83f6bba7`, `8b640f85`, `19569f0f`, `8399cc05`, `884e8105`, `2b53f91e`, `0526b06a`, `9f544c75`, `32ac4021`, `ef271300`, `c56d0c22`, `cd083b45`, and `e74c823a`.
+- Validation status: tests were updated to assert Item-only cataloging, absence of the legacy FTS table, and Chunk-number resolution from per-Item files. These tests have not yet run on the current source. Do not mark the change CI-verified until a workflow for the exact current `master` HEAD completes.
+- Disk note: dropping the FTS virtual table releases its derived SQLite pages for reuse but does not guarantee the physical Agent DB file shrinks. Do not run VACUUM automatically because it can require substantial temporary free disk space.
+
+
+- Startup migration follow-up: `navigation::initialize` now also best-effort deletes legacy `knowledge_chunk` rows from `navigation_source_catalog`. Those rows are derived per-Chunk references and are no longer used; Item metadata is the only Knowledge catalog entry point. The cleanup logs and continues if SQLite cannot perform the migration (for example, under disk pressure). Commit: `9abc8638`.
+
+
+- Validation trigger: this log-only master commit intentionally omits `[skip ci]` so the Windows Backend, Frontend, Asset Agent, and Game E2E workflows validate the complete Item-first Navigation implementation at the resulting exact HEAD. No runtime startup or Knowledge Sync is part of this validation.
+
+
+## CI #1046 failure fixes
+- Reproduced the two Windows Backend test failures from workflow run 50396766127 (HEAD c5cfc18a127c26e224dc1a108f103364665de63e).
+- Fixed Item Chunk resolver EOF semantics: a requested line beyond the JSONL artifact now returns `Ok(None)`; malformed/read failures remain errors. SQLite Item metadata still bounds valid indices in the production batch loader.
+- Updated the Full Chat HTTP E2E Knowledge fixture to publish the Item artifact at `Generations/{generation_id}/documents/{document_id}.jsonl`, include the artifact locator in the manifest, and use the canonical `{document_id}:0` Chunk identity. The test now validates staging of the canonical Chunk ID.
+- No existing Knowledge Item, Chunk, Generation, aggregate Chunk, Embedding, or ANN data was modified. No CRAI runtime startup or Knowledge Sync was performed.
+- Pending validation: Windows Backend tests and complete CI for the exact commit created from these fixes.
+
+
+- CI trigger: queued a dedicated master Contents-API commit after the resolver and E2E fixture fixes so the full Windows Backend, Frontend, Asset Agent, and Game E2E workflow validates the corrected tree.
+
+
+## CI #1048 result and latest-master validation (2026-12-19)
+
+- Workflow run: https://github.com/ryoma-core/CRAI/actions/runs/50403434503
+- Validated source commit: 1b14a0c78afbed50470e613cab27e3bc119d87f3.
+- Result: all four jobs succeeded (Backend Windows, Frontend, Asset Agent Windows, Game E2E SDK).
+- Backend Windows ran `cargo test --manifest-path backend/Cargo.toml --all-targets --locked` in the Elasticsearch E2E startup step: 1,151 passed, 0 failed, 4 ignored; both previously failing tests passed.
+- Backend `cargo fmt`, `cargo check`, Clippy, Elasticsearch-backed test setup, and release build succeeded.
+- Frontend lint, UI contracts, production builds (including Vercel root path), and static asset path contract succeeded.
+- Asset Agent format/check/Clippy/tests/release build succeeded. Game E2E SDK format/check/Clippy/tests/release build succeeded.
+- Workflow canonical rustfmt step created formatting-only commit `8161915734864121f5328c3e336d9027cbb87eb3` on master after checkout. This is the current master HEAD.
+- A fresh full CI run is requested for the exact post-rustfmt master HEAD. This log-only trigger changes no source or Knowledge data.
+- No CRAI runtime startup or Knowledge Sync was performed.
+
+
+## CI #1049 failure analysis, cleanup race fix, and startup memory audit (2026-12-19)
+
+- CI #1049: https://github.com/ryoma-core/CRAI/actions/runs/50407827197; tested HEAD `bdf44a5cf54cf33c9b52ef5b5908d9ed19b7353a`.
+- Frontend, Asset Agent, and Game E2E SDK jobs passed. Backend formatting, cargo check, and Clippy passed. Backend tests reported 1,150 passed, 1 failed, 4 ignored; Release Build was skipped because the test step failed.
+- Exact failure: `cognitive_workspace::elasticsearch_workspace_e2e_tests::elasticsearch_workspace_isolates_retrieves_and_cleans_execution_context`, at the expired-workspace reclaimer assertion. A stale Metadata search hit was followed by GET `/{metadata-index}/_doc/{id}` returning 404: `Workspace cleanup metadata lookup failed`.
+- Root cause: workspace cleanup is intentionally callable from delivery ACK, TTL recovery, and periodic maintenance. Those paths can race and both finalize the same deletion. The deferred-cleanup scan can hold a stale hit after another worker has removed its metadata document. The code treated this expected idempotency race as a fatal error.
+- Fix in `backend/src/cognitive_workspace.rs`: when the metadata GET returns 404 after the stale search hit, treat it as already finalized and run the idempotent workspace delete-by-query to remove any residual records. Non-404 HTTP and JSON errors still fail normally. Commit: `eec586e5f8bb5fa336693bce4ea17cb9b5d159cf`.
+- Startup memory audit:
+  - Backend startup calls `navigation::initialize` for SQLite schema/migration only. The current live startup path does not load the full Knowledge Retriever, aggregate `chunks.jsonl`, EmbeddingStore, or HNSW graph. Offline Retriever Evaluation loads those only when its evaluation endpoint is invoked.
+  - Navigation's full manifest parse occurs in the explicit catalog synchronization writer path, not in `main` startup. The live read path remains SQLite Item metadata -> bounded Item JSONL reads -> selected Chunk resolution.
+  - The model-router launcher sets `--no-models-autoload`, one loaded model maximum, one parallel slot, mmap, and lazy loading when supported. It does not intentionally load the 35B model merely to start the router. Model weights/KV cache still consume substantial memory when a model is actually loaded for inference.
+  - Confirmed avoidable startup-memory risk: the CRAI Elasticsearch installer preserved `elasticsearch.yml` but did not set a local JVM heap cap. Elasticsearch therefore used automatic heap sizing based on host memory; Elastic documents that this can reach 50% of system memory up to its heap sizing ceiling. On a 64 GiB workstation this can reserve a very large heap, competing with llama.cpp and the embedding service.
+- Fix in `scripts/Install-CraiElasticsearch.ps1`: create `config/jvm.options.d/crai.options` with equal `-Xms2g` / `-Xmx2g` by default, preserve an existing CRAI options file unless `-ForceHeapOptions` is explicitly passed, and back up that file before an explicit replacement. Heap can be selected as 1g/2g/4g/8g via `-HeapSize` or `CRAI_ELASTICSEARCH_HEAP_SIZE`. The Start action also ensures the options file exists. Commit: `aa5b91e0270e74315f725bad4ef8c3b4bf49f6a7`.
+- The 2 GiB setting caps JVM heap, not total Elasticsearch RSS; off-heap/native buffers and filesystem cache remain additional. Restart Elasticsearch after the option is created/changed for it to take effect. Existing custom `crai.options` files are preserved by default.
+- No CRAI Runtime startup, Knowledge Sync, model load, or persistent Knowledge data mutation was performed.
+- Validation pending: rerun full Windows Backend/Elasticsearch E2E, Release Build, Frontend, Asset Agent, and Game E2E CI against the resulting master HEAD. PowerShell syntax validation is part of the workflow.
+
+
+- Launcher follow-up: `crai start` starts Elasticsearch directly from `bin/crai.ps1` and does not invoke the installer script. To ensure the heap cap also applies to the normal CRAI startup path, `bin/crai.ps1` now creates `config/jvm.options.d/crai.options` with the default 2 GiB heap before starting Elasticsearch, while preserving an existing file. `CRAI_ELASTICSEARCH_HEAP_SIZE` can select 1g/2g/4g/8g. Commit: `cf7ad874eaac3b7eafc2702d41a6ea625967e9cf`.
+- This launcher change is part of the next full CI validation. Existing running Elasticsearch processes are not forcibly restarted; the JVM heap option takes effect on the next Elasticsearch process start.
+
+
+- Startup scheduler follow-up: `spawn_knowledge_refresh_scheduler` previously used Tokio's immediate first interval tick. If due rows existed in `knowledge_refresh_schedules`, a full source refresh could begin while Backend startup was still completing, competing with Elasticsearch/model startup for RAM and disk I/O. The scheduler now waits one normal 60-second cadence before its first poll; subsequent scheduled refresh behavior and intervals are unchanged. Commit: `0a5fece2d1352d0eddeaea4052e63cb93c954553`.
+- This is a startup-staggering mitigation, not a disablement of scheduled refresh. If a due schedule exists, it can still run after the initial warm-up minute. Manual Knowledge Sync behavior is unchanged.
+
+
+- Heap-option isolation correction: the installer and normal `crai start` launcher now use a dedicated `config/jvm.options.d/crai-heap.options` file instead of the generic `crai.options` name. This avoids treating an unrelated user-created CRAI JVM options file as the heap cap file and preserves other custom JVM options. Commits: `2166c6fd7d7b99260ad6c84d06723bc65c12a51b`, `83bc6da051131819427694f259fd82eca8a7c20f`.
+
+
+## CI #1059 result and exact-master revalidation (2026-12-19)
+
+- Workflow run: https://github.com/ryoma-core/CRAI/actions/runs/50409960209 (run #1059).
+- GitHub push event SHA: 9533d7bb203c583e0c7c504e663264fdb815fb84. During the Backend job, canonical rustfmt generated and pushed formatting-only master commit 2dca53889f02d92b85d8a56dd8ba9c5704d58a98; Backend check, Clippy, Elasticsearch E2E tests, and Release Build then ran after that formatting step.
+- Result: all four CI jobs succeeded. Backend Elasticsearch 9.6.0 reached green health; Backend tests: 1,151 passed, 0 failed, 4 ignored, plus 2 additional tests passed; Release Build succeeded. Frontend, Asset Agent Windows (including PowerShell syntax validation), and Game E2E SDK jobs also succeeded.
+- The CI event itself was attached to the pre-rustfmt SHA, so a new push-triggered workflow is requested against the exact current master HEAD 2dca53889f02d92b85d8a56dd8ba9c5704d58a98. No source behavior changed in the rustfmt commit.
+- No CRAI runtime startup, Knowledge Sync, model load, or persistent Knowledge data mutation was performed.
+
+
+## CI #1060 final result: startup memory and workspace fixes (2026-12-19)
+
+- Workflow: https://github.com/ryoma-core/CRAI/actions/runs/50413118673
+- Exact tested HEAD: bbc76df48a37876b75c671c4eaf1ad2575cc303b.
+- Result: all four jobs succeeded: Backend Windows, Frontend, Asset Agent Windows, and Game E2E SDK.
+- Backend: rustfmt, cargo check, Clippy, Elasticsearch 9.6.0 startup/health (green), full all-target tests, and Release Build all passed. Test results: 1,151 passed, 0 failed, 4 ignored; 2 additional tests passed.
+- Asset Agent PowerShell syntax validation, formatting, check, Clippy, tests, and Release Build passed. Frontend lint/contracts/production builds passed. Game E2E SDK formatting/check/Clippy/tests/Release Build passed.
+- This validates the current Elasticsearch heap cap, launcher integration, delayed first scheduled-refresh poll, and idempotent Workspace cleanup race fix.
+- Log-only follow-up commit is marked [skip ci]; no source code changed after the tested HEAD. No CRAI runtime startup, Knowledge Sync, model load, or persistent Knowledge data mutation was performed.
+
+
+## Local Windows Incremental Sync launcher correction (2026-12-20)
+
+- Local checkout: `D:\\SaveProject\\AI\\CRAI`; master was fast-forwarded to the then-current origin/master and the Backend workspace passed `cargo fmt --all -- --check`, `cargo check --workspace`, and `cargo build --workspace --release` (exit code 0). The build emitted 21 dead_code warnings; no compile errors.
+- Initial `crai sync` failed during preflight because the launcher queried `http://127.0.0.1:8081`. Process and listener inspection established that port 8081 belongs to the Qwen4 llama-server, while the current `crai-backend.exe` from `D:\\SaveProject\\AI\\CRAI\\backend\\target\\release` listens on 127.0.0.1:8080.
+- Direct API checks on port 8080 succeeded: `/health` returned CRAI Backend OK; `/api/embedding/status` returned `provider_configured=true`; `/api/knowledge/sync/status` returned `job=null`. No Sync job was started by the failed preflight.
+- Corrected `bin/crai.ps1` Sync base URL from port 8081 to port 8080. Commit: `858ea16a7144b4fb714a5b6ecae034203ae4d7e1`.
+- Elasticsearch was already running with `-Xms31744m -Xmx31744m`; the configured 2g option was not applied to that existing process. No process was forcibly restarted and no Knowledge data was modified. The corrected launcher has not yet been locally pulled or re-tested; CI validation is pending.
+
+
+## PowerShell launcher legacy-path correction (2026-12-21)
+
+- Root cause: the tracked launcher is invoked from the repository checkout, so its default legacy path was resolved relative to `$PSScriptRoot` (for example, `D:\\SaveProject\\AI\\CRAI\\bin\\crai-legacy.ps1`). However, `scripts/Install-CraiLauncher.ps1` preserves the user's existing launcher under `$CraiHome\\bin\\crai-legacy.ps1` (normally `D:\\RYOMA-AI\\bin\\crai-legacy.ps1`). The installer and runtime launcher therefore disagreed about the legacy launcher's location, causing `crai stop`, `start`, `restart`, `status`, and other delegated actions to fail after routing the command to the repository launcher.
+- Fixed `bin/crai.ps1` so the legacy launcher path resolves in this order: explicit `CRAI_LEGACY_LAUNCHER`, then `$env:CRAI_HOME\\bin\\crai-legacy.ps1`, then a same-directory fallback beside the tracked launcher. This aligns runtime lookup with the installer while retaining an explicit override and standalone fallback.
+- Direct-to-master source commit: `a4c31bd02d9c8c1c1020fc97ad5437b4748385eb`.
+- Deployment note: the user must run `scripts\\Install-CraiLauncher.ps1 -CraiHome D:\\RYOMA-AI` from the updated repository to preserve the existing global launcher and deploy the tracked launcher. Because the user's interactive `crai` function currently points directly at the repository checkout, its `CRAI_HOME` environment variable must remain set to `D:\\RYOMA-AI` for delegated legacy commands.
+- Validation: source-level path resolution was checked against the install script's preservation destination. PowerShell 5.1 parser validation and full launcher lifecycle checks are pending CI and local deployment. No services were stopped or restarted; no Knowledge Sync or persistent Knowledge data was modified.
+
+
+- Follow-up correction: the user's interactive shell may not define `CRAI_HOME` even though the Windows services do. The launcher fallback now matches the installer's documented default home, `D:\\RYOMA-AI`, when neither `CRAI_LEGACY_LAUNCHER` nor `CRAI_HOME` is set; it still prefers an existing same-directory legacy file before that installation default. This prevents the repository-dispatched command from incorrectly searching only under `D:\\SaveProject\\AI\\CRAI\\bin`. Follow-up commit: `9f627915b057caf200bb85b0d28d699586b8a366`.
+
+
+## Standalone Windows launcher and canonical environment (2026-12-21)
+
+- Corrected the launcher architecture after reproducing the recursive legacy-dispatch failure. The previous copy operation duplicated the tracked wrapper into `crai-legacy.ps1`, so delegated lifecycle commands recursively invoked the same wrapper until PowerShell's call-depth limit. The legacy-dispatch design is removed.
+- `bin/crai.ps1` now owns `start`, `stop`, `restart`, `status`, and `logs` directly through Windows service control and the configured Elasticsearch/Backend endpoints. Service names and Backend URL are configurable through environment variables. Stop/restart refuse to stop the Backend while the Sync status endpoint reports an active job.
+- Updated `scripts/Install-CraiLauncher.ps1` to deploy the standalone tracked launcher without requiring or creating a legacy launcher. It preserves the prior target as `crai.ps1.pre-repository.bak` once, then verifies the deployed SHA256.
+- Added `scripts/Set-CraiEnvironment.ps1` to configure the canonical per-user environment: CRAI_HOME/CRAI_REPO, Backend 8080, Runtime 8081, Embedding 8082, Elasticsearch 9200, service names, and Knowledge paths.
+- Direct-to-master commits: launcher `c945e6a03dd5a2657519baf6dcfa61d79752f04f`; installer `50bc73858f4b4824b1cf65acbb817490674359ad`; environment script `662d7bc0a6d9d1644a92a1ef694fb391a54b3dbb`.
+- Validation limitation: GitHub source updates completed. Windows PowerShell 5.1 parser validation and live service lifecycle tests have not yet run. CI is expected to validate PowerShell syntax. No user services were started/stopped, no active Sync was interrupted, and no Knowledge data was modified.
+- Important deployment note: per-user environment variables do not override the separate `AppEnvironmentExtra` values already stored in NSSM service configuration. This change configures the interactive launcher environment only; service-level environment reconciliation must be handled explicitly and verified before changing any running service.
+
+
+- Safety follow-up: launcher Sync API base now reads `CRAI_BACKEND_URL` rather than a duplicated hard-coded URL. Service stop/restart now fail closed if the Backend Sync status endpoint cannot be reached, instead of interpreting an unavailable status as no active job. Status reports Sync as `Unavailable` when the endpoint cannot be queried. Commit: `51b03f667af1316cc40ff75278e13166b0dd4e58`.
+
+
+## PowerShell 5.1 launcher parser correction (2026-12-21)
+
+- User validation of the deployed launcher exposed a PowerShell parser error: `Get-CraiSyncJob` contained a `try` block without `catch` or `finally` after the fail-closed behavior was introduced.
+- Restored a catch handler that throws an explicit Sync-state verification error. This preserves the safety contract: stop/restart must not proceed when the Backend Sync status cannot be verified; status can report the unavailable state.
+- Direct-to-master fix commit: `e4ab8a3f101fbe2254586f2f87528812c89ebf25`.
+- User has not yet pulled this correction. No local services or Sync jobs were changed by this source correction.
+- Validation: source-level block inspection completed; PowerShell 5.1 parser validation and CI remain pending.
+
+
+## Knowledge Sync worker panic supervision (2026-12-21)
+
+- Source review found a concrete lifecycle gap in `start_knowledge_sync`: the detached Tokio task handled pipeline `Result` failures, but its own panic/cancellation was not observed. A panic bypassed the `match` branches and could leave `State/SyncJobs/current.json` at `status=running` while the Backend process remained alive.
+- Wrapped the pipeline worker in a child Tokio task and retained the outer task as a supervisor. The supervisor now awaits the worker `JoinHandle`, distinguishes panic from cancellation, logs the termination, and persists the Sync job as `failed` with the JoinError detail. Normal success, pause, and pipeline-error handling remain unchanged. Failure-state persistence errors are now logged instead of silently discarded.
+- Direct-to-master source commit: `9475ad8cefec59c1bba3889057c29ad70e5bdf19`.
+- Scope: this handles worker-task panic/cancellation while the Backend supervisor remains alive. It cannot persist a failure after the entire Backend process or OS is forcibly terminated; existing startup recovery still marks a persisted running job as interrupted on the next Backend start.
+- The supplied diagnostic showed the embedding checkpoint scan completed (100,366 files) and embedding resumed with 3,528,633 cached vectors; SQLite writer error counters were zero in the captured interval. Those observations do not establish the cause of the reported sudden exit. No OOM, GPU fault, or Windows process-termination event has been confirmed.
+- No local CRAI service, Sync job, model, or persistent Knowledge data was started, stopped, or modified.
+- Validation pending: Rust formatting, Backend tests, Windows CI, and exact-HEAD workflow result.
+
+
+## Runtime branch integration note
+
+- Imported master-only log entries from the common merge base without replacing the Runtime branch's independent development history.
+- Restored the three PowerShell scripts modified on master but deleted on this Runtime branch: Elasticsearch installer, launcher installer, and Knowledge Sync monitor. The master versions are preserved verbatim.
+- Runtime-specific source and design changes remain intact. The master branch is not modified.
