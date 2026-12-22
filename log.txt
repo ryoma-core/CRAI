@@ -1505,3 +1505,12 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Updated the gap audit to reflect the newly implemented submit_with_session contract, dispatch-time slot leases, and lossless backpressure/requeue behavior.
 - Clarified that backend-confirmed KV prefix identity/reuse and frontend/API session identity integration remain open.
 - Commit: 6cc0c63327db2a2853a099be81c9f66a20940a2b.
+
+
+## 2026-12-22 CI failure and correction: unused slot import
+
+- Runtime Core CI #265 compiled and passed all 152 unit tests, but Clippy failed on one unused ConversationSlotLease import in runtime.rs.
+- Removed the unused import. No runtime behavior changed.
+- Failing CI: https://github.com/ryoma-core/CRAI/actions/runs/50984635506
+- Fix commit: b82793788a5171a1f2c2bc0ab994be2bf79e6cba.
+- Validation: follow-up Runtime Core Windows CI pending.
