@@ -24,6 +24,7 @@ pub mod runtime;
 pub mod scheduler;
 pub mod slots;
 pub mod transfer;
+pub mod verification;
 pub mod telemetry;
 pub mod working_set;
 
@@ -53,5 +54,7 @@ pub use telemetry::{BackendObservation, RequestObservation, RuntimeTelemetry, Te
 pub use transfer::{TransferConfig, TransferCoordinator, TransferDirection, TransferError, TransferId, TransferLease, TransferSnapshot};
 pub use slots::{ConversationClass, ConversationSlotConfig, ConversationSlotError, ConversationSlotLease, ConversationSlotManager, ConversationSlotSnapshot};
 pub use scheduler::{RequestClass, RequestScheduler, RequestTicket, ScheduledRequest, SchedulerConfig, SchedulerError, SchedulerSnapshot};
+
+pub use verification::{Claim, ClaimVerification, Evidence, EvidenceAssessment, EvidenceRelation, SearchExclusions, VerificationContext, VerificationError, VerificationPolicy, VerificationStage, VerificationStatus};
 
 pub use working_set::{BufferDescriptor, BufferStorage, RequestWorkingSet, WorkingSetConfig, WorkingSetError, WorkingSetManager, WorkingSetSnapshot, WorkingSetTier};
