@@ -221,7 +221,6 @@ mod tests {
         );
         assert_eq!(cache.snapshot().entries, 0);
     }
-}
 
     #[test]
     fn replacing_a_prefix_key_releases_the_previous_cache_lease() {
