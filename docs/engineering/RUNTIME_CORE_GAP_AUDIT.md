@@ -48,6 +48,24 @@ Runtime Core has a substantial backend-neutral control-plane and ownership-polic
 - Updated Full Chat HTTP E2E mock runtime to expose model residency and SSE generation endpoints, and added request-ticket isolation tests.
 - Implementation and regression tests are committed. Windows CI, Backend tests, Clippy/Rustfmt, and the Full Chat HTTP E2E have not yet been run for this integration pass; no validation claim is made until those checks finish.
 
+## Actual llama.cpp KV integration (2026-12-22)
+
+- The physical K/V tensor allocator remains llama.cpp/ggml-owned. With the pinned CUDA build, llama.cpp allocates K/V backend buffers when its model context is created and releases them with context/model teardown. CRAI deliberately does not allocate a second unrelated CUDA buffer and label it as the model KV cache.
+- Added a reproducible Windows CUDA build entry point, `scripts/Build-CraiLlamaCpp.ps1`. It checks out the exact commit in `third_party/llama.cpp.lock.json`, applies the pinned CRAI patch series, and builds `llama-server` with `GGML_CUDA=ON`.
+- Added physical KV allocator observations to the llama.cpp `/props` adapter path. The CRAI patch exports allocated capacity, used K/V bytes, occupied/total cells, and K/V types from the live llama context. RuntimeCore stores the observed capacity, usage, cell occupancy, and sequence gauges without overwriting unrelated memory gauges.
+- Chat requests explicitly set `cache_prompt=true`, delegating actual token-prefix matching/reuse and KV cell management to llama.cpp's server slot scheduler.
+- Added `/slots` observation support. Slot IDs, processing state, context capacity, prompt tokens, cached prompt tokens, and generated tokens are read from llama.cpp rather than estimated by RuntimeCore.
+- Added guarded idle-slot eviction. CRAI refuses to erase a slot reported as processing. Patch 0005 removes the unnecessary save-path requirement for the erase action while retaining the save/restore requirement.
+- Added a bounded RuntimeCore prefix-lease cache with LRU eviction. It retains/relinquishes block ownership and active forks safely. This is ownership metadata only; physical token-prefix reuse is performed by llama.cpp, not by this Rust metadata cache.
+- Added tests for physical telemetry parsing, invalid allocator counters, slot parsing, active-slot rejection boundary (parser-level), prefix lease sharing, LRU eviction, and cache counters.
+
+### Remaining acceptance boundaries for KV
+
+- The pinned CUDA llama.cpp build has not yet been executed on the target Windows/CUDA machine in this pass. The build script and patch series must be run there before physical allocation telemetry can be observed.
+- The server must expose `/slots` (start with `--slots`) for sequence/slot gauges and explicit idle-slot eviction. When unavailable, CRAI leaves sequence gauges unchanged rather than reporting fabricated zeroes.
+- CUDA allocation/free is performed by llama.cpp's ggml CUDA backend and context lifecycle. CRAI does not yet own individual K/V tensor pointers through a Rust FFI allocator. Direct per-block tensor pointer management remains part of the native backend integration boundary.
+- Prefix matching and automatic slot eviction are llama.cpp-managed. CRAI can inspect slots and explicitly erase idle ones, but does not yet bind a stable CRAI conversation ID to a fixed llama.cpp slot ID.
+
 ## Required remaining implementation
 
 ### 1. Concrete inference adapter
