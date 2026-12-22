@@ -73,8 +73,8 @@ pub use gguf::{
 #[cfg(windows)]
 pub use host_staging::{HostStagingBuffer, StagingError};
 pub use kv_cache::{
-    KvBackingAllocation, KvBackingAllocator, KvCacheError, KvCachePool, KvCacheSnapshot,
-    KvSequenceLease,
+    CudaKvBackingAllocation, CudaKvBackingAllocator, KvBackingAllocation, KvBackingAllocator,
+    KvCacheError, KvCachePool, KvCacheSnapshot, KvSequenceLease,
 };
 pub use lifecycle::{
     LifecycleError, ModelLifecycle, ModelOperation, ModelOperationKind, ModelSnapshot, ModelState,
@@ -83,7 +83,7 @@ pub use lifecycle::{
 pub use mapping::{MappedFile, MappedRegion, MappingError, WeightManager, WeightManagerSnapshot};
 pub use pinned_memory::{
     CudaContext, CudaContextOwner, CudaContextSnapshot, CudaDeviceAllocationOwner,
-    CudaDeviceBuffer, CudaShutdownCoordinator, CudaShutdownReport, CudaTransferAdapter,
+    CudaDeviceBuffer, CudaDeviceMemoryProvider, CudaShutdownCoordinator, CudaShutdownReport, CudaTransferAdapter,
     CudaTransferError, CudaTransferEvent, PinnedHostAllocation, PinnedHostBuffer,
     PinnedHostMemoryManager, PinnedHostMemoryProvider, PinnedMemoryError, TrackedCudaTransfer,
 };
