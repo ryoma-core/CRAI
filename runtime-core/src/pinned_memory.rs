@@ -14,7 +14,7 @@ use crate::transfer::{TransferCoordinator, TransferDirection, TransferError, Tra
 
 pub trait PinnedHostAllocation: Send + Sync {
     fn len(&self) -> usize;
-    fn is_empty(&self) -> bool { self.len() == 0 }
+    fn is_empty(&self) -> bool { self.len().checked_sub(1).is_none() }
     fn as_ptr(&self) -> *const u8;
     fn copy_from(&mut self, source: &[u8]) -> Result<(), PinnedMemoryError>;
 }
@@ -105,7 +105,7 @@ impl PinnedHostBuffer {
     }
 
     pub fn len(&self) -> usize { self.allocation.len() }
-    pub fn is_empty(&self) -> bool { self.allocation.len() == 0 }
+    pub fn is_empty(&self) -> bool { self.allocation.is_empty() }
     /// Read-only pointer for a backend adapter. Valid only while this buffer is alive.
     pub fn as_ptr(&self) -> *const u8 { self.allocation.as_ptr() }
 
@@ -640,7 +640,7 @@ pub trait CudaDeviceAllocationOwner: Send + Sync {
     /// Must equal the unique identity reported by the allocation's context owner.
     fn context_id(&self) -> u64;
     fn len(&self) -> u64;
-    fn is_empty(&self) -> bool { self.len() == 0 }
+    fn is_empty(&self) -> bool { self.len().checked_sub(1).is_none() }
     fn handle(&self) -> u64;
 }
 
@@ -749,7 +749,7 @@ impl CudaDeviceBuffer {
         context: CudaContext,
         allocation: Box<dyn CudaDeviceAllocationOwner>,
     ) -> Result<Self, CudaTransferError> {
-        if allocation.len() == 0 { return Err(CudaTransferError::InvalidDeviceAllocation); }
+        if allocation.is_empty() { return Err(CudaTransferError::InvalidDeviceAllocation); }
         if allocation.context_id() != context.context_id() {
             return Err(CudaTransferError::DeviceContextMismatch {
                 expected: context.context_id(),
