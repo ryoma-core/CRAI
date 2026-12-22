@@ -1,3 +1,4 @@
+use crate::context_assembler::RequestContext;
 use std::{
     future::Future,
     pin::Pin,
@@ -71,11 +72,20 @@ pub struct GenerationRequest {
 
 impl GenerationRequest {
     pub fn validate(&self) -> Result<(), BackendError> {
-        if self.request_id.trim().is_empty() {
-            return Err(BackendError::new("request_id must not be empty"));
-        }
+        self.validate_options()?;
         if self.prompt.is_empty() {
             return Err(BackendError::new("prompt must not be empty"));
+        }
+        Ok(())
+    }
+
+    pub fn validate_with_context(&self) -> Result<(), BackendError> {
+        self.validate_options()
+    }
+
+    fn validate_options(&self) -> Result<(), BackendError> {
+        if self.request_id.trim().is_empty() {
+            return Err(BackendError::new("request_id must not be empty"));
         }
         if self.max_new_tokens == 0 {
             return Err(BackendError::new(
@@ -160,6 +170,23 @@ pub trait InferenceBackend: Send + Sync {
         cancellation: CancellationFlag,
         sink: &'a mut dyn TokenSink,
     ) -> BackendFuture<'a, ExecutionStats>;
+
+    /// Context-backed extension point. Existing adapters use the compatibility
+    /// String path; native adapters can override and consume the bounded context.
+    fn generate_with_context<'a>(
+        &'a self,
+        mut request: GenerationRequest,
+        context: RequestContext,
+        cancellation: CancellationFlag,
+        sink: &'a mut dyn TokenSink,
+    ) -> BackendFuture<'a, ExecutionStats> {
+        Box::pin(async move {
+            request.prompt = context.to_prompt_string().map_err(|error| {
+                BackendError::new(format!("failed to materialize request context: {error}"))
+            })?;
+            self.generate(request, cancellation, sink).await
+        })
+    }
 }
 
 #[cfg(test)]
