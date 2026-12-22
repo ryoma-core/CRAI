@@ -6,7 +6,10 @@ use std::{
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TransferDirection { HostToDevice, DeviceToHost }
+pub enum TransferDirection {
+    HostToDevice,
+    DeviceToHost,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct TransferId(u64);
