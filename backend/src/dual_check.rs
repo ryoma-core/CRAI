@@ -17,6 +17,7 @@ use crate::evidence_lifecycle::{ClaimLifecycleConfig, EvidenceLifecycle};
 
 const MAX_CLAIMS: usize = 12;
 const MAX_EVIDENCE: usize = 12;
+const MAX_EVIDENCE_PER_ROUND: usize = 4;
 const MAX_RETRY_ROUNDS: usize = 2;
 const MAX_EVIDENCE_TEXT_CHARS: usize = 5_000;
 const MAX_ANSWER_CHARS: usize = 16_000;
@@ -235,6 +236,10 @@ async fn assess(
     Ok(output)
 }
 
+fn evidence_budget_for_round(current_evidence: usize) -> usize {
+    MAX_EVIDENCE_PER_ROUND.min(MAX_EVIDENCE.saturating_sub(current_evidence))
+}
+
 fn cross_check(
     claims: &[Claim],
     evidence: &[(EvidenceReference, String)],
@@ -259,7 +264,14 @@ fn cross_check(
             let c = checker
                 .iter()
                 .find(|a| a.claim_id == claim.claim_id && a.evidence_id == reference.evidence_id);
-            let (Some(m), Some(c)) = (m, c) else { continue };
+            let (Some(m), Some(c)) = (m, c) else {
+                conditional = true;
+                rationales.push(format!(
+                    "Incomplete independent assessment for {}; both agents must assess every evidence item.",
+                    reference.evidence_id
+                ));
+                continue;
+            };
             if m.polarity != c.polarity
                 || m.directly_relevant != c.directly_relevant
                 || m.scope_matches != c.scope_matches
@@ -439,11 +451,11 @@ pub async fn verify_completed_answer(
             // Maker and Checker both receive the same immutable union of source
             // Documents and extracted Evidence returned by the ES workspace.
             let mut records = workspace
-                .search(WorkspaceIndex::Evidence, &query, MAX_EVIDENCE * 2)
+                .search(WorkspaceIndex::Evidence, &query, MAX_EVIDENCE_PER_ROUND * 2)
                 .await?;
             records.extend(
                 workspace
-                    .search(WorkspaceIndex::Documents, &query, MAX_EVIDENCE * 2)
+                    .search(WorkspaceIndex::Documents, &query, MAX_EVIDENCE_PER_ROUND * 2)
                     .await?,
             );
             let seen_documents = lifecycle
@@ -465,7 +477,7 @@ pub async fn verify_completed_answer(
             // second chunk from a previously seen document.
             candidates
                 .sort_by_key(|(reference, _)| seen_documents.contains(&reference.document_id));
-            let remaining = MAX_EVIDENCE.saturating_sub(evidence.len());
+            let remaining = evidence_budget_for_round(evidence.len());
             let mut additions = Vec::new();
             for (reference, content) in candidates.into_iter().take(remaining) {
                 if seen_chunks.insert(reference.chunk_id.clone()) {
@@ -666,6 +678,27 @@ mod tests {
             },
             "The service supports TLS.".into(),
         )
+    }
+
+    #[test]
+    fn evidence_budget_reserves_capacity_for_each_retry_round() {
+        assert_eq!(evidence_budget_for_round(0), 4);
+        assert_eq!(evidence_budget_for_round(4), 4);
+        assert_eq!(evidence_budget_for_round(8), 4);
+        assert_eq!(evidence_budget_for_round(12), 0);
+    }
+
+    #[test]
+    fn missing_checker_assessment_is_conditional_not_ignored() {
+        let result = cross_check(
+            &[claim()],
+            &[evidence()],
+            &[assessment(EvidencePolarity::Supports, "maker")],
+            &[],
+            0,
+        )
+        .unwrap();
+        assert_eq!(result[0].status, ClaimDecisionStatus::Conditional);
     }
 
     #[test]
