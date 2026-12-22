@@ -64,9 +64,16 @@ mod windows {
         EmptyFile,
         EmptyRegion,
         RegionTooLarge,
-        ApiFailure { operation: &'static str, code: u32 },
+        ApiFailure {
+            operation: &'static str,
+            code: u32,
+        },
         UnknownMapping(PathBuf),
-        RegionOutOfBounds { offset: u64, length: u64, file_size: u64 },
+        RegionOutOfBounds {
+            offset: u64,
+            length: u64,
+            file_size: u64,
+        },
         ArithmeticOverflow,
         InvalidSystemInfo,
     }
