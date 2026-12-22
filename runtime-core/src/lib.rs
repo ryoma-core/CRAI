@@ -107,7 +107,7 @@ pub use transfer::{
 pub use verification::{
     Claim, ClaimVerification, Evidence, EvidenceAssessment, EvidenceRelation, SearchExclusions,
     VerificationContext, VerificationError, VerificationPolicy, VerificationStage,
-    VerificationStatus,
+    VerificationStatus, VerificationTraceEvent,
 };
 
 pub use working_set::{
