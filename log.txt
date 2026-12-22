@@ -1685,3 +1685,11 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - The native patch now exports `occupied_bytes_estimate`, derived from physical capacity multiplied by occupied-cell ratio. Exact capacity and occupied/total cell counters remain separately available; the byte estimate is explicitly not presented as a physical allocation counter.
 - Updated adapter parsing and RuntimeCore telemetry naming to `kv_cache_occupied_bytes_estimate`. Physical allocated capacity remains `kv_cache_capacity_bytes`.
 - This avoids reporting a fully allocated KV tensor as though all of its cells were occupied.
+
+
+## KV runtime verification tooling (2026-12-22)
+
+- Added `scripts/Test-CraiKvRuntime.ps1`, a read-only acceptance check against a live instrumented llama.cpp server. It validates that a non-zero physical KV capacity is reported, occupied-byte estimate and cell counters are bounded by capacity, and the `/slots` endpoint reports sequence ownership.
+- The script reports physical KV capacity, occupancy estimate, K/V types, active sequences, resident sequences, and slot count. It does not load/unload models or erase slots.
+- All five llama.cpp patch files were checked for internally consistent unified-diff hunk lengths. This validates patch syntax counts, not that the full patch series compiles against the pinned source.
+- Stage 2 code is still awaiting live Windows/CUDA execution of the build and verification scripts. CI has not been started, per the stage-by-stage instruction.
