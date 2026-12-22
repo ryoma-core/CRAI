@@ -368,10 +368,24 @@ impl RuntimeCore {
                 return Err(RuntimeError::ModelNotReady(model_id.to_owned()));
             }
         }
-        self.backend
+        let erased = self
+            .backend
             .evict_idle_kv_sequence(model_id, sequence_id)
             .await
-            .map_err(RuntimeError::Backend)
+            .map_err(RuntimeError::Backend)?;
+        // Re-read the backend allocator after the erase so reported occupancy
+        // reflects the released sequence rather than a stale pre-eviction sample.
+        if let Ok(Some(observed)) = self.backend.kv_cache_snapshot(model_id).await {
+            let _ = self.record_kv_cache_observation(
+                observed.capacity_bytes,
+                observed.occupied_bytes_estimate,
+                observed.occupied_cells,
+                observed.total_cells,
+                observed.active_sequences,
+                observed.resident_sequences,
+            );
+        }
+        Ok(erased)
     }
 
     pub fn batch_planner(&self) -> &BatchPlanner {
