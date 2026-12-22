@@ -32,3 +32,5 @@ jobs:
         run: cargo test --manifest-path runtime-core/Cargo.toml --locked
       - name: Runtime core Clippy
         run: cargo clippy --manifest-path runtime-core/Cargo.toml --all-targets --locked -- -D warnings
+      - name: Backend compile with Runtime Core adapter
+        run: cargo check --manifest-path backend/Cargo.toml --locked
