@@ -1677,3 +1677,11 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Updated `docs/engineering/RUNTIME_CORE_GAP_AUDIT.md` with implementation and acceptance boundaries.
 - Important boundary: physical K/V CUDA allocation and release are performed by llama.cpp/ggml during context/model lifecycle. CRAI intentionally does not allocate a separate CUDA buffer and misrepresent it as the engine's KV tensors. The Rust `KvCachePool` remains an ownership/policy allocator unless a concrete native allocator is supplied.
 - Not yet validated: applying all patches and building the pinned llama.cpp CUDA server on the target Windows/CUDA host; observing real `/props` telemetry against a live model; enabling `/slots` with `--slots`; and full integration tests. No CI run has been started for Stage 2.
+
+
+## KV telemetry semantics correction (2026-12-22)
+
+- Reviewed the upstream llama.cpp KV instrumentation and corrected a semantic issue: K/V tensor byte sizes are allocated capacity, not currently occupied bytes.
+- The native patch now exports `occupied_bytes_estimate`, derived from physical capacity multiplied by occupied-cell ratio. Exact capacity and occupied/total cell counters remain separately available; the byte estimate is explicitly not presented as a physical allocation counter.
+- Updated adapter parsing and RuntimeCore telemetry naming to `kv_cache_occupied_bytes_estimate`. Physical allocated capacity remains `kv_cache_capacity_bytes`.
+- This avoids reporting a fully allocated KV tensor as though all of its cells were occupied.
