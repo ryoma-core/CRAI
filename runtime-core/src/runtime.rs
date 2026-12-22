@@ -800,6 +800,12 @@ impl RuntimeCore {
         self.run_scheduled(Some(ticket), sink).await
     }
 
+    /// Returns whether a submitted ticket is still queued or executing.
+    pub fn has_ticket(&self, ticket: RequestTicket) -> bool {
+        let state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+        state.pending.contains_key(&ticket) || state.in_flight.contains_key(&ticket)
+    }
+
     /// Dequeues a compatible model group, plans its prefill budget, and submits
     /// the selected requests as one independently cancellable backend batch.
     /// llama.cpp performs iteration-level prefill/decode scheduling internally.
@@ -818,7 +824,7 @@ impl RuntimeCore {
             let mut selected = Vec::new();
             let mut skipped_models = Vec::new();
             let mut scanned = 0usize;
-            while scanned < scan_limit && selected.len() < scan_limit {
+            while scanned < scan_limit && selected.len() < available {
                 let Some(scheduled) = self.scheduler.dequeue_next() else {
                     break;
                 };
@@ -979,10 +985,27 @@ impl RuntimeCore {
         let backend_results = match backend_results {
             Ok(results) => results,
             Err(error) => {
+                let mut completed = Vec::with_capacity(guards.len());
                 for guard in guards {
+                    let request_id = {
+                        let state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+                        state
+                            .in_flight
+                            .get(&guard.ticket)
+                            .map(|request| request.request_id.clone())
+                            .unwrap_or_default()
+                    };
+                    let was_cancelled = guard.cancellation.is_cancelled();
                     guard.complete();
+                    self.telemetry.record_failed_request(was_cancelled);
+                    if let Some(scheduled) = scheduled_by_id.remove(&request_id) {
+                        completed.push((
+                            scheduled,
+                            Err(RuntimeError::Backend(error.clone())),
+                        ));
+                    }
                 }
-                return Err(RuntimeError::Backend(error));
+                return Ok(completed);
             }
         };
         let mut results_by_id = backend_results
