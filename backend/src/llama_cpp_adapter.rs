@@ -25,13 +25,18 @@ pub struct LlamaCppKvTelemetry {
 }
 
 fn parse_native_kv_telemetry(body: &Value) -> Result<Option<LlamaCppKvTelemetry>, BackendError> {
-    let Some(kv) = body.pointer("/crai_native_telemetry/kv").filter(|value| !value.is_null()) else {
+    let Some(kv) = body
+        .pointer("/crai_native_telemetry/kv")
+        .filter(|value| !value.is_null())
+    else {
         return Ok(None);
     };
     let required = |field: &str| {
-        kv.get(field)
-            .and_then(Value::as_u64)
-            .ok_or_else(|| BackendError::new(format!("llama.cpp native KV telemetry is missing or invalid '{field}'")))
+        kv.get(field).and_then(Value::as_u64).ok_or_else(|| {
+            BackendError::new(format!(
+                "llama.cpp native KV telemetry is missing or invalid '{field}'"
+            ))
+        })
     };
     let telemetry = LlamaCppKvTelemetry {
         capacity_bytes: required("capacity_bytes")?,
@@ -44,7 +49,9 @@ fn parse_native_kv_telemetry(body: &Value) -> Result<Option<LlamaCppKvTelemetry>
     if telemetry.used_bytes > telemetry.capacity_bytes
         || telemetry.occupied_cells > telemetry.total_cells
     {
-        return Err(BackendError::new("llama.cpp native KV telemetry exceeds reported capacity"));
+        return Err(BackendError::new(
+            "llama.cpp native KV telemetry exceeds reported capacity",
+        ));
     }
     Ok(Some(telemetry))
 }
@@ -124,12 +131,13 @@ impl LlamaCppHttpAdapter {
             .timeout(Duration::from_secs(10))
             .send()
             .await
-            .map_err(|error| BackendError::new(format!("llama.cpp /props request failed: {error}")))?;
+            .map_err(|error| {
+                BackendError::new(format!("llama.cpp /props request failed: {error}"))
+            })?;
         let response = Self::ensure_success(response, "properties").await?;
-        let body: Value = response
-            .json()
-            .await
-            .map_err(|error| BackendError::new(format!("invalid llama.cpp /props response: {error}")))?;
+        let body: Value = response.json().await.map_err(|error| {
+            BackendError::new(format!("invalid llama.cpp /props response: {error}"))
+        })?;
         parse_native_kv_telemetry(&body)
     }
 
@@ -534,11 +542,15 @@ mod tests {
 
     #[test]
     fn native_kv_telemetry_is_unavailable_without_instrumented_server() {
-        assert_eq!(parse_native_kv_telemetry(&json!({"model": "qwen"})).unwrap(), None);
+        assert_eq!(
+            parse_native_kv_telemetry(&json!({"model": "qwen"})).unwrap(),
+            None
+        );
         assert_eq!(
             parse_native_kv_telemetry(&json!({
                 "crai_native_telemetry": { "kv": null }
-            })).unwrap(),
+            }))
+            .unwrap(),
             None
         );
     }
