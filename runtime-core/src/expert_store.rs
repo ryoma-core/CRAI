@@ -14,8 +14,14 @@ use crate::mapping::{MappedRegion, MappingError, WeightManager};
 pub enum ExpertWeightStoreError {
     Manifest(ExpertWeightError),
     Mapping(MappingError),
-    FileSizeMismatch { manifest_bytes: u64, actual_bytes: u64 },
-    UnknownTensor { expert: ExpertId, tensor_name: String },
+    FileSizeMismatch {
+        manifest_bytes: u64,
+        actual_bytes: u64,
+    },
+    UnknownTensor {
+        expert: ExpertId,
+        tensor_name: String,
+    },
 }
 
 impl std::fmt::Display for ExpertWeightStoreError {
