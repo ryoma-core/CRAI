@@ -154,7 +154,7 @@ mod windows {
             // SAFETY: file is a valid open read-only handle; PAGE_READONLY creates a read-only section.
             let raw_mapping = unsafe {
                 CreateFileMappingW(
-                    file.as_raw_handle() as *mut c_void,
+                    file.as_raw_handle(),
                     ptr::null_mut(),
                     PAGE_READONLY,
                     0,
