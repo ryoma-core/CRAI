@@ -91,5 +91,7 @@ jobs:
             backend -> target
       - name: Run Elasticsearch claim cleanup E2E
         run: cargo test --manifest-path backend/Cargo.toml --locked claim_scoped_cleanup_preserves_other_claim_canonical_source_and_ledger -- --nocapture
+      - name: Run unresolved conflict retention E2E
+        run: cargo test --manifest-path backend/Cargo.toml --locked unresolved_claim_payload_survives_delivery_ack_until_ttl -- --nocapture
       - name: Run Maker Checker Elasticsearch E2E
         run: cargo test --manifest-path backend/Cargo.toml --locked dual_check_e2e_maker_checker_crosscheck_and_cleanup -- --nocapture
