@@ -1111,7 +1111,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let mock_server = tokio::spawn(async move {
-            for request_index in 0..5 {
+            for _ in 0..5 {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut request = Vec::new();
                 let mut buffer = [0u8; 4096];
@@ -1170,7 +1170,10 @@ mod tests {
                         .enumerate()
                         .map(|(index, item)| {
                             let evidence_id = item["evidence_id"].as_str().unwrap();
-                            let polarity = if request_index == 2 && index == 0 {
+                            let polarity = if role == "checker"
+                                && evidence.len() == 4
+                                && index == 0
+                            {
                                 "contradicts"
                             } else {
                                 "supports"
