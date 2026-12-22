@@ -8919,6 +8919,8 @@ async fn chat(
                                 "content": chunk.content,
                                 "source_id": chunk.chunk_id,
                                 "project_id": payload.get("project_id").and_then(Value::as_str),
+                                "claim_id": Value::Null,
+                                "temporary_payload": false,
                                 "metadata": {
                                     "document_id": chunk.document_id,
                                     "category": chunk.category,
