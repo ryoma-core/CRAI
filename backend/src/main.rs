@@ -10632,6 +10632,7 @@ async fn chat(
                 metrics_guard,
                 lease_guard,
                 ticket_guard,
+                Some(stats_receiver),
                 0_u8,
             ),
             move |(
@@ -10641,16 +10642,24 @@ async fn chat(
                 mut metrics_guard,
                 lease_guard,
                 ticket_guard,
+                mut stats_receiver,
                 stage,
             )| {
                 let stream_id = stream_id.clone();
                 let stream_model = stream_model.clone();
                 async move {
                     if stage == 1 {
+                        if let Some(receiver) = stats_receiver.take() {
+                            let _ = receiver.await;
+                        }
+                        metrics_guard.finish().await;
+                        if let Some(guard) = span_guard.as_mut() {
+                            guard.finish("completed", None).await;
+                        }
                         let done = b"data: [DONE]\\n\\n".to_vec();
                         return Some((
                             Ok::<_, std::io::Error>(done),
-                            (events, buffer, span_guard, metrics_guard, lease_guard, ticket_guard, 2),
+                            (events, buffer, span_guard, metrics_guard, lease_guard, ticket_guard, stats_receiver, 2),
                         ));
                     }
                     if stage >= 2 {
@@ -10686,7 +10695,7 @@ async fn chat(
                             }
                             Some((
                                 Ok(bytes),
-                                (events, buffer, span_guard, metrics_guard, lease_guard, ticket_guard, next_stage),
+                                (events, buffer, span_guard, metrics_guard, lease_guard, ticket_guard, stats_receiver, next_stage),
                             ))
                         }
                         Some(Err(error)) => {
@@ -10696,7 +10705,7 @@ async fn chat(
                             }
                             Some((
                                 Err(std::io::Error::other(error)),
-                                (events, buffer, span_guard, metrics_guard, lease_guard, ticket_guard, 2),
+                                (events, buffer, span_guard, metrics_guard, lease_guard, ticket_guard, stats_receiver, 2),
                             ))
                         }
                         None => {
