@@ -1,4 +1,7 @@
-use std::{collections::HashSet, sync::{Arc, Mutex}};
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex},
+};
 
 use crate::pinned_memory::{CudaContext, CudaDeviceBuffer, CudaDeviceMemoryProvider};
 
@@ -687,8 +690,12 @@ mod tests {
         device: u32,
     }
     impl crate::pinned_memory::CudaContextOwner for TestCudaContextOwner {
-        fn context_id(&self) -> u64 { self.context_id }
-        fn device_ordinal(&self) -> u32 { self.device }
+        fn context_id(&self) -> u64 {
+            self.context_id
+        }
+        fn device_ordinal(&self) -> u32 {
+            self.device
+        }
     }
 
     struct TestCudaAllocationOwner {
@@ -698,9 +705,15 @@ mod tests {
         drops: Arc<std::sync::atomic::AtomicUsize>,
     }
     impl crate::pinned_memory::CudaDeviceAllocationOwner for TestCudaAllocationOwner {
-        fn context_id(&self) -> u64 { self.context_id }
-        fn len(&self) -> u64 { self.bytes }
-        fn handle(&self) -> u64 { self.handle }
+        fn context_id(&self) -> u64 {
+            self.context_id
+        }
+        fn len(&self) -> u64 {
+            self.bytes
+        }
+        fn handle(&self) -> u64 {
+            self.handle
+        }
     }
     impl Drop for TestCudaAllocationOwner {
         fn drop(&mut self) {
@@ -757,7 +770,10 @@ mod tests {
         assert_eq!(pool.block_offset_bytes(3).unwrap(), 1536);
         assert_eq!(
             pool.block_offset_bytes(4).unwrap_err(),
-            KvCacheError::InvalidBlockId { block_id: 4, total_blocks: 4 }
+            KvCacheError::InvalidBlockId {
+                block_id: 4,
+                total_blocks: 4
+            }
         );
 
         drop(pool);

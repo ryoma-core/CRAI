@@ -486,7 +486,9 @@ impl RuntimeCore {
             return Err(RuntimeError::ModelNotReady(model_id.to_owned()));
         }
         if state.kv_prefix_caches.contains_key(model_id) {
-            return Err(RuntimeError::KvPrefixCacheAlreadyConfigured(model_id.to_owned()));
+            return Err(RuntimeError::KvPrefixCacheAlreadyConfigured(
+                model_id.to_owned(),
+            ));
         }
         state
             .kv_prefix_caches
@@ -886,7 +888,8 @@ impl RuntimeCore {
         // Capture the backend's physical KV state while the model is still
         // protected by the in-flight guard. Telemetry failure must not fail a
         // completed generation request.
-        let kv_observation = if generation.is_ok() && self.backend.capabilities().kv_cache_telemetry {
+        let kv_observation = if generation.is_ok() && self.backend.capabilities().kv_cache_telemetry
+        {
             tokio::time::timeout(
                 std::time::Duration::from_secs(2),
                 self.backend.kv_cache_snapshot(&queued.model_id),
@@ -1937,11 +1940,17 @@ mod tests {
         drop(source);
         assert!(matches!(
             block_on(runtime.unload_model("test-model")),
-            Err(RuntimeError::KvCacheBusy { active_sequences: 1, .. })
+            Err(RuntimeError::KvCacheBusy {
+                active_sequences: 1,
+                ..
+            })
         ));
         drop(hit);
         block_on(runtime.unload_model("test-model")).unwrap();
-        assert!(!runtime.snapshot().kv_prefix_caches.contains_key("test-model"));
+        assert!(!runtime
+            .snapshot()
+            .kv_prefix_caches
+            .contains_key("test-model"));
     }
 
     #[test]
@@ -1968,7 +1977,9 @@ mod tests {
         block_on(runtime.load_model(model())).unwrap();
         assert_eq!(
             runtime.register_backend_kv_cache_pool("test-model", 16, 8, 1024),
-            Err(RuntimeError::KvBackingAllocatorUnavailable("test-model".into()))
+            Err(RuntimeError::KvBackingAllocatorUnavailable(
+                "test-model".into()
+            ))
         );
     }
 
