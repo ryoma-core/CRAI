@@ -143,6 +143,7 @@ pub struct LlamaCppHttpAdapter {
     base_url: String,
     model_endpoints: RwLock<HashMap<String, String>>,
     loaded_models: RwLock<HashSet<String>>,
+    kv_telemetry_models: RwLock<HashSet<String>>,
     slot_owners: Mutex<SlotOwnershipState>,
 }
 
@@ -160,6 +161,7 @@ impl LlamaCppHttpAdapter {
             base_url,
             model_endpoints: RwLock::new(HashMap::new()),
             loaded_models: RwLock::new(HashSet::new()),
+            kv_telemetry_models: RwLock::new(HashSet::new()),
             slot_owners: Mutex::new(SlotOwnershipState::default()),
         })
     }
@@ -367,6 +369,9 @@ impl LlamaCppHttpAdapter {
             .map_err(|error| {
                 BackendError::new(format!("llama.cpp /props request failed: {error}"))
             })?;
+        if matches!(response.status().as_u16(), 404 | 405 | 501) {
+            return Ok(None);
+        }
         let response = Self::ensure_success(response, "properties").await?;
         let body: Value = response.json().await.map_err(|error| {
             BackendError::new(format!("invalid llama.cpp /props response: {error}"))
@@ -456,9 +461,16 @@ impl InferenceBackend for LlamaCppHttpAdapter {
     }
 
     fn capabilities(&self) -> BackendCapabilities {
+        let kv_cache_telemetry = self
+            .kv_telemetry_models
+            .read()
+            .map(|models| !models.is_empty())
+            .unwrap_or(false);
         BackendCapabilities {
             streaming: true,
             cancellation: true,
+            prefix_cache: true,
+            kv_cache_telemetry,
             ..Default::default()
         }
     }
@@ -471,6 +483,12 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                 .write()
                 .map_err(|_| BackendError::new("loaded model state lock poisoned"))?
                 .insert(model.model_id.clone());
+            if matches!(self.native_kv_telemetry(&model.model_id).await, Ok(Some(_))) {
+                self.kv_telemetry_models
+                    .write()
+                    .map_err(|_| BackendError::new("KV telemetry model state lock poisoned"))?
+                    .insert(model.model_id.clone());
+            }
             Ok(())
         })
     }
@@ -494,6 +512,12 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                 .write()
                 .map_err(|_| BackendError::new("loaded model state lock poisoned"))?
                 .insert(model.model_id.clone());
+            if matches!(self.native_kv_telemetry(&model.model_id).await, Ok(Some(_))) {
+                self.kv_telemetry_models
+                    .write()
+                    .map_err(|_| BackendError::new("KV telemetry model state lock poisoned"))?
+                    .insert(model.model_id.clone());
+            }
             Ok(())
         })
     }
@@ -520,6 +544,10 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                 .map_err(|_| BackendError::new("loaded model state lock poisoned"))?
                 .remove(model_id);
             self.forget_slot_owners_for_model(model_id)?;
+            self.kv_telemetry_models
+                .write()
+                .map_err(|_| BackendError::new("KV telemetry model state lock poisoned"))?
+                .remove(model_id);
             Ok(())
         })
     }
