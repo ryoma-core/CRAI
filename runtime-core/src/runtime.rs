@@ -939,6 +939,30 @@ mod tests {
         assert_eq!(actual, vec!["model-a".to_owned(), "model-b".to_owned()]);
     }
 
+    #[test]
+    fn run_ticket_dispatches_only_the_requested_chat_request() {
+        let routed = Arc::new(Mutex::new(Vec::new()));
+        let runtime = RuntimeCore::new(
+            Arc::new(ModelRoutingCaptureBackend(Arc::clone(&routed))),
+            SchedulerConfig { max_queued_requests: 8, ..Default::default() },
+            ResourceBudget::new(8 * 1024 * 1024, 4 * 1024 * 1024, 1024 * 1024),
+        ).unwrap();
+        block_on(runtime.load_model(ModelSpec {
+            model_id: "model-a".into(), model_path: "a.gguf".into(), context_tokens: 4096,
+        })).unwrap();
+        block_on(runtime.load_model(ModelSpec {
+            model_id: "model-b".into(), model_path: "b.gguf".into(), context_tokens: 4096,
+        })).unwrap();
+        let first = runtime.submit("model-a", request("first"), RequestClass::AgentExecution).unwrap();
+        let second = runtime.submit("model-b", request("second"), RequestClass::InteractiveChat).unwrap();
+
+        block_on(runtime.run_ticket(second, &mut VecSink::default())).unwrap().unwrap();
+        assert_eq!(routed.lock().unwrap_or_else(|p| p.into_inner()).as_slice(), &["model-b"]);
+        assert_eq!(runtime.snapshot().scheduler.queued, 1);
+        block_on(runtime.run_ticket(first, &mut VecSink::default())).unwrap().unwrap();
+        assert_eq!(routed.lock().unwrap_or_else(|p| p.into_inner()).as_slice(), &["model-b", "model-a"]);
+    }
+
     struct ExternallyManagedBackend;
     impl InferenceBackend for ExternallyManagedBackend {
         fn kind(&self) -> BackendKind {
