@@ -288,12 +288,17 @@ impl RuntimeCore {
         let model = self.lifecycle.snapshot(&model_id)?;
         if let Some(context) = context.as_ref() {
             let prompt_tokens = context.summary().prompt_tokens_estimated;
+            let context_tokens = state
+                .models
+                .get(&model_id)
+                .map(|spec| spec.context_tokens)
+                .ok_or_else(|| RuntimeError::ModelNotReady(model_id.clone()))?;
             let required_tokens = u64::from(prompt_tokens) + u64::from(request.max_new_tokens);
-            if required_tokens > u64::from(model.context_tokens) {
+            if required_tokens > u64::from(context_tokens) {
                 return Err(RuntimeError::ContextBudgetExceeded {
                     prompt_tokens,
                     max_new_tokens: request.max_new_tokens,
-                    context_tokens: model.context_tokens,
+                    context_tokens,
                 });
             }
         }
