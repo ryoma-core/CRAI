@@ -41,10 +41,6 @@ impl LlamaCppHttpAdapter {
         })
     }
 
-    fn endpoint(&self, path: &str) -> String {
-        format!("{}{path}", self.base_url)
-    }
-
     fn endpoint_for_model(&self, model_id: &str, path: &str) -> Result<String, BackendError> {
         let routes = self
             .model_endpoints
@@ -407,7 +403,10 @@ mod tests {
         let client = Client::new();
         let adapter = LlamaCppHttpAdapter::new(client.clone(), "http://127.0.0.1:8080///")
             .expect("valid HTTP URL");
-        assert_eq!(adapter.endpoint("/models"), "http://127.0.0.1:8080/models");
+        assert_eq!(
+            adapter.endpoint_for_model("default", "/models").unwrap(),
+            "http://127.0.0.1:8080/models"
+        );
         adapter
             .bind_model_endpoint("qwen", "http://127.0.0.1:8081///")
             .unwrap();
