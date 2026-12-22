@@ -11,8 +11,8 @@ const MAX_SSE_LINE_BYTES: usize = 1024 * 1024;
 
 /// OpenAI-compatible HTTP adapter for a llama.cpp server/router.
 ///
-/// This adapter deliberately reports only capabilities it implements. Streaming,
-/// in-flight cancellation, and backend KV telemetry are not claimed here.
+/// This adapter reports only capabilities implemented by the HTTP transport.
+/// Streaming cancellation drops the upstream response body; KV telemetry remains unavailable.
 pub struct LlamaCppHttpAdapter {
     client: Client,
     base_url: String,
@@ -249,10 +249,10 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                 let Some(chunk) = next_chunk else { break; };
                 let chunk = chunk.map_err(|error| BackendError::new(format!("llama.cpp response stream failed: {error}")))?;
                 pending.extend_from_slice(&chunk);
-                while let Some(newline) = pending.iter().position(|byte| *byte == b'\\n') {
+                while let Some(newline) = pending.iter().position(|byte| *byte == b'\n') {
                     let mut line = pending.drain(..=newline).collect::<Vec<_>>();
-                    if line.last() == Some(&b'\\n') { line.pop(); }
-                    if line.last() == Some(&b'\\r') { line.pop(); }
+                    if line.last() == Some(&b'\n') { line.pop(); }
+                    if line.last() == Some(&b'\r') { line.pop(); }
                     let line = String::from_utf8_lossy(&line);
                     let Some(data) = line.strip_prefix("data:") else { continue; };
                     let data = data.trim();
