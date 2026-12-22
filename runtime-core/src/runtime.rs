@@ -20,7 +20,7 @@ use crate::{
         RequestClass, RequestScheduler, RequestTicket, ScheduledRequest, SchedulerConfig,
         SchedulerError, SchedulerSnapshot,
     },
-    slots::{ConversationSlotManager, ConversationSlotSnapshot},
+    slots::{ConversationClass, ConversationSlotError, ConversationSlotLease, ConversationSlotManager, ConversationSlotSnapshot},
     telemetry::{BackendObservation, RequestObservation, RuntimeTelemetry, TelemetrySnapshot},
     transfer::{TransferCoordinator, TransferSnapshot},
 };
@@ -30,6 +30,7 @@ struct QueuedRuntimeRequest {
     model_id: String,
     request: GenerationRequest,
     context: Option<RequestContext>,
+    session_id: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -77,6 +78,7 @@ pub enum RuntimeError {
     CancellationUnsupported,
     QueuePayloadMissing,
     KvCache(KvCacheError),
+    ConversationSlot(ConversationSlotError),
     KvCacheAlreadyConfigured(String),
     KvCacheBusy { model_id: String, active_sequences: usize },
 }
@@ -99,6 +101,7 @@ impl std::fmt::Display for RuntimeError {
             Self::CancellationUnsupported => f.write_str("backend does not support in-flight cancellation"),
             Self::QueuePayloadMissing => f.write_str("scheduler ticket has no matching runtime request payload"),
             Self::KvCache(error) => write!(f, "KV cache error: {error}"),
+            Self::ConversationSlot(error) => write!(f, "conversation slot error: {error}"),
             Self::KvCacheAlreadyConfigured(id) => write!(f, "KV cache pool is already configured for model: {id}"),
             Self::KvCacheBusy { model_id, active_sequences } => write!(
                 f, "cannot unload model {model_id}: {active_sequences} KV sequence leases are still active"
@@ -118,6 +121,9 @@ impl From<SchedulerError> for RuntimeError {
 }
 impl From<KvCacheError> for RuntimeError {
     fn from(value: KvCacheError) -> Self { Self::KvCache(value) }
+}
+impl From<ConversationSlotError> for RuntimeError {
+    fn from(value: ConversationSlotError) -> Self { Self::ConversationSlot(value) }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -323,7 +329,7 @@ impl RuntimeCore {
         class: RequestClass,
     ) -> Result<RequestTicket, RuntimeError> {
         request.validate()?;
-        self.submit_inner(model_id.into(), request, None, class)
+        self.submit_inner(model_id.into(), request, None, None, class)
     }
 
     /// Queues a prompt held by the bounded WorkingSet.
@@ -335,7 +341,24 @@ impl RuntimeCore {
         class: RequestClass,
     ) -> Result<RequestTicket, RuntimeError> {
         request.validate_with_context()?;
-        self.submit_inner(model_id.into(), request, Some(context), class)
+        self.submit_inner(model_id.into(), request, Some(context), None, class)
+    }
+
+    /// Queues a request associated with a conversation session. The slot is
+    /// acquired at dispatch, not enqueue, so queued requests do not pin scarce slots.
+    pub fn submit_with_session(
+        &self,
+        model_id: impl Into<String>,
+        request: GenerationRequest,
+        session_id: impl Into<String>,
+        class: RequestClass,
+    ) -> Result<RequestTicket, RuntimeError> {
+        request.validate()?;
+        let session_id = session_id.into();
+        if session_id.trim().is_empty() {
+            return Err(RuntimeError::ConversationSlot(ConversationSlotError::InvalidSessionId));
+        }
+        self.submit_inner(model_id.into(), request, None, Some(session_id), class)
     }
 
     fn submit_inner(
@@ -343,6 +366,7 @@ impl RuntimeCore {
         model_id: String,
         request: GenerationRequest,
         context: Option<RequestContext>,
+        session_id: Option<String>,
         class: RequestClass,
     ) -> Result<RequestTicket, RuntimeError> {
         let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
@@ -372,7 +396,7 @@ impl RuntimeCore {
             return Err(RuntimeError::DuplicateRequestId(request.request_id));
         }
         let ticket = self.scheduler.enqueue(request.request_id.clone(), class)?;
-        state.pending.insert(ticket, QueuedRuntimeRequest { model_id, request, context });
+        state.pending.insert(ticket, QueuedRuntimeRequest { model_id, request, context, session_id });
         Ok(ticket)
     }
 
@@ -399,7 +423,7 @@ impl RuntimeCore {
         &self,
         sink: &mut dyn TokenSink,
     ) -> Result<Option<(ScheduledRequest, ExecutionStats)>, RuntimeError> {
-        let (scheduled, queued, cancellation) = {
+        let (scheduled, queued, cancellation, slot_lease) = {
             let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
             let Some(scheduled) = self.scheduler.dequeue_next() else { return Ok(None); };
             let Some(queued) = state.pending.remove(&scheduled.ticket) else {
@@ -409,13 +433,30 @@ impl RuntimeCore {
             if !matches!(model.state, ModelState::Ready { .. }) {
                 return Err(RuntimeError::ModelNotReady(queued.model_id));
             }
+            let slot_lease = if let Some(session_id) = queued.session_id.as_deref() {
+                let slot_class = match scheduled.class {
+                    RequestClass::InteractiveChat => ConversationClass::InteractiveChat,
+                    RequestClass::AgentExecution => ConversationClass::AgentTask,
+                    RequestClass::AssetAnalysis | RequestClass::KnowledgeProcessing => ConversationClass::SideRequest,
+                };
+                match self.conversation_slots.acquire(session_id, slot_class, std::time::Instant::now()) {
+                    Ok(lease) => Some(lease),
+                    Err(error) => {
+                        state.pending.insert(scheduled.ticket, queued);
+                        self.scheduler.requeue(scheduled.clone(), std::time::Instant::now())?;
+                        return Err(RuntimeError::ConversationSlot(error));
+                    }
+                }
+            } else {
+                None
+            };
             let cancellation = CancellationFlag::default();
             state.in_flight.insert(scheduled.ticket, InFlightRequest {
                 model_id: queued.model_id.clone(),
                 request_id: queued.request.request_id.clone(),
                 cancellation: cancellation.clone(),
             });
-            (scheduled, queued, cancellation)
+            (scheduled, queued, cancellation, slot_lease)
         };
 
         let guard = InFlightGuard {
@@ -442,6 +483,10 @@ impl RuntimeCore {
                 return Err(RuntimeError::Backend(error));
             }
         };
+        if let Some(slot) = slot_lease {
+            let cached_tokens = stats.prompt_tokens.saturating_add(stats.generated_tokens);
+            let _ = slot.set_cached_tokens(cached_tokens);
+        }
         self.telemetry.record_request(RequestObservation {
             queue_wait: scheduled.waited,
             time_to_first_token: stats.time_to_first_token,
