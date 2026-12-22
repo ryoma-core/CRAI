@@ -1000,3 +1000,5 @@ Date: 2026-12-18
 - Added context-aware request validation. Existing submit still rejects empty inline prompts.
 - This is not yet zero-copy tokenizer integration: no concrete inference adapter overrides the new method, and tokenizer APIs may require contiguous input.
 - cargo fmt/check/test/clippy and GitHub Actions have not been run.
+
+- Follow-up source review caught and corrected two integration issues before validation: imported RequestContext into runtime.rs and removed Clone from QueuedRuntimeRequest because RequestContext intentionally has unique request ownership. The context is not cloned when queued or dispatched.
