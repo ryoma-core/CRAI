@@ -48,6 +48,11 @@
       "path": "third_party/patches/llama.cpp/0005-crai-slot-eviction-without-save-path.patch",
       "purpose": "Allow safe llama-server idle-slot KV eviction without requiring slot save/restore storage.",
       "upstream_commit": "90cbf22e99562f00938dfbc679994686301a49ed"
+    },
+    {
+      "path": "third_party/patches/llama.cpp/0006-crai-chat-slot-ownership.patch",
+      "purpose": "Return llama-server KV slot IDs in OpenAI chat responses so CRAI can bind request ownership to the actual backend sequence.",
+      "upstream_commit": "90cbf22e99562f00938dfbc679994686301a49ed"
     }
   ]
 }
