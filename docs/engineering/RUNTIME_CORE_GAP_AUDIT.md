@@ -35,14 +35,14 @@ Runtime Core has a substantial backend-neutral control-plane and ownership-polic
 - Added model-aware backend dispatch methods, including context-backed dispatch, while retaining default compatibility for existing single-model adapters.
 - RuntimeCore passes the selected model ID to backend execution. This closes the prior ambiguity where a shared adapter could only infer a single globally loaded model.
 - LlamaCppHttpAdapter now tracks multiple loaded model IDs and validates that the selected model is loaded before sending completion requests.
-- This is adapter-level capability only. CRAI Backend's existing chat path and RuntimeManager are not yet routed through RuntimeCore. RuntimeManager remains the owner of primary/failover selection, distributed admission, and resource-pressure policy; integration must preserve those controls.
+- This remains adapter-level capability. CRAI Backend's existing chat path and RuntimeManager are not yet routed through RuntimeCore. RuntimeManager remains the owner of primary/failover selection, distributed admission, and resource-pressure policy; integration must preserve those controls.
 
 ## Required remaining implementation
 
 ### 1. Concrete inference adapter
 - The llama.cpp HTTP adapter foundation is implemented and now supports explicit model-aware dispatch for multiple loaded model IDs.
 - Load/unload are status-confirmed through `/models`; generation uses the model ID selected by RuntimeCore rather than mutable single-model global state.
-- Streaming and in-flight cancellation remain unsupported by this non-streaming HTTP implementation; capability flags remain false. Add streaming/cancellation only with an actual transport implementation and cancellation semantics.
+- Implemented OpenAI-compatible SSE streaming, bounded 1 MiB event-line buffering, observed first-content timing, usage extraction when provided, and cooperative cancellation by dropping the upstream response stream. The adapter advertises streaming/cancellation only; KV telemetry and batching remain unclaimed.
 
 ### 2. Real KV execution
 - Implement a backend-specific allocator for the exact model's K/V layout and device.
