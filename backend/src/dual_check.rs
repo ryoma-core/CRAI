@@ -213,7 +213,9 @@ async fn assess(
         let parsed: EvidenceAssessment = serde_json::from_value(item.clone())
             .map_err(|error| format!("{role} assessment schema invalid: {error}"))?;
         if parsed.assessor != role {
-            return Err(format!("{role} returned an assessment with a forged assessor identity"));
+            return Err(format!(
+                "{role} returned an assessment with a forged assessor identity"
+            ));
         }
         output.push(parsed);
     }
