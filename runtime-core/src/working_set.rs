@@ -269,10 +269,7 @@ impl RequestWorkingSet {
         self.store_payload(Cow::Owned(bytes))
     }
 
-    fn store_payload(
-        &mut self,
-        bytes: Cow<'_, [u8]>,
-    ) -> Result<BufferDescriptor, WorkingSetError> {
+    fn store_payload(&mut self, bytes: Cow<'_, [u8]>) -> Result<BufferDescriptor, WorkingSetError> {
         let len = u64::try_from(bytes.len()).map_err(|_| WorkingSetError::ArithmeticOverflow)?;
         if len > self.inner.config.max_buffer_bytes {
             return Err(WorkingSetError::CapacityExceeded {
