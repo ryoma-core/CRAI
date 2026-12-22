@@ -539,9 +539,31 @@ impl RuntimeCore {
         &self,
         sink: &mut dyn TokenSink,
     ) -> Result<Option<(ScheduledRequest, ExecutionStats)>, RuntimeError> {
+        self.run_scheduled(None, sink).await
+    }
+
+    /// Executes exactly the ticket returned by submit. Other concurrent workers
+    /// cannot accidentally dequeue this request or execute a neighbour's payload.
+    pub async fn run_ticket(
+        &self,
+        ticket: RequestTicket,
+        sink: &mut dyn TokenSink,
+    ) -> Result<Option<(ScheduledRequest, ExecutionStats)>, RuntimeError> {
+        self.run_scheduled(Some(ticket), sink).await
+    }
+
+    async fn run_scheduled(
+        &self,
+        requested_ticket: Option<RequestTicket>,
+        sink: &mut dyn TokenSink,
+    ) -> Result<Option<(ScheduledRequest, ExecutionStats)>, RuntimeError> {
         let (scheduled, queued, cancellation, slot_lease) = {
             let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
-            let Some(scheduled) = self.scheduler.dequeue_next() else {
+            let scheduled = match requested_ticket {
+                Some(ticket) => self.scheduler.dequeue_ticket(ticket),
+                None => self.scheduler.dequeue_next(),
+            };
+            let Some(scheduled) = scheduled else {
                 return Ok(None);
             };
             let Some(queued) = state.pending.remove(&scheduled.ticket) else {
