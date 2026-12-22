@@ -1579,3 +1579,12 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Adapter capability reporting now advertises streaming and cancellation, while KV telemetry and batching remain false.
 - Updated Runtime Core gap audit. Backend Chat is still not wired through RuntimeCore; this remains a distinct integration task because existing RuntimeManager lease/failover ownership must be preserved.
 - CI is now being enabled for branch push so the full Windows workflow can validate the accumulated changes after this implementation pass.
+
+## External model adoption and failover endpoint routing
+
+- Added an explicit InferenceBackend adoption hook for models already loaded by an external lifecycle owner.
+- Added ModelLifecycle::adopt_ready and RuntimeCore::adopt_ready_model. The RuntimeCore path verifies backend residency through the adapter and registers the model as Ready without issuing a duplicate load operation.
+- Added regression coverage for lifecycle adoption and a backend that fails if the regular load method is invoked, proving adoption bypasses duplicate load.
+- Added per-model llama.cpp endpoint binding. This provides the adapter primitive needed to bind a model ID to the primary/failover endpoint selected by RuntimeManager. Route lock poisoning fails closed rather than silently falling back to another endpoint.
+- Updated the Runtime Core gap audit.
+- Important remaining integration boundary: AppState/Chat handlers have not yet been refactored to own and invoke a shared RuntimeCore instance. RuntimeManager remains the active request path and its lease must remain held through RuntimeCore execution. No production integration claim is made.
