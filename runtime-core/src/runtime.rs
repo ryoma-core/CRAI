@@ -6,8 +6,8 @@ use std::{
 use crate::{
     backend::{
         BackendCapabilities, BackendError, BackendKind, BackendKvCacheSnapshot,
-        BatchGenerationRequest, BatchTokenSink, CancellationFlag, ExecutionStats, GenerationRequest,
-        InferenceBackend, ModelSpec, TokenSink,
+        BatchGenerationRequest, BatchTokenSink, CancellationFlag, ExecutionStats,
+        GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
     },
     batching::{BatchCandidate, BatchPlanner, WorkPhase},
     budget::ResourceBudget,
@@ -807,7 +807,11 @@ impl RuntimeCore {
         &self,
         sink: &dyn BatchTokenSink,
     ) -> Result<Vec<(ScheduledRequest, Result<ExecutionStats, RuntimeError>)>, RuntimeError> {
-        let scan_limit = self.batch_planner.max_active_sequences().saturating_mul(8).max(1);
+        let scan_limit = self
+            .batch_planner
+            .max_active_sequences()
+            .saturating_mul(8)
+            .max(1);
         let (model_id, mut selected) = {
             let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
             let mut model_id: Option<String> = None;
@@ -833,7 +837,8 @@ impl RuntimeCore {
                 let model = self.lifecycle.snapshot(&queued.model_id)?;
                 if !matches!(model.state, ModelState::Ready { .. }) {
                     state.pending.insert(scheduled.ticket, queued);
-                    self.scheduler.requeue(scheduled, std::time::Instant::now())?;
+                    self.scheduler
+                        .requeue(scheduled, std::time::Instant::now())?;
                     continue;
                 }
                 let remaining_tokens = queued
@@ -866,7 +871,8 @@ impl RuntimeCore {
             }
             for (scheduled, queued) in skipped_models {
                 state.pending.insert(scheduled.ticket, queued);
-                self.scheduler.requeue(scheduled, std::time::Instant::now())?;
+                self.scheduler
+                    .requeue(scheduled, std::time::Instant::now())?;
             }
             let Some(model_id) = model_id else {
                 return Ok(Vec::new());
@@ -885,7 +891,12 @@ impl RuntimeCore {
         let assignments = plan
             .assignments
             .into_iter()
-            .map(|assignment| (assignment.request_id, (assignment.phase, assignment.token_budget)))
+            .map(|assignment| {
+                (
+                    assignment.request_id,
+                    (assignment.phase, assignment.token_budget),
+                )
+            })
             .collect::<HashMap<_, _>>();
 
         let mut dispatch = Vec::with_capacity(assignments.len());
@@ -898,7 +909,8 @@ impl RuntimeCore {
                 let Some((phase, token_budget)) = assignments.get(&scheduled.request_id).copied()
                 else {
                     state.pending.insert(scheduled.ticket, queued);
-                    self.scheduler.requeue(scheduled, std::time::Instant::now())?;
+                    self.scheduler
+                        .requeue(scheduled, std::time::Instant::now())?;
                     continue;
                 };
                 let session_lease = if let Some(session_id) = queued.session_id.as_deref() {
@@ -917,7 +929,8 @@ impl RuntimeCore {
                         Ok(lease) => Some(SessionSlotGuard::new(lease)),
                         Err(error) => {
                             state.pending.insert(scheduled.ticket, queued);
-                            self.scheduler.requeue(scheduled, std::time::Instant::now())?;
+                            self.scheduler
+                                .requeue(scheduled, std::time::Instant::now())?;
                             if dispatch.is_empty() {
                                 return Err(RuntimeError::ConversationSlot(error));
                             }
@@ -1539,29 +1552,34 @@ mod tests {
         .unwrap();
         block_on(runtime.load_model(model())).unwrap();
         let first = runtime
-            .submit("test-model", request("cancel-batch-a"), RequestClass::InteractiveChat)
+            .submit(
+                "test-model",
+                request("cancel-batch-a"),
+                RequestClass::InteractiveChat,
+            )
             .unwrap();
         runtime
-            .submit("test-model", request("cancel-batch-b"), RequestClass::InteractiveChat)
+            .submit(
+                "test-model",
+                request("cancel-batch-b"),
+                RequestClass::InteractiveChat,
+            )
             .unwrap();
 
         let sink = BatchEventCapture::default();
         let mut execution = Box::pin(runtime.run_batch(&sink));
         let mut context = Context::from_waker(Waker::noop());
-        assert!(matches!(execution.as_mut().poll(&mut context), Poll::Pending));
+        assert!(matches!(
+            execution.as_mut().poll(&mut context),
+            Poll::Pending
+        ));
         assert_eq!(runtime.snapshot().in_flight_requests, 2);
         assert!(runtime.cancel(first).unwrap());
 
         let flags = flags.lock().unwrap_or_else(|poison| poison.into_inner());
         assert_eq!(flags.len(), 2);
-        let cancelled = flags
-            .iter()
-            .find(|(id, _)| id == "cancel-batch-a")
-            .unwrap();
-        let neighbour = flags
-            .iter()
-            .find(|(id, _)| id == "cancel-batch-b")
-            .unwrap();
+        let cancelled = flags.iter().find(|(id, _)| id == "cancel-batch-a").unwrap();
+        let neighbour = flags.iter().find(|(id, _)| id == "cancel-batch-b").unwrap();
         assert!(cancelled.1.is_cancelled());
         assert!(!neighbour.1.is_cancelled());
         drop(flags);
