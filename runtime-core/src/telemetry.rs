@@ -26,7 +26,7 @@ pub struct BackendObservation {
     pub host_working_set_bytes: u64,
     pub host_committed_bytes: u64,
     pub pinned_host_bytes: u64,
-    pub device_vram_occupied_bytes_estimate: u64,
+    pub device_vram_used_bytes: u64,
     pub kv_host_bytes: u64,
     pub kv_device_bytes: u64,
     /// Physical KV allocator observations reported by the inference backend.
@@ -61,7 +61,7 @@ pub struct TelemetrySnapshot {
     pub kv_device_bytes: u64,
     /// Physical KV allocator observations reported by the inference backend.
     pub kv_cache_capacity_bytes: u64,
-    pub kv_cache_used_bytes: u64,
+    pub kv_cache_occupied_bytes_estimate: u64,
     pub kv_cache_occupied_cells: u64,
     pub kv_cache_total_cells: u64,
     pub kv_cache_active_sequences: u64,
@@ -166,7 +166,7 @@ impl RuntimeTelemetry {
         state.kv_host_bytes = observation.kv_host_bytes;
         state.kv_device_bytes = observation.kv_device_bytes;
         state.kv_cache_capacity_bytes = observation.kv_cache_capacity_bytes;
-        state.kv_cache_used_bytes = observation.kv_cache_used_bytes;
+        state.kv_cache_occupied_bytes_estimate = observation.kv_cache_occupied_bytes_estimate;
         state.kv_cache_occupied_cells = observation.kv_cache_occupied_cells;
         state.kv_cache_total_cells = observation.kv_cache_total_cells;
         state.kv_cache_active_sequences = observation.kv_cache_active_sequences;
@@ -190,7 +190,7 @@ impl RuntimeTelemetry {
     pub fn record_kv_cache_observation(
         &self,
         capacity_bytes: u64,
-        used_bytes: u64,
+        occupied_bytes_estimate: u64,
         occupied_cells: u64,
         total_cells: u64,
         active_sequences: Option<u64>,
@@ -201,7 +201,7 @@ impl RuntimeTelemetry {
         }
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         state.kv_cache_capacity_bytes = capacity_bytes;
-        state.kv_cache_used_bytes = used_bytes;
+        state.kv_cache_occupied_bytes_estimate = occupied_bytes_estimate;
         state.kv_cache_occupied_cells = occupied_cells;
         state.kv_cache_total_cells = total_cells;
         if let Some(active_sequences) = active_sequences {
@@ -330,7 +330,7 @@ mod tests {
         assert_eq!(snapshot.device_vram_used_bytes, 9_000);
         assert_eq!(snapshot.host_working_set_bytes, 4_000);
         assert_eq!(snapshot.kv_cache_capacity_bytes, 8_192);
-        assert_eq!(snapshot.kv_cache_used_bytes, 4_096);
+        assert_eq!(snapshot.kv_cache_occupied_bytes_estimate, 4_096);
         assert_eq!(snapshot.kv_cache_occupied_cells, 12);
         assert_eq!(snapshot.kv_cache_total_cells, 32);
         assert_eq!(snapshot.kv_cache_active_sequences, 2);
