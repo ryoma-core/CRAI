@@ -1,4 +1,4 @@
-use crate::context_assembler::RequestContext;
+use crate::{context_assembler::RequestContext, kv_cache::KvBackingAllocator};
 use std::{
     future::Future,
     pin::Pin,
@@ -271,6 +271,14 @@ pub trait InferenceBackend: Send + Sync {
             drop(context);
             result
         })
+    }
+
+    /// Returns the backend-owned allocator for a model when it can expose
+    /// externally addressable KV backing storage. HTTP servers that exclusively
+    /// own their internal KV tensors should return None and use physical telemetry
+    /// plus backend sequence eviction instead.
+    fn kv_backing_allocator(&self, _model_id: &str) -> Option<Arc<dyn KvBackingAllocator>> {
+        None
     }
 
     /// Returns physical KV allocator state when the backend exposes it.
