@@ -212,6 +212,9 @@ async fn assess(
     for item in raw.iter().take(256) {
         let parsed: EvidenceAssessment = serde_json::from_value(item.clone())
             .map_err(|error| format!("{role} assessment schema invalid: {error}"))?;
+        if parsed.assessor != role {
+            return Err(format!("{role} returned an assessment with a forged assessor identity"));
+        }
         output.push(parsed);
     }
     evidence_contract::validate_assessments(
@@ -256,7 +259,14 @@ fn cross_check(
                 rationales.push(format!("Agent disagreement for {}.", reference.evidence_id));
                 continue;
             }
-            if !m.scope_matches || !m.directly_relevant {
+            let deterministic_scope_mismatch = claim
+                .scope
+                .as_deref()
+                .zip(reference.scope.as_deref())
+                .is_some_and(|(claim_scope, evidence_scope)| {
+                    !claim_scope.eq_ignore_ascii_case(evidence_scope)
+                });
+            if !m.scope_matches || !m.directly_relevant || deterministic_scope_mismatch {
                 conditional = true;
                 continue;
             }
