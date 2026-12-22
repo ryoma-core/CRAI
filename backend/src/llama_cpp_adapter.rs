@@ -3,6 +3,7 @@ use crazy_ai_runtime_core::{
     ExecutionStats, GenerationEvent, GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
 };
 use reqwest::Client;
+use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::{collections::HashSet, sync::RwLock, time::{Duration, Instant}};
 
@@ -84,7 +85,7 @@ impl InferenceBackend for LlamaCppHttpAdapter {
     }
 
     fn capabilities(&self) -> BackendCapabilities {
-        BackendCapabilities::default()
+        BackendCapabilities { streaming: true, cancellation: true, ..Default::default() }
     }
 
     fn load<'a>(&'a self, model: &'a ModelSpec) -> BackendFuture<'a, ()> {
@@ -173,31 +174,78 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                     "messages": [{ "role": "user", "content": request.prompt }],
                     "max_tokens": request.max_new_tokens,
                     "temperature": request.temperature,
-                    "stream": false
+                    "stream": true
                 }))
                 .timeout(Duration::from_secs(300))
                 .send()
                 .await
                 .map_err(|error| BackendError::new(format!("llama.cpp generation failed: {error}")))?;
             let response = Self::ensure_success(response, "chat completion").await?;
-            let body: Value = response.json().await
-                .map_err(|error| BackendError::new(format!("invalid llama.cpp response: {error}")))?;
-            if cancellation.is_cancelled() {
-                return Err(BackendError::new("generation cancelled after backend response; result discarded"));
+            let mut stream = response.bytes_stream();
+            let mut pending = Vec::<u8>::new();
+            let mut first_token_at: Option<Instant> = None;
+            let mut prompt_tokens = 0_u64;
+            let mut generated_tokens = 0_u64;
+            let mut saw_done = false;
+
+            loop {
+                let next_chunk = tokio::select! {
+                    chunk = stream.next() => chunk,
+                    _ = tokio::time::sleep(Duration::from_millis(25)) => {
+                        if cancellation.is_cancelled() {
+                            return Err(BackendError::new("generation cancelled; upstream response stream dropped"));
+                        }
+                        continue;
+                    }
+                };
+                let Some(chunk) = next_chunk else { break; };
+                let chunk = chunk.map_err(|error| BackendError::new(format!("llama.cpp response stream failed: {error}")))?;
+                pending.extend_from_slice(&chunk);
+                while let Some(newline) = pending.iter().position(|byte| *byte == b'\\n') {
+                    let mut line = pending.drain(..=newline).collect::<Vec<_>>();
+                    if line.last() == Some(&b'\\n') { line.pop(); }
+                    if line.last() == Some(&b'\\r') { line.pop(); }
+                    let line = String::from_utf8_lossy(&line);
+                    let Some(data) = line.strip_prefix("data:") else { continue; };
+                    let data = data.trim();
+                    if data.is_empty() { continue; }
+                    if data == "[DONE]" {
+                        saw_done = true;
+                        break;
+                    }
+                    let event: Value = serde_json::from_str(data)
+                        .map_err(|error| BackendError::new(format!("invalid llama.cpp SSE event: {error}")))?;
+                    if let Some(message) = event.get("error") {
+                        return Err(BackendError::new(format!("llama.cpp stream error: {message}")));
+                    }
+                    if let Some(content) = event.pointer("/choices/0/delta/content").and_then(Value::as_str) {
+                        if !content.is_empty() {
+                            first_token_at.get_or_insert_with(Instant::now);
+                            sink.push(GenerationEvent::Token(content.to_owned()))?;
+                        }
+                    }
+                    if let Some(usage) = event.get("usage") {
+                        prompt_tokens = usage.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(prompt_tokens);
+                        generated_tokens = usage.get("completion_tokens").and_then(Value::as_u64).unwrap_or(generated_tokens);
+                    }
+                }
+                if saw_done { break; }
+                if cancellation.is_cancelled() {
+                    return Err(BackendError::new("generation cancelled; upstream response stream dropped"));
+                }
             }
-            let content = body.pointer("/choices/0/message/content").and_then(Value::as_str)
-                .ok_or_else(|| BackendError::new("llama.cpp response has no assistant message content"))?;
-            let usage = body.get("usage");
-            let prompt_tokens = usage.and_then(|value| value.get("prompt_tokens")).and_then(Value::as_u64).unwrap_or(0);
-            let generated_tokens = usage.and_then(|value| value.get("completion_tokens")).and_then(Value::as_u64).unwrap_or(0);
-            sink.push(GenerationEvent::Token(content.to_owned()))?;
+            if !saw_done {
+                return Err(BackendError::new("llama.cpp response stream ended without [DONE]"));
+            }
             sink.push(GenerationEvent::Finished)?;
+            let first_token_duration = first_token_at.map(|at| at.duration_since(started));
+            let decode_duration = first_token_at.map(|at| at.elapsed()).unwrap_or_default();
             Ok(ExecutionStats {
                 prompt_tokens,
                 generated_tokens,
-                time_to_first_token: None,
-                prefill_duration: Default::default(),
-                decode_duration: Default::default(),
+                time_to_first_token: first_token_duration,
+                prefill_duration: first_token_duration.unwrap_or_default(),
+                decode_duration,
                 total_duration: started.elapsed(),
             })
         })
@@ -222,8 +270,8 @@ mod tests {
         let adapter = LlamaCppHttpAdapter::new(Client::new(), "http://127.0.0.1:8080")
             .expect("valid HTTP URL");
         let capabilities = adapter.capabilities();
-        assert!(!capabilities.streaming);
-        assert!(!capabilities.cancellation);
+        assert!(capabilities.streaming);
+        assert!(capabilities.cancellation);
         assert!(!capabilities.continuous_batching);
         assert!(!capabilities.paged_kv_cache);
         assert!(!capabilities.kv_cache_telemetry);
