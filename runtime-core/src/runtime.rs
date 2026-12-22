@@ -9,6 +9,7 @@ use crate::{
         GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
     },
     batching::BatchPlanner,
+    context_assembler::RequestContext,
     slots::{ConversationSlotManager, ConversationSlotSnapshot},
     transfer::{TransferCoordinator, TransferSnapshot},
     budget::ResourceBudget,
