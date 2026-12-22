@@ -974,16 +974,16 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(
-            routed.lock().unwrap_or_else(|p| p.into_inner()).as_slice(),
-            &["model-b"]
+            routed.lock().unwrap_or_else(|p| p.into_inner()).clone(),
+            vec!["model-b".to_owned()]
         );
         assert_eq!(runtime.snapshot().scheduler.queued, 1);
         block_on(runtime.run_ticket(first, &mut VecSink::default()))
             .unwrap()
             .unwrap();
         assert_eq!(
-            routed.lock().unwrap_or_else(|p| p.into_inner()).as_slice(),
-            &["model-b", "model-a"]
+            routed.lock().unwrap_or_else(|p| p.into_inner()).clone(),
+            vec!["model-b".to_owned(), "model-a".to_owned()]
         );
     }
 
