@@ -64,6 +64,8 @@ pub struct TelemetrySnapshot {
     pub kv_cache_used_bytes: u64,
     pub kv_cache_occupied_cells: u64,
     pub kv_cache_total_cells: u64,
+    pub kv_cache_active_sequences: u64,
+    pub kv_cache_resident_sequences: u64,
     pub transfer_host_to_device_bytes_total: u64,
     pub transfer_device_to_host_bytes_total: u64,
     pub expert_cache_hits_total: u64,
@@ -167,6 +169,8 @@ impl RuntimeTelemetry {
         state.kv_cache_used_bytes = observation.kv_cache_used_bytes;
         state.kv_cache_occupied_cells = observation.kv_cache_occupied_cells;
         state.kv_cache_total_cells = observation.kv_cache_total_cells;
+        state.kv_cache_active_sequences = observation.kv_cache_active_sequences;
+        state.kv_cache_resident_sequences = observation.kv_cache_resident_sequences;
         state.transfer_host_to_device_bytes_total = state
             .transfer_host_to_device_bytes_total
             .saturating_add(observation.transfer_host_to_device_bytes);
