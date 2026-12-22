@@ -25,6 +25,9 @@ pub enum KvCacheError {
         expected_bytes: u64,
         actual_bytes: u64,
     },
+    InvalidPrefixKey,
+    EmptyPrefix,
+    PrefixCacheDisabled,
 }
 impl std::fmt::Display for KvCacheError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -67,6 +70,9 @@ impl std::fmt::Display for KvCacheError {
                 f,
                 "KV backing allocator returned {actual_bytes} bytes, expected {expected_bytes}"
             ),
+            Self::InvalidPrefixKey => f.write_str("KV prefix cache key must not be empty"),
+            Self::EmptyPrefix => f.write_str("KV prefix cache cannot retain an empty prefix"),
+            Self::PrefixCacheDisabled => f.write_str("KV prefix cache is disabled"),
         }
     }
 }
