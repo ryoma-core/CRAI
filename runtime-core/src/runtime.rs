@@ -850,6 +850,46 @@ mod tests {
     }
 
     #[test]
+    fn kv_cache_leases_block_model_unload_until_released() {
+        let runtime = runtime();
+        block_on(runtime.load_model(model())).unwrap();
+        runtime.register_kv_cache_pool(
+            "test-model",
+            KvCachePool::new(8, 4, 256).unwrap(),
+        ).unwrap();
+        let sequence = runtime.allocate_kv_sequence("test-model", "session-a", 16).unwrap();
+        assert_eq!(runtime.snapshot().kv_caches["test-model"].allocated_blocks, 2);
+        assert!(matches!(
+            block_on(runtime.unload_model("test-model")),
+            Err(RuntimeError::KvCacheBusy { allocated_blocks: 2, .. })
+        ));
+        drop(sequence);
+        block_on(runtime.unload_model("test-model")).unwrap();
+        assert!(!runtime.snapshot().kv_caches.contains_key("test-model"));
+    }
+
+    #[test]
+    fn kv_cache_registration_requires_ready_model_and_rejects_duplicates() {
+        let runtime = runtime();
+        assert!(matches!(
+            runtime.register_kv_cache_pool("test-model", KvCachePool::new(8, 2, 128).unwrap()),
+            Err(RuntimeError::Lifecycle(_))
+        ));
+        block_on(runtime.load_model(model())).unwrap();
+        runtime.register_kv_cache_pool(
+            "test-model",
+            KvCachePool::new(8, 2, 128).unwrap(),
+        ).unwrap();
+        assert_eq!(
+            runtime.register_kv_cache_pool(
+                "test-model",
+                KvCachePool::new(8, 2, 128).unwrap(),
+            ).unwrap_err(),
+            RuntimeError::KvCacheAlreadyConfigured("test-model".into())
+        );
+    }
+
+    #[test]
     fn duplicate_request_ids_are_rejected_across_pending_requests() {
         let runtime = runtime();
         block_on(runtime.load_model(model())).unwrap();
