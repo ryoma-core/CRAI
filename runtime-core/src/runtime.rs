@@ -1944,6 +1944,16 @@ mod tests {
     }
 
     #[test]
+    fn runtime_requires_backend_allocator_instead_of_silent_metadata_fallback() {
+        let runtime = runtime();
+        block_on(runtime.load_model(model())).unwrap();
+        assert_eq!(
+            runtime.register_backend_kv_cache_pool("test-model", 16, 8, 1024),
+            Err(RuntimeError::KvBackingAllocatorUnavailable("test-model".into()))
+        );
+    }
+
+    #[test]
     fn kv_cache_registration_requires_ready_model_and_rejects_duplicates() {
         let runtime = runtime();
         assert!(matches!(
