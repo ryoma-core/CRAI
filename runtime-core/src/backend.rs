@@ -216,6 +216,37 @@ pub trait TokenSink: Send {
     fn push(&mut self, event: GenerationEvent) -> Result<(), BackendError>;
 }
 
+/// Routes token events to the request that owns them inside a backend batch.
+pub trait BatchTokenSink: Send + Sync {
+    fn push(&self, request_id: &str, event: GenerationEvent) -> Result<(), BackendError>;
+}
+
+/// One independently cancellable request admitted to a backend batch.
+pub struct BatchGenerationRequest {
+    pub model_id: String,
+    pub request: GenerationRequest,
+    pub cancellation: CancellationFlag,
+    pub phase: crate::batching::WorkPhase,
+    pub token_budget: usize,
+    pub context: Option<RequestContext>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct BatchGenerationResult {
+    pub request_id: String,
+    pub result: Result<ExecutionStats, BackendError>,
+}
+
+struct BatchSinkBridge<'a> {
+    request_id: &'a str,
+    sink: &'a dyn BatchTokenSink,
+}
+impl TokenSink for BatchSinkBridge<'_> {
+    fn push(&mut self, event: GenerationEvent) -> Result<(), BackendError> {
+        self.sink.push(self.request_id, event)
+    }
+}
+
 /// Object-safe execution boundary for llama.cpp and future engines.
 /// Adapters must report observed metrics, honor cancellation between safe steps,
 /// and expose only capabilities they actually implement.
@@ -279,6 +310,49 @@ pub trait InferenceBackend: Send + Sync {
     /// plus backend sequence eviction instead.
     fn kv_backing_allocator(&self, _model_id: &str) -> Option<Arc<dyn KvBackingAllocator>> {
         None
+    }
+
+    /// Executes a dynamically assembled group of independent requests.
+    /// Backends with native batching should override this method. The compatibility
+    /// default preserves correctness but executes requests serially.
+    fn generate_batch<'a>(
+        &'a self,
+        requests: Vec<BatchGenerationRequest>,
+        sink: &'a dyn BatchTokenSink,
+    ) -> BackendFuture<'a, Vec<BatchGenerationResult>> {
+        Box::pin(async move {
+            let mut results = Vec::with_capacity(requests.len());
+            for item in requests {
+                let request_id = item.request.request_id.clone();
+                let mut bridge = BatchSinkBridge {
+                    request_id: &request_id,
+                    sink,
+                };
+                let result = match item.context {
+                    Some(context) => {
+                        self.generate_with_context_for_model(
+                            &item.model_id,
+                            item.request,
+                            context,
+                            item.cancellation,
+                            &mut bridge,
+                        )
+                        .await
+                    }
+                    None => {
+                        self.generate_for_model(
+                            &item.model_id,
+                            item.request,
+                            item.cancellation,
+                            &mut bridge,
+                        )
+                        .await
+                    }
+                };
+                results.push(BatchGenerationResult { request_id, result });
+            }
+            Ok(results)
+        })
     }
 
     /// Returns physical KV allocator state when the backend exposes it.
