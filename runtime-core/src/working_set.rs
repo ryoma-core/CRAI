@@ -624,7 +624,10 @@ mod tests {
 
     #[test]
     fn owned_payload_is_accepted_without_changing_its_contents() {
-        let manager = WorkingSetManager::new(test_config(None)).unwrap();
+        let mut config = test_config(None);
+        config.max_request_memory_bytes = 16;
+        config.max_total_memory_bytes = 16;
+        let manager = WorkingSetManager::new(config).unwrap();
         let mut request = manager.begin_request().unwrap();
         let descriptor = request.store_vec(b"owned-buffer".to_vec()).unwrap();
         assert_eq!(descriptor.storage, BufferStorage::Memory);
