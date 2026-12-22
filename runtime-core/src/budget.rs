@@ -101,8 +101,8 @@ impl ResourceBudget {
                 let next_pinned = state.reserved[pinned_index]
                     .checked_add(bytes)
                     .ok_or(BudgetError::ArithmeticOverflow)?;
-                let pinned_available = state.capacity[pinned_index]
-                    .saturating_sub(state.reserved[pinned_index]);
+                let pinned_available =
+                    state.capacity[pinned_index].saturating_sub(state.reserved[pinned_index]);
                 if next_pinned > state.capacity[pinned_index] {
                     return Err(BudgetError::CapacityExceeded {
                         kind: BudgetKind::PinnedHostRam,
