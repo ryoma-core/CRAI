@@ -1552,7 +1552,248 @@ impl WorkspaceManager {
         if active > 0 {
             return Ok(0);
         }
+        let workspace_state = source
+            .get("workspace_state")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        if workspace_state == "closing" {
+            let unresolved_claim_ids = self.unresolved_claim_ids(workspace_id).await?;
+            if !unresolved_claim_ids.is_empty() {
+                return self
+                    .retain_unresolved_claim_workspace(
+                        workspace_id,
+                        &metadata_id,
+                        &unresolved_claim_ids,
+                    )
+                    .await;
+            }
+        }
         self.delete_workspace(workspace_id).await
+    }
+
+    async fn unresolved_claim_ids(&self, workspace_id: &str) -> Result<Vec<String>, String> {
+        let url = self.url(&format!(
+            "{}/_search",
+            self.index_name(WorkspaceIndex::Metadata)
+        ))?;
+        let response = self
+            .authenticated(self.client.post(&url))
+            .json(&json!({
+                "size": 64,
+                "track_total_hits": false,
+                "query": {
+                    "bool": {
+                        "filter": [
+                            { "term": { "workspace_id": workspace_id } },
+                            { "term": { "record_kind": "claim_decision_ledger" } }
+                        ]
+                    }
+                },
+                "_source": ["claim_id", "metadata"]
+            }))
+            .send()
+            .await
+            .map_err(|error| format!("Unresolved claim ledger lookup failed: {error}"))?;
+        let status = response.status();
+        let payload = read_json_response_limited(
+            response,
+            MAX_WORKSPACE_RESPONSE_BYTES,
+            "unresolved claim ledger",
+        )
+        .await?;
+        if !status.is_success() {
+            return Err(format!(
+                "Unresolved claim ledger lookup failed: HTTP {status}: {payload}"
+            ));
+        }
+        let hits = payload
+            .pointer("/hits/hits")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let mut claim_ids = std::collections::BTreeSet::new();
+        for hit in hits {
+            let source = hit.get("_source").unwrap_or(&hit);
+            let decision = source
+                .pointer("/metadata/decision/decision")
+                .or_else(|| source.pointer("/metadata/decision"));
+            let unresolved = decision
+                .and_then(|value| value.get("status"))
+                .and_then(Value::as_str)
+                .is_some_and(|status| matches!(status, "conditional" | "insufficient"));
+            if unresolved {
+                if let Some(claim_id) = source
+                    .get("claim_id")
+                    .and_then(Value::as_str)
+                    .filter(|value| !value.trim().is_empty())
+                {
+                    claim_ids.insert(claim_id.to_owned());
+                }
+            }
+        }
+        Ok(claim_ids.into_iter().collect())
+    }
+
+    /// Keep only unresolved claim payloads and compact ledgers after delivery
+    /// ACK. Canonical source chunks and unrelated reasoning records are pruned;
+    /// the normal workspace TTL reclaimer later removes the retained conflicts.
+    async fn retain_unresolved_claim_workspace(
+        &self,
+        workspace_id: &str,
+        metadata_id: &str,
+        claim_ids: &[String],
+    ) -> Result<usize, String> {
+        validate_workspace_scope_id(workspace_id, "workspace_id")?;
+        if claim_ids.is_empty() || claim_ids.len() > 64 {
+            return Err("Unresolved claim retention requires 1 to 64 claim IDs".into());
+        }
+        for claim_id in claim_ids {
+            validate_workspace_scope_id(claim_id, "claim_id")?;
+        }
+        let mut deleted = 0usize;
+        for kind in [
+            WorkspaceIndex::Documents,
+            WorkspaceIndex::Evidence,
+            WorkspaceIndex::Problems,
+            WorkspaceIndex::AgentResults,
+            WorkspaceIndex::Reasoning,
+            WorkspaceIndex::Relationships,
+        ] {
+            let mut drained = false;
+            for _batch in 0..MAX_CLAIM_CLEANUP_BATCHES {
+                let url = self.url(&format!(
+                    "{}/_delete_by_query?conflicts=proceed&refresh=true&max_docs=500",
+                    self.index_name(kind)
+                ))?;
+                let response = self
+                    .authenticated(self.client.post(&url))
+                    .json(&json!({
+                        "query": {
+                            "bool": {
+                                "filter": [{ "term": { "workspace_id": workspace_id } }],
+                                "must_not": [{
+                                    "bool": {
+                                        "filter": [
+                                            { "term": { "temporary_payload": true } },
+                                            { "terms": { "claim_id": claim_ids } }
+                                        ]
+                                    }
+                                }]
+                            }
+                        }
+                    }))
+                    .send()
+                    .await
+                    .map_err(|error| format!("Conflict workspace pruning failed: {error}"))?;
+                let status = response.status();
+                let payload = read_json_response_limited(
+                    response,
+                    MAX_WORKSPACE_RESPONSE_BYTES,
+                    "conflict workspace pruning",
+                )
+                .await?;
+                if !status.is_success()
+                    || payload.get("failures").and_then(Value::as_array).is_some_and(|items| !items.is_empty())
+                    || payload.get("version_conflicts").and_then(Value::as_u64).unwrap_or(0) > 0
+                    || payload.get("timed_out").and_then(Value::as_bool).unwrap_or(false)
+                {
+                    return Err(format!(
+                        "Conflict workspace pruning failed for {}: HTTP {status}: {payload}",
+                        kind.suffix()
+                    ));
+                }
+                let removed = payload.get("deleted").and_then(Value::as_u64).unwrap_or(0);
+                deleted = deleted.saturating_add(removed as usize);
+                if removed < 500 {
+                    drained = true;
+                    break;
+                }
+            }
+            if !drained {
+                return Err(format!(
+                    "Conflict workspace pruning exceeded the bounded batch budget for {}",
+                    kind.suffix()
+                ));
+            }
+        }
+
+        let metadata_url = self.url(&format!(
+            "{}/_delete_by_query?conflicts=proceed&refresh=true&max_docs=500",
+            self.index_name(WorkspaceIndex::Metadata)
+        ))?;
+        let metadata_response = self
+            .authenticated(self.client.post(&metadata_url))
+            .json(&json!({
+                "query": {
+                    "bool": {
+                        "filter": [{ "term": { "workspace_id": workspace_id } }],
+                        "must_not": [{
+                            "terms": {
+                                "record_kind": ["workspace_created", "claim_decision_ledger"]
+                            }
+                        }]
+                    }
+                }
+            }))
+            .send()
+            .await
+            .map_err(|error| format!("Conflict metadata pruning failed: {error}"))?;
+        let metadata_status = metadata_response.status();
+        let metadata_payload = read_json_response_limited(
+            metadata_response,
+            MAX_WORKSPACE_RESPONSE_BYTES,
+            "conflict metadata pruning",
+        )
+        .await?;
+        if !metadata_status.is_success()
+            || metadata_payload.get("failures").and_then(Value::as_array).is_some_and(|items| !items.is_empty())
+            || metadata_payload.get("version_conflicts").and_then(Value::as_u64).unwrap_or(0) > 0
+            || metadata_payload.get("timed_out").and_then(Value::as_bool).unwrap_or(false)
+            || metadata_payload.get("deleted").and_then(Value::as_u64).unwrap_or(0) >= 500
+        {
+            return Err(format!(
+                "Conflict metadata pruning failed or reached its cap: HTTP {metadata_status}: {metadata_payload}"
+            ));
+        }
+        deleted = deleted.saturating_add(
+            metadata_payload.get("deleted").and_then(Value::as_u64).unwrap_or(0) as usize,
+        );
+
+        let update_url = self.url(&format!(
+            "{}/_update/{metadata_id}?retry_on_conflict=10&refresh=true",
+            self.index_name(WorkspaceIndex::Metadata)
+        ))?;
+        let update_response = self
+            .authenticated(self.client.post(&update_url))
+            .json(&json!({
+                "script": {
+                    "lang": "painless",
+                    "source": "ctx._source.cleanup_requested = false; ctx._source.workspace_state = 'conflict_retained'; ctx._source.conflict_retained = true; ctx._source.unresolved_claim_ids = params.claim_ids; ctx._source.conflict_retained_at_unix = params.retained_at;",
+                    "params": {
+                        "claim_ids": claim_ids,
+                        "retained_at": unix_time()
+                    }
+                }
+            }))
+            .send()
+            .await
+            .map_err(|error| format!("Conflict workspace retention update failed: {error}"))?;
+        let update_status = update_response.status();
+        let update_payload = read_json_response_limited(
+            update_response,
+            MAX_ERROR_RESPONSE_BYTES,
+            "conflict workspace retention update",
+        )
+        .await?;
+        if !update_status.is_success()
+            || update_payload.get("result").and_then(Value::as_str) != Some("updated")
+        {
+            return Err(format!(
+                "Conflict workspace retention update failed: HTTP {update_status}: {update_payload}"
+            ));
+        }
+        Ok(deleted)
     }
 
     async fn delete_workspace(&self, workspace_id: &str) -> Result<usize, String> {
