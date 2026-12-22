@@ -1870,3 +1870,10 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Added RuntimeCore tests for planner-backed dispatch, bounded prefill budgets, request-scoped events, and cancelling one in-flight batch member without cancelling its neighbour.
 - Added adapter integration coverage that checks overlapping HTTP requests against a mock server, independent cancellation of a pre-cancelled member, and per-request event routing.
 - CI is pending until this batch work is validated.
+
+
+## Batch Execution CI formatting correction (2026-12-22)
+
+- Runtime Core CI run 51015546419 applied and committed rustfmt corrections to `runtime-core/src/runtime.rs`, then stopped at the Backend formatting verification step.
+- The only reported diff was rustfmt line wrapping in the new concurrent batch adapter test assertions in `backend/src/llama_cpp_adapter.rs`. No Rust compile or test step had run in that attempt.
+- Applied the exact formatter layout in commit `e523de72571c994af7b061fc796a43023e0a4c19`. The next CI run will validate compilation, unit tests, Clippy, and Backend integration.
