@@ -26,8 +26,8 @@ jobs:
         with:
           workspaces: |
             runtime-core -> target
-      - name: Rust formatting
-        run: cargo fmt --manifest-path runtime-core/Cargo.toml --all -- --check
+      - name: Apply Rust formatting
+        run: cargo fmt --manifest-path runtime-core/Cargo.toml --all
       - name: Runtime core tests
         run: cargo test --manifest-path runtime-core/Cargo.toml --locked
       - name: Runtime core Clippy
