@@ -1798,3 +1798,11 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - The active HTTP inference path uses llama.cpp's own ggml CUDA allocator. KV context allocation is created with model/context residency; idle-slot erase releases occupied sequence cells; model unload releases the context allocation. CRAI intentionally does not allocate a second CUDA buffer over HTTP and mislabel it as llama.cpp's tensor storage.
 - The separate `CudaKvBackingAllocator` path is ready for a native backend that exposes externally addressable KV blocks; the current HTTP adapter correctly reports no external raw allocator. Unsupported backend registration returns an explicit error.
 - Added CI validation for all pinned llama.cpp patch syntax and PowerShell verification-script parsing. The next non-skipped push is the requested item-2 CI run. Target-machine CUDA build and live `Test-CraiKvRuntime.ps1 -ExerciseSequence -Model ... -UnloadModel` remain required hardware acceptance evidence; GitHub Windows runners do not provide the user's local CUDA runtime/GPU.
+
+
+## KV Cache item-2 CI failure follow-up (2026-12-22)
+
+- CI run `51011430120`, Runtime Core Windows job `157488453711`, checked out item-2 candidate commit `cad5673a1b030d30ba92bed9c5ee72ff3ea2b940`.
+- Patch syntax validation and PowerShell script parsing both passed. Rust formatting then failed with `unexpected closing delimiter: }` at `runtime-core/src/prefix_cache.rs:245`.
+- Root cause: the prefix-cache replacement regression test had been appended after the closing brace of the existing test module, mirroring the earlier KV-cache test insertion mistake. Moved the test inside the existing `#[cfg(test)] mod tests` block.
+- Fix commit: `7407cfd4628082346c1e684407d3907f62c033ac` (`[skip ci]`). No tests were skipped or removed. Next item-2 CI run will validate the corrected module and continue to tests/Clippy/Backend checks.
