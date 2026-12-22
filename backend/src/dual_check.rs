@@ -859,34 +859,38 @@ mod tests {
             .create_workspace(execution_id.clone())
             .await
             .unwrap();
-        let source = json!({
-            "record_kind":"retrieved_chunk",
-            "title":"TLS service documentation",
-            "content":"dualchecktlsfixtureunique: The service supports TLS encryption.",
-            "source_id":"dual-check-e2e-chunk",
-            "claim_id":Value::Null,
-            "temporary_payload":false,
-            "metadata":{
-                "document_id":"dual-check-e2e-document",
-                "source_family":"dual-check-e2e-source-family",
-                "content_hash":"sha256:dual-check-e2e"
-            }
-        });
-        lease
-            .index_records(WorkspaceIndex::Documents, vec![source.clone()])
-            .await
-            .unwrap();
-        lease
-            .index_records(WorkspaceIndex::Evidence, vec![source])
-            .await
-            .unwrap();
+        for source_index in 0..5 {
+            let source = json!({
+                "record_kind":"retrieved_chunk",
+                "title":format!("TLS service documentation source {source_index}"),
+                "content":format!(
+                    "dualchecktlsfixtureunique: The service supports TLS encryption. Independent source record {source_index}."
+                ),
+                "source_id":format!("dual-check-e2e-chunk-{source_index}"),
+                "claim_id":Value::Null,
+                "temporary_payload":false,
+                "metadata":{
+                    "document_id":format!("dual-check-e2e-document-{source_index}"),
+                    "source_family":format!("dual-check-e2e-source-family-{source_index}"),
+                    "content_hash":format!("sha256:dual-check-e2e-{source_index}")
+                }
+            });
+            lease
+                .index_records(WorkspaceIndex::Documents, vec![source.clone()])
+                .await
+                .unwrap();
+            lease
+                .index_records(WorkspaceIndex::Evidence, vec![source])
+                .await
+                .unwrap();
+        }
         lease.refresh(WorkspaceIndex::Documents).await.unwrap();
         lease.refresh(WorkspaceIndex::Evidence).await.unwrap();
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let mock_server = tokio::spawn(async move {
-            for _ in 0..3 {
+            for request_index in 0..5 {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut request = Vec::new();
                 let mut buffer = [0u8; 4096];
@@ -929,7 +933,7 @@ mod tests {
                     .pointer("/messages/1/content")
                     .and_then(Value::as_str)
                     .unwrap_or_default();
-                let response_content=if system.contains("answer decomposition agent") {
+                let response_content = if system.contains("answer decomposition agent") {
                     json!({"claims":[{
                         "claim_id":"c1",
                         "text":"The service supports TLS encryption.",
@@ -937,18 +941,31 @@ mod tests {
                         "required_conditions":[]
                     }]})
                 } else {
-                    let input:Value=serde_json::from_str(user).unwrap();
-                    let evidence_id=input.pointer("/evidence/0/evidence_id").and_then(Value::as_str).unwrap();
-                    let role=if system.contains("You are Checker") {"checker"} else {"maker"};
-                    json!({"assessments":[{
-                        "claim_id":"c1",
-                        "evidence_id":evidence_id,
-                        "polarity":"supports",
-                        "directly_relevant":true,
-                        "scope_matches":true,
-                        "rationale":"The source directly states that the service supports TLS encryption.",
-                        "assessor":role
-                    }]})
+                    let input: Value = serde_json::from_str(user).unwrap();
+                    let role = if system.contains("You are Checker") { "checker" } else { "maker" };
+                    let evidence = input["evidence"].as_array().unwrap();
+                    let assessments = evidence
+                        .iter()
+                        .enumerate()
+                        .map(|(index, item)| {
+                            let evidence_id = item["evidence_id"].as_str().unwrap();
+                            let polarity = if request_index == 2 && index == 0 {
+                                "contradicts"
+                            } else {
+                                "supports"
+                            };
+                            json!({
+                                "claim_id":"c1",
+                                "evidence_id":evidence_id,
+                                "polarity":polarity,
+                                "directly_relevant":true,
+                                "scope_matches":true,
+                                "rationale":"The source passage was assessed directly against the TLS claim.",
+                                "assessor":role
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    json!({"assessments":assessments})
                 }.to_string();
                 let response_body =
                     json!({"choices":[{"message":{"content":response_content}}]}).to_string();
@@ -977,8 +994,10 @@ mod tests {
         assert_eq!(report.status, "verified");
         assert_eq!(report.claims.len(), 1);
         assert_eq!(report.claims[0].status, ClaimDecisionStatus::Supported);
+        assert_eq!(report.retries, 1, "initial Maker/Checker disagreement must trigger one retry");
+        assert_eq!(report.evidence_loaded, 5, "retry must stage a new source chunk");
         assert!(
-            report.evidence_cleaned > 0,
+            report.evidence_cleaned >= 5,
             "resolved claim payload must be reclaimed"
         );
         lease.refresh(WorkspaceIndex::Metadata).await.unwrap();
