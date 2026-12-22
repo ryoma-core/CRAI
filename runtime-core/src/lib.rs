@@ -86,11 +86,11 @@ pub use pinned_memory::{
     CudaTransferError, CudaTransferEvent, PinnedHostAllocation, PinnedHostBuffer,
     PinnedHostMemoryManager, PinnedHostMemoryProvider, PinnedMemoryError, TrackedCudaTransfer,
 };
-pub use prefix_cache::{KvPrefixCache, KvPrefixCacheSnapshot};
 pub use placement::{
     MemoryPlacementConfig, MemoryPlacementPlan, MemoryPlacementPlanner, MemoryPlacementUsage,
     MemoryTier, PlacementEntry, PlacementError, PlacementRequest,
 };
+pub use prefix_cache::{KvPrefixCache, KvPrefixCacheSnapshot};
 pub use runtime::{RuntimeCore, RuntimeError, RuntimeSnapshot};
 pub use scheduler::{
     RequestClass, RequestScheduler, RequestTicket, ScheduledRequest, SchedulerConfig,

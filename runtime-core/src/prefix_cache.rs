@@ -70,7 +70,10 @@ impl KvPrefixCache {
         // Create the lease before taking the cache lock. A failed alignment/range
         // check leaves the cache unchanged.
         let lease = source.fork_prefix(format!("prefix-cache:{key}"), prefix_tokens)?;
-        let mut state = self.state.lock().unwrap_or_else(|poison| poison.into_inner());
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         state.clock = state.clock.saturating_add(1);
         let last_used = state.clock;
         state.entries.remove(&key);
@@ -102,7 +105,10 @@ impl KvPrefixCache {
         key: &str,
         sequence_id: impl Into<String>,
     ) -> Result<Option<KvSequenceLease>, KvCacheError> {
-        let mut state = self.state.lock().unwrap_or_else(|poison| poison.into_inner());
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         state.clock = state.clock.saturating_add(1);
         let last_used = state.clock;
         let Some(entry) = state.entries.get_mut(key) else {
@@ -135,7 +141,10 @@ impl KvPrefixCache {
     }
 
     pub fn snapshot(&self) -> KvPrefixCacheSnapshot {
-        let state = self.state.lock().unwrap_or_else(|poison| poison.into_inner());
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         KvPrefixCacheSnapshot {
             capacity: self.capacity,
             entries: state.entries.len(),
