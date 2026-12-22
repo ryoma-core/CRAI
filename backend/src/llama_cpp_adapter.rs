@@ -881,7 +881,7 @@ mod tests {
                     received.fetch_add(1, Ordering::SeqCst);
                     (
                         [(header::CONTENT_TYPE, "text/event-stream")],
-                        "data: {\\"id_slot\\":1,\\"choices\\":[{\\"delta\\":{\\"content\\":\\"ok\\"}}]}\\n\\ndata: [DONE]\\n\\n",
+                        "data: {\"id_slot\":1,\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n",
                     )
                 }
             }),
