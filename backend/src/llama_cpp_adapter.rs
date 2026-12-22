@@ -813,6 +813,17 @@ mod tests {
 
         let app = Router::new()
             .route(
+                "/models",
+                get(|| async {
+                    Json(json!({
+                        "data": [{
+                            "id": "test-model",
+                            "status": { "value": "loaded" }
+                        }]
+                    }))
+                }),
+            )
+            .route(
                 "/props",
                 get(|| async {
                     Json(json!({
@@ -868,10 +879,14 @@ mod tests {
         let adapter = LlamaCppHttpAdapter::new(Client::new(), format!("http://{address}"))
             .expect("test adapter should initialize");
         adapter
-            .loaded_models
-            .write()
-            .unwrap()
-            .insert("test-model".into());
+            .adopt_loaded_model(&ModelSpec {
+                model_id: "test-model".into(),
+                model_path: "test-model.gguf".into(),
+                context_tokens: 8192,
+            })
+            .await
+            .unwrap();
+        assert!(adapter.capabilities().kv_cache_telemetry);
 
         let kv = adapter
             .native_kv_telemetry("test-model")
