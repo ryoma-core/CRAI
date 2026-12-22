@@ -486,6 +486,11 @@ pub async fn verify_completed_answer(
             }
             if round > 0 && additions.is_empty() {
                 trace.push(json!({"claim_id":claim.claim_id,"round":round,"event":"no_new_independent_chunk","decision":"retain_conflict"}));
+                final_decision = Some(
+                    lifecycle
+                        .finish_retry_without_new_evidence(&claim.claim_id)
+                        .map_err(|error| format!("claim retry finalization failed: {error}"))?,
+                );
                 break;
             }
             if evidence.is_empty() && additions.is_empty() {
