@@ -1860,3 +1860,13 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Removed all Tokio timeout references from `runtime-core/src/runtime.rs`. The llama.cpp HTTP adapter now owns the bounded 2-second `/props` and `/slots` request timeouts, and it collects both snapshots concurrently with `tokio::join!` (Backend already enables Tokio macros). This keeps RuntimeCore executor-neutral and bounds telemetry overhead to the slowest probe.
 - Adapter timeout constant and concurrent query are in branch commits `8f3b0dfac38300b7bdf7a6f33b3e518bba8619df` and `91e0bc6aa31ff3f53da99252e360ef4057e9bdff`; RuntimeCore correction is `1b25797c40f6b21a9253fc5bd1e3c65d93271886`; adapter timeout centralization is `8f3b0dfac38300b7bdf7a6f33b3e518bba8619df` and follow-up commit `91e0bc6aa31ff3f53da99252e360ef4057e9bdff`.
 - Next step: rerun Runtime Core and Backend/Elasticsearch CI against the corrected dependency boundary.
+
+
+## Batch Execution integration (2026-12-22)
+
+- Added backend batch contracts: `BatchGenerationRequest`, `BatchGenerationResult`, and request-scoped `BatchTokenSink`. Each request carries its own cancellation flag, model identity, optional bounded context, phase, and planner token budget. Backends without batch support retain a serial compatibility fallback.
+- Added `RuntimeCore::run_batch`: selects same-model work through RequestScheduler priority/aging, plans bounded prefill chunks and active sequence limits through BatchPlanner, requeues deferred/other-model work with original ticket age, and maintains per-request in-flight guards and cancellation.
+- Added concurrent `LlamaCppHttpAdapter::generate_batch` using concurrent HTTP futures. Token events are routed by request ID, not by shared positional ordering. llama.cpp's internal server scheduler performs actual iteration-level prefill/decode scheduling and dynamic token-batch assembly; RuntimeCore does not claim to manually control native tensor decode steps over the HTTP API.
+- Added RuntimeCore tests for planner-backed dispatch, bounded prefill budgets, request-scoped events, and cancelling one in-flight batch member without cancelling its neighbour.
+- Added adapter integration coverage that checks overlapping HTTP requests against a mock server, independent cancellation of a pre-cancelled member, and per-request event routing.
+- CI is pending until this batch work is validated.
