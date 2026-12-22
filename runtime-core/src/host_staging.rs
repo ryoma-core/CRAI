@@ -20,7 +20,10 @@ impl std::fmt::Display for StagingError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Budget(error) => write!(f, "host staging budget error: {error}"),
-            Self::AllocationFailed { requested_bytes } => write!(f, "host staging allocation failed for {requested_bytes} bytes"),
+            Self::AllocationFailed { requested_bytes } => write!(
+                f,
+                "host staging allocation failed for {requested_bytes} bytes"
+            ),
             Self::SizeOverflow => f.write_str("host staging size does not fit this process"),
         }
     }
