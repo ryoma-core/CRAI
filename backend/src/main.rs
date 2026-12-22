@@ -10803,7 +10803,7 @@ async fn chat(
         Json(json!({ "error": "RuntimeCore generation failed", "details": error })),
     ))?;
     drop(ticket_guard);
-    let body = json!({
+    let mut body = json!({
         "id": format!("chatcmpl-{}", Uuid::new_v4()),
         "object": "chat.completion",
         "model": selected_model_id,
