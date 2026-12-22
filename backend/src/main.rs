@@ -10783,6 +10783,32 @@ async fn chat(
         }
     }
 
+    let semantic_future = verify_knowledge_answer_semantics(
+        state.clone(),
+        &mut body,
+        &citation_sources,
+        &payload,
+        &chat_runtime_url,
+        query_execution_id.is_some(),
+    );
+    assert_send_future(&semantic_future);
+    semantic_future.await;
+    let answer_gate_future = enforce_answer_gate(
+        state.clone(),
+        &mut body,
+        AnswerGateRequest {
+            request_payload: &payload,
+            chat_runtime_url: &chat_runtime_url,
+            citations: &citation_sources,
+            acquisition_citations: &acquisition_citations,
+            project_evidence: project_evidence_metadata.as_ref(),
+            question: &question,
+            effective_tokens,
+        },
+    );
+    assert_send_future(&answer_gate_future);
+    answer_gate_future.await;
+
     // Dual Check is enabled explicitly while its accuracy/latency evaluation
     // is being established. It runs only on completed non-streaming responses.
     let dual_check_enabled = std::env::var("CRAI_DUAL_CHECK_ENABLED")
@@ -10898,32 +10924,6 @@ async fn chat(
             );
         }
     }
-
-    let semantic_future = verify_knowledge_answer_semantics(
-        state.clone(),
-        &mut body,
-        &citation_sources,
-        &payload,
-        &chat_runtime_url,
-        query_execution_id.is_some(),
-    );
-    assert_send_future(&semantic_future);
-    semantic_future.await;
-    let answer_gate_future = enforce_answer_gate(
-        state.clone(),
-        &mut body,
-        AnswerGateRequest {
-            request_payload: &payload,
-            chat_runtime_url: &chat_runtime_url,
-            citations: &citation_sources,
-            acquisition_citations: &acquisition_citations,
-            project_evidence: project_evidence_metadata.as_ref(),
-            question: &question,
-            effective_tokens,
-        },
-    );
-    assert_send_future(&answer_gate_future);
-    answer_gate_future.await;
 
     // Keep the final synthesis and its validated provenance links in the
     // execution-scoped workspace. SQLite conversation/message records remain
