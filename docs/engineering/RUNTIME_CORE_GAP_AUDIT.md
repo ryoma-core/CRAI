@@ -38,12 +38,15 @@ Runtime Core has a substantial backend-neutral control-plane and ownership-polic
 - RuntimeCore and ModelLifecycle now support verified adoption of a model already loaded by an external lifecycle owner, avoiding a duplicate load request. Adoption tests assert that the backend load method is not called.
 - This remains adapter-level capability. CRAI Backend's existing chat path and RuntimeManager are not yet routed through RuntimeCore. RuntimeManager remains the owner of primary/failover selection, distributed admission, and resource-pressure policy; integration must preserve those controls.
 
-## Structured chat request foundation (2026-12-22)
+## Chat integration through RuntimeCore (2026-12-22)
 
-- Added a role/content `ChatMessage` contract to `GenerationRequest` so system, developer, user, assistant, and tool messages are preserved as structured data instead of flattened into one user prompt.
-- The llama.cpp HTTP adapter forwards the structured message sequence in role order and retains the legacy prompt fallback for existing RuntimeCore callers.
-- Added validation tests for supported roles and non-empty content.
-- This is the RuntimeCore/adapter request foundation only. The Axum `/api/chat` handler still uses its existing direct HTTP path; end-to-end Chat routing through RuntimeCore is not complete yet.
+- Replaced the Axum `/api/chat` direct llama.cpp HTTP dispatch with a shared RuntimeCore and `LlamaCppHttpAdapter` execution path.
+- RuntimeManager remains authoritative for primary/failover selection and distributed admission. The selected model ID and leased endpoint are bound to the adapter before model adoption/dispatch, and the RuntimeLease remains alive until the non-streaming request completes or the streaming response is consumed/dropped.
+- Added request-specific `RuntimeCore::run_ticket` and scheduler dequeue so concurrent Chat handlers execute only their own submitted ticket rather than racing through a shared `run_next` queue.
+- Structured messages preserve their original JSON object, including tool-call metadata and non-string content fields. Additional OpenAI-compatible generation options are serialized separately and merged by the HTTP adapter without overriding RuntimeCore-owned model/messages/token/temperature/stream fields.
+- Streaming output is bridged from RuntimeCore TokenSink events to OpenAI-compatible SSE chunks. Dropping the response invokes RuntimeCore cancellation, which cooperatively cancels the upstream llama.cpp stream. Non-streaming requests aggregate the same token events into the existing Chat response shape.
+- Updated Full Chat HTTP E2E mock runtime to expose model residency and SSE generation endpoints, and added request-ticket isolation tests.
+- Implementation and regression tests are committed. Windows CI, Backend tests, Clippy/Rustfmt, and the Full Chat HTTP E2E have not yet been run for this integration pass; no validation claim is made until those checks finish.
 
 ## Required remaining implementation
 
@@ -74,8 +77,8 @@ Runtime Core has a substantial backend-neutral control-plane and ownership-polic
 - Keep single-request fallback for backends that cannot safely batch.
 
 ### 6. Integration and acceptance
-- Integrate Runtime Core into CRAI Backend without bypassing existing RuntimeManager failover, distributed admission, and model identity checks.
-- Add end-to-end tests against a real llama.cpp process and a disposable model.
+- RuntimeCore is now wired into the CRAI Backend Chat path while retaining RuntimeManager failover, distributed admission, and selected model identity.
+- Validate the updated mock Full Chat HTTP E2E and add a real llama.cpp process/disposable-model E2E before production acceptance.
 - Run concurrency, cancellation, model unload, memory pressure, prefix reuse, failover continuity, and long-duration soak tests on the target Windows machine.
 - Record model hash, backend build, driver, GPU, context, quantization, workload, output parity, and observed memory in each benchmark.
 
