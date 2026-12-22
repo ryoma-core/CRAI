@@ -345,6 +345,46 @@ impl EvidenceLifecycle {
         Ok(resolved)
     }
 
+    pub fn mark_insufficient_without_evidence(
+        &mut self,
+        claim_id: &str,
+        rationale: &str,
+    ) -> Result<ClaimDecision, LifecycleError> {
+        let state = self
+            .claims
+            .get_mut(claim_id)
+            .ok_or_else(|| LifecycleError::UnknownClaim(claim_id.to_owned()))?;
+        if !state.evidence.is_empty()
+            || !matches!(
+                state.state,
+                ClaimLifecycleState::Drafted | ClaimLifecycleState::EvidenceGathering
+            )
+        {
+            return Err(LifecycleError::InvalidTransition {
+                claim_id: claim_id.to_owned(),
+                state: state.state,
+            });
+        }
+        let decision = ClaimDecision {
+            claim_id: claim_id.to_owned(),
+            status: ClaimDecisionStatus::Insufficient,
+            evidence_ids: Vec::new(),
+            source_families: Vec::new(),
+            retry_count: state.retry_count,
+            rationale: rationale.chars().take(crate::evidence_contract::MAX_RATIONALE_CHARS).collect(),
+        };
+        state.state = ClaimLifecycleState::Conflict;
+        state.decision = Some(decision.clone());
+        self.push_trace(
+            claim_id,
+            ClaimLifecycleState::Conflict,
+            EvidenceLifecycleEvent::ConflictDetected,
+            Vec::new(),
+            "No evidence was available for this claim; the final status is insufficient.",
+        );
+        Ok(decision)
+    }
+
     pub fn schedule_retry(&mut self, claim_id: &str) -> Result<(), LifecycleError> {
         let state = self
             .claims
