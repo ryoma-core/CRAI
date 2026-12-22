@@ -171,7 +171,10 @@ impl ExpertDispatchCoordinator {
         for expert in &distinct {
             self.reader.manifest().expert(*expert)?;
         }
-        let mut state = self.state.lock().map_err(|_| ExpertDispatchError::Poisoned)?;
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| ExpertDispatchError::Poisoned)?;
         let next_route_count = state
             .observed_route_count
             .checked_add(1)
@@ -194,7 +197,10 @@ impl ExpertDispatchCoordinator {
 
     /// Creates a new plan using the planner's current access observations.
     pub fn refresh_plan(&self) -> Result<ExpertDispatchPlan, ExpertDispatchError> {
-        let mut state = self.state.lock().map_err(|_| ExpertDispatchError::Poisoned)?;
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| ExpertDispatchError::Poisoned)?;
         state.latest_plan = state.planner.plan();
         Ok(ExpertDispatchPlan {
             inner: state.latest_plan.clone(),
@@ -241,7 +247,10 @@ impl ExpertDispatchCoordinator {
     }
 
     pub fn snapshot(&self) -> Result<ExpertDispatchSnapshot, ExpertDispatchError> {
-        let state = self.state.lock().map_err(|_| ExpertDispatchError::Poisoned)?;
+        let state = self
+            .state
+            .lock()
+            .map_err(|_| ExpertDispatchError::Poisoned)?;
         Ok(ExpertDispatchSnapshot {
             observed_route_count: state.observed_route_count,
             distinct_experts: state.planner.access_snapshot().len(),
@@ -256,7 +265,11 @@ mod tests {
     use crate::expert_cache::ExpertCacheConfig;
     use crate::expert_store::ExpertWeightReader;
     use crate::expert_weights::{ExpertTensorRange, ExpertWeightManifest};
-    use std::{fs, path::PathBuf, sync::atomic::{AtomicU64, Ordering}};
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicU64, Ordering},
+    };
 
     static NEXT_FILE: AtomicU64 = AtomicU64::new(1);
 
@@ -271,12 +284,26 @@ mod tests {
         let hot = ExpertId::new(0, 3);
         let cold = ExpertId::new(1, 3);
         let mut manifest = ExpertWeightManifest::new(32).unwrap();
-        manifest.register(hot, vec![ExpertTensorRange {
-            tensor_name: "layer0.expert3.weight".into(), offset: 0, byte_len: 12,
-        }]).unwrap();
-        manifest.register(cold, vec![ExpertTensorRange {
-            tensor_name: "layer1.expert3.weight".into(), offset: 16, byte_len: 8,
-        }]).unwrap();
+        manifest
+            .register(
+                hot,
+                vec![ExpertTensorRange {
+                    tensor_name: "layer0.expert3.weight".into(),
+                    offset: 0,
+                    byte_len: 12,
+                }],
+            )
+            .unwrap();
+        manifest
+            .register(
+                cold,
+                vec![ExpertTensorRange {
+                    tensor_name: "layer1.expert3.weight".into(),
+                    offset: 16,
+                    byte_len: 8,
+                }],
+            )
+            .unwrap();
         let reader = Arc::new(ExpertWeightReader::open(&path, manifest).unwrap());
         (path, reader, hot, cold)
     }
@@ -286,8 +313,12 @@ mod tests {
         let (path, reader, hot, cold) = fixture();
         let coordinator = ExpertDispatchCoordinator::new(
             reader,
-            ExpertCacheConfig { capacity_bytes: 12, minimum_observations: 2 },
-        ).unwrap();
+            ExpertCacheConfig {
+                capacity_bytes: 12,
+                minimum_observations: 2,
+            },
+        )
+        .unwrap();
 
         coordinator.observe_routes(&[hot, hot]).unwrap();
         let plan = coordinator.observe_routes(&[hot, cold]).unwrap();
@@ -313,10 +344,16 @@ mod tests {
         let (path, reader, hot, cold) = fixture();
         let coordinator = ExpertDispatchCoordinator::new(
             reader,
-            ExpertCacheConfig { capacity_bytes: 12, minimum_observations: 1 },
-        ).unwrap();
+            ExpertCacheConfig {
+                capacity_bytes: 12,
+                minimum_observations: 1,
+            },
+        )
+        .unwrap();
         let plan = coordinator.observe_routes(&[hot]).unwrap();
-        let tensor = coordinator.map_routed_tensor(&plan, hot, "layer0.expert3.weight").unwrap();
+        let tensor = coordinator
+            .map_routed_tensor(&plan, hot, "layer0.expert3.weight")
+            .unwrap();
         assert_eq!(tensor.as_bytes(), b"abcdefghijkl");
         assert!(plan.contains(hot));
         assert!(!plan.contains(cold));
@@ -335,8 +372,12 @@ mod tests {
         let (path, reader, hot, _) = fixture();
         let coordinator = ExpertDispatchCoordinator::new(
             reader,
-            ExpertCacheConfig { capacity_bytes: 12, minimum_observations: 1 },
-        ).unwrap();
+            ExpertCacheConfig {
+                capacity_bytes: 12,
+                minimum_observations: 1,
+            },
+        )
+        .unwrap();
         let unknown = ExpertId::new(9, 9);
         assert!(matches!(
             coordinator.observe_routes(&[hot, unknown]),
