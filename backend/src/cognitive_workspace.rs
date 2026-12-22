@@ -1554,6 +1554,57 @@ impl WorkspaceManager {
         self.delete_workspace(workspace_id).await
     }
 
+    async fn delete_workspace(&self, workspace_id: &str) -> Result<usize, String> {
+        validate_workspace_scope_id(workspace_id, "workspace_id")?;
+        let mut deleted = 0usize;
+        for kind in WORKSPACE_INDEX_KINDS {
+            loop {
+                let url = self.url(&format!(
+                    "{}/_delete_by_query?conflicts=proceed&refresh=true&max_docs=500",
+                    self.index_name(kind)
+                ))?;
+                let response = self
+                    .authenticated(self.client.post(&url))
+                    .json(&json!({
+                        "query": {
+                            "term": { "workspace_id": workspace_id }
+                        }
+                    }))
+                    .send()
+                    .await
+                    .map_err(|error| format!("Workspace deletion request failed: {error}"))?;
+                let status = response.status();
+                let payload = read_json_response_limited(
+                    response,
+                    MAX_WORKSPACE_RESPONSE_BYTES,
+                    "workspace deletion",
+                )
+                .await?;
+                if !status.is_success() {
+                    return Err(format!(
+                        "Workspace deletion failed for {}: HTTP {status}: {payload}",
+                        kind.suffix()
+                    ));
+                }
+                if payload.get("failures").and_then(Value::as_array).is_some_and(|items| !items.is_empty())
+                    || payload.get("version_conflicts").and_then(Value::as_u64).unwrap_or(0) > 0
+                    || payload.get("timed_out").and_then(Value::as_bool).unwrap_or(false)
+                {
+                    return Err(format!(
+                        "Workspace deletion was partial or timed out for {}: {payload}",
+                        kind.suffix()
+                    ));
+                }
+                let removed = payload.get("deleted").and_then(Value::as_u64).unwrap_or(0);
+                deleted = deleted.saturating_add(removed as usize);
+                if removed < 500 {
+                    break;
+                }
+            }
+        }
+        Ok(deleted)
+    }
+
     pub async fn index_for_execution(
         &self,
         kind: WorkspaceIndex,
@@ -2290,6 +2341,18 @@ fn validate_workspace_record_count(record_count: usize) -> Result<(), String> {
         return Err(format!(
             "Workspace write contains {record_count} records; maximum is {MAX_RECORDS_PER_WRITE}"
         ));
+    }
+    Ok(())
+}
+
+fn validate_workspace_scope_id(value: &str, field: &str) -> Result<(), String> {
+    if value.trim().is_empty()
+        || value.len() > 128
+        || !value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'))
+    {
+        return Err(format!("Invalid {field} for Cognitive Workspace scope"));
     }
     Ok(())
 }
