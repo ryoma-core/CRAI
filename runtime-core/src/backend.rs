@@ -94,6 +94,10 @@ pub struct GenerationRequest {
     pub prompt: String,
     /// Structured role/content messages, preserved without flattening into a user prompt.
     pub messages: Vec<ChatMessage>,
+    /// Additional OpenAI-compatible generation options serialized as JSON.
+    /// The transport adapter merges these without allowing them to override
+    /// RuntimeCore-owned model, messages, token limit, temperature, or stream.
+    pub extra_json: String,
     pub max_new_tokens: u32,
     pub temperature: f32,
 }
@@ -308,6 +312,7 @@ mod tests {
                     content: "Explain ownership".into(),
                 },
             ],
+            extra_json: "{}".into(),
             max_new_tokens: 128,
             temperature: 0.2,
         };
@@ -336,6 +341,7 @@ mod tests {
             request_id: "r".into(),
             prompt: "hi".into(),
             messages: Vec::new(),
+            extra_json: "{}".into(),
             max_new_tokens: 1,
             temperature: f32::NAN,
         };
