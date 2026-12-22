@@ -404,6 +404,45 @@ mod tests {
         assert_eq!(result[0].status,ClaimDecisionStatus::Conditional);
     }
     #[test]
+    fn agreed_contradiction_is_contradicted() {
+        let result=cross_check(&[claim()],&[evidence()],&[assessment(EvidencePolarity::Contradicts,"maker")],&[assessment(EvidencePolarity::Contradicts,"checker")],0).unwrap();
+        assert_eq!(result[0].status,ClaimDecisionStatus::Contradicted);
+    }
+
+    #[test]
+    fn scope_mismatch_cannot_become_supported() {
+        let mut maker=assessment(EvidencePolarity::Supports,"maker");
+        let mut checker=assessment(EvidencePolarity::Supports,"checker");
+        maker.scope_matches=false;
+        checker.scope_matches=false;
+        let result=cross_check(&[claim()],&[evidence()],&[maker],&[checker],0).unwrap();
+        assert_eq!(result[0].status,ClaimDecisionStatus::Conditional);
+    }
+
+    #[test]
+    fn missing_assessments_are_insufficient() {
+        let result=cross_check(&[claim()],&[evidence()],&[],&[],0).unwrap();
+        assert_eq!(result[0].status,ClaimDecisionStatus::Insufficient);
+    }
+
+    #[test]
+    fn same_source_family_is_not_counted_as_independent() {
+        let mut second=evidence();
+        second.0.evidence_id="e2".into();
+        second.0.chunk_id="ch2".into();
+        let mut maker_second=assessment(EvidencePolarity::Supports,"maker");
+        maker_second.evidence_id="e2".into();
+        let mut checker_second=assessment(EvidencePolarity::Supports,"checker");
+        checker_second.evidence_id="e2".into();
+        let result=cross_check(
+            &[claim()],&[evidence(),second],
+            &[assessment(EvidencePolarity::Supports,"maker"),maker_second],
+            &[assessment(EvidencePolarity::Supports,"checker"),checker_second],0
+        ).unwrap();
+        assert_eq!(result[0].source_families.len(),1);
+    }
+
+    #[test]
     fn evidence_from_distinct_families_is_counted_once_each() {
         let mut second=evidence();second.0.evidence_id="e2".into();second.0.chunk_id="ch2".into();second.0.source_family="family2".into();
         let mut m=assessment(EvidencePolarity::Supports,"maker");m.evidence_id="e2".into();
