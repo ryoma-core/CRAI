@@ -1,5 +1,9 @@
 use std::sync::{Arc, Mutex};
 
+use crate::pinned_memory::{
+    CudaContext, CudaDeviceBuffer, CudaDeviceMemoryProvider,
+};
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum KvCacheError {
     InvalidConfiguration,
@@ -28,6 +32,7 @@ pub enum KvCacheError {
     InvalidPrefixKey,
     EmptyPrefix,
     PrefixCacheDisabled,
+    InvalidBlockId { block_id: usize, total_blocks: usize },
 }
 impl std::fmt::Display for KvCacheError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -73,6 +78,9 @@ impl std::fmt::Display for KvCacheError {
             Self::InvalidPrefixKey => f.write_str("KV prefix cache key must not be empty"),
             Self::EmptyPrefix => f.write_str("KV prefix cache cannot retain an empty prefix"),
             Self::PrefixCacheDisabled => f.write_str("KV prefix cache is disabled"),
+            Self::InvalidBlockId { block_id, total_blocks } => {
+                write!(f, "KV block {block_id} is outside pool capacity {total_blocks}")
+            }
         }
     }
 }
@@ -88,12 +96,97 @@ struct PoolState {
 /// retains this object for the lifetime of every pool/sequence lease.
 pub trait KvBackingAllocation: Send + Sync + std::fmt::Debug {
     fn len_bytes(&self) -> u64;
+    fn device_handle(&self) -> Option<u64> { None }
+    fn device_context_id(&self) -> Option<u64> { None }
 }
 
 /// Concrete inference adapters implement this using their supported KV allocator.
 /// A successful allocation must remain valid until the returned Arc is dropped.
 pub trait KvBackingAllocator: Send + Sync {
     fn allocate(&self, bytes: u64) -> Result<Arc<dyn KvBackingAllocation>, String>;
+}
+
+/// Owns a real device allocation for the lifetime of a KV pool. The device handle
+/// is opaque to RuntimeCore; only the backend that created it may interpret it.
+pub struct CudaKvBackingAllocation {
+    buffer: CudaDeviceBuffer,
+}
+impl std::fmt::Debug for CudaKvBackingAllocation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CudaKvBackingAllocation")
+            .field("context_id", &self.buffer.context_id())
+            .field("device_ordinal", &self.buffer.device_ordinal())
+            .field("handle", &self.buffer.handle())
+            .field("len_bytes", &self.buffer.len())
+            .finish()
+    }
+}
+impl KvBackingAllocation for CudaKvBackingAllocation {
+    fn len_bytes(&self) -> u64 {
+        self.buffer.len()
+    }
+    fn device_handle(&self) -> Option<u64> {
+        Some(self.buffer.handle())
+    }
+    fn device_context_id(&self) -> Option<u64> {
+        Some(self.buffer.context_id())
+    }
+}
+impl CudaKvBackingAllocation {
+    pub fn device_handle(&self) -> u64 {
+        self.buffer.handle()
+    }
+    pub fn context_id(&self) -> u64 {
+        self.buffer.context_id()
+    }
+}
+
+/// Bridges RuntimeCore's KV pool allocator to the CUDA allocator owned by the
+/// selected inference backend. The provider must allocate in the same context
+/// that the backend uses for KV tensor access.
+#[derive(Clone)]
+pub struct CudaKvBackingAllocator {
+    context: CudaContext,
+    provider: Arc<dyn CudaDeviceMemoryProvider>,
+}
+impl std::fmt::Debug for CudaKvBackingAllocator {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CudaKvBackingAllocator")
+            .field("context_id", &self.context.context_id())
+            .field("device_ordinal", &self.context.device_ordinal())
+            .finish_non_exhaustive()
+    }
+}
+impl CudaKvBackingAllocator {
+    pub fn new(
+        context: CudaContext,
+        provider: Arc<dyn CudaDeviceMemoryProvider>,
+    ) -> Self {
+        Self { context, provider }
+    }
+    pub fn context(&self) -> &CudaContext {
+        &self.context
+    }
+}
+impl KvBackingAllocator for CudaKvBackingAllocator {
+    fn allocate(&self, bytes: u64) -> Result<Arc<dyn KvBackingAllocation>, String> {
+        if bytes == 0 {
+            return Err("CUDA KV backing allocation must be non-zero".into());
+        }
+        let owner = self
+            .provider
+            .allocate_device(&self.context, bytes)
+            .map_err(|error| error.to_string())?;
+        let buffer = CudaDeviceBuffer::new(self.context.clone(), owner)
+            .map_err(|error| error.to_string())?;
+        if buffer.len() != bytes {
+            return Err(format!(
+                "CUDA KV allocator returned {} bytes, expected {bytes}",
+                buffer.len()
+            ));
+        }
+        Ok(Arc::new(CudaKvBackingAllocation { buffer }))
+    }
 }
 
 #[derive(Debug)]
@@ -120,6 +213,8 @@ pub struct KvCacheSnapshot {
     pub allocated_bytes: u64,
     /// Full physical backing capacity, zero for metadata-only pools.
     pub backing_allocated_bytes: u64,
+    pub backing_device_handle: Option<u64>,
+    pub backing_device_context_id: Option<u64>,
     pub active_sequences: usize,
 }
 
@@ -227,6 +322,23 @@ impl KvCachePool {
             active: true,
         })
     }
+    /// Returns the byte offset of a block in the contiguous backend allocation.
+    /// A backend may use this with the opaque device handle to address its block.
+    pub fn block_offset_bytes(&self, block_id: usize) -> Result<u64, KvCacheError> {
+        if block_id >= self.inner.state.lock().unwrap_or_else(|p| p.into_inner()).references.len() {
+            return Err(KvCacheError::InvalidBlockId {
+                block_id,
+                total_blocks: self.inner.state.lock().unwrap_or_else(|p| p.into_inner()).references.len(),
+            });
+        }
+        let block_bytes = u64::from(self.inner.block_tokens)
+            .checked_mul(self.inner.bytes_per_token)
+            .ok_or(KvCacheError::ArithmeticOverflow)?;
+        block_bytes
+            .checked_mul(u64::try_from(block_id).map_err(|_| KvCacheError::ArithmeticOverflow)?)
+            .ok_or(KvCacheError::ArithmeticOverflow)
+    }
+
     pub fn snapshot(&self) -> KvCacheSnapshot {
         let s = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
         let allocated = s.references.iter().filter(|n| **n > 0).count();
@@ -246,6 +358,16 @@ impl KvCachePool {
                 .backing
                 .as_ref()
                 .map_or(0, |backing| backing.len_bytes()),
+            backing_device_handle: self
+                .inner
+                .backing
+                .as_ref()
+                .and_then(|backing| backing.device_handle()),
+            backing_device_context_id: self
+                .inner
+                .backing
+                .as_ref()
+                .and_then(|backing| backing.device_context_id()),
             active_sequences: s.active_sequences,
         }
     }
@@ -290,6 +412,21 @@ impl KvSequenceLease {
     }
     pub fn block_ids(&self) -> &[usize] {
         &self.blocks
+    }
+    pub fn block_offsets_bytes(&self) -> Result<Vec<u64>, KvCacheError> {
+        let block_bytes = u64::from(self.inner.block_tokens)
+            .checked_mul(self.inner.bytes_per_token)
+            .ok_or(KvCacheError::ArithmeticOverflow)?;
+        self.blocks
+            .iter()
+            .map(|block_id| {
+                block_bytes
+                    .checked_mul(
+                        u64::try_from(*block_id).map_err(|_| KvCacheError::ArithmeticOverflow)?,
+                    )
+                    .ok_or(KvCacheError::ArithmeticOverflow)
+            })
+            .collect()
     }
     pub fn extend_to(&mut self, requested_tokens: u64) -> Result<(), KvCacheError> {
         if requested_tokens < self.token_count {
