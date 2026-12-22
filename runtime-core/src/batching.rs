@@ -77,6 +77,10 @@ impl BatchPlanner {
         }
         Ok(Self { config })
     }
+    pub const fn max_active_sequences(&self) -> usize {
+        self.config.max_active_sequences
+    }
+
     pub fn plan(&self, candidates: &[BatchCandidate]) -> Result<BatchPlan, BatchPlannerError> {
         let mut ids = std::collections::HashSet::with_capacity(candidates.len());
         for c in candidates {
