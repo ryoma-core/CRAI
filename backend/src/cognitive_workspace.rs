@@ -2631,6 +2631,90 @@ mod elasticsearch_workspace_e2e_tests {
     use super::*;
 
     #[tokio::test]
+    async fn claim_scoped_cleanup_preserves_other_claim_canonical_source_and_ledger() {
+        if env::var("CRAI_ELASTICSEARCH_URL").is_err() {
+            if env_flag("CRAI_ELASTICSEARCH_REQUIRED") {
+                panic!("CRAI_ELASTICSEARCH_REQUIRED is enabled, but the Elasticsearch E2E endpoint is missing.");
+            }
+            eprintln!("Skipping claim cleanup E2E: CRAI_ELASTICSEARCH_URL is not configured.");
+            return;
+        }
+
+        let manager = Arc::new(WorkspaceManager::from_env().unwrap());
+        for kind in WORKSPACE_INDEX_KINDS {
+            manager.ensure_index(kind).await.unwrap();
+        }
+        let execution_id = format!("claim-cleanup-e2e-{}", Uuid::new_v4());
+        let lease = manager.create_workspace(execution_id.clone()).await.unwrap();
+        lease.index_records(
+            WorkspaceIndex::Documents,
+            vec![json!({
+                "record_kind":"canonical_source",
+                "title":"Canonical source preserved",
+                "content":"canonical source must remain after claim cleanup",
+                "source_id":"canonical-source-1",
+                "claim_id":Value::Null,
+                "temporary_payload":false
+            })],
+        ).await.unwrap();
+        lease.index_records(
+            WorkspaceIndex::Evidence,
+            vec![
+                json!({
+                    "record_kind":"claim_evidence_snapshot",
+                    "title":"Claim one temporary evidence",
+                    "content":"claimonepayload unique temporary evidence body",
+                    "source_id":"claim-one-chunk",
+                    "claim_id":"claim-one",
+                    "temporary_payload":true
+                }),
+                json!({
+                    "record_kind":"claim_evidence_snapshot",
+                    "title":"Claim two temporary evidence",
+                    "content":"claimtwopayload unique temporary evidence body",
+                    "source_id":"claim-two-chunk",
+                    "claim_id":"claim-two",
+                    "temporary_payload":true
+                }),
+            ],
+        ).await.unwrap();
+        lease.record_claim_decision(
+            "claim-one",
+            &json!({"status":"supported","evidence_ids":["claim-one-chunk"],"retry_count":1}),
+        ).await.unwrap();
+        for kind in [WorkspaceIndex::Documents,WorkspaceIndex::Evidence,WorkspaceIndex::Metadata] {
+            lease.refresh(kind).await.unwrap();
+        }
+
+        assert!(!lease.search(WorkspaceIndex::Evidence,"claimonepayload",10).await.unwrap().is_empty());
+        assert!(!lease.search(WorkspaceIndex::Evidence,"claimtwopayload",10).await.unwrap().is_empty());
+        assert_eq!(lease.cleanup_claim_payload("claim-one").await.unwrap(),1);
+        for kind in [WorkspaceIndex::Documents,WorkspaceIndex::Evidence,WorkspaceIndex::Metadata] {
+            lease.refresh(kind).await.unwrap();
+        }
+
+        assert!(
+            lease.search(WorkspaceIndex::Evidence,"claimonepayload",10).await.unwrap().is_empty(),
+            "resolved Claim 1 temporary payload must be removed"
+        );
+        assert!(
+            !lease.search(WorkspaceIndex::Evidence,"claimtwopayload",10).await.unwrap().is_empty(),
+            "Claim 2 temporary payload must remain untouched"
+        );
+        assert!(
+            !lease.search(WorkspaceIndex::Documents,"canonical source preserved",10).await.unwrap().is_empty(),
+            "canonical Knowledge source must not be removed"
+        );
+        assert!(
+            !lease.search(WorkspaceIndex::Metadata,"claim verification decision",10).await.unwrap().is_empty(),
+            "compact decision ledger must survive payload cleanup"
+        );
+
+        drop(lease);
+        manager.cleanup_execution_after_delivery(&execution_id).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn elasticsearch_workspace_isolates_retrieves_and_cleans_execution_context() {
         if env::var("CRAI_ELASTICSEARCH_URL").is_err() {
             if env_flag("CRAI_ELASTICSEARCH_REQUIRED") {
