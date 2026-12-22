@@ -630,6 +630,21 @@ mod tests {
     }
 
     #[test]
+    fn no_evidence_claim_can_be_finalized_as_insufficient() {
+        let mut lifecycle =
+            EvidenceLifecycle::new(vec![claim()], ClaimLifecycleConfig::default()).unwrap();
+        let decision = lifecycle
+            .mark_insufficient_without_evidence(
+                "claim-1",
+                "No source evidence was available.",
+            )
+            .unwrap();
+        assert_eq!(decision.status, ClaimDecisionStatus::Insufficient);
+        assert_eq!(lifecycle.state("claim-1").unwrap(), ClaimLifecycleState::Conflict);
+        assert_eq!(lifecycle.finalize().unwrap().len(), 1);
+    }
+
+    #[test]
     fn finalization_requires_all_claims_to_have_decisions() {
         let first = claim();
         let second = Claim {
