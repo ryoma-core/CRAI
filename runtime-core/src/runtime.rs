@@ -375,7 +375,12 @@ impl RuntimeCore {
             .map_err(RuntimeError::Backend)?;
         // Re-read the backend allocator after the erase so reported occupancy
         // reflects the released sequence rather than a stale pre-eviction sample.
-        if let Ok(Some(observed)) = self.backend.kv_cache_snapshot(model_id).await {
+        if let Ok(Ok(Some(observed))) = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            self.backend.kv_cache_snapshot(model_id),
+        )
+        .await
+        {
             let _ = self.record_kv_cache_observation(
                 observed.capacity_bytes,
                 observed.occupied_bytes_estimate,
@@ -882,11 +887,14 @@ impl RuntimeCore {
         // protected by the in-flight guard. Telemetry failure must not fail a
         // completed generation request.
         let kv_observation = if generation.is_ok() && self.backend.capabilities().kv_cache_telemetry {
-            self.backend
-                .kv_cache_snapshot(&queued.model_id)
-                .await
-                .ok()
-                .flatten()
+            tokio::time::timeout(
+                std::time::Duration::from_secs(2),
+                self.backend.kv_cache_snapshot(&queued.model_id),
+            )
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
         } else {
             None
         };
