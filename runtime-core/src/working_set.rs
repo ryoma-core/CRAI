@@ -293,7 +293,11 @@ impl RequestWorkingSet {
 
         match self.try_reserve_memory(len) {
             Ok(()) => {
-                let descriptor = BufferDescriptor { id, len_bytes: len, storage: BufferStorage::Memory };
+                let descriptor = BufferDescriptor {
+                    id,
+                    len_bytes: len,
+                    storage: BufferStorage::Memory,
+                };
                 self.buffers.push(StoredBuffer {
                     descriptor,
                     data: BufferData::Memory(bytes.into_owned()),
@@ -434,14 +438,15 @@ impl RequestWorkingSet {
 
         let path = root.join(format!(
             "request-{}-buffer-{}-spill-{}.tmp",
-            self.request_id,
-            id,
-            spill_id
+            self.request_id, id, spill_id
         ));
         let mut created_by_request = false;
         let write_result = (|| -> io::Result<()> {
             fs::create_dir_all(&root)?;
-            let mut file = OpenOptions::new().write(true).create_new(true).open(&path)?;
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)?;
             created_by_request = true;
             file.write_all(bytes)?;
             file.flush()?;
@@ -464,8 +469,7 @@ impl RequestWorkingSet {
             if cleanup_succeeded {
                 state.spill_reserved_bytes = state.spill_reserved_bytes.saturating_sub(len);
             } else {
-                state.orphaned_spill_bytes =
-                    state.orphaned_spill_bytes.saturating_add(len);
+                state.orphaned_spill_bytes = state.orphaned_spill_bytes.saturating_add(len);
             }
             return Err(WorkingSetError::Io(error));
         }
@@ -474,7 +478,11 @@ impl RequestWorkingSet {
             .spill_used_bytes
             .checked_add(len)
             .ok_or(WorkingSetError::ArithmeticOverflow)?;
-        let descriptor = BufferDescriptor { id, len_bytes: len, storage: BufferStorage::Spill };
+        let descriptor = BufferDescriptor {
+            id,
+            len_bytes: len,
+            storage: BufferStorage::Spill,
+        };
         self.buffers.push(StoredBuffer {
             descriptor,
             data: BufferData::Spill(path),
@@ -492,14 +500,18 @@ impl RequestWorkingSet {
         for buffer in &self.buffers {
             if let BufferData::Spill(path) = &buffer.data {
                 match fs::remove_file(path) {
-                    Ok(()) => removed_spill_bytes =
-                        removed_spill_bytes.saturating_add(buffer.descriptor.len_bytes),
+                    Ok(()) => {
+                        removed_spill_bytes =
+                            removed_spill_bytes.saturating_add(buffer.descriptor.len_bytes)
+                    }
                     Err(error) if error.kind() == io::ErrorKind::NotFound => {
                         removed_spill_bytes =
                             removed_spill_bytes.saturating_add(buffer.descriptor.len_bytes)
                     }
-                    Err(_) => orphaned_spill_bytes =
-                        orphaned_spill_bytes.saturating_add(buffer.descriptor.len_bytes),
+                    Err(_) => {
+                        orphaned_spill_bytes =
+                            orphaned_spill_bytes.saturating_add(buffer.descriptor.len_bytes)
+                    }
                 }
             }
         }
@@ -507,12 +519,15 @@ impl RequestWorkingSet {
         // Drop owned RAM before making its quota available to another request.
         self.buffers.clear();
         let mut state = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
-        state.memory_reserved_bytes =
-            state.memory_reserved_bytes.saturating_sub(self.memory_used_bytes);
-        state.spill_reserved_bytes =
-            state.spill_reserved_bytes.saturating_sub(removed_spill_bytes);
-        state.orphaned_spill_bytes =
-            state.orphaned_spill_bytes.saturating_add(orphaned_spill_bytes);
+        state.memory_reserved_bytes = state
+            .memory_reserved_bytes
+            .saturating_sub(self.memory_used_bytes);
+        state.spill_reserved_bytes = state
+            .spill_reserved_bytes
+            .saturating_sub(removed_spill_bytes);
+        state.orphaned_spill_bytes = state
+            .orphaned_spill_bytes
+            .saturating_add(orphaned_spill_bytes);
         state.active_requests = state.active_requests.saturating_sub(1);
         self.closed = true;
     }
@@ -548,7 +563,10 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!("crai-working-set-test-{}-{nonce}", std::process::id()))
+        std::env::temp_dir().join(format!(
+            "crai-working-set-test-{}-{nonce}",
+            std::process::id()
+        ))
     }
 
     #[test]
