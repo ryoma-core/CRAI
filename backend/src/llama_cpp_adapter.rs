@@ -1070,6 +1070,14 @@ mod tests {
         assert!(!capabilities.continuous_batching);
         assert!(!capabilities.paged_kv_cache);
         assert!(!capabilities.kv_cache_telemetry);
+        assert!(capabilities.prefix_cache);
         assert!(!capabilities.structured_output);
+
+        adapter
+            .kv_telemetry_models
+            .write()
+            .unwrap()
+            .insert("instrumented-model".into());
+        assert!(adapter.capabilities().kv_cache_telemetry);
     }
 }
