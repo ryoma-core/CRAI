@@ -63,6 +63,11 @@ pub enum RuntimeError {
     Scheduler(SchedulerError),
     ModelNotReady(String),
     ModelBusy(String),
+    ContextBudgetExceeded {
+        prompt_tokens: u32,
+        max_new_tokens: u32,
+        context_tokens: u32,
+    },
     DuplicateRequestId(String),
     CancellationUnsupported,
     QueuePayloadMissing,
@@ -76,6 +81,12 @@ impl std::fmt::Display for RuntimeError {
             Self::Scheduler(error) => write!(f, "scheduler error: {error}"),
             Self::ModelNotReady(id) => write!(f, "model is not ready: {id}"),
             Self::ModelBusy(id) => write!(f, "model has queued or running requests: {id}"),
+            Self::ContextBudgetExceeded { prompt_tokens, max_new_tokens, context_tokens } => write!(
+                f,
+                "context requires {} tokens but model window is {}",
+                u64::from(*prompt_tokens) + u64::from(*max_new_tokens),
+                context_tokens
+            ),
             Self::DuplicateRequestId(id) => write!(f, "request ID is already active: {id}"),
             Self::CancellationUnsupported => f.write_str("backend does not support in-flight cancellation"),
             Self::QueuePayloadMissing => f.write_str("scheduler ticket has no matching runtime request payload"),
@@ -272,6 +283,17 @@ impl RuntimeCore {
     ) -> Result<RequestTicket, RuntimeError> {
         let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
         let model = self.lifecycle.snapshot(&model_id)?;
+        if let Some(context) = context.as_ref() {
+            let prompt_tokens = context.summary().prompt_tokens_estimated;
+            let required_tokens = u64::from(prompt_tokens) + u64::from(request.max_new_tokens);
+            if required_tokens > u64::from(model.context_tokens) {
+                return Err(RuntimeError::ContextBudgetExceeded {
+                    prompt_tokens,
+                    max_new_tokens: request.max_new_tokens,
+                    context_tokens: model.context_tokens,
+                });
+            }
+        }
         if !matches!(model.state, ModelState::Ready { .. }) {
             return Err(RuntimeError::ModelNotReady(model_id));
         }
