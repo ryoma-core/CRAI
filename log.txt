@@ -1070,3 +1070,18 @@ Date: 2026-12-18
 - Updated `rust-toolchain.toml` from Rust `1.100.0` to `1.100.1`, matching the compiler/rustfmt release that the previous formatting remediation used and that CI had installed.
 - Pinned the workflow action from floating `stable` to `dtolnay/rust-toolchain@1.100.1`. Cargo and rustfmt now resolve to the same explicit version instead of installing 1.100.1 and then silently selecting the repository's 1.100.0 override.
 - This is a deterministic toolchain-alignment fix; it does not claim that formatting, compilation, tests, or Clippy have passed. The push-triggered Windows workflow must verify the result.
+
+
+## Claim-level Evidence-Backed Dual Check state machine (2026-12-22)
+
+- Added `runtime-core/src/verification.rs` as a backend-neutral, deterministic verification policy/state-machine module. Retrieval adapters, KB/Set database access, and model invocation remain outside Runtime Core; this module does not pretend to implement an Evidence Hunter agent or semantic entailment model.
+- Added explicit stages: Draft -> GatherEvidence -> CrossCheck -> Retry -> GatherEvidence, with Finalize available after a completed cross-check.
+- Added per-claim `Supported`, `Contradicted`, `Conditional`, and `Insufficient` results. A whole answer is not collapsed into a single Boolean.
+- Added source-family independence accounting. Multiple chunks/documents from the same source family count as one independent source; the default policy requires two independent supporting source families before marking a claim Supported.
+- Added contradiction and scope-mismatch handling. Mixed support/contradiction is Conditional; scoped support without matching claim scope is Conditional; contradiction without support is Contradicted.
+- Added `SearchExclusions`: previously seen chunks are hard-excluded, document IDs are a soft diversity hint only, and rejected claim IDs are retained for retry diagnostics. Different chunks from the same document remain eligible.
+- Added bounded retry bookkeeping with a configurable maximum (default 2), evidence/claim reference validation, duplicate evidence protection, and stage-transition checks.
+- Added unit tests for independent-source counting, same-document alternate-chunk eligibility, contradictory evidence, retry limits, and unknown claim references.
+- Exported the public verification contracts from `lib.rs`.
+- Important boundary: Runtime Core can validate evidence identity/linkage and apply deterministic policy, but it cannot prove semantic entailment, source independence truth, or version-scope correctness from strings alone. The future Evidence Hunter/CrossCheck adapters must supply provenance-backed records and assessments; those assessments remain untrusted inputs. No KB Sync, database, or model runtime was started or modified.
+- Windows CI is required to verify formatting, compilation, tests, and Clippy. No test pass is claimed before that run completes.
