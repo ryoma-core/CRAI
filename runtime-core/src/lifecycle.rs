@@ -63,7 +63,10 @@ impl std::fmt::Display for LifecycleError {
             Self::UnknownModel(id) => write!(f, "unknown model: {id}"),
             Self::ModelAlreadyReady(id) => write!(f, "model is already ready: {id}"),
             Self::ModelNotReady(id) => write!(f, "model is not ready: {id}"),
-            Self::ReconciliationRequired(id) => write!(f, "model residency is uncertain; unload/reconcile it before loading: {id}"),
+            Self::ReconciliationRequired(id) => write!(
+                f,
+                "model residency is uncertain; unload/reconcile it before loading: {id}"
+            ),
             Self::OperationInProgress(id) => {
                 write!(f, "model operation is already in progress: {id}")
             }
