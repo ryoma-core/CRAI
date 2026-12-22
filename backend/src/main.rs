@@ -7981,6 +7981,8 @@ async fn start_runtime_core_chat(
     let (event_sender, event_receiver) = tokio::sync::mpsc::unbounded_channel();
     let (stats_sender, stats_receiver) = tokio::sync::oneshot::channel();
     let runtime = state.runtime_core.clone();
+    let runtime_adapter = state.runtime_http_adapter.clone();
+    let runtime_model_id = model_id.to_owned();
     tokio::spawn(async move {
         let mut sink = RuntimeCoreChannelSink {
             sender: event_sender.clone(),
@@ -7994,6 +7996,16 @@ async fn start_runtime_core_chat(
                     .map(|(_, stats)| stats)
                     .ok_or_else(|| "RuntimeCore request ticket was not queued".to_string())
             });
+        if result.is_ok() {
+            if let Ok(Some(kv)) = runtime_adapter.native_kv_telemetry(&runtime_model_id).await {
+                let _ = runtime.record_kv_cache_observation(
+                    kv.capacity_bytes,
+                    kv.used_bytes,
+                    kv.occupied_cells,
+                    kv.total_cells,
+                );
+            }
+        }
         if let Err(error) = &result {
             let _ = event_sender.send(Err(error.clone()));
         }
