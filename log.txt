@@ -1413,3 +1413,15 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Aligned the branch workflow with the repository's existing backend Clippy policy: `-W clippy::all`. This keeps Clippy diagnostics enabled while preventing unrelated legacy warnings from blocking the targeted regression and E2E validation.
 - Important: this does not claim that all Clippy warnings have been cleaned. The warning backlog remains technical debt and should be addressed in dedicated, behavior-preserving cleanup batches.
 - Fresh CI validation is pending. Master was not modified. No Knowledge Sync or canonical Knowledge data operation was performed.
+
+
+## 2026-12-22 Runtime Core KV backing ownership completion pass
+
+- Audited the current Runtime Core module boundaries and confirmed that KvCachePool previously tracked only logical block ownership; it did not own a backend allocation. This was an explicit limitation in its constructor documentation.
+- Added KvBackingAllocator and KvBackingAllocation contracts so a concrete inference adapter can allocate actual KV storage and transfer ownership to the pool.
+- Added checked total-capacity arithmetic, provider error propagation, exact allocation-size validation, and backing_allocated_bytes reporting. The backing allocation is retained by the pool inner Arc and therefore remains alive while any sequence lease retains the pool.
+- Preserved the metadata-only constructor and made its physical backing report explicitly zero; this avoids misrepresenting logical reservations as actual VRAM/RAM.
+- Added regression tests for backend-backed allocation lifetime, reported capacity, size mismatch rejection, and metadata-only behavior.
+- Exported the new contracts from the crate root.
+- Commits: c5c95adebcc121b1163f1f9ce1a897c397d3bc4c, 07f7a9915edfcbcaab0ea09d5030b5a200172e72, 0c5584488c2af335b4be6c6fe888e253f9d7cffb.
+- Validation: pending Runtime Core CI. No concrete llama.cpp/CUDA KV allocator is claimed; that remains adapter work.
