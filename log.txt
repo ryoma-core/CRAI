@@ -1085,3 +1085,12 @@ Date: 2026-12-18
 - Exported the public verification contracts from `lib.rs`.
 - Important boundary: Runtime Core can validate evidence identity/linkage and apply deterministic policy, but it cannot prove semantic entailment, source independence truth, or version-scope correctness from strings alone. The future Evidence Hunter/CrossCheck adapters must supply provenance-backed records and assessments; those assessments remain untrusted inputs. No KB Sync, database, or model runtime was started or modified.
 - Windows CI is required to verify formatting, compilation, tests, and Clippy. No test pass is claimed before that run completes.
+
+
+## Evidence verification implementation and Windows formatting follow-up (2026-12-22)
+
+- Added the initial Runtime Core claim-verification state machine in `runtime-core/src/verification.rs` and exported its public contracts from `lib.rs`.
+- The first Windows validation runs after the Rust 1.100.1 pin still failed at `cargo fmt --check`; the formatter was now consistent, but the earlier broad formatting remediation had not actually covered every rustfmt hunk. Tests and Clippy remained skipped in those runs.
+- Used the exact Windows CI rustfmt diff output to apply formatter changes to the affected existing Runtime Core files. The remaining reported files are being corrected from the pinned formatter output rather than by changing runtime semantics.
+- Current follow-up Windows CI run: #64 (run ID `50954778626`), head commit `7711e8f607f2587b0d13f63b99821dc69b72ecb3`; status was in progress at the time of this log entry. Formatting/test/Clippy results are not yet confirmed.
+- No Linux build/test was run. Master remains the comparison base and has not been directly modified.
