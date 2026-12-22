@@ -4,7 +4,7 @@ use crazy_ai_runtime_core::{
 };
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::{sync::RwLock, time::Instant};
+use std::{sync::RwLock, time::{Duration, Instant}};
 
 /// OpenAI-compatible HTTP adapter for a llama.cpp server/router.
 ///
@@ -30,6 +30,36 @@ impl LlamaCppHttpAdapter {
 
     fn endpoint(&self, path: &str) -> String {
         format!("{}{path}", self.base_url)
+    }
+
+    async fn wait_for_model_state(&self, model_id: &str, loaded: bool) -> Result<(), BackendError> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
+        loop {
+            let response = self.client.get(self.endpoint("/models"))
+                .timeout(Duration::from_secs(10)).send().await
+                .map_err(|error| BackendError::new(format!("llama.cpp model status request failed: {error}")))?;
+            let response = Self::ensure_success(response, "model status").await?;
+            let body: Value = response.json().await
+                .map_err(|error| BackendError::new(format!("invalid llama.cpp /models response: {error}")))?;
+            let entry = body.get("data").and_then(Value::as_array)
+                .and_then(|models| models.iter().find(|item| item.get("id").and_then(Value::as_str) == Some(model_id)))
+                .ok_or_else(|| BackendError::new(format!("model '{model_id}' was not discovered by llama.cpp /models")))?;
+            let status = entry.get("status").ok_or_else(|| BackendError::new(format!("model '{model_id}' has no status")))?;
+            if status.get("failed").and_then(Value::as_bool) == Some(true) {
+                return Err(BackendError::new(format!("llama.cpp model '{model_id}' entered failed state")));
+            }
+            let value = status.get("value").and_then(Value::as_str)
+                .ok_or_else(|| BackendError::new(format!("model '{model_id}' status has no value")))?;
+            if loaded && value == "loaded" { return Ok(()); }
+            if !loaded && matches!(value, "unloaded" | "sleeping") { return Ok(()); }
+            if matches!(value, "failed" | "incomplete") {
+                return Err(BackendError::new(format!("llama.cpp model '{model_id}' entered terminal state '{value}'")));
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(BackendError::new(format!("timed out waiting for model '{model_id}' residency transition")));
+            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
     }
 
     async fn ensure_success(
@@ -64,10 +94,12 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                 .client
                 .post(self.endpoint("/models/load"))
                 .json(&json!({ "model": model.model_id }))
+                .timeout(Duration::from_secs(180))
                 .send()
                 .await
                 .map_err(|error| BackendError::new(format!("llama.cpp model load failed: {error}")))?;
             Self::ensure_success(response, "model load").await?;
+            self.wait_for_model_state(&model.model_id, true).await?;
             *self.loaded_model.write().map_err(|_| BackendError::new("loaded model state lock poisoned"))? = Some(model.model_id.clone());
             Ok(())
         })
@@ -82,10 +114,12 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                 .client
                 .post(self.endpoint("/models/unload"))
                 .json(&json!({ "model": model_id }))
+                .timeout(Duration::from_secs(180))
                 .send()
                 .await
                 .map_err(|error| BackendError::new(format!("llama.cpp model unload failed: {error}")))?;
             Self::ensure_success(response, "model unload").await?;
+            self.wait_for_model_state(model_id, false).await?;
             let mut loaded = self.loaded_model.write().map_err(|_| BackendError::new("loaded model state lock poisoned"))?;
             if loaded.as_deref() == Some(model_id) { *loaded = None; }
             Ok(())
@@ -119,6 +153,7 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                     "temperature": request.temperature,
                     "stream": false
                 }))
+                .timeout(Duration::from_secs(300))
                 .send()
                 .await
                 .map_err(|error| BackendError::new(format!("llama.cpp generation failed: {error}")))?;
