@@ -4,7 +4,11 @@ use std::{
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ConversationClass { InteractiveChat, SideRequest, AgentTask }
+pub enum ConversationClass {
+    InteractiveChat,
+    SideRequest,
+    AgentTask,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ConversationSlotConfig {
