@@ -1888,42 +1888,77 @@ impl WorkspaceManager {
         Ok(())
     }
 
-    async fn delete_workspace(&self, workspace_id: &str) -> Result<usize, String> {
+
+    /// Delete temporary records for a single claim without touching the
+    /// canonical Knowledge corpus or records belonging to another claim.
+    /// The caller must provide a claim id created by this execution.
+    async fn delete_claim_records(
+        &self,
+        workspace_id: &str,
+        claim_id: &str,
+    ) -> Result<usize, String> {
         if !self.is_enabled() {
             return Ok(0);
         }
+        validate_workspace_scope_id(workspace_id, "workspace_id")?;
+        validate_workspace_scope_id(claim_id, "claim_id")?;
         let mut deleted = 0usize;
-        for kind in WORKSPACE_INDEX_KINDS {
+        // The compact verification ledger is intentionally stored in Metadata
+        // and is not part of this payload cleanup.
+        for kind in [
+            WorkspaceIndex::Documents,
+            WorkspaceIndex::Evidence,
+            WorkspaceIndex::Problems,
+            WorkspaceIndex::AgentResults,
+            WorkspaceIndex::Reasoning,
+            WorkspaceIndex::Relationships,
+        ] {
             let url = self.url(&format!(
-                "{}/_delete_by_query?conflicts=proceed&refresh=true",
+                "{}/_delete_by_query?conflicts=proceed&refresh=true&max_docs=500",
                 self.index_name(kind)
             ))?;
             let response = self
                 .authenticated(self.client.post(&url))
                 .json(&json!({
-                    "query": { "term": { "workspace_id": workspace_id } }
+                    "query": {
+                        "bool": {
+                            "filter": [
+                                { "term": { "workspace_id": workspace_id } },
+                                { "term": { "claim_id": claim_id } },
+                                { "term": { "temporary_payload": true } }
+                            ]
+                        }
+                    }
                 }))
                 .send()
                 .await
-                .map_err(|error| format!("Workspace cleanup request failed: {error}"))?;
+                .map_err(|error| format!("Claim workspace cleanup request failed: {error}"))?;
             let status = response.status();
-            let payload: Value = response
-                .json()
-                .await
-                .map_err(|error| format!("Workspace cleanup response was invalid: {error}"))?;
+            let payload = read_json_response_limited(
+                response,
+                MAX_WORKSPACE_RESPONSE_BYTES,
+                "claim cleanup",
+            )
+            .await?;
             if !status.is_success() {
                 return Err(format!(
-                    "Workspace cleanup failed for {}: HTTP {status}: {payload}",
+                    "Claim workspace cleanup failed for {}: HTTP {status}: {payload}",
                     kind.suffix()
                 ));
             }
-            deleted += payload.get("deleted").and_then(Value::as_u64).unwrap_or(0) as usize;
+            if payload.get("failures").and_then(Value::as_array).is_some_and(|items| !items.is_empty()) {
+                return Err(format!(
+                    "Claim workspace cleanup had partial failures for {}: {payload}",
+                    kind.suffix()
+                ));
+            }
+            deleted = deleted.saturating_add(
+                payload.get("deleted").and_then(Value::as_u64).unwrap_or(0) as usize,
+            );
         }
         Ok(deleted)
     }
 
-    /// Convert expired orphan workspaces into fenced cleanup requests. Never
-    /// bulk-delete a workspace while an Agent task or enqueue reservation is active.
     pub async fn reclaim_expired(&self) -> Result<usize, String> {
         if !self.is_enabled() {
             return Ok(0);
