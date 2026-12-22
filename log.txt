@@ -1563,3 +1563,9 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Updated RUNTIME_CORE_GAP_AUDIT.md to reflect model-aware multi-model llama.cpp dispatch and dispatch-time conversation slot ownership.
 - Explicitly retained the production integration boundary: Backend chat traffic is not yet routed through RuntimeCore, and existing RuntimeManager failover/distributed admission must remain authoritative during integration.
 - CI remains skipped as requested.
+
+## Model-routing regression coverage
+
+- Added a RuntimeCore regression test that loads two model identities into one backend, queues requests for both, and asserts each dispatch reaches the matching model ID.
+- The test backend deliberately fails if the legacy model-agnostic generate method is used, so it detects accidental fallback to ambiguous routing.
+- The test is authored but not executed because CI and local validation remain skipped by instruction.
