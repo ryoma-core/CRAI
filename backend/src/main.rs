@@ -10761,7 +10761,8 @@ async fn chat(
             "prompt_ms": stats.prefill_duration.as_secs_f64() * 1000.0,
             "predicted_ms": stats.decode_duration.as_secs_f64() * 1000.0,
             "predicted_n": stats.generated_tokens,
-            "predicted_per_second": llm_tokens_per_second
+            "predicted_per_second": (stats.decode_duration.as_secs_f64() > 0.0)
+                .then_some(stats.generated_tokens as f64 / stats.decode_duration.as_secs_f64())
         }
     });
 
