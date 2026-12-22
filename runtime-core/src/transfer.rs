@@ -310,6 +310,10 @@ fn snapshot_state(state: &State) -> TransferSnapshot {
                 snapshot.host_to_device_bytes =
                     snapshot.host_to_device_bytes.saturating_add(record.bytes)
             }
+            TransferDirection::DeviceToHost => {
+                snapshot.device_to_host_bytes =
+                    snapshot.device_to_host_bytes.saturating_add(record.bytes)
+            }
         }
     }
     snapshot
