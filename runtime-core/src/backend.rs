@@ -164,6 +164,12 @@ pub trait InferenceBackend: Send + Sync {
     /// Must be idempotent: success means the backend confirms the model is absent,
     /// including when a previous load/unload operation left residency uncertain.
     fn unload<'a>(&'a self, model_id: &'a str) -> BackendFuture<'a, ()>;
+    /// Registers a model that an external lifecycle owner has already loaded.
+    /// Implementations should verify residency before returning success.
+    fn adopt_loaded_model<'a>(&'a self, _model: &'a ModelSpec) -> BackendFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
     fn generate<'a>(
         &'a self,
         request: GenerationRequest,
