@@ -114,15 +114,18 @@ index 0000000..0000000 100644
 +    }
 +
  private:
-@@ -5892,8 +5925,10 @@
+@@ -5892,8 +5925,11 @@
++        json props;
          if (queue_tasks.is_sleeping()) {
              std::unique_lock<std::mutex> lock(mutex_cache);
-             res->ok(cached_props);
+-            res->ok(cached_props);
++            props = cached_props;
          } else {
 -            res->ok(get_res_props(*meta, params, false));
-+            json props = get_res_props(*meta, params, false);
-+            props["crai_native_telemetry"] = ctx_server.get_crai_native_telemetry();
-+            res->ok(props);
++            props = get_res_props(*meta, params, false);
          }
++        // Export the live allocator snapshot for idle and active contexts alike.
++        props["crai_native_telemetry"] = ctx_server.get_crai_native_telemetry();
++        res->ok(props);
          return res;
      };
