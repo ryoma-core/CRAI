@@ -102,7 +102,6 @@ use axum::{
     routing::{get, post, put},
     Json, Router,
 };
-use futures_util::StreamExt;
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -10765,6 +10764,7 @@ async fn chat(
                                     metrics_guard,
                                     lease_guard,
                                     ticket_guard,
+                                    stats_receiver,
                                     2,
                                 ),
                             ))
