@@ -1829,3 +1829,11 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Compiler errors E0599: `KvCacheError::InvalidSequenceId`, `DuplicateSequenceId`, and `SequencePoolMismatch` were referenced by the new sequence ownership/runtime checks but were not actually added to the enum. The earlier text replacement missed the enum because rustfmt had expanded `InvalidBlockId` into a multiline variant; the call sites and tests were committed without the enum additions.
 - Fix: added all three variants and their Display implementations in `runtime-core/src/kv_cache.rs`. Fix commit `ac03fad865b59fd61335f731425c4312348c4780` (`[skip ci]`).
 - The Elasticsearch E2E job from the same run is still being monitored; it shares the same Backend crate compile path and may report the same compile failure rather than an Elasticsearch assertion failure.
+
+
+## KV Cache allocator compile fix and sampling latency hardening (2026-12-22)
+
+- The Backend Windows test target and Elasticsearch claim cleanup E2E in run `51011938252` both failed before test execution due the missing `KvCacheError` variants recorded above. The Elasticsearch job therefore did not reach an Elasticsearch assertion; it failed while compiling the same RuntimeCore dependency.
+- Added `InvalidSequenceId`, `DuplicateSequenceId`, and `SequencePoolMismatch` to the actual formatted enum plus Display arms. This resolves the observed E0599 references; a fresh CI run is required to reveal any subsequent issues.
+- Bounded best-effort physical KV telemetry sampling after successful generation and after explicit slot eviction to 2 seconds. Telemetry timeout/failure is ignored and cannot turn a completed generation or eviction into a request failure or introduce an unbounded response delay.
+- Latest source fix: `15fad8b9411befbcc5517581178c62a69a933088` (`[skip ci]`). The next push is the fresh item-2 validation run.
