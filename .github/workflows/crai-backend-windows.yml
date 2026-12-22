@@ -12,6 +12,10 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: crai-backend-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   backend-windows:
     name: Backend Windows format, tests, and Clippy
