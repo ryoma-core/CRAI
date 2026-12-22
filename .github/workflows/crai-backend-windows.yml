@@ -1,0 +1,102 @@
+name: CRAI Backend and Elasticsearch CI
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - crazy-ai/runtime-core
+    paths:
+      - "backend/**"
+      - "runtime-core/**"
+      - "third_party/patches/llama.cpp/**"
+      - "third_party/llama.cpp.lock.json"
+      - "scripts/Build-CraiLlamaCpp.ps1"
+      - "scripts/Test-CraiKvRuntime.ps1"
+      - ".github/workflows/crai-backend-windows.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: crai-backend-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-windows:
+    name: Backend Windows format, tests, and Clippy
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            backend -> target
+      - name: Apply Rust formatting
+        run: cargo fmt --manifest-path backend/Cargo.toml
+      - name: Commit formatting corrections
+        shell: bash
+        run: |
+          if ! git diff --quiet -- backend/src; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add backend/src
+            git commit -m "style(backend): apply rustfmt"
+            git fetch origin "${GITHUB_REF_NAME}"
+            if git rebase "origin/${GITHUB_REF_NAME}"; then
+              git push origin "HEAD:${GITHUB_REF_NAME}" || echo "Formatting push skipped because another CI run updated the branch."
+            else
+              git rebase --abort || true
+              echo "Formatting push skipped because concurrent source changes prevented a clean rebase."
+            fi
+          fi
+      - name: Verify Rust formatting
+        run: cargo fmt --manifest-path backend/Cargo.toml -- --check
+      - name: Backend tests
+        run: cargo test --manifest-path backend/Cargo.toml --locked -- --test-threads=1
+      - name: Backend Clippy
+        run: cargo clippy --manifest-path backend/Cargo.toml --all-targets --locked -- -W clippy::all
+
+  elasticsearch-e2e:
+    name: Elasticsearch claim lifecycle E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    services:
+      elasticsearch:
+        image: docker.elastic.co/elasticsearch/elasticsearch:8.17.0
+        env:
+          discovery.type: single-node
+          xpack.security.enabled: "false"
+          ES_JAVA_OPTS: "-Xms512m -Xmx512m"
+        ports:
+          - 9200:9200
+        options: >-
+          --health-cmd "curl -fsS 'http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=1s' || exit 1"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 30
+    env:
+      CRAI_ELASTICSEARCH_URL: http://localhost:9200
+      CRAI_ELASTICSEARCH_REQUIRED: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            backend -> target
+      - name: Run Elasticsearch claim cleanup E2E
+        run: cargo test --manifest-path backend/Cargo.toml --locked claim_scoped_cleanup_preserves_other_claim_canonical_source_and_ledger -- --nocapture
+      - name: Run unresolved conflict retention E2E
+        run: cargo test --manifest-path backend/Cargo.toml --locked unresolved_claim_payload_survives_delivery_ack_until_ttl -- --nocapture
+      - name: Run Maker Checker Elasticsearch E2E
+        run: cargo test --manifest-path backend/Cargo.toml --locked dual_check_e2e_maker_checker_crosscheck_and_cleanup -- --nocapture
