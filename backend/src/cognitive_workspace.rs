@@ -2397,27 +2397,6 @@ fn unix_time_ms() -> i64 {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn claim_cleanup_query_is_workspace_claim_and_temporary_payload_scoped() {
-        let query = json!({
-            "bool": {
-                "filter": [
-                    { "term": { "workspace_id": "workspace-1" } },
-                    { "term": { "claim_id": "claim-1" } },
-                    { "term": { "temporary_payload": true } }
-                ]
-            }
-        });
-        let filters = query.pointer("/bool/filter").unwrap().as_array().unwrap();
-        assert_eq!(filters.len(), 3);
-        assert_eq!(filters[0]["term"]["workspace_id"], "workspace-1");
-        assert_eq!(filters[1]["term"]["claim_id"], "claim-1");
-        assert_eq!(filters[2]["term"]["temporary_payload"], true);
-        assert_ne!(filters[1]["term"]["claim_id"], "claim-2");
-    }
-
-    use super::*;
-
-    #[test]
     fn search_response_buffer_never_exceeds_its_byte_budget() {
         let mut buffer = Vec::new();
         assert!(append_bounded_response_chunk(&mut buffer, b"abc", 3));
