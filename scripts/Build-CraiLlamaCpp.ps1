@@ -27,7 +27,7 @@ if ($LASTEXITCODE -ne 0 -or $head -ne $lock.commit) { throw "llama.cpp revision 
 foreach ($patch in $lock.patch_series) {
     $patchPath = Join-Path $repositoryRoot $patch.path
     if (-not (Test-Path -LiteralPath $patchPath)) { throw "Missing CRAI patch: $patchPath" }
-    git -C $sourceDirectory apply --reverse --check $patchPath 2>$null
+    git -C $sourceDirectory apply --reverse --check $patchPath *> $null
     if ($LASTEXITCODE -eq 0) { Write-Host "Already applied: $($patch.path)"; continue }
     git -C $sourceDirectory apply --check $patchPath
     if ($LASTEXITCODE -ne 0) { throw "Patch does not apply cleanly: $($patch.path)" }
