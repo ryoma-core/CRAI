@@ -521,6 +521,9 @@ pub async fn verify_completed_answer(
                     &decision,
                 )
                 .map_err(|error| format!("final decision validation failed: {error}"))?;
+                lifecycle
+                    .finalize()
+                    .map_err(|error| format!("resolved claim finalization failed: {error}"))?;
                 workspace
                     .record_claim_decision(
                         &claim.claim_id,
@@ -546,6 +549,16 @@ pub async fn verify_completed_answer(
             query=format!("{} Find additional independent sources and resolve conflicting evidence; avoid previously seen chunks.",claim.text);
         }
         if let Some(decision) = final_decision {
+            if !evidence.is_empty()
+                && !matches!(
+                    decision.status,
+                    ClaimDecisionStatus::Supported | ClaimDecisionStatus::Contradicted
+                )
+            {
+                lifecycle
+                    .finalize()
+                    .map_err(|error| format!("claim finalization failed: {error}"))?;
+            }
             if !matches!(
                 decision.status,
                 ClaimDecisionStatus::Supported | ClaimDecisionStatus::Contradicted
@@ -553,7 +566,10 @@ pub async fn verify_completed_answer(
                 workspace
                     .record_claim_decision(
                         &claim.claim_id,
-                        &serde_json::to_value(&decision).map_err(|e| e.to_string())?,
+                        &json!({
+                            "decision":decision,
+                            "trace":trace[claim_trace_start..].to_vec()
+                        }),
                     )
                     .await?;
             }
