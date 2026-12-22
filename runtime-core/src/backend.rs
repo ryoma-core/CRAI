@@ -83,7 +83,9 @@ impl ChatMessage {
             )));
         }
         if self.content.trim().is_empty() && self.raw_json.trim().is_empty() {
-            return Err(BackendError::new("chat message content or raw_json must not be empty"));
+            return Err(BackendError::new(
+                "chat message content or raw_json must not be empty",
+            ));
         }
         Ok(())
     }
