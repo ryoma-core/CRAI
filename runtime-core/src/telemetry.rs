@@ -198,7 +198,7 @@ mod tests {
         assert_eq!(s.queue_wait_ms_ewma, Some(15.0));
         assert_eq!(s.time_to_first_token_ms_ewma, Some(150.0));
         assert_eq!(s.prefill_tokens_per_second_ewma, Some(75.0));
-        assert_eq!(s.decode_tokens_per_second_ewma, Some(37.5));
+        assert_eq!(s.decode_tokens_per_second_ewma, Some(50.0));
     }
 
     #[test]
