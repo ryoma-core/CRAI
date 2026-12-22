@@ -1344,3 +1344,17 @@ No claim is made that WP3-WP8 are complete.
   Both were corrected; the current run is the first full backend/ES validation after the corrections and expanded retry/finalization tests.
 
 No Knowledge Sync was started and no canonical Knowledge data was modified.
+
+
+## Unresolved conflict retention after delivery ACK (2026-12-22)
+
+- Updated deferred Workspace cleanup so a delivery ACK no longer deletes unresolved claim evidence immediately.
+- When the workspace is closing and its Metadata ledger contains Conditional/Insufficient claims, cleanup now:
+  - retains only temporary payloads for those unresolved claim IDs;
+  - prunes canonical source snapshots and unrelated Documents/Evidence/Reasoning/AgentResults/Problems/Relationships records;
+  - preserves the workspace-created record and compact claim decision ledger;
+  - marks the workspace `conflict_retained` and clears the delivery cleanup request.
+- The retained workspace is not admitted for new work and is still removed by the normal lease TTL reclaimer. If the TTL has already expired, normal full deletion proceeds.
+- Added Elasticsearch E2E coverage `unresolved_claim_payload_survives_delivery_ack_until_ttl` and added it to the backend CI workflow.
+- Claim cleanup and conflict-retention pruning both use finite 500-document batches with an eight-batch ceiling; exhausting the ceiling returns an explicit error rather than looping indefinitely.
+- Latest Backend/Elasticsearch CI run: `50975000104`, SHA `7cfbb8de255a86c8de7b86f3518210838ae5da0c`, queued at log time. Runtime Core CI for the same SHA is running.
