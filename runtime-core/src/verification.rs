@@ -126,7 +126,10 @@ impl Default for VerificationPolicy {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum VerificationError {
     InvalidInput(String),
-    InvalidStage { expected: VerificationStage, actual: VerificationStage },
+    InvalidStage {
+        expected: VerificationStage,
+        actual: VerificationStage,
+    },
     UnknownClaim(String),
     UnknownEvidence(String),
     DuplicateEvidence(String),
@@ -139,13 +142,18 @@ impl std::fmt::Display for VerificationError {
         match self {
             Self::InvalidInput(message) => write!(f, "invalid verification input: {message}"),
             Self::InvalidStage { expected, actual } => {
-                write!(f, "verification stage mismatch: expected {expected:?}, got {actual:?}")
+                write!(
+                    f,
+                    "verification stage mismatch: expected {expected:?}, got {actual:?}"
+                )
             }
             Self::UnknownClaim(id) => write!(f, "unknown claim: {id}"),
             Self::UnknownEvidence(id) => write!(f, "unknown evidence: {id}"),
             Self::DuplicateEvidence(id) => write!(f, "duplicate evidence: {id}"),
             Self::RetryLimitReached => f.write_str("verification retry limit reached"),
-            Self::UnresolvedClaims => f.write_str("one or more claims have no final verification result"),
+            Self::UnresolvedClaims => {
+                f.write_str("one or more claims have no final verification result")
+            }
         }
     }
 }
@@ -216,7 +224,11 @@ impl VerificationContext {
     /// rejected: a different chunk may contain decisive evidence.
     pub fn add_evidence(&mut self, evidence: Vec<Evidence>) -> Result<(), VerificationError> {
         self.require_stage(VerificationStage::GatherEvidence)?;
-        let mut known: HashSet<&str> = self.evidence.iter().map(|item| item.evidence_id.as_str()).collect();
+        let mut known: HashSet<&str> = self
+            .evidence
+            .iter()
+            .map(|item| item.evidence_id.as_str())
+            .collect();
         for item in &evidence {
             if item.evidence_id.trim().is_empty()
                 || item.chunk_id.trim().is_empty()
@@ -232,7 +244,9 @@ impl VerificationContext {
                 continue;
             }
             if !known.insert(item.evidence_id.as_str()) {
-                return Err(VerificationError::DuplicateEvidence(item.evidence_id.clone()));
+                return Err(VerificationError::DuplicateEvidence(
+                    item.evidence_id.clone(),
+                ));
             }
         }
         for item in evidence {
@@ -258,9 +272,16 @@ impl VerificationContext {
         assessments: &[EvidenceAssessment],
     ) -> Result<&[ClaimVerification], VerificationError> {
         self.require_stage(VerificationStage::CrossCheck)?;
-        let claims: HashSet<&str> = self.claims.iter().map(|claim| claim.claim_id.as_str()).collect();
-        let evidence: HashMap<&str, &Evidence> = self.evidence.iter()
-            .map(|item| (item.evidence_id.as_str(), item)).collect();
+        let claims: HashSet<&str> = self
+            .claims
+            .iter()
+            .map(|claim| claim.claim_id.as_str())
+            .collect();
+        let evidence: HashMap<&str, &Evidence> = self
+            .evidence
+            .iter()
+            .map(|item| (item.evidence_id.as_str(), item))
+            .collect();
 
         let mut by_claim: HashMap<&str, Vec<&EvidenceAssessment>> = HashMap::new();
         for assessment in assessments {
@@ -268,14 +289,22 @@ impl VerificationContext {
                 return Err(VerificationError::UnknownClaim(assessment.claim_id.clone()));
             }
             if !evidence.contains_key(assessment.evidence_id.as_str()) {
-                return Err(VerificationError::UnknownEvidence(assessment.evidence_id.clone()));
+                return Err(VerificationError::UnknownEvidence(
+                    assessment.evidence_id.clone(),
+                ));
             }
-            by_claim.entry(&assessment.claim_id).or_default().push(assessment);
+            by_claim
+                .entry(&assessment.claim_id)
+                .or_default()
+                .push(assessment);
         }
 
         self.results.clear();
         for claim in &self.claims {
-            let entries = by_claim.get(claim.claim_id.as_str()).cloned().unwrap_or_default();
+            let entries = by_claim
+                .get(claim.claim_id.as_str())
+                .cloned()
+                .unwrap_or_default();
             let mut evidence_ids = Vec::new();
             let mut supporting_families = HashSet::new();
             let mut has_contradiction = false;
@@ -328,7 +357,12 @@ impl VerificationContext {
             return Err(VerificationError::RetryLimitReached);
         }
         for result in &self.results {
-            if matches!(result.status, VerificationStatus::Insufficient | VerificationStatus::Contradicted | VerificationStatus::Conditional) {
+            if matches!(
+                result.status,
+                VerificationStatus::Insufficient
+                    | VerificationStatus::Contradicted
+                    | VerificationStatus::Conditional
+            ) {
                 self.exclusions.reject_claim(result.claim_id.clone());
             }
         }
@@ -359,7 +393,10 @@ impl VerificationContext {
 
     fn require_stage(&self, expected: VerificationStage) -> Result<(), VerificationError> {
         if self.stage != expected {
-            return Err(VerificationError::InvalidStage { expected, actual: self.stage });
+            return Err(VerificationError::InvalidStage {
+                expected,
+                actual: self.stage,
+            });
         }
         Ok(())
     }
@@ -370,7 +407,10 @@ mod tests {
     use super::*;
 
     fn claim() -> Claim {
-        Claim { claim_id: "c1".into(), text: "Feature works offline".into() }
+        Claim {
+            claim_id: "c1".into(),
+            text: "Feature works offline".into(),
+        }
     }
 
     fn evidence(id: &str, chunk: &str, doc: &str, family: &str) -> Evidence {
@@ -385,24 +425,51 @@ mod tests {
     }
 
     fn context() -> VerificationContext {
-        VerificationContext::new("Does the feature work offline?", vec![claim()], VerificationPolicy::default()).unwrap()
+        VerificationContext::new(
+            "Does the feature work offline?",
+            vec![claim()],
+            VerificationPolicy::default(),
+        )
+        .unwrap()
     }
 
     #[test]
     fn requires_two_independent_source_families_for_supported() {
         let mut context = context();
         context.begin_evidence_gathering().unwrap();
-        context.add_evidence(vec![
-            evidence("e1", "ch1", "doc1", "publisher-a"),
-            evidence("e2", "ch2", "doc2", "publisher-a"),
-            evidence("e3", "ch3", "doc3", "publisher-b"),
-        ]).unwrap();
+        context
+            .add_evidence(vec![
+                evidence("e1", "ch1", "doc1", "publisher-a"),
+                evidence("e2", "ch2", "doc2", "publisher-a"),
+                evidence("e3", "ch3", "doc3", "publisher-b"),
+            ])
+            .unwrap();
         context.begin_cross_check().unwrap();
-        let results = context.evaluate(&[
-            EvidenceAssessment { claim_id: "c1".into(), evidence_id: "e1".into(), relation: EvidenceRelation::DirectSupport, scope_matches: true, rationale: "direct".into() },
-            EvidenceAssessment { claim_id: "c1".into(), evidence_id: "e2".into(), relation: EvidenceRelation::DirectSupport, scope_matches: true, rationale: "same publisher".into() },
-            EvidenceAssessment { claim_id: "c1".into(), evidence_id: "e3".into(), relation: EvidenceRelation::DirectSupport, scope_matches: true, rationale: "independent".into() },
-        ]).unwrap();
+        let results = context
+            .evaluate(&[
+                EvidenceAssessment {
+                    claim_id: "c1".into(),
+                    evidence_id: "e1".into(),
+                    relation: EvidenceRelation::DirectSupport,
+                    scope_matches: true,
+                    rationale: "direct".into(),
+                },
+                EvidenceAssessment {
+                    claim_id: "c1".into(),
+                    evidence_id: "e2".into(),
+                    relation: EvidenceRelation::DirectSupport,
+                    scope_matches: true,
+                    rationale: "same publisher".into(),
+                },
+                EvidenceAssessment {
+                    claim_id: "c1".into(),
+                    evidence_id: "e3".into(),
+                    relation: EvidenceRelation::DirectSupport,
+                    scope_matches: true,
+                    rationale: "independent".into(),
+                },
+            ])
+            .unwrap();
         assert_eq!(results[0].status, VerificationStatus::Supported);
         assert_eq!(results[0].independent_source_count, 2);
         context.finalize().unwrap();
@@ -412,12 +479,16 @@ mod tests {
     fn same_document_other_chunk_is_not_hard_excluded() {
         let mut context = context();
         context.begin_evidence_gathering().unwrap();
-        context.add_evidence(vec![evidence("e1", "ch1", "doc1", "publisher-a")]).unwrap();
+        context
+            .add_evidence(vec![evidence("e1", "ch1", "doc1", "publisher-a")])
+            .unwrap();
         context.begin_cross_check().unwrap();
         context.evaluate(&[]).unwrap();
         context.schedule_retry().unwrap();
         context.begin_retry_gathering().unwrap();
-        context.add_evidence(vec![evidence("e2", "ch2", "doc1", "publisher-a")]).unwrap();
+        context
+            .add_evidence(vec![evidence("e2", "ch2", "doc1", "publisher-a")])
+            .unwrap();
         assert_eq!(context.evidence.len(), 2);
         assert!(!context.exclusions.prefers_new_document("doc1"));
         assert!(!context.exclusions.excludes_chunk("ch2"));
@@ -427,15 +498,31 @@ mod tests {
     fn conflicting_evidence_is_conditional_not_supported() {
         let mut context = context();
         context.begin_evidence_gathering().unwrap();
-        context.add_evidence(vec![
-            evidence("e1", "ch1", "doc1", "publisher-a"),
-            evidence("e2", "ch2", "doc2", "publisher-b"),
-        ]).unwrap();
+        context
+            .add_evidence(vec![
+                evidence("e1", "ch1", "doc1", "publisher-a"),
+                evidence("e2", "ch2", "doc2", "publisher-b"),
+            ])
+            .unwrap();
         context.begin_cross_check().unwrap();
-        let results = context.evaluate(&[
-            EvidenceAssessment { claim_id: "c1".into(), evidence_id: "e1".into(), relation: EvidenceRelation::DirectSupport, scope_matches: true, rationale: "support".into() },
-            EvidenceAssessment { claim_id: "c1".into(), evidence_id: "e2".into(), relation: EvidenceRelation::Contradiction, scope_matches: true, rationale: "conflict".into() },
-        ]).unwrap();
+        let results = context
+            .evaluate(&[
+                EvidenceAssessment {
+                    claim_id: "c1".into(),
+                    evidence_id: "e1".into(),
+                    relation: EvidenceRelation::DirectSupport,
+                    scope_matches: true,
+                    rationale: "support".into(),
+                },
+                EvidenceAssessment {
+                    claim_id: "c1".into(),
+                    evidence_id: "e2".into(),
+                    relation: EvidenceRelation::Contradiction,
+                    scope_matches: true,
+                    rationale: "conflict".into(),
+                },
+            ])
+            .unwrap();
         assert_eq!(results[0].status, VerificationStatus::Conditional);
         assert!(results[0].has_contradiction);
     }
@@ -454,16 +541,30 @@ mod tests {
         context.begin_retry_gathering().unwrap();
         context.begin_cross_check().unwrap();
         context.evaluate(&[]).unwrap();
-        assert_eq!(context.schedule_retry(), Err(VerificationError::RetryLimitReached));
+        assert_eq!(
+            context.schedule_retry(),
+            Err(VerificationError::RetryLimitReached)
+        );
     }
 
     #[test]
     fn unknown_claim_or_evidence_reference_is_rejected() {
         let mut context = context();
         context.begin_evidence_gathering().unwrap();
-        context.add_evidence(vec![evidence("e1", "ch1", "doc1", "publisher-a")]).unwrap();
+        context
+            .add_evidence(vec![evidence("e1", "ch1", "doc1", "publisher-a")])
+            .unwrap();
         context.begin_cross_check().unwrap();
-        let invalid = EvidenceAssessment { claim_id: "missing".into(), evidence_id: "e1".into(), relation: EvidenceRelation::DirectSupport, scope_matches: true, rationale: String::new() };
-        assert_eq!(context.evaluate(&[invalid]), Err(VerificationError::UnknownClaim("missing".into())));
+        let invalid = EvidenceAssessment {
+            claim_id: "missing".into(),
+            evidence_id: "e1".into(),
+            relation: EvidenceRelation::DirectSupport,
+            scope_matches: true,
+            rationale: String::new(),
+        };
+        assert_eq!(
+            context.evaluate(&[invalid]),
+            Err(VerificationError::UnknownClaim("missing".into()))
+        );
     }
 }
