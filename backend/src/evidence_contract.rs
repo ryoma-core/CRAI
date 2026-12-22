@@ -66,7 +66,8 @@ pub struct EvidenceAssessment {
     pub claim_id: String,
     pub evidence_id: String,
     pub polarity: EvidencePolarity,
-    pub directly_supports: bool,
+    #[serde(alias = "directly_supports")]
+    pub directly_relevant: bool,
     pub scope_matches: bool,
     pub rationale: String,
     pub assessor: String,
@@ -367,7 +368,7 @@ mod tests {
             claim_id: "claim-1".into(),
             evidence_id: "ev-1".into(),
             polarity: EvidencePolarity::Supports,
-            directly_supports: true,
+            directly_relevant: true,
             scope_matches: true,
             rationale: "The source directly states this behavior.".into(),
             assessor: "checker".into(),
