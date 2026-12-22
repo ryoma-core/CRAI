@@ -1903,8 +1903,9 @@ impl WorkspaceManager {
         validate_workspace_scope_id(workspace_id, "workspace_id")?;
         validate_workspace_scope_id(claim_id, "claim_id")?;
         let mut deleted = 0usize;
-        // The compact verification ledger is intentionally stored in Metadata
-        // and is not part of this payload cleanup.
+        let mut complete = true;
+        // Documents and Evidence carry the copied payload. The other workspace
+        // collections may carry claim-scoped agent/reasoning artifacts too.
         for kind in [
             WorkspaceIndex::Documents,
             WorkspaceIndex::Evidence,
