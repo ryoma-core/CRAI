@@ -1035,3 +1035,10 @@ Date: 2026-12-18
 - The changes are formatting-only transformations reconstructed from the CI rustfmt diff; no intended runtime behavior changes were introduced.
 - Updated files directly on `crazy-ai/runtime-core`; master was not modified.
 - Formatting has been remediated in source, but a fresh Windows CI run is still required to confirm `cargo fmt --check` and proceed to compilation, tests, and Clippy. No test or Clippy success is claimed at this point.
+
+
+## RuntimeCore source integration review after formatting (2026-12-22)
+
+- A follow-up source review found two missing imports that were not part of rustfmt's diagnostics and would have blocked compilation after the formatting gate: `RequestContext` was referenced in `runtime.rs` without importing it, and `context_assembler.rs` used `std::io` plus the `Write` trait without importing them.
+- Added `context_assembler::RequestContext` to RuntimeCore imports and `use std::io::{self, Write};` to the context assembler.
+- These are compile-readiness corrections, not verified compile fixes; Windows CI has not yet run against the updated HEAD. Unit tests and Clippy remain pending.
