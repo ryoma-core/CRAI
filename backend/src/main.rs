@@ -8019,7 +8019,7 @@ async fn start_runtime_core_chat(
                         });
                     let _ = telemetry_runtime.record_kv_cache_observation(
                         kv.capacity_bytes,
-                        kv.used_bytes,
+                        kv.occupied_bytes_estimate,
                         kv.occupied_cells,
                         kv.total_cells,
                         sequence_counts.map(|(active, _)| active),
