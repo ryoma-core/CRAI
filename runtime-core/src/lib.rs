@@ -3,20 +3,19 @@
 
 pub mod backend;
 pub mod batching;
+pub mod budget;
 pub mod cognitive;
 pub mod context_assembler;
-pub mod budget;
 pub mod expert_cache;
-pub mod expert_weights;
-pub mod expert_prefetch;
-pub mod pinned_memory;
-#[cfg(windows)]
-pub mod host_staging;
 #[cfg(windows)]
 pub mod expert_dispatch;
+pub mod expert_prefetch;
 #[cfg(windows)]
 pub mod expert_store;
+pub mod expert_weights;
 pub mod gguf;
+#[cfg(windows)]
+pub mod host_staging;
 pub mod kv_cache;
 pub mod lifecycle;
 pub mod mapping;
