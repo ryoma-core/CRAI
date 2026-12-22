@@ -1463,3 +1463,10 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Added a failing backend fixture and an end-to-end RuntimeCore test proving backend generation errors increment failed_requests without incrementing successful completed_requests or cancelled_requests.
 - Commit: ce0db472580096fecd16f85c7e424babb4426b9c.
 - Validation: pending Runtime Core Windows CI.
+
+
+## 2026-12-22 Runtime Core gap audit
+
+- Added docs/engineering/RUNTIME_CORE_GAP_AUDIT.md to distinguish implemented control-plane contracts from production backend integrations and physical resource execution.
+- The audit records exact boundaries for KV backing, pinned/CUDA transfer providers, conversation/session binding, observed telemetry, spill recovery, batch dispatch, llama.cpp adapter integration, and Windows acceptance evidence.
+- Commit: 4686c6fff4a760e41bc69a3c19e997382bdcad34.
