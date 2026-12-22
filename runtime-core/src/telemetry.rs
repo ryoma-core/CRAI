@@ -2,9 +2,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TelemetryConfig { pub ewma_alpha: f64 }
+pub struct TelemetryConfig {
+    pub ewma_alpha: f64,
+}
 impl Default for TelemetryConfig {
-    fn default() -> Self { Self { ewma_alpha: 0.2 } }
+    fn default() -> Self {
+        Self { ewma_alpha: 0.2 }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
