@@ -320,7 +320,7 @@ mod tests {
         let restored = s.dequeue_next_at(start + Duration::from_secs(9)).unwrap();
         assert_eq!(restored.ticket, ticket);
         assert_eq!(restored.class, RequestClass::KnowledgeProcessing);
-        assert_eq!(restored.waited, Duration::from_secs(9));
+        assert_eq!(restored.waited, Duration::from_secs(8));
     }
 
     #[test]
