@@ -38,6 +38,8 @@ pub struct BackendObservation {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TelemetrySnapshot {
     pub completed_requests: u64,
+    pub failed_requests: u64,
+    pub cancelled_requests: u64,
     pub prompt_tokens_total: u64,
     pub generated_tokens_total: u64,
     pub queue_wait_ms_ewma: Option<f64>,
@@ -88,6 +90,16 @@ impl RuntimeTelemetry {
             config,
             state: Arc::new(Mutex::new(TelemetrySnapshot::default())),
         })
+    }
+
+    /// Records a request that did not produce a successful completion.
+    pub fn record_failed_request(&self, cancelled: bool) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if cancelled {
+            state.cancelled_requests = state.cancelled_requests.saturating_add(1);
+        } else {
+            state.failed_requests = state.failed_requests.saturating_add(1);
+        }
     }
 
     pub fn record_request(&self, observation: RequestObservation) {
@@ -237,6 +249,17 @@ mod tests {
         let s = telemetry.snapshot();
         assert_eq!(s.prefill_tokens_per_second_ewma, None);
         assert_eq!(s.decode_tokens_per_second_ewma, None);
+    }
+
+    #[test]
+    fn failed_and_cancelled_requests_are_counted_separately() {
+        let telemetry = RuntimeTelemetry::default();
+        telemetry.record_failed_request(false);
+        telemetry.record_failed_request(true);
+        let snapshot = telemetry.snapshot();
+        assert_eq!(snapshot.completed_requests, 0);
+        assert_eq!(snapshot.failed_requests, 1);
+        assert_eq!(snapshot.cancelled_requests, 1);
     }
 
     #[test]
