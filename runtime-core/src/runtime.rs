@@ -15,7 +15,7 @@ use crate::{
         LifecycleError, ModelLifecycle, ModelOperation, ModelOperationKind, ModelSnapshot,
         ModelState,
     },
-    kv_cache::{KvCachePool, KvCacheSnapshot, KvSequenceLease},
+    kv_cache::{KvCacheError, KvCachePool, KvCacheSnapshot, KvSequenceLease},
     scheduler::{
         RequestClass, RequestScheduler, RequestTicket, ScheduledRequest, SchedulerConfig,
         SchedulerError, SchedulerSnapshot,
@@ -76,6 +76,7 @@ pub enum RuntimeError {
     DuplicateRequestId(String),
     CancellationUnsupported,
     QueuePayloadMissing,
+    KvCache(KvCacheError),
     KvCacheAlreadyConfigured(String),
     KvCacheBusy { model_id: String, allocated_blocks: usize },
 }
@@ -97,6 +98,7 @@ impl std::fmt::Display for RuntimeError {
             Self::DuplicateRequestId(id) => write!(f, "request ID is already active: {id}"),
             Self::CancellationUnsupported => f.write_str("backend does not support in-flight cancellation"),
             Self::QueuePayloadMissing => f.write_str("scheduler ticket has no matching runtime request payload"),
+            Self::KvCache(error) => write!(f, "KV cache error: {error}"),
             Self::KvCacheAlreadyConfigured(id) => write!(f, "KV cache pool is already configured for model: {id}"),
             Self::KvCacheBusy { model_id, allocated_blocks } => write!(
                 f, "cannot unload model {model_id}: {allocated_blocks} KV cache blocks are still leased"
@@ -113,6 +115,9 @@ impl From<LifecycleError> for RuntimeError {
 }
 impl From<SchedulerError> for RuntimeError {
     fn from(value: SchedulerError) -> Self { Self::Scheduler(value) }
+}
+impl From<KvCacheError> for RuntimeError {
+    fn from(value: KvCacheError) -> Self { Self::KvCache(value) }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -251,9 +256,7 @@ impl RuntimeCore {
         }
         let pool = state.kv_pools.get(model_id)
             .ok_or_else(|| RuntimeError::ModelNotReady(model_id.to_owned()))?;
-        pool.allocate(sequence_id, token_count).map_err(|error| {
-            RuntimeError::Backend(BackendError::new(format!("KV cache allocation failed: {error}")))
-        })
+        pool.allocate(sequence_id, token_count).map_err(RuntimeError::KvCache)
     }
 
     pub async fn load_model(&self, spec: ModelSpec) -> Result<ModelSnapshot, RuntimeError> {
