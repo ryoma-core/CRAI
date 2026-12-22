@@ -313,7 +313,6 @@ pub async fn verify_completed_answer(
                     evidence_ids:vec![],source_families:vec![],retry_count:round as u8,
                     rationale:"No source document or extracted evidence was available in the Elasticsearch workspace.".into()
                 };
-                workspace.record_claim_decision(&claim.claim_id,&serde_json::to_value(&decision).map_err(|e|e.to_string())?).await?;
                 final_decision=Some(decision);
                 break;
             }
