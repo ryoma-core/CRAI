@@ -16,8 +16,8 @@ Runtime Core has a substantial backend-neutral control-plane and ownership-polic
 | Conversation Slots | Bounded slots, LRU selection, interactive keep-alive protection, active lease safety, RuntimeCore submit_with_session binding, dispatch-time lease acquisition, lossless backpressure/requeue, model-scoped llama.cpp slot ownership and idle eviction | Stable CRAI conversation ID is not yet pinned to a fixed llama.cpp slot; local cached-token accounting remains a hint rather than backend KV identity |
 | Runtime Telemetry | Request EWMA, TTFT/prefill/decode rates, backend RAM/VRAM/KV gauges, transfer/expert counters, failed/cancelled request counters | Real memory and KV values depend on a concrete backend reporting observed values; no native allocator/process sampling integration in Runtime Core itself |
 | Working Set | Request-scoped RAM buffers, bounded spill, streaming copy, cleanup accounting, spill quota and orphan accounting; RequestContext integration | No crash-recovery scavenger for stale spill files; Windows ACL hardening of spill directory is explicitly outside this module |
-| RuntimeCore Orchestrator | Model lifecycle, admission queue, cancellation, model-aware backend dispatch, unload guard, context integration, telemetry, transfer snapshot, model-scoped KV pool ownership, dispatch-time conversation slots | BatchPlanner is exposed but not used to dispatch a backend batch; no worker pool/continuous batching |
-| Scheduler | Bounded queue, priorities, aging, FIFO tie-break, cancellation | Scheduling is currently one request per run_next call; no backend iteration scheduler |
+| RuntimeCore Orchestrator | Model lifecycle, admission queue, cancellation, model-aware backend dispatch, unload guard, context integration, telemetry, transfer snapshot, model-scoped KV pool ownership, dispatch-time conversation slots, planner-backed same-model batch dispatch | Backend batch dispatch is concurrent; iteration-level prefill/decode execution is owned by the llama.cpp server scheduler rather than manually stepped by RuntimeCore |
+| Scheduler | Bounded queue, priorities, aging, FIFO tie-break, cancellation, same-model batch selection and deferred requeue | RuntimeCore plans queued prefill admission; decode iteration scheduling remains inside the inference engine |
 | Weight / Expert Placement | GGUF parser, tensor inventory, Windows file mapping, placement/cache/prefetch policy, staging and transfer ownership | No production model-family router adapter feeding actual expert route IDs and no complete CPU/GPU overlap execution path |
 | Verification | Claim/evidence state machine and bounded retry policy | Model calls and retrieval are intentionally external; not a runtime inference engine feature |
 
@@ -47,6 +47,14 @@ Runtime Core has a substantial backend-neutral control-plane and ownership-polic
 - Streaming output is bridged from RuntimeCore TokenSink events to OpenAI-compatible SSE chunks. Dropping the response invokes RuntimeCore cancellation, which cooperatively cancels the upstream llama.cpp stream. Non-streaming requests aggregate the same token events into the existing Chat response shape.
 - Updated Full Chat HTTP E2E mock runtime to expose model residency and SSE generation endpoints, and added request-ticket isolation tests.
 - Implementation and regression tests are committed. The user confirmed the item-1 CI run succeeded; this section records the implemented path, while item-2 KV changes are validated separately.
+
+## Batch Execution integration (2026-12-22)
+
+- Added backend batch contracts: `BatchGenerationRequest`, `BatchGenerationResult`, and request-scoped `BatchTokenSink`. Each request carries its own cancellation flag, model identity, optional bounded context, phase, and planner token budget. Backends without batch support retain a serial compatibility fallback.
+- Added `RuntimeCore::run_batch`: selects same-model work through RequestScheduler priority/aging, plans bounded prefill chunks and active sequence limits through BatchPlanner, requeues deferred/other-model work with original ticket age, and maintains per-request in-flight guards and cancellation.
+- Added concurrent `LlamaCppHttpAdapter::generate_batch` using concurrent HTTP futures. Token events are routed by request ID, not by shared positional ordering. llama.cpp's internal server scheduler performs actual iteration-level prefill/decode scheduling and dynamic token-batch assembly; RuntimeCore does not claim to manually control native tensor decode steps over the HTTP API.
+- Added RuntimeCore tests for planner-backed dispatch, bounded prefill budgets, request-scoped events, and cancelling one in-flight batch member without cancelling its neighbour.
+- Added adapter integration coverage that checks overlapping HTTP requests against a mock server, independent cancellation of a pre-cancelled member, and per-request event routing.
 
 ## Actual llama.cpp KV integration (2026-12-22)
 
@@ -98,9 +106,9 @@ Runtime Core has a substantial backend-neutral control-plane and ownership-polic
 - Report actual RAM, pinned RAM, VRAM, and KV allocation observations rather than estimates.
 
 ### 5. Execution scheduling
-- Define a backend batch API and implement safe multi-request dispatch where supported.
-- Use BatchPlanner in the dispatch path, including prefill/decode fairness and bounded chunked prefill.
-- Keep single-request fallback for backends that cannot safely batch.
+- Validate the new backend batch API and concurrent llama.cpp HTTP dispatch against a real server, including per-request cancellation and stream routing.
+- Exercise BatchPlanner prefill chunking, sequence limits, and fairness under mixed queue pressure; llama.cpp owns actual prefill/decode iteration scheduling.
+- Keep the serial compatibility fallback for backends that cannot safely batch.
 
 ### 6. Integration and acceptance
 - RuntimeCore is now wired into the CRAI Backend Chat path while retaining RuntimeManager failover, distributed admission, and selected model identity.
