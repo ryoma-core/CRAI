@@ -252,6 +252,21 @@ impl LlamaCppHttpAdapter {
             .map(|owner| (owner.model_id.clone(), owner.slot_id)))
     }
 
+    fn forget_slot_owners_for_model(&self, model_id: &str) -> Result<(), BackendError> {
+        let mut owners = self
+            .slot_owners
+            .lock()
+            .map_err(|_| BackendError::new("KV slot ownership lock poisoned"))?;
+        owners
+            .by_request
+            .retain(|_, owner| owner.model_id != model_id);
+        let retained_requests = owners.by_request.keys().cloned().collect::<HashSet<_>>();
+        owners
+            .order
+            .retain(|request_id| retained_requests.contains(request_id));
+        Ok(())
+    }
+
     fn forget_slot_owners_for_slot(
         &self,
         model_id: &str,
@@ -504,6 +519,7 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                 .write()
                 .map_err(|_| BackendError::new("loaded model state lock poisoned"))?
                 .remove(model_id);
+            self.forget_slot_owners_for_model(model_id)?;
             Ok(())
         })
     }
@@ -913,12 +929,16 @@ mod tests {
             .record_slot_owner("model-a", "request-a", 3)
             .unwrap();
         adapter
-            .record_slot_owner("model-b", "request-b", 4)
+            .record_slot_owner("model-b", "request-b", 3)
             .unwrap();
         assert_eq!(adapter.slot_for_request("request-a").unwrap(), Some(3));
         adapter.forget_slot_owners_for_slot("model-a", 3).unwrap();
         assert_eq!(adapter.slot_for_request("request-a").unwrap(), None);
-        assert_eq!(adapter.slot_for_request("request-b").unwrap(), Some(4));
+        assert_eq!(adapter.slot_for_request("request-b").unwrap(), Some(3));
+        assert_eq!(
+            adapter.slot_owner_for_request("request-b").unwrap(),
+            Some(("model-b".to_string(), 3))
+        );
     }
 
     #[test]
