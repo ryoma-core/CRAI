@@ -23,6 +23,18 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+      - name: Validate llama.cpp patch syntax
+        shell: bash
+        run: |
+          for patch in third_party/patches/llama.cpp/*.patch; do
+            echo "Validating $patch"
+            git apply --numstat "$patch" > /dev/null
+          done
+      - name: Parse KV runtime PowerShell verification script
+        shell: pwsh
+        run: |
+          $source = Get-Content -LiteralPath "scripts/Test-CraiKvRuntime.ps1" -Raw
+          [scriptblock]::Create($source) | Out-Null
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@1.100.1
         with:
