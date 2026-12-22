@@ -280,6 +280,9 @@ pub struct AppState {
     pub(crate) knowledge_root: PathBuf,
     pub(crate) archive_root: PathBuf,
     pub(crate) runtime_manager: Arc<runtime_manager::RuntimeManager>,
+    pub(crate) runtime_core: Arc<crazy_ai_runtime_core::RuntimeCore>,
+    pub(crate) runtime_http_adapter: Arc<llama_cpp_adapter::LlamaCppHttpAdapter>,
+    pub(crate) runtime_model_registration: tokio::sync::Mutex<std::collections::HashSet<String>>,
     pub(crate) client: Client,
     pub(crate) runtime_url: String,
     system_prompt: String,
@@ -696,6 +699,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Application state
     let disk_io = disk_io_pressure::DiskIoPressure::start();
     let primary_model_id = env::var("CRAI_TEXT_MODEL_ID").unwrap_or_default();
+    let runtime_http_adapter = Arc::new(
+        llama_cpp_adapter::LlamaCppHttpAdapter::new(
+            Client::builder().timeout(Duration::from_secs(300)).build()?,
+            runtime_url.clone(),
+        )
+        .map_err(std::io::Error::other)?,
+    );
+    let runtime_core = Arc::new(
+        crazy_ai_runtime_core::RuntimeCore::new(
+            runtime_http_adapter.clone(),
+            crazy_ai_runtime_core::SchedulerConfig::default(),
+            crazy_ai_runtime_core::ResourceBudget::new(0, 0, 0),
+        )
+        .map_err(std::io::Error::other)?,
+    );
     let state = Arc::new(AppState {
         backend_instance_id: backend_instance_id.clone(),
         runtime_manager: Arc::new(runtime_manager::RuntimeManager::new_with_admission_store(
@@ -708,6 +726,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             databases.agent.clone(),
             agent_writer.clone(),
         )),
+        runtime_core,
+        runtime_http_adapter,
+        runtime_model_registration: tokio::sync::Mutex::new(std::collections::HashSet::new()),
         client: Client::builder()
             .timeout(Duration::from_secs(300))
             .build()?,
