@@ -41,12 +41,11 @@ impl LlamaCppHttpAdapter {
         format!("{}{path}", self.base_url)
     }
 
-    fn endpoint_for_model(&self, model_id: &str, path: &str) -> String {
-        let base_url = self.model_endpoints.read()
-            .ok()
-            .and_then(|routes| routes.get(model_id).cloned())
-            .unwrap_or_else(|| self.base_url.clone());
-        format!("{}{path}", base_url)
+    fn endpoint_for_model(&self, model_id: &str, path: &str) -> Result<String, BackendError> {
+        let routes = self.model_endpoints.read()
+            .map_err(|_| BackendError::new("model endpoint state lock poisoned"))?;
+        let base_url = routes.get(model_id).unwrap_or(&self.base_url);
+        Ok(format!("{}{path}", base_url))
     }
 
     /// Bind a model identity to the endpoint selected by RuntimeManager.
@@ -74,7 +73,7 @@ impl LlamaCppHttpAdapter {
     async fn wait_for_model_state(&self, model_id: &str, loaded: bool) -> Result<(), BackendError> {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
         loop {
-            let response = self.client.get(self.endpoint_for_model(model_id, "/models"))
+            let response = self.client.get(self.endpoint_for_model(model_id, "/models")?)
                 .timeout(Duration::from_secs(10)).send().await
                 .map_err(|error| BackendError::new(format!("llama.cpp model status request failed: {error}")))?;
             let response = Self::ensure_success(response, "model status").await?;
@@ -142,7 +141,7 @@ impl InferenceBackend for LlamaCppHttpAdapter {
             model.validate()?;
             let response = self
                 .client
-                .post(self.endpoint_for_model(&model.model_id, "/models/load"))
+                .post(self.endpoint_for_model(&model.model_id, "/models/load")?)
                 .json(&json!({ "model": model.model_id }))
                 .timeout(Duration::from_secs(180))
                 .send()
@@ -162,7 +161,7 @@ impl InferenceBackend for LlamaCppHttpAdapter {
             }
             let response = self
                 .client
-                .post(self.endpoint_for_model(model_id, "/models/unload"))
+                .post(self.endpoint_for_model(model_id, "/models/unload")?)
                 .json(&json!({ "model": model_id }))
                 .timeout(Duration::from_secs(180))
                 .send()
@@ -217,7 +216,7 @@ impl InferenceBackend for LlamaCppHttpAdapter {
             let started = Instant::now();
             let response = self
                 .client
-                .post(self.endpoint_for_model(model_id, "/v1/chat/completions"))
+                .post(self.endpoint_for_model(model_id, "/v1/chat/completions")?)
                 .json(&json!({
                     "model": model_id,
                     "messages": [{ "role": "user", "content": request.prompt }],
@@ -315,8 +314,8 @@ mod tests {
             .expect("valid HTTP URL");
         assert_eq!(adapter.endpoint("/models"), "http://127.0.0.1:8080/models");
         adapter.bind_model_endpoint("qwen", "http://127.0.0.1:8081///").unwrap();
-        assert_eq!(adapter.endpoint_for_model("qwen", "/models"), "http://127.0.0.1:8081/models");
-        assert_eq!(adapter.endpoint_for_model("other", "/models"), "http://127.0.0.1:8080/models");
+        assert_eq!(adapter.endpoint_for_model("qwen", "/models").unwrap(), "http://127.0.0.1:8081/models");
+        assert_eq!(adapter.endpoint_for_model("other", "/models").unwrap(), "http://127.0.0.1:8080/models");
         assert!(LlamaCppHttpAdapter::new(client, "127.0.0.1:8080").is_err());
     }
 
