@@ -7997,14 +7997,22 @@ async fn start_runtime_core_chat(
                     .ok_or_else(|| "RuntimeCore request ticket was not queued".to_string())
             });
         if result.is_ok() {
-            if let Ok(Some(kv)) = runtime_adapter.native_kv_telemetry(&runtime_model_id).await {
-                let _ = runtime.record_kv_cache_observation(
-                    kv.capacity_bytes,
-                    kv.used_bytes,
-                    kv.occupied_cells,
-                    kv.total_cells,
-                );
-            }
+            let telemetry_runtime = runtime.clone();
+            let telemetry_adapter = runtime_adapter.clone();
+            let telemetry_model_id = runtime_model_id.clone();
+            tokio::spawn(async move {
+                if let Ok(Some(kv)) = telemetry_adapter
+                    .native_kv_telemetry(&telemetry_model_id)
+                    .await
+                {
+                    let _ = telemetry_runtime.record_kv_cache_observation(
+                        kv.capacity_bytes,
+                        kv.used_bytes,
+                        kv.occupied_cells,
+                        kv.total_cells,
+                    );
+                }
+            });
         }
         if let Err(error) = &result {
             let _ = event_sender.send(Err(error.clone()));
