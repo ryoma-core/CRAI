@@ -1166,3 +1166,15 @@ The Runtime Core implementation work is paused. This change is limited to the ex
 - Updated the fixture to provide a valid rationale so the test continues to exercise the intended `UnknownClaim` path.
 - Test-only correction commit: `6ab917610a035573e4d7b1ad0d753c21901b735a`.
 - This was a test fixture issue, not a change to the production verification policy. Latest Windows CI is pending.
+
+
+## Evidence-Backed Dual Check: Elasticsearch lifecycle plan (2026-12-22)
+
+- Recorded the end-to-end implementation plan in `docs/engineering/EVIDENCE_BACKED_DUAL_CHECK_LIFECYCLE.md`.
+- Audited the current branch against master: branch is 382 commits ahead and 0 behind. The inspected backend files `backend/src/cognitive_workspace.rs`, `backend/src/main.rs`, `backend/src/evidence_reasoning.rs`, and `backend/src/evidence_envelope.rs` match master at the audited baseline.
+- Master already provides shared execution-scoped Elasticsearch workspaces, bounded Bulk ingestion with per-item acknowledgement, workspace isolation, delivery-ACK cleanup, deferred cleanup, heartbeat/TTL reclamation, and bounded cross-index search. The new work must extend these facilities rather than create a parallel workspace/index system.
+- Non-negotiable Knowledge constraint: reuse the current master corpus and existing SQLite/Knowledge metadata, chunks, embeddings, BM25/HNSW artifacts, and provenance. This feature must not launch full/incremental Knowledge Sync, re-embed, re-chunk, re-extract, rewrite, or migrate the corpus.
+- Planned work packages: baseline/compatibility audit; claim/evidence contracts; workspace-scoped lifecycle primitives; independent Maker/Checker adapters; claim-level CrossCheck; conflict-driven retrieval with seen-chunk/source-family tracking; resolved-conflict cleanup; gated Chat integration; Windows/E2E/evaluation acceptance.
+- Cleanup policy: delete only temporary claim-scoped payloads from the current execution workspace after resolution; preserve compact decision trace/ledger; never delete canonical Knowledge data. Unresolved conflicts remain bounded by retry/record/byte limits and existing delivery-ACK/TTL cleanup.
+- This commit records the plan and audited baseline only. No Knowledge Sync was started, no corpus/index data was changed, and no live Chat behavior was modified.
+- Plan commit: `1b3c4d053a2e422d9ec553dc5999f6911ae32ae6`.
