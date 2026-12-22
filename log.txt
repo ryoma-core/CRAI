@@ -1293,7 +1293,7 @@ No claim is made that WP3-WP8 are complete.
 - Evidence retrieval hard-excludes previously seen Chunk IDs and ranks unseen Document IDs first without hard-excluding useful second chunks from the same Document.
 - Conflict retrieval is bounded to two retries and 12 evidence items per claim. Temporary claim snapshots are tagged with `claim_id` and `temporary_payload=true`.
 - Resolved Supported/Contradicted claims persist a compact Metadata ledger and then delete only their temporary claim payloads. Conditional/Insufficient evidence remains subject to existing Workspace ACK/TTL cleanup.
-- Chat integration is implemented after completed non-streaming generation, behind `CRAI_DUAL_CHECK_ENABLED=1`. When any claim is excluded, the finalizer reconstructs the factual portion from Supported claims only; if all claims are Supported or no factual claims are found, the original answer is preserved. Verification errors/timeouts never rewrite the answer. The response includes `crai_verification` metadata. A 90-second total timeout bounds request latency.
+- Chat integration is implemented after completed non-streaming generation, behind `CRAI_DUAL_CHECK_ENABLED=1`. When any claim is excluded, the finalizer reconstructs the factual portion from Supported claims only; if all claims are Supported or no factual claims are found, the original answer is preserved. Verification errors, timeouts, or missing workspace context fail closed with a localized verification-unavailable response. The response includes `crai_verification` metadata. A 90-second total timeout bounds request latency.
 - Streaming responses currently bypass post-generation Dual Check.
 
 ### Evaluation and E2E
