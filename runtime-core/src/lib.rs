@@ -31,8 +31,9 @@ pub mod verification;
 pub mod working_set;
 
 pub use backend::{
-    BackendCapabilities, BackendError, BackendFuture, BackendKind, CancellationFlag, ChatMessage,
-    ExecutionStats, GenerationEvent, GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
+    BackendCapabilities, BackendError, BackendFuture, BackendKind, BackendKvCacheSnapshot,
+    BackendKvSequenceSnapshot, CancellationFlag, ChatMessage, ExecutionStats, GenerationEvent,
+    GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
 };
 pub use batching::{
     BatchAssignment, BatchCandidate, BatchPlan, BatchPlanner, BatchPlannerConfig,
