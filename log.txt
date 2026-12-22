@@ -1521,3 +1521,12 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - RuntimeCore now clears the conversation slot's cached-token accounting when backend generation returns an error. A partially failed generation is not treated as a reusable cached prefix.
 - Commit: 19ce34da4f90cf04c1f8f1553e1509bd6c9bc6ab.
 - Validation: pending Runtime Core Windows CI.
+
+
+## 2026-12-22 Session execution RAII hardening
+
+- Wrapped conversation-slot leases in SessionSlotGuard. Successful backend completion commits the token-count observation; backend errors and dropped generation futures invalidate cached-token accounting before releasing the slot.
+- This closes the stale-prefix accounting path when a generation future is abandoned while backend execution may have partially mutated KV state.
+- Added a regression test proving an abandoned session execution clears a previously cached-token claim.
+- Commits: 0e6cb262aceb8c1fa9b3276acb3f564c9b86cde3, 2aeedd67dfef44ce1663f319bc90e13d345dfe71.
+- Validation: pending Runtime Core Windows CI.
