@@ -184,7 +184,10 @@ pub trait InferenceBackend: Send + Sync {
             request.prompt = context.to_prompt_string().map_err(|error| {
                 BackendError::new(format!("failed to materialize request context: {error}"))
             })?;
-            self.generate(request, cancellation, sink).await
+            // Keep the WorkingSet reservation alive until backend execution returns.
+            let result = self.generate(request, cancellation, sink).await;
+            drop(context);
+            result
         })
     }
 }
