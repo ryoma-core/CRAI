@@ -862,8 +862,8 @@ mod tests {
                 let (mut stream, _) = listener.accept().await.unwrap();
                 let mut request = Vec::new();
                 let mut buffer = [0u8; 4096];
-                let body_start;
-                let content_length;
+                let mut body_start = 0usize;
+                let mut content_length = 0usize;
                 loop {
                     let read = stream.read(&mut buffer).await.unwrap();
                     assert!(
