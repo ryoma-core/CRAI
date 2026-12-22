@@ -1693,3 +1693,12 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - The script reports physical KV capacity, occupancy estimate, K/V types, active sequences, resident sequences, and slot count. It does not load/unload models or erase slots.
 - All five llama.cpp patch files were checked for internally consistent unified-diff hunk lengths. This validates patch syntax counts, not that the full patch series compiles against the pinned source.
 - Stage 2 code is still awaiting live Windows/CUDA execution of the build and verification scripts. CI has not been started, per the stage-by-stage instruction.
+
+
+## KV sequence ownership integration follow-up (2026-12-22)
+
+- Added llama.cpp patch 0006 to include the real `id_slot` in non-streaming OpenAI chat responses and every relevant OpenAI chat SSE chunk (partial, final, and usage chunks).
+- Added a bounded 4,096-entry request-ID-to-llama-slot ownership map in `LlamaCppHttpAdapter`. Slot ownership is captured from SSE events, can be queried by request ID, and is cleared when an idle slot is explicitly evicted.
+- Extended the adapter HTTP integration test to exercise `/props`, `/slots`, Chat SSE with `id_slot`, the `cache_prompt=true` payload, active-slot eviction rejection, idle-slot erase, and owner-map cleanup.
+- Added patch 0006 to the pinned llama.cpp patch series. The patch hunk counts and source-order checks are valid.
+- Remaining validation is still the pinned Windows CUDA build and live server run. Stage 2 CI remains intentionally unstarted.
