@@ -32,8 +32,9 @@ pub mod working_set;
 
 pub use backend::{
     BackendCapabilities, BackendError, BackendFuture, BackendKind, BackendKvCacheSnapshot,
-    BackendKvSequenceSnapshot, CancellationFlag, ChatMessage, ExecutionStats, GenerationEvent,
-    GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
+    BackendKvSequenceSnapshot, BatchGenerationRequest, BatchGenerationResult, BatchTokenSink,
+    CancellationFlag, ChatMessage, ExecutionStats, GenerationEvent, GenerationRequest,
+    InferenceBackend, ModelSpec, TokenSink,
 };
 pub use batching::{
     BatchAssignment, BatchCandidate, BatchPlan, BatchPlanner, BatchPlannerConfig,
