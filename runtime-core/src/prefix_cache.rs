@@ -68,14 +68,18 @@ impl KvPrefixCache {
             return Err(KvCacheError::PrefixCacheDisabled);
         }
 
-        // Create the lease before taking the cache lock. A failed alignment/range
-        // check leaves the cache unchanged.
-        let lease = source.fork_prefix(format!("prefix-cache:{key}"), prefix_tokens)?;
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
-        state.clock = state.clock.saturating_add(1);
+        let next_clock = state.clock.saturating_add(1);
+        // Include a monotonic cache generation in the internal lease ID so
+        // replacing the same key never collides with its still-live old lease.
+        let lease = source.fork_prefix(
+            format!("prefix-cache:{key}:{next_clock}"),
+            prefix_tokens,
+        )?;
+        state.clock = next_clock;
         let last_used = state.clock;
         state.entries.remove(&key);
 
