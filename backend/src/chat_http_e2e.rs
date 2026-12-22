@@ -16,10 +16,16 @@ async fn mock_tokenize(Json(_request): Json<Value>) -> Json<Value> {
     Json(json!({ "tokens": [1, 2, 3] }))
 }
 
+async fn mock_models() -> Json<Value> {
+    Json(json!({
+        "data": [{ "id": "mock-model", "status": { "value": "loaded" } }]
+    }))
+}
+
 async fn mock_chat_completion(
     State(calls): State<RuntimeCalls>,
     Json(request): Json<Value>,
-) -> Json<Value> {
+ ) -> Response {
     calls.lock().await.push(request.clone());
     let messages = request
         .get("messages")
@@ -74,18 +80,24 @@ async fn mock_chat_completion(
         "Kerberos 설정 문제는 시간 동기화, SPN 중복, DNS 및 도메인 컨트롤러 연결 상태를 확인해야 합니다. [K1]".to_string()
     };
 
-    Json(json!({
+    let chunk = json!({
         "id": "chatcmpl-crai-e2e",
-        "object": "chat.completion",
+        "object": "chat.completion.chunk",
         "created": 1,
         "model": request.get("model").and_then(Value::as_str).unwrap_or("mock-model"),
-        "choices": [{
-            "index": 0,
-            "message": { "role": "assistant", "content": content },
-            "finish_reason": "stop"
-        }],
-        "usage": { "prompt_tokens": 12, "completion_tokens": 24, "total_tokens": 36 }
-    }))
+        "choices": [{ "index": 0, "delta": { "content": content }, "finish_reason": null }]
+    });
+    let finish = json!({
+        "id": "chatcmpl-crai-e2e",
+        "object": "chat.completion.chunk",
+        "created": 1,
+        "model": request.get("model").and_then(Value::as_str).unwrap_or("mock-model"),
+        "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }]
+    });
+    Response::builder()
+        .header("content-type", "text/event-stream")
+        .body(Body::from(format!("data: {chunk}\\n\\ndata: {finish}\\n\\ndata: [DONE]\\n\\n")))
+        .unwrap()
 }
 
 async fn send_json(
@@ -201,6 +213,7 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
     let calls: RuntimeCalls = Arc::new(Mutex::new(Vec::new()));
     let mock_runtime = Router::new()
         .route("/props", get(mock_props))
+        .route("/models", get(mock_models))
         .route("/tokenize", post(mock_tokenize))
         .route("/v1/chat/completions", post(mock_chat_completion))
         .with_state(calls.clone());
@@ -239,6 +252,21 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
             String::new(),
             String::new(),
         )),
+        runtime_core: {
+            let adapter = Arc::new(
+                llama_cpp_adapter::LlamaCppHttpAdapter::new(Client::new(), runtime_url.clone()).unwrap(),
+            );
+            // Retain the same adapter instance used by RuntimeCore for endpoint binding.
+            let core = crazy_ai_runtime_core::RuntimeCore::new(
+                adapter.clone(),
+                crazy_ai_runtime_core::SchedulerConfig::default(),
+                crazy_ai_runtime_core::ResourceBudget::new(0, 0, 0),
+            ).unwrap();
+            adapter_for_state = Some(adapter);
+            Arc::new(core)
+        },
+        runtime_http_adapter: adapter_for_state.take().expect("runtime adapter initialized"),
+        runtime_model_registration: tokio::sync::Mutex::new(std::collections::HashSet::new()),
         client: Client::builder()
             .timeout(Duration::from_secs(30))
             .build()
