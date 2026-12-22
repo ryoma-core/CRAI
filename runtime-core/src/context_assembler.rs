@@ -1,5 +1,4 @@
 //! Bounded, request-scoped prompt context assembly.
-use std::io::{self, Write};
 use crate::{
     cognitive::{CognitiveRetrievalResult, EvidenceRecord, EvidenceSourceKind},
     working_set::{BufferDescriptor, RequestWorkingSet, WorkingSetError, WorkingSetManager},
