@@ -70,6 +70,7 @@ impl std::error::Error for KvCacheError {}
 struct PoolState {
     references: Vec<u32>,
     free: Vec<usize>,
+    active_sequences: usize,
 }
 /// Backend-owned allocation containing the actual KV tensor storage. The runtime
 /// retains this object for the lifetime of every pool/sequence lease.
@@ -107,6 +108,7 @@ pub struct KvCacheSnapshot {
     pub allocated_bytes: u64,
     /// Full physical backing capacity, zero for metadata-only pools.
     pub backing_allocated_bytes: u64,
+    pub active_sequences: usize,
 }
 
 impl KvCachePool {
@@ -174,6 +176,7 @@ impl KvCachePool {
                 state: Mutex::new(PoolState {
                     references: vec![0; block_count],
                     free: (0..block_count).rev().collect(),
+                    active_sequences: 0,
                 }),
             }),
         })
@@ -196,7 +199,10 @@ impl KvCachePool {
                 free_blocks: state.free.len(),
             });
         }
+        let active_sequences = state.active_sequences.checked_add(1)
+            .ok_or(KvCacheError::ArithmeticOverflow)?;
         let blocks = take_blocks(&mut state, required);
+        state.active_sequences = active_sequences;
         Ok(KvSequenceLease {
             inner: self.inner.clone(),
             sequence_id: sequence_id.into(),
@@ -220,6 +226,7 @@ impl KvCachePool {
             block_bytes,
             allocated_bytes: block_bytes.saturating_mul(allocated as u64),
             backing_allocated_bytes: self.inner.backing.as_ref().map_or(0, |backing| backing.len_bytes()),
+            active_sequences: s.active_sequences,
         }
     }
     fn blocks_for_tokens(&self, tokens: u64) -> Result<usize, KvCacheError> {
@@ -320,12 +327,15 @@ impl KvSequenceLease {
             })?
             .to_vec();
         let mut s = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
+        let active_sequences = s.active_sequences.checked_add(1)
+            .ok_or(KvCacheError::ArithmeticOverflow)?;
         if shared.iter().any(|id| s.references[*id] == u32::MAX) {
             return Err(KvCacheError::ArithmeticOverflow);
         }
         for id in &shared {
             s.references[*id] += 1;
         }
+        s.active_sequences = active_sequences;
         Ok(KvSequenceLease {
             inner: self.inner.clone(),
             sequence_id: new_id.into(),
@@ -346,6 +356,7 @@ impl KvSequenceLease {
                 s.free.push(id);
             }
         }
+        s.active_sequences = s.active_sequences.saturating_sub(1);
         self.active = false;
     }
 }
