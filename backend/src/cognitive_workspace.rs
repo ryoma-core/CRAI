@@ -1903,7 +1903,8 @@ impl WorkspaceManager {
         validate_workspace_scope_id(workspace_id, "workspace_id")?;
         validate_workspace_scope_id(claim_id, "claim_id")?;
         let mut deleted = 0usize;
-        // Metadata is excluded so the decision ledger remains after payload cleanup.
+        // Repeat bounded delete passes until no claim-scoped temporary payload
+        // remains. A failure leaves the ledger intact for an idempotent retry.
         for kind in [
             WorkspaceIndex::Documents,
             WorkspaceIndex::Evidence,
@@ -1912,52 +1913,55 @@ impl WorkspaceManager {
             WorkspaceIndex::Reasoning,
             WorkspaceIndex::Relationships,
         ] {
-            let url = self.url(&format!(
-                "{}/_delete_by_query?conflicts=proceed&refresh=true&max_docs=500",
-                self.index_name(kind)
-            ))?;
-            let response = self
-                .authenticated(self.client.post(&url))
-                .json(&json!({
-                    "query": {
-                        "bool": {
-                            "filter": [
-                                { "term": { "workspace_id": workspace_id } },
-                                { "term": { "claim_id": claim_id } },
-                                { "term": { "temporary_payload": true } }
-                            ]
+            loop {
+                let url = self.url(&format!(
+                    "{}/_delete_by_query?conflicts=proceed&refresh=true&max_docs=500",
+                    self.index_name(kind)
+                ))?;
+                let response = self
+                    .authenticated(self.client.post(&url))
+                    .json(&json!({
+                        "query": {
+                            "bool": {
+                                "filter": [
+                                    { "term": { "workspace_id": workspace_id } },
+                                    { "term": { "claim_id": claim_id } },
+                                    { "term": { "temporary_payload": true } }
+                                ]
+                            }
                         }
-                    }
-                }))
-                .send()
-                .await
-                .map_err(|error| format!("Claim workspace cleanup request failed: {error}"))?;
-            let status = response.status();
-            let payload = read_json_response_limited(
-                response,
-                MAX_WORKSPACE_RESPONSE_BYTES,
-                "claim cleanup",
-            )
-            .await?;
-            if !status.is_success() {
-                return Err(format!(
-                    "Claim workspace cleanup failed for {}: HTTP {status}: {payload}",
-                    kind.suffix()
-                ));
+                    }))
+                    .send()
+                    .await
+                    .map_err(|error| format!("Claim workspace cleanup request failed: {error}"))?;
+                let status = response.status();
+                let payload = read_json_response_limited(
+                    response,
+                    MAX_WORKSPACE_RESPONSE_BYTES,
+                    "claim cleanup",
+                )
+                .await?;
+                if !status.is_success() {
+                    return Err(format!(
+                        "Claim workspace cleanup failed for {}: HTTP {status}: {payload}",
+                        kind.suffix()
+                    ));
+                }
+                if payload.get("failures").and_then(Value::as_array).is_some_and(|items| !items.is_empty())
+                    || payload.get("version_conflicts").and_then(Value::as_u64).unwrap_or(0) > 0
+                    || payload.get("timed_out").and_then(Value::as_bool).unwrap_or(false)
+                {
+                    return Err(format!(
+                        "Claim workspace cleanup was partial or timed out for {}: {payload}",
+                        kind.suffix()
+                    ));
+                }
+                let removed = payload.get("deleted").and_then(Value::as_u64).unwrap_or(0);
+                deleted = deleted.saturating_add(removed as usize);
+                if removed < 500 {
+                    break;
+                }
             }
-            if payload.get("failures").and_then(Value::as_array).is_some_and(|items| !items.is_empty())
-                || payload.get("version_conflicts").and_then(Value::as_u64).unwrap_or(0) > 0
-                || payload.get("timed_out").and_then(Value::as_bool).unwrap_or(false)
-                || payload.get("deleted").and_then(Value::as_u64).unwrap_or(0) >= 500
-            {
-                return Err(format!(
-                    "Claim workspace cleanup was partial, capped, or timed out for {}: {payload}",
-                    kind.suffix()
-                ));
-            }
-            deleted = deleted.saturating_add(
-                payload.get("deleted").and_then(Value::as_u64).unwrap_or(0) as usize,
-            );
         }
         Ok(deleted)
     }
