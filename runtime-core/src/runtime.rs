@@ -5,7 +5,8 @@ use std::{
 
 use crate::{
     backend::{
-        BackendCapabilities, BackendError, BackendKind, CancellationFlag, ExecutionStats,
+        BackendCapabilities, BackendError, BackendKind, BackendKvCacheSnapshot, CancellationFlag,
+        ExecutionStats,
         GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
     },
     batching::BatchPlanner,
@@ -310,6 +311,43 @@ impl RuntimeCore {
             resident_sequences,
         )
     }
+    /// Reads the backend's physical KV allocator and sequence-slot snapshot.
+    pub async fn backend_kv_cache_snapshot(
+        &self,
+        model_id: &str,
+    ) -> Result<Option<BackendKvCacheSnapshot>, RuntimeError> {
+        {
+            let _state = self.gate.lock().unwrap_or_else(|poison| poison.into_inner());
+            let model = self.lifecycle.snapshot(model_id)?;
+            if !matches!(model.state, ModelState::Ready { .. }) {
+                return Err(RuntimeError::ModelNotReady(model_id.to_owned()));
+            }
+        }
+        self.backend
+            .kv_cache_snapshot(model_id)
+            .await
+            .map_err(RuntimeError::Backend)
+    }
+
+    /// Requests backend-confirmed eviction of one idle KV sequence.
+    pub async fn evict_idle_kv_sequence(
+        &self,
+        model_id: &str,
+        sequence_id: u64,
+    ) -> Result<u64, RuntimeError> {
+        {
+            let _state = self.gate.lock().unwrap_or_else(|poison| poison.into_inner());
+            let model = self.lifecycle.snapshot(model_id)?;
+            if !matches!(model.state, ModelState::Ready { .. }) {
+                return Err(RuntimeError::ModelNotReady(model_id.to_owned()));
+            }
+        }
+        self.backend
+            .evict_idle_kv_sequence(model_id, sequence_id)
+            .await
+            .map_err(RuntimeError::Backend)
+    }
+
     pub fn batch_planner(&self) -> &BatchPlanner {
         &self.batch_planner
     }
