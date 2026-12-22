@@ -1,6 +1,6 @@
 use crazy_ai_runtime_core::{
-    BackendCapabilities, BackendError, BackendFuture, BackendKind, CancellationFlag,
-    ExecutionStats, GenerationEvent, GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
+    BackendCapabilities, BackendError, BackendFuture, BackendKind, BackendKvCacheSnapshot,
+    BackendKvSequenceSnapshot, CancellationFlag, ExecutionStats, GenerationEvent, GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
 };
 use futures_util::StreamExt;
 use reqwest::Client;
@@ -667,6 +667,52 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                 total_duration: started.elapsed(),
             })
         })
+    }
+    fn kv_cache_snapshot<'a>(
+        &'a self,
+        model_id: &'a str,
+    ) -> BackendFuture<'a, Option<BackendKvCacheSnapshot>> {
+        Box::pin(async move {
+            let Some(kv) = self.native_kv_telemetry(model_id).await? else {
+                return Ok(None);
+            };
+            let slots = self.native_slots(model_id).await?;
+            let (active_sequences, resident_sequences, sequences) = match slots {
+                Some(slots) => {
+                    let active = slots.iter().filter(|slot| slot.is_processing).count() as u64;
+                    let resident = slots.iter().filter(|slot| slot.prompt_tokens > 0).count() as u64;
+                    let sequences = slots
+                        .into_iter()
+                        .map(|slot| BackendKvSequenceSnapshot {
+                            sequence_id: slot.id,
+                            active: slot.is_processing,
+                            prompt_tokens: slot.prompt_tokens,
+                            cached_prompt_tokens: slot.cached_prompt_tokens,
+                            generated_tokens: slot.generated_tokens,
+                        })
+                        .collect();
+                    (Some(active), Some(resident), sequences)
+                }
+                None => (None, None, Vec::new()),
+            };
+            Ok(Some(BackendKvCacheSnapshot {
+                capacity_bytes: kv.capacity_bytes,
+                occupied_bytes_estimate: kv.occupied_bytes_estimate,
+                occupied_cells: kv.occupied_cells,
+                total_cells: kv.total_cells,
+                active_sequences,
+                resident_sequences,
+                sequences,
+            }))
+        })
+    }
+
+    fn evict_idle_kv_sequence<'a>(
+        &'a self,
+        model_id: &'a str,
+        sequence_id: u64,
+    ) -> BackendFuture<'a, u64> {
+        Box::pin(async move { self.evict_idle_slot(model_id, sequence_id).await })
     }
 }
 
