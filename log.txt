@@ -1650,3 +1650,13 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Fix: both fixtures now initialize a test LlamaCppHttpAdapter and RuntimeCore using the fixture's local mock URL, retain the shared adapter instance, initialize the model-registration mutex, and pass the same URL to RuntimeManager and AppState.
 - No production behavior or test assertions were removed. This fixes the concrete E0063 compile failure. The correction is committed as 75261677973c964f13dd50b20c4c85728bb5cbb6.
 - Validation: rerun CI is required. Backend tests and Full Chat HTTP E2E are not yet confirmed passing.
+
+
+## RuntimeCore Chat CI follow-up failure (2026-12-22)
+
+- Failed workflow: CRAI Backend and Elasticsearch CI, run 50999963188, commit 75261677973c964f13dd50b20c4c85728bb5cbb6.
+- Backend Windows test compilation still failed with Rust E0063 at backend/src/main.rs:13307: one additional AppState initializer was not included in the first fixture migration. The earlier two fixtures were fixed, but the source contained a third direct initializer later in the HTTP contract test module.
+- The Elasticsearch claim lifecycle E2E job also failed while invoking its cargo test command because the Backend test target could not compile from this same E0063 error. This is not evidence of an Elasticsearch lifecycle assertion failure; the test binary did not build.
+- Fix: initialized the third fixture with its own local LlamaCppHttpAdapter, RuntimeCore, shared endpoint URL, and runtime_model_registration mutex. Re-scanned all AppState initializers in backend/src/main.rs: all three direct initializers now include RuntimeCore fields.
+- Fix commit: edad41cda82cdd32e13558cfcd964433a9bca52c.
+- Validation: the corrected source has been committed. New CI results are pending; no pass is claimed yet.
