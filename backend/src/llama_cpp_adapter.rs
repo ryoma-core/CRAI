@@ -1,9 +1,10 @@
 use crazy_ai_runtime_core::{
     BackendCapabilities, BackendError, BackendFuture, BackendKind, BackendKvCacheSnapshot,
-    BackendKvSequenceSnapshot, CancellationFlag, ExecutionStats, GenerationEvent,
-    GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
+    BackendKvSequenceSnapshot, BatchGenerationRequest, BatchGenerationResult, BatchTokenSink,
+    CancellationFlag, ExecutionStats, GenerationEvent, GenerationRequest, InferenceBackend,
+    ModelSpec, TokenSink,
 };
-use futures_util::StreamExt;
+use futures_util::{future::join_all, StreamExt};
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::{
@@ -457,6 +458,16 @@ impl LlamaCppHttpAdapter {
     }
 }
 
+struct LlamaBatchSinkBridge<'a> {
+    request_id: &'a str,
+    sink: &'a dyn BatchTokenSink,
+}
+impl TokenSink for LlamaBatchSinkBridge<'_> {
+    fn push(&mut self, event: GenerationEvent) -> Result<(), BackendError> {
+        self.sink.push(self.request_id, event)
+    }
+}
+
 impl InferenceBackend for LlamaCppHttpAdapter {
     fn kind(&self) -> BackendKind {
         BackendKind::LlamaCpp
@@ -471,6 +482,7 @@ impl InferenceBackend for LlamaCppHttpAdapter {
         BackendCapabilities {
             streaming: true,
             cancellation: true,
+            continuous_batching: true,
             prefix_cache: true,
             kv_cache_telemetry,
             ..Default::default()
@@ -752,6 +764,48 @@ impl InferenceBackend for LlamaCppHttpAdapter {
             })
         })
     }
+    /// Dispatches requests concurrently. llama-server owns iteration-level
+    /// prefill/decode scheduling and dynamically assembles the physical token batch.
+    /// Each request retains its own cancellation flag and event route.
+    fn generate_batch<'a>(
+        &'a self,
+        requests: Vec<BatchGenerationRequest>,
+        sink: &'a dyn BatchTokenSink,
+    ) -> BackendFuture<'a, Vec<BatchGenerationResult>> {
+        Box::pin(async move {
+            let futures = requests.into_iter().map(|item| async move {
+                let request_id = item.request.request_id.clone();
+                let mut bridge = LlamaBatchSinkBridge {
+                    request_id: &request_id,
+                    sink,
+                };
+                let result = match item.context {
+                    Some(context) => {
+                        self.generate_with_context_for_model(
+                            &item.model_id,
+                            item.request,
+                            context,
+                            item.cancellation,
+                            &mut bridge,
+                        )
+                        .await
+                    }
+                    None => {
+                        self.generate_for_model(
+                            &item.model_id,
+                            item.request,
+                            item.cancellation,
+                            &mut bridge,
+                        )
+                        .await
+                    }
+                };
+                BatchGenerationResult { request_id, result }
+            });
+            Ok(join_all(futures).await)
+        })
+    }
+
     /// Collects allocator occupancy and backend sequence ownership concurrently.
     fn kv_cache_snapshot<'a>(
         &'a self,
