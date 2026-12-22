@@ -96,7 +96,7 @@ async fn mock_chat_completion(
     });
     Response::builder()
         .header("content-type", "text/event-stream")
-        .body(Body::from(format!("data: {chunk}\\n\\ndata: {finish}\\n\\ndata: [DONE]\\n\\n")))
+        .body(Body::from(format!("data: {chunk}\n\ndata: {finish}\n\ndata: [DONE]\n\n")))
         .unwrap()
 }
 
@@ -265,7 +265,6 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
         )),
         runtime_core,
         runtime_http_adapter,
-        runtime_model_registration: tokio::sync::Mutex::new(std::collections::HashSet::new()),
         runtime_model_registration: tokio::sync::Mutex::new(std::collections::HashSet::new()),
         client: Client::builder()
             .timeout(Duration::from_secs(30))
