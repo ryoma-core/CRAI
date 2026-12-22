@@ -117,6 +117,18 @@ pub struct ClaimVerification {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VerificationTraceEvent {
+    pub sequence: u64,
+    pub stage: VerificationStage,
+    pub event: String,
+    pub claim_id: Option<String>,
+    pub status: Option<VerificationStatus>,
+    pub evidence_ids: Vec<String>,
+    pub retry_count: u8,
+    pub detail: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct VerificationPolicy {
     pub max_retries: u8,
     pub min_independent_sources: usize,
@@ -178,6 +190,7 @@ pub struct VerificationContext {
     pub exclusions: SearchExclusions,
     pub stage: VerificationStage,
     pub results: Vec<ClaimVerification>,
+    pub trace: Vec<VerificationTraceEvent>,
     policy: VerificationPolicy,
 }
 
@@ -227,6 +240,16 @@ impl VerificationContext {
             exclusions: SearchExclusions::default(),
             stage: VerificationStage::Draft,
             results: Vec::new(),
+            trace: vec![VerificationTraceEvent {
+                sequence: 1,
+                stage: VerificationStage::Draft,
+                event: "draft_created".into(),
+                claim_id: None,
+                status: None,
+                evidence_ids: Vec::new(),
+                retry_count: 0,
+                detail: "Claim-level verification context created.".into(),
+            }],
             policy,
         })
     }
@@ -234,6 +257,13 @@ impl VerificationContext {
     pub fn begin_evidence_gathering(&mut self) -> Result<(), VerificationError> {
         self.require_stage(VerificationStage::Draft)?;
         self.stage = VerificationStage::GatherEvidence;
+        self.record_trace(
+            "evidence_gathering_started",
+            None,
+            None,
+            Vec::new(),
+            "Evidence Hunter may now add source records.",
+        );
         Ok(())
     }
 
@@ -277,12 +307,23 @@ impl VerificationContext {
                 ));
             }
         }
+        let mut added_ids = Vec::new();
         for item in evidence {
             if !self.exclusions.excludes_chunk(&item.chunk_id) {
                 self.exclusions.exclude_chunk(item.chunk_id.clone());
                 self.exclusions.note_document(item.document_id.clone());
+                added_ids.push(item.evidence_id.clone());
                 self.evidence.push(item);
             }
+        }
+        if !added_ids.is_empty() {
+            self.record_trace(
+                "evidence_added",
+                None,
+                None,
+                added_ids,
+                "Validated evidence records were added; document exclusions remain soft hints.",
+            );
         }
         Ok(())
     }
@@ -290,6 +331,13 @@ impl VerificationContext {
     pub fn begin_cross_check(&mut self) -> Result<(), VerificationError> {
         self.require_stage(VerificationStage::GatherEvidence)?;
         self.stage = VerificationStage::CrossCheck;
+        self.record_trace(
+            "cross_check_started",
+            None,
+            None,
+            Vec::new(),
+            "Evidence assessments are proposals and must reference known claims and evidence.",
+        );
         Ok(())
     }
 
@@ -405,6 +453,15 @@ impl VerificationContext {
                 ),
             });
         }
+        for result in &self.results {
+            self.record_trace(
+                "claim_evaluated",
+                Some(result.claim_id.clone()),
+                Some(result.status),
+                result.evidence_ids.clone(),
+                result.rationale.clone(),
+            );
+        }
         Ok(&self.results)
     }
 
@@ -425,12 +482,26 @@ impl VerificationContext {
         }
         self.retry_count += 1;
         self.stage = VerificationStage::Retry;
+        self.record_trace(
+            "retry_scheduled",
+            None,
+            None,
+            Vec::new(),
+            "Retry scheduled for claims that are insufficient, contradicted, or conditional.",
+        );
         Ok(())
     }
 
     pub fn begin_retry_gathering(&mut self) -> Result<(), VerificationError> {
         self.require_stage(VerificationStage::Retry)?;
         self.stage = VerificationStage::GatherEvidence;
+        self.record_trace(
+            "retry_evidence_gathering_started",
+            None,
+            None,
+            Vec::new(),
+            "Evidence Hunter may search again using chunk exclusions and document diversity hints.",
+        );
         Ok(())
     }
 
@@ -445,7 +516,38 @@ impl VerificationContext {
             return Err(VerificationError::UnresolvedClaims);
         }
         self.stage = VerificationStage::Finalize;
+        self.record_trace(
+            "verification_finalized",
+            None,
+            None,
+            Vec::new(),
+            "Final per-claim statuses are available.",
+        );
         Ok(&self.results)
+    }
+
+    pub fn trace(&self) -> &[VerificationTraceEvent] {
+        &self.trace
+    }
+
+    fn record_trace(
+        &mut self,
+        event: &str,
+        claim_id: Option<String>,
+        status: Option<VerificationStatus>,
+        evidence_ids: Vec<String>,
+        detail: &str,
+    ) {
+        self.trace.push(VerificationTraceEvent {
+            sequence: self.trace.len() as u64 + 1,
+            stage: self.stage,
+            event: event.to_owned(),
+            claim_id,
+            status,
+            evidence_ids,
+            retry_count: self.retry_count,
+            detail: detail.to_owned(),
+        });
     }
 
     fn require_stage(&self, expected: VerificationStage) -> Result<(), VerificationError> {
@@ -702,6 +804,30 @@ mod tests {
             context.evaluate(&[support, contradiction]),
             Err(VerificationError::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn verification_trace_records_claim_decisions_and_retry_transitions() {
+        let mut context = context();
+        context.begin_evidence_gathering().unwrap();
+        context.add_evidence(vec![evidence("e1", "ch1", "doc1", "publisher-a")]).unwrap();
+        context.begin_cross_check().unwrap();
+        context.evaluate(&[EvidenceAssessment {
+            claim_id: "c1".into(),
+            evidence_id: "e1".into(),
+            relation: EvidenceRelation::DirectSupport,
+            scope_matches: true,
+            rationale: "one source is not enough".into(),
+        }]).unwrap();
+        context.schedule_retry().unwrap();
+
+        assert!(context.trace().iter().any(|event| {
+            event.event == "claim_evaluated"
+                && event.claim_id.as_deref() == Some("c1")
+                && event.status == Some(VerificationStatus::Insufficient)
+        }));
+        assert!(context.trace().iter().any(|event| event.event == "retry_scheduled"));
+        assert!(context.trace().windows(2).all(|pair| pair[0].sequence < pair[1].sequence));
     }
 
     #[test]
