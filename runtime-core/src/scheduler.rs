@@ -180,6 +180,31 @@ impl RequestScheduler {
             waited: now.saturating_duration_since(r.enqueued_at),
         })
     }
+    /// Restores a dequeued request without changing its ticket or original
+    /// enqueue age. RuntimeCore uses this when a dispatch-time resource lease
+    /// (for example, a conversation slot) is temporarily unavailable.
+    pub fn requeue(&self, request: ScheduledRequest, now: Instant) -> Result<(), SchedulerError> {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if state.requests.len() >= self.config.max_queued_requests {
+            return Err(SchedulerError::QueueFull {
+                capacity: self.config.max_queued_requests,
+            });
+        }
+        if state.requests.iter().any(|queued| {
+            queued.ticket == request.ticket || queued.request_id == request.request_id
+        }) {
+            return Err(SchedulerError::DuplicateRequestId(request.request_id));
+        }
+        let enqueued_at = now.checked_sub(request.waited).unwrap_or(now);
+        state.requests.push(QueuedRequest {
+            ticket: request.ticket,
+            request_id: request.request_id,
+            class: request.class,
+            enqueued_at,
+        });
+        Ok(())
+    }
+
     pub fn cancel(&self, ticket: RequestTicket) -> bool {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         let Some(i) = state.requests.iter().position(|r| r.ticket == ticket) else {
@@ -284,6 +309,20 @@ mod tests {
         s.enqueue_at("b", RequestClass::AgentExecution, t).unwrap();
         assert_eq!(s.dequeue_next_at(t).unwrap().request_id, "a");
     }
+    #[test]
+    fn requeue_preserves_ticket_class_and_original_wait_age() {
+        let s = scheduler(2);
+        let start = Instant::now();
+        let ticket = s.enqueue_at("restore", RequestClass::KnowledgeProcessing, start).unwrap();
+        let scheduled = s.dequeue_next_at(start + Duration::from_secs(7)).unwrap();
+        assert_eq!(scheduled.ticket, ticket);
+        s.requeue(scheduled, start + Duration::from_secs(8)).unwrap();
+        let restored = s.dequeue_next_at(start + Duration::from_secs(9)).unwrap();
+        assert_eq!(restored.ticket, ticket);
+        assert_eq!(restored.class, RequestClass::KnowledgeProcessing);
+        assert_eq!(restored.waited, Duration::from_secs(9));
+    }
+
     #[test]
     fn cancellation_releases_capacity() {
         let s = scheduler(1);
