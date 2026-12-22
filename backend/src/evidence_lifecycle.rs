@@ -169,6 +169,13 @@ impl EvidenceLifecycle {
             .ok_or_else(|| LifecycleError::UnknownClaim(claim_id.to_owned()))
     }
 
+    pub fn claim_text(&self, claim_id: &str) -> Result<&str, LifecycleError> {
+        self.claims
+            .get(claim_id)
+            .map(|state| state.claim.text.as_str())
+            .ok_or_else(|| LifecycleError::UnknownClaim(claim_id.to_owned()))
+    }
+
     pub fn add_evidence(
         &mut self,
         claim_id: &str,
