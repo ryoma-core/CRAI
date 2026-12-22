@@ -999,10 +999,7 @@ impl RuntimeCore {
                     guard.complete();
                     self.telemetry.record_failed_request(was_cancelled);
                     if let Some(scheduled) = scheduled_by_id.remove(&request_id) {
-                        completed.push((
-                            scheduled,
-                            Err(RuntimeError::Backend(error.clone())),
-                        ));
+                        completed.push((scheduled, Err(RuntimeError::Backend(error.clone()))));
                     }
                 }
                 return Ok(completed);
