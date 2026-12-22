@@ -280,7 +280,7 @@ mod tests {
         });
         let s = telemetry.snapshot();
         assert_eq!(s.host_working_set_bytes, 120);
-        assert_eq!(s.device_vram_occupied_bytes_estimate, 180);
+        assert_eq!(s.device_vram_used_bytes, 180);
         assert_eq!(s.transfer_host_to_device_bytes_total, 75);
         assert_eq!(s.expert_cache_hits_total, 3);
         assert_eq!(s.expert_cache_misses_total, 2);
