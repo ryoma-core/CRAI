@@ -1147,3 +1147,14 @@ The Runtime Core implementation work is paused. This change is limited to the ex
 - The state machine still treats CrossCheck assessments as proposals; semantic relation/scope assessment requires the separate verifier adapter and is not claimed to be deterministic truth validation.
 - Commit: `ed9d6fa72f07c4730b34eb9a84b1160970a909b4`.
 - Windows CI validation is pending; no pass is claimed yet.
+
+
+## Evidence-Backed Dual Check: structured verification trace (2026-12-22)
+
+- Added `VerificationTraceEvent` with monotonic sequence, stage, event kind, optional claim/status, evidence IDs, retry count, and detail.
+- The state machine records draft creation, evidence-gathering transitions, evidence additions, cross-check start, per-claim decisions, retry scheduling, and finalization.
+- Exported `VerificationTraceEvent` from the Runtime Core crate API for a future backend persistence adapter.
+- Follow-up borrow-safety adjustment clones the finalized per-claim result list before appending trace records.
+- Commits: `ce60788322131964bfed058b9e0dfea6759d469d`, `2918f04722a4708772515402769fe72aff2e06ee`, `78862561955b22217247ad5a5a81703c31451e5d`.
+- Trace is currently in-memory state-machine output only. Durable persistence and live chat integration remain intentionally out of scope until the Knowledge Sync evaluation and adapter design are complete.
+- Windows CI validation is pending for the latest branch head.
