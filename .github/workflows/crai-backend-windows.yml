@@ -38,7 +38,7 @@ jobs:
       - name: Commit formatting corrections
         shell: bash
         run: |
-          if ! git diff --quiet; then
+          if ! git diff --quiet -- backend/src; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add backend/src
