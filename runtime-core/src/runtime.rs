@@ -419,11 +419,8 @@ mod tests {
     use std::{
         future::Future,
         sync::Arc,
-        task::{Context, Poll, Wake, Waker},
+        task::{Context, Poll, Waker},
     };
-
-    struct NoopWake;
-    impl Wake for NoopWake { fn wake(self: Arc<Self>) {} }
 
     fn block_on<F: Future>(future: F) -> F::Output {
         let mut context = Context::from_waker(Waker::noop());
@@ -761,8 +758,7 @@ mod tests {
 
         let mut sink = VecSink::default();
         let mut execution = Box::pin(runtime.run_next(&mut sink));
-        let waker = Waker::from(Arc::new(NoopWake));
-        let mut context = Context::from_waker(&waker);
+        let mut context = Context::from_waker(Waker::noop());
         assert!(matches!(execution.as_mut().poll(&mut context), Poll::Pending));
         drop(execution);
 
