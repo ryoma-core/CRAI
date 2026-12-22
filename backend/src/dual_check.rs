@@ -981,6 +981,45 @@ mod tests {
         assert_eq!(result[0].source_families.len(), 2);
     }
 
+    #[test]
+    fn finalizer_keeps_only_supported_factual_claims_when_exclusions_exist() {
+        let report = DualCheckReport {
+            status: "partially_verified",
+            claims: vec![],
+            retries: 1,
+            evidence_loaded: 4,
+            evidence_cleaned: 2,
+            unresolved_claims: 1,
+            verified_claims: vec!["The service supports TLS.".into()],
+            excluded_claims: vec!["The service supports QUIC.".into()],
+            trace: vec![],
+        };
+        let answer = finalize_verified_answer(
+            "The service supports TLS. The service supports QUIC.",
+            &report,
+        );
+        assert!(answer.contains("The service supports TLS."));
+        assert!(!answer.contains("The service supports QUIC."));
+        assert!(answer.contains("excluded"));
+    }
+
+    #[test]
+    fn finalizer_preserves_answer_when_all_claims_are_supported() {
+        let report = DualCheckReport {
+            status: "verified",
+            claims: vec![],
+            retries: 0,
+            evidence_loaded: 2,
+            evidence_cleaned: 2,
+            unresolved_claims: 0,
+            verified_claims: vec!["The service supports TLS.".into()],
+            excluded_claims: vec![],
+            trace: vec![],
+        };
+        let original = "The service supports TLS. Additional context.";
+        assert_eq!(finalize_verified_answer(original, &report), original);
+    }
+
     #[tokio::test]
     async fn dual_check_e2e_maker_checker_crosscheck_and_cleanup() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
