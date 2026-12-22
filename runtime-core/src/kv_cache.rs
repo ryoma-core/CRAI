@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::{collections::HashSet, sync::{Arc, Mutex}};
 
 use crate::pinned_memory::{CudaContext, CudaDeviceBuffer, CudaDeviceMemoryProvider};
 
@@ -98,6 +98,7 @@ struct PoolState {
     references: Vec<u32>,
     free: Vec<usize>,
     active_sequences: usize,
+    sequence_ids: HashSet<String>,
 }
 /// Backend-owned allocation containing the actual KV tensor storage. The runtime
 /// retains this object for the lifetime of every pool/sequence lease.
@@ -294,6 +295,7 @@ impl KvCachePool {
                     references: vec![0; block_count],
                     free: (0..block_count).rev().collect(),
                     active_sequences: 0,
+                    sequence_ids: HashSet::new(),
                 }),
             }),
         })
@@ -308,8 +310,15 @@ impl KvCachePool {
         sequence_id: impl Into<String>,
         token_count: u64,
     ) -> Result<KvSequenceLease, KvCacheError> {
+        let sequence_id = sequence_id.into();
+        if sequence_id.trim().is_empty() {
+            return Err(KvCacheError::InvalidSequenceId);
+        }
         let required = self.blocks_for_tokens(token_count)?;
         let mut state = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
+        if state.sequence_ids.contains(&sequence_id) {
+            return Err(KvCacheError::DuplicateSequenceId(sequence_id));
+        }
         if required > state.free.len() {
             return Err(KvCacheError::CapacityExceeded {
                 requested_blocks: required,
@@ -322,9 +331,10 @@ impl KvCachePool {
             .ok_or(KvCacheError::ArithmeticOverflow)?;
         let blocks = take_blocks(&mut state, required);
         state.active_sequences = active_sequences;
+        state.sequence_ids.insert(sequence_id.clone());
         Ok(KvSequenceLease {
             inner: self.inner.clone(),
-            sequence_id: sequence_id.into(),
+            sequence_id,
             token_count,
             blocks,
             active: true,
@@ -422,6 +432,9 @@ impl KvSequenceLease {
     pub fn sequence_id(&self) -> &str {
         &self.sequence_id
     }
+    pub fn belongs_to_pool(&self, pool: &KvCachePool) -> bool {
+        Arc::ptr_eq(&self.inner, &pool.inner)
+    }
     pub fn token_count(&self) -> u64 {
         self.token_count
     }
@@ -490,6 +503,10 @@ impl KvSequenceLease {
         }
         let count =
             usize::try_from(prefix_tokens / b).map_err(|_| KvCacheError::ArithmeticOverflow)?;
+        let sequence_id = new_id.into();
+        if sequence_id.trim().is_empty() {
+            return Err(KvCacheError::InvalidSequenceId);
+        }
         let shared = self
             .blocks
             .get(..count)
@@ -499,6 +516,9 @@ impl KvSequenceLease {
             })?
             .to_vec();
         let mut s = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
+        if s.sequence_ids.contains(&sequence_id) {
+            return Err(KvCacheError::DuplicateSequenceId(sequence_id));
+        }
         let active_sequences = s
             .active_sequences
             .checked_add(1)
@@ -510,9 +530,10 @@ impl KvSequenceLease {
             s.references[*id] += 1;
         }
         s.active_sequences = active_sequences;
+        s.sequence_ids.insert(sequence_id.clone());
         Ok(KvSequenceLease {
             inner: self.inner.clone(),
-            sequence_id: new_id.into(),
+            sequence_id,
             token_count: prefix_tokens,
             blocks: shared,
             active: true,
@@ -531,6 +552,7 @@ impl KvSequenceLease {
             }
         }
         s.active_sequences = s.active_sequences.saturating_sub(1);
+        s.sequence_ids.remove(&self.sequence_id);
         self.active = false;
     }
 }
