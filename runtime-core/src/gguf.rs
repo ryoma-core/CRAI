@@ -472,10 +472,14 @@ fn read_value<R: Read + Seek>(reader: &mut R, kind: u32, limits: GgufLimits, dep
         }
         8 => Ok(GgufValue::String(read_string(reader, limits.max_string_bytes)?)),
         9 => {
-            if depth >= limits.max_nesting_depth { return Err(GgufError::LimitExceeded("array nesting depth")); }
+            if depth >= limits.max_nesting_depth {
+                return Err(GgufError::LimitExceeded("array nesting depth"));
+            }
             let element_type = read_u32(reader)?;
             let count = read_u64(reader)?;
-            if count > limits.max_array_items { return Err(GgufError::LimitExceeded("array item count")); }
+            if count > limits.max_array_items {
+                return Err(GgufError::LimitExceeded("array item count"));
+            }
             let array_start = reader.stream_position().map_err(io_error)?;
             for _ in 0..count {
                 skip_value(reader, element_type, limits, depth + 1)?;
@@ -496,10 +500,14 @@ fn skip_value<R: Read + Seek>(reader: &mut R, kind: u32, limits: GgufLimits, dep
         4 | 5 | 6 => { read_u32(reader)?; }
         8 => skip_string(reader, limits.max_string_bytes)?,
         9 => {
-            if depth >= limits.max_nesting_depth { return Err(GgufError::LimitExceeded("array nesting depth")); }
+            if depth >= limits.max_nesting_depth {
+                return Err(GgufError::LimitExceeded("array nesting depth"));
+            }
             let element_type = read_u32(reader)?;
             let count = read_u64(reader)?;
-            if count > limits.max_array_items { return Err(GgufError::LimitExceeded("array item count")); }
+            if count > limits.max_array_items {
+                return Err(GgufError::LimitExceeded("array item count"));
+            }
             let array_start = reader.stream_position().map_err(io_error)?;
             for _ in 0..count {
                 skip_value(reader, element_type, limits, depth + 1)?;
