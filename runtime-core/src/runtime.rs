@@ -24,6 +24,7 @@ use crate::{
 struct QueuedRuntimeRequest {
     model_id: String,
     request: GenerationRequest,
+    context: Option<RequestContext>,
 }
 
 #[derive(Clone, Debug)]
@@ -246,7 +247,28 @@ impl RuntimeCore {
         class: RequestClass,
     ) -> Result<RequestTicket, RuntimeError> {
         request.validate()?;
-        let model_id = model_id.into();
+        self.submit_inner(model_id.into(), request, None, class)
+    }
+
+    /// Queues a prompt held by the bounded WorkingSet.
+    pub fn submit_with_context(
+        &self,
+        model_id: impl Into<String>,
+        request: GenerationRequest,
+        context: RequestContext,
+        class: RequestClass,
+    ) -> Result<RequestTicket, RuntimeError> {
+        request.validate_with_context()?;
+        self.submit_inner(model_id.into(), request, Some(context), class)
+    }
+
+    fn submit_inner(
+        &self,
+        model_id: String,
+        request: GenerationRequest,
+        context: Option<RequestContext>,
+        class: RequestClass,
+    ) -> Result<RequestTicket, RuntimeError> {
         let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
         let model = self.lifecycle.snapshot(&model_id)?;
         if !matches!(model.state, ModelState::Ready { .. }) {
@@ -258,7 +280,7 @@ impl RuntimeCore {
             return Err(RuntimeError::DuplicateRequestId(request.request_id));
         }
         let ticket = self.scheduler.enqueue(request.request_id.clone(), class)?;
-        state.pending.insert(ticket, QueuedRuntimeRequest { model_id, request });
+        state.pending.insert(ticket, QueuedRuntimeRequest { model_id, request, context });
         Ok(ticket)
     }
 
@@ -312,7 +334,12 @@ impl RuntimeCore {
             cancellation: cancellation.clone(),
             active: true,
         };
-        let generation = self.backend.generate(queued.request, cancellation, sink).await;
+        let generation = match queued.context {
+            Some(context) => self.backend.generate_with_context(
+                queued.request, context, cancellation, sink
+            ).await,
+            None => self.backend.generate(queued.request, cancellation, sink).await,
+        };
         // The backend future returned, so its execution contract has completed.
         // Disarm before propagating a normal backend error.
         guard.complete();
@@ -352,7 +379,8 @@ impl RuntimeCore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::{BackendFuture, GenerationEvent};
+    use crate::context_assembler::RequestContext;
+use crate::backend::{BackendFuture, GenerationEvent};
     use std::{
         future::Future,
         sync::Arc,
