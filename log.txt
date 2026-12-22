@@ -1605,3 +1605,16 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Added unit tests for valid multi-role messages and invalid role/empty content rejection.
 - This does not yet complete the Axum Chat handler integration. The handler still performs direct HTTP dispatch and must be migrated while preserving RuntimeManager's full-lifetime admission lease and response/SSE contract.
 - No CUDA allocator, real llama.cpp native C API, or true backend batch execution is claimed by this change.
+
+
+## RuntimeCore Chat integration (2026-12-22)
+
+- Replaced the /api/chat handler's direct llama.cpp HTTP generation call with a shared RuntimeCore and LlamaCppHttpAdapter path.
+- RuntimeManager continues to select the primary/failover endpoint and model identity. Its RuntimeLease is retained across the full non-streaming execution or the lifetime of the streaming response.
+- Added RuntimeCore::run_ticket and RequestScheduler::dequeue_ticket so concurrent Chat handlers execute only their own submitted request; a worker cannot consume another handler's queued payload.
+- Added ChatMessage.raw_json to preserve complete structured OpenAI message objects, including tool-call metadata and non-string content, and added GenerationRequest.extra_json to preserve additional generation options.
+- The HTTP adapter merges those options while forcing RuntimeCore's selected model, structured messages, max token count, temperature, and streaming transport fields.
+- Streaming Chat now converts RuntimeCore token events into OpenAI-compatible SSE chunks. Dropping the client response invokes RuntimeCore cancellation, which propagates to the adapter's upstream SSE read loop. Non-streaming Chat aggregates the same token events and builds the existing response shape.
+- Updated the Full Chat HTTP E2E mock runtime with /models residency and SSE completion responses. Added scheduler and RuntimeCore tests for request-ticket isolation.
+- Updated docs/engineering/RUNTIME_CORE_GAP_AUDIT.md.
+- Validation status: changes are committed, but no CI has been started for this integration pass, per instruction. Rustfmt, Clippy, Backend tests, and Full Chat HTTP E2E remain pending. Do not mark task 1 validated until CI completes.
