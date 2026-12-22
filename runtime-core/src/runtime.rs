@@ -875,6 +875,23 @@ mod tests {
     }
 
     #[test]
+    fn zero_token_kv_lease_still_blocks_model_unload() {
+        let runtime = runtime();
+        block_on(runtime.load_model(model())).unwrap();
+        runtime.register_kv_cache_pool(
+            "test-model",
+            KvCachePool::new(8, 2, 128).unwrap(),
+        ).unwrap();
+        let lease = runtime.allocate_kv_sequence("test-model", "empty", 0).unwrap();
+        assert!(matches!(
+            block_on(runtime.unload_model("test-model")),
+            Err(RuntimeError::KvCacheBusy { active_sequences: 1, .. })
+        ));
+        drop(lease);
+        block_on(runtime.unload_model("test-model")).unwrap();
+    }
+
+    #[test]
     fn kv_cache_registration_requires_ready_model_and_rejects_duplicates() {
         let runtime = runtime();
         assert!(matches!(
