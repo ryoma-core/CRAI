@@ -5,7 +5,7 @@
 //! authoritative: model agreement alone never establishes support.
 use serde_json::{json, Value};
 use sha2::Digest;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use crate::cognitive_workspace::{WorkspaceIndex, WorkspaceLease};
@@ -31,6 +31,8 @@ pub struct DualCheckReport {
     pub evidence_loaded: usize,
     pub evidence_cleaned: usize,
     pub unresolved_claims: usize,
+    pub verified_claims: Vec<String>,
+    pub excluded_claims: Vec<String>,
     pub trace: Vec<Value>,
 }
 
@@ -412,6 +414,8 @@ pub async fn verify_completed_answer(
             evidence_loaded: 0,
             evidence_cleaned: 0,
             unresolved_claims: 0,
+            verified_claims: vec![],
+            excluded_claims: vec![],
             trace: vec![],
         });
     };
@@ -427,6 +431,10 @@ pub async fn verify_completed_answer(
             trace: vec![],
         });
     }
+    let claim_texts = claims
+        .iter()
+        .map(|claim| (claim.claim_id.clone(), claim.text.clone()))
+        .collect::<HashMap<_, _>>();
     let mut all_decisions = Vec::new();
     let mut trace = Vec::new();
     let mut retries = 0usize;
@@ -630,6 +638,22 @@ pub async fn verify_completed_answer(
             )
         })
         .count();
+    let mut verified_claims = Vec::new();
+    let mut excluded_claims = Vec::new();
+    for decision in &all_decisions {
+        let Some(text) = claim_texts.get(&decision.claim_id) else {
+            continue;
+        };
+        if decision.status == ClaimDecisionStatus::Supported {
+            verified_claims.push(text.clone());
+        } else {
+            excluded_claims.push(text.clone());
+        }
+    }
+    verified_claims.sort();
+    verified_claims.dedup();
+    excluded_claims.sort();
+    excluded_claims.dedup();
     Ok(DualCheckReport {
         status: if unresolved_claims == 0 {
             "verified"
@@ -641,8 +665,53 @@ pub async fn verify_completed_answer(
         evidence_loaded,
         evidence_cleaned,
         unresolved_claims,
+        verified_claims,
+        excluded_claims,
         trace,
     })
+}
+
+pub fn finalize_verified_answer(original: &str, report: &DualCheckReport) -> String {
+    if report.claims.is_empty() || report.excluded_claims.is_empty() {
+        return original.to_owned();
+    }
+    let korean = original.chars().any(|character| ('가'..='힣').contains(&character));
+    if korean {
+        if report.verified_claims.is_empty() {
+            return format!(
+                "검증 가능한 근거로 확인된 사실 주장이 없어, 검증되지 않았거나 반대 근거가 발견된 주장을 최종 답변에서 제외했습니다. (제외된 주장: {}개)",
+                report.excluded_claims.len()
+            );
+        }
+        let mut output = String::from("검증된 사실 주장:\n");
+        for claim in &report.verified_claims {
+            output.push_str("- ");
+            output.push_str(claim);
+            output.push('\n');
+        }
+        output.push_str(&format!(
+            "\n근거가 부족하거나 반대 근거가 확인된 {}개 주장은 최종 답변에서 제외했습니다.",
+            report.excluded_claims.len()
+        ));
+        return output;
+    }
+    if report.verified_claims.is_empty() {
+        return format!(
+            "No factual claims could be verified from the available evidence. Unverified or contradicted claims were excluded ({} claim(s)).",
+            report.excluded_claims.len()
+        );
+    }
+    let mut output = String::from("Verified factual claims:\n");
+    for claim in &report.verified_claims {
+        output.push_str("- ");
+        output.push_str(claim);
+        output.push('\n');
+    }
+    output.push_str(&format!(
+        "\n{} claim(s) with insufficient or contradictory evidence were excluded.",
+        report.excluded_claims.len()
+    ));
+    output
 }
 
 #[cfg(test)]
