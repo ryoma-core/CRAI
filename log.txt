@@ -1539,3 +1539,5 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Generation currently uses non-streaming OpenAI-compatible chat completions and emits the completed response through the Runtime Core token sink. Prompt/completion token counts are read from the backend usage object when supplied.
 - This is an adapter foundation only. It is not yet wired into Backend startup or the chat request path; existing RuntimeManager and direct HTTP request paths remain active until an explicit integration pass preserves admission, failover, routing, and streaming behavior.
 - Verification: source and dependency wiring committed; CI/build result must be checked after this commit. No CRAI services or model files were started or modified.
+
+- Follow-up hardening: generation now uses the model identity confirmed by a successful adapter load rather than a hard-coded router alias. Successful unload clears that identity. Unknown TTFT/prefill metrics remain unset instead of being fabricated, and the adapter advertises no unsupported optional capabilities.
