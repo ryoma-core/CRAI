@@ -636,7 +636,7 @@ fn skip_value<R: Read + Seek>(
         2 | 3 => {
             read_u16(reader)?;
         }
-        4 | 5 | 6 => {
+        4..=6 => {
             read_u32(reader)?;
         }
         8 => skip_string(reader, limits.max_string_bytes)?,
@@ -655,7 +655,7 @@ fn skip_value<R: Read + Seek>(
                 check_header_limit(reader, array_start, limits.max_header_bytes)?;
             }
         }
-        10 | 11 | 12 => {
+        10..=12 => {
             read_u64(reader)?;
         }
         other => return Err(GgufError::InvalidValueType(other)),
@@ -705,7 +705,7 @@ mod tests {
         push_u64(&mut data, 2);
         push_u32(&mut data, 0);
         push_u64(&mut data, relative_offset);
-        while data.len() % 32 != 0 {
+        while !data.len().is_multiple_of(32) {
             data.push(0);
         }
         data.extend_from_slice(&[0u8; 16]);
