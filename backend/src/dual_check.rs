@@ -757,6 +757,71 @@ mod tests {
     }
 
     #[test]
+    fn finalizer_preserves_answer_when_all_claims_are_supported() {
+        let report = DualCheckReport {
+            status: "verified",
+            claims: vec![ClaimDecision {
+                claim_id: "c1".into(),
+                status: ClaimDecisionStatus::Supported,
+                evidence_ids: vec!["e1".into()],
+                source_families: vec!["family1".into()],
+                retry_count: 0,
+                rationale: "Direct support.".into(),
+            }],
+            retries: 0,
+            evidence_loaded: 1,
+            evidence_cleaned: 1,
+            unresolved_claims: 0,
+            verified_claims: vec!["The service supports TLS.".into()],
+            excluded_claims: vec![],
+            trace: vec![],
+        };
+        assert_eq!(
+            finalize_verified_answer("Original complete answer.", &report),
+            "Original complete answer."
+        );
+    }
+
+    #[test]
+    fn finalizer_excludes_unverified_claims_from_partial_answer() {
+        let report = DualCheckReport {
+            status: "partially_verified",
+            claims: vec![
+                ClaimDecision {
+                    claim_id: "c1".into(),
+                    status: ClaimDecisionStatus::Supported,
+                    evidence_ids: vec!["e1".into()],
+                    source_families: vec!["family1".into()],
+                    retry_count: 0,
+                    rationale: "Direct support.".into(),
+                },
+                ClaimDecision {
+                    claim_id: "c2".into(),
+                    status: ClaimDecisionStatus::Conditional,
+                    evidence_ids: vec![],
+                    source_families: vec![],
+                    retry_count: 2,
+                    rationale: "Conflicting evidence.".into(),
+                },
+            ],
+            retries: 2,
+            evidence_loaded: 4,
+            evidence_cleaned: 0,
+            unresolved_claims: 1,
+            verified_claims: vec!["The service supports TLS.".into()],
+            excluded_claims: vec!["The service supports legacy SSL.".into()],
+            trace: vec![],
+        };
+        let finalized = finalize_verified_answer(
+            "The service supports TLS. The service supports legacy SSL.",
+            &report,
+        );
+        assert!(finalized.contains("The service supports TLS."));
+        assert!(!finalized.contains("The service supports legacy SSL."));
+        assert!(finalized.contains("excluded"));
+    }
+
+    #[test]
     fn evidence_budget_reserves_capacity_for_each_retry_round() {
         assert_eq!(evidence_budget_for_round(0), 4);
         assert_eq!(evidence_budget_for_round(4), 4);
