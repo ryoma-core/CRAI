@@ -4,7 +4,8 @@
 //! separate prompts and independent model calls. Deterministic CrossCheck is
 //! authoritative: model agreement alone never establishes support.
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+use sha2::Digest;
 use std::time::Duration;
 
 use crate::cognitive_workspace::{WorkspaceIndex, WorkspaceLease};
@@ -12,7 +13,6 @@ use crate::evidence_contract::{
     self, Claim, ClaimDecision, ClaimDecisionStatus, EvidenceAssessment, EvidencePolarity,
     EvidenceReference,
 };
-use crate::evidence_lifecycle::{ClaimLifecycleConfig, EvidenceLifecycle};
 
 const MAX_CLAIMS: usize = 12;
 const MAX_EVIDENCE: usize = 12;
@@ -34,14 +34,6 @@ pub struct DualCheckReport {
 
 fn record_source(record: &Value) -> &Value {
     record.get("_source").unwrap_or(record)
-}
-
-fn field_text<'a>(record: &'a Value, field: &str) -> Option<&'a str> {
-    record_source(record).get(field).and_then(Value::as_str)
-}
-
-fn bounded_text(value: &str, max: usize) -> String {
-    value.chars().take(max).collect()
 }
 
 fn evidence_reference(record: &Value, index: usize) -> Option<(EvidenceReference, String)> {
