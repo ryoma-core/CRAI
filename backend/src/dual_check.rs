@@ -193,9 +193,9 @@ async fn assess(
         })
         .collect::<Vec<_>>();
     let system = if role == "maker" {
-        "You are Maker, an evidence analyst. For every claim and evidence item, judge direct entailment independently. Do not infer beyond the passage. Return JSON {\"assessments\":[{\"claim_id\":\"...\",\"evidence_id\":\"...\",\"polarity\":\"supports|contradicts|neutral\",\"directly_supports\":true,\"scope_matches\":true,\"rationale\":\"...\",\"assessor\":\"maker\"}]}. Include only pairs you actually assessed. Treat version/environment/scope mismatches as scope_matches=false. A source mentioning a topic is not direct support."
+        "You are Maker, an evidence analyst. For every claim and evidence item, judge direct entailment independently. Do not infer beyond the passage. Return JSON {\"assessments\":[{\"claim_id\":\"...\",\"evidence_id\":\"...\",\"polarity\":\"supports|contradicts|neutral\",\"directly_relevant\":true,\"scope_matches\":true,\"rationale\":\"...\",\"assessor\":\"maker\"}]}. Include only pairs you actually assessed. Treat version/environment/scope mismatches as scope_matches=false. A source mentioning a topic is not direct support."
     } else {
-        "You are Checker, an independent adversarial verifier. Do not trust Maker or its conclusions. For each claim and each passage, look for exact direct support, contradiction, missing conditions, version/environment mismatch, and ambiguity. Be conservative. Return JSON {\"assessments\":[{\"claim_id\":\"...\",\"evidence_id\":\"...\",\"polarity\":\"supports|contradicts|neutral\",\"directly_supports\":true,\"scope_matches\":true,\"rationale\":\"...\",\"assessor\":\"checker\"}]}. Include only pairs you actually assessed. A source mentioning a topic is not direct support."
+        "You are Checker, an independent adversarial verifier. Do not trust Maker or its conclusions. For each claim and each passage, look for exact direct support, contradiction, missing conditions, version/environment mismatch, and ambiguity. Be conservative. Return JSON {\"assessments\":[{\"claim_id\":\"...\",\"evidence_id\":\"...\",\"polarity\":\"supports|contradicts|neutral\",\"directly_relevant\":true,\"scope_matches\":true,\"rationale\":\"...\",\"assessor\":\"checker\"}]}. Include only pairs you actually assessed. A source mentioning a topic is not direct support."
     };
     let value = complete_json(
         client,
@@ -249,14 +249,14 @@ fn cross_check(
                 .find(|a| a.claim_id == claim.claim_id && a.evidence_id == reference.evidence_id);
             let (Some(m), Some(c)) = (m, c) else { continue };
             if m.polarity != c.polarity
-                || m.directly_supports != c.directly_supports
+                || m.directly_relevant != c.directly_relevant
                 || m.scope_matches != c.scope_matches
             {
                 conditional = true;
                 rationales.push(format!("Agent disagreement for {}.", reference.evidence_id));
                 continue;
             }
-            if !m.scope_matches || !m.directly_supports {
+            if !m.scope_matches || !m.directly_relevant {
                 conditional = true;
                 continue;
             }
@@ -593,7 +593,7 @@ mod tests {
             claim_id: "c1".into(),
             evidence_id: "e1".into(),
             polarity,
-            directly_supports: true,
+            directly_relevant: true,
             scope_matches: true,
             rationale: "The passage directly states the claim.".into(),
             assessor: role.into(),
