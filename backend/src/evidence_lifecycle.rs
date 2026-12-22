@@ -402,10 +402,12 @@ impl EvidenceLifecycle {
                 state: state.state,
             });
         }
-        let decision = state
+        let mut decision = state
             .decision
             .clone()
             .ok_or_else(|| LifecycleError::IncompleteFinalization(claim_id.to_owned()))?;
+        decision.retry_count = state.retry_count;
+        state.decision = Some(decision.clone());
         state.state = ClaimLifecycleState::Conflict;
         let retry_count = state.retry_count;
         self.trace.push(EvidenceLifecycleTrace {
