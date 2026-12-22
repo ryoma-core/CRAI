@@ -1456,3 +1456,10 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Added pool and RuntimeCore regression tests for zero-token lease tracking and unload refusal until release.
 - Commits: 9bf7d3814c3219e056f29257cc2df229e383be32, f6a9f0c46d1572ba4ce46965898adbf0909a15de, 34ee68730d3efe213f6b2342f17cfb6d152e5319.
 - Validation: pending Runtime Core Windows CI.
+
+
+## 2026-12-22 RuntimeCore failure-path regression
+
+- Added a failing backend fixture and an end-to-end RuntimeCore test proving backend generation errors increment failed_requests without incrementing successful completed_requests or cancelled_requests.
+- Commit: ce0db472580096fecd16f85c7e424babb4426b9c.
+- Validation: pending Runtime Core Windows CI.
