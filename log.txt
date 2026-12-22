@@ -1178,3 +1178,12 @@ The Runtime Core implementation work is paused. This change is limited to the ex
 - Cleanup policy: delete only temporary claim-scoped payloads from the current execution workspace after resolution; preserve compact decision trace/ledger; never delete canonical Knowledge data. Unresolved conflicts remain bounded by retry/record/byte limits and existing delivery-ACK/TTL cleanup.
 - This commit records the plan and audited baseline only. No Knowledge Sync was started, no corpus/index data was changed, and no live Chat behavior was modified.
 - Plan commit: `1b3c4d053a2e422d9ec553dc5999f6911ae32ae6`.
+
+
+## Runtime Core CI regression found during lifecycle-plan audit (2026-12-22)
+
+- Polled Windows workflow run `50967606886` for commit `bd699f8ebe8c25e7e7c16f2b5a8649c88be36914`.
+- Formatting passed. Runtime Core tests failed to compile at `runtime-core/src/verification.rs:468`: `record_trace` expects `&str`, but the call passed an owned `String` from `result.rationale.clone()`.
+- Corrected the call to borrow `&result.rationale`, avoiding an unnecessary allocation and matching the method contract.
+- Fix commit: `e5b8565d1fc0caa999802bd295f5869962b2bebf`.
+- A fresh Windows workflow run is still required; no green CI result is claimed.
