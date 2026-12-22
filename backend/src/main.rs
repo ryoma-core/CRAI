@@ -8005,11 +8005,23 @@ async fn start_runtime_core_chat(
                     .native_kv_telemetry(&telemetry_model_id)
                     .await
                 {
+                    let sequence_counts = telemetry_adapter
+                        .native_slots(&telemetry_model_id)
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|slots| {
+                            let active = slots.iter().filter(|slot| slot.is_processing).count() as u64;
+                            let resident = slots.iter().filter(|slot| slot.prompt_tokens > 0).count() as u64;
+                            (active, resident)
+                        });
                     let _ = telemetry_runtime.record_kv_cache_observation(
                         kv.capacity_bytes,
                         kv.used_bytes,
                         kv.occupied_cells,
                         kv.total_cells,
+                        sequence_counts.map(|(active, _)| active),
+                        sequence_counts.map(|(_, resident)| resident),
                     );
                 }
             });
