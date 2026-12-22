@@ -1852,3 +1852,11 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - A follow-up adapter timeout-constant edit was also submitted once without the explicit branch argument. GitHub therefore added `backend/src/llama_cpp_adapter.rs` to `master` (the file did not exist on the default branch) rather than updating the feature branch.
 - Corrective action: deleted only that newly added file from `master` in commit `f372c91a608037146fea6c4dc870565a26a73c4a`, restoring the prior master tree for that path. The add/delete commits remain in master history; no other master paths were changed by this incident.
 - Re-applied the intended adapter change to `crazy-ai/runtime-core` in commit `8f3b0dfac38300b7bdf7a6f33b3e518bba8619df`. Explicit `branch: "crazy-ai/runtime-core"` is mandatory for every subsequent update/delete operation.
+
+
+## KV telemetry executor-neutrality correction (2026-12-22)
+
+- Runtime Core CI run `51012524556`, job `157492130981`, failed after compilation reached the new telemetry timeout calls: E0433 because RuntimeCore intentionally has no Tokio dependency. This was a design-boundary error, not a missing crate that should be added to RuntimeCore.
+- Removed all Tokio timeout references from `runtime-core/src/runtime.rs`. The llama.cpp HTTP adapter now owns the bounded 2-second `/props` and `/slots` request timeouts, and it collects both snapshots concurrently with `tokio::join!` (Backend already enables Tokio macros). This keeps RuntimeCore executor-neutral and bounds telemetry overhead to the slowest probe.
+- Adapter timeout constant and concurrent query are in branch commits `8f3b0dfac38300b7bdf7a6f33b3e518bba8619df` and `91e0bc6aa31ff3f53da99252e360ef4057e9bdff`; RuntimeCore correction is `1b25797c40f6b21a9253fc5bd1e3c65d93271886`; adapter timeout centralization is `8f3b0dfac38300b7bdf7a6f33b3e518bba8619df` and follow-up commit `91e0bc6aa31ff3f53da99252e360ef4057e9bdff`.
+- Next step: rerun Runtime Core and Backend/Elasticsearch CI against the corrected dependency boundary.
