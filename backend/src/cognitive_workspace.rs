@@ -3074,6 +3074,119 @@ mod elasticsearch_workspace_e2e_tests {
     }
 
     #[tokio::test]
+    async fn unresolved_claim_payload_survives_delivery_ack_until_ttl() {
+        if env::var("CRAI_ELASTICSEARCH_URL").is_err() {
+            if env_flag("CRAI_ELASTICSEARCH_REQUIRED") {
+                panic!("CRAI_ELASTICSEARCH_REQUIRED is enabled, but the Elasticsearch E2E endpoint is missing.");
+            }
+            eprintln!("Skipping unresolved claim retention E2E: Elasticsearch is not configured.");
+            return;
+        }
+
+        let manager = Arc::new(WorkspaceManager::from_env().unwrap());
+        manager.initialize().await.unwrap();
+        let execution_id = format!("conflict-retention-e2e-{}", Uuid::new_v4());
+        let lease = manager.create_workspace(execution_id.clone()).await.unwrap();
+        let workspace_id = lease.id().to_owned();
+        lease
+            .index_records(
+                WorkspaceIndex::Documents,
+                vec![json!({
+                    "record_kind":"retrieved_chunk",
+                    "title":"Canonical source",
+                    "content":"canonical source should be pruned after delivery acknowledgement",
+                    "source_id":"conflict-retention-canonical",
+                    "temporary_payload":false
+                })],
+            )
+            .await
+            .unwrap();
+        lease
+            .index_records(
+                WorkspaceIndex::Evidence,
+                vec![json!({
+                    "record_kind":"claim_evidence_snapshot",
+                    "title":"Unresolved claim evidence",
+                    "content":"unresolvedclaimpayload: retain this conflicting evidence until TTL",
+                    "source_id":"conflict-retention-chunk",
+                    "claim_id":"claim-retained",
+                    "temporary_payload":true
+                })],
+            )
+            .await
+            .unwrap();
+        lease
+            .record_claim_decision(
+                "claim-retained",
+                &json!({
+                    "decision": {
+                        "status":"conditional",
+                        "evidence_ids":["conflict-retention-chunk"],
+                        "retry_count":2
+                    },
+                    "trace":[{"event":"conflict_detected"}]
+                }),
+            )
+            .await
+            .unwrap();
+        for kind in [WorkspaceIndex::Documents, WorkspaceIndex::Evidence, WorkspaceIndex::Metadata] {
+            lease.refresh(kind).await.unwrap();
+        }
+
+        drop(lease);
+        let pruned = manager
+            .cleanup_execution_after_delivery(&execution_id)
+            .await
+            .unwrap();
+        assert!(pruned > 0, "delivery ACK should prune non-conflict workspace records");
+
+        let retained = manager
+            .search_for_execution(
+                WorkspaceIndex::Evidence,
+                &execution_id,
+                "unresolvedclaimpayload",
+                10,
+            )
+            .await
+            .unwrap();
+        assert!(
+            retained.iter().any(|record| {
+                record.get("claim_id").and_then(Value::as_str) == Some("claim-retained")
+                    && record.get("temporary_payload").and_then(Value::as_bool) == Some(true)
+            }),
+            "unresolved claim evidence must survive delivery ACK"
+        );
+        assert!(
+            manager
+                .search_for_execution(
+                    WorkspaceIndex::Documents,
+                    &execution_id,
+                    "canonical source should be pruned",
+                    10,
+                )
+                .await
+                .unwrap()
+                .is_empty(),
+            "canonical source snapshots should be pruned while retaining only conflicts"
+        );
+        assert!(
+            !manager
+                .search_for_execution(
+                    WorkspaceIndex::Metadata,
+                    &execution_id,
+                    "claim verification decision",
+                    10,
+                )
+                .await
+                .unwrap()
+                .is_empty(),
+            "the compact unresolved decision ledger must survive delivery ACK"
+        );
+
+        manager.delete_workspace(&workspace_id).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn elasticsearch_workspace_isolates_retrieves_and_cleans_execution_context() {
         if env::var("CRAI_ELASTICSEARCH_URL").is_err() {
             if env_flag("CRAI_ELASTICSEARCH_REQUIRED") {
