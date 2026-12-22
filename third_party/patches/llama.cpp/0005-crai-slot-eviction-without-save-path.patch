@@ -13,7 +13,7 @@ index 0000000..0000000 100644
          std::string id_slot_str = req.get_param("id_slot");
  
          int id_slot;
-@@ -5871,6 +5866,11 @@
+@@ -5871,6 +5866,10 @@
          }
  
          std::string action = req.get_param("action");
