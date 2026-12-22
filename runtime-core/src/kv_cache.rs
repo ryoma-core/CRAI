@@ -759,7 +759,6 @@ mod tests {
         assert_eq!(drops.load(Ordering::SeqCst), 1);
         assert_eq!(context.snapshot().live_allocations, 0);
     }
-}
 
     #[test]
     fn sequence_ids_are_unique_until_the_last_lease_is_dropped() {
