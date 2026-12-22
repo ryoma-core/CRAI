@@ -298,12 +298,16 @@ impl RuntimeCore {
         used_bytes: u64,
         occupied_cells: u64,
         total_cells: u64,
+        active_sequences: Option<u64>,
+        resident_sequences: Option<u64>,
     ) -> bool {
         self.telemetry.record_kv_cache_observation(
             capacity_bytes,
             used_bytes,
             occupied_cells,
             total_cells,
+            active_sequences,
+            resident_sequences,
         )
     }
     pub fn batch_planner(&self) -> &BatchPlanner {
