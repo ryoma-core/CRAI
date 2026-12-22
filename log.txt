@@ -1358,3 +1358,8 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Added Elasticsearch E2E coverage `unresolved_claim_payload_survives_delivery_ack_until_ttl` and added it to the backend CI workflow.
 - Claim cleanup and conflict-retention pruning both use finite 500-document batches with an eight-batch ceiling; exhausting the ceiling returns an explicit error rather than looping indefinitely.
 - Latest Backend/Elasticsearch CI run: `50975000104`, SHA `7cfbb8de255a86c8de7b86f3518210838ae5da0c`, queued at log time. Runtime Core CI for the same SHA is running.
+
+
+### Conflict retention TTL verification addendum
+- Extended the unresolved-conflict Elasticsearch E2E to force the retained workspace lease into the expired state, run the real TTL reclaimer, and assert the workspace metadata, unresolved evidence payload, and ledger are all removed afterward.
+- Backend/Elasticsearch CI was restarted for the final test addition: run `50975084471`, SHA `519defa553e0cb85fc1b5769a68a3bc26e8b3eee`.
