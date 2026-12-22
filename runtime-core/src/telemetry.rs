@@ -307,6 +307,41 @@ mod tests {
     }
 
     #[test]
+    fn kv_allocator_observations_update_without_clobbering_other_gauges() {
+        let telemetry = RuntimeTelemetry::default();
+        telemetry.record_backend(BackendObservation {
+            device_vram_used_bytes: 9_000,
+            host_working_set_bytes: 4_000,
+            ..Default::default()
+        });
+        assert!(telemetry.record_kv_cache_observation(
+            8_192,
+            4_096,
+            12,
+            32,
+            Some(2),
+            Some(3),
+        ));
+        let snapshot = telemetry.snapshot();
+        assert_eq!(snapshot.device_vram_used_bytes, 9_000);
+        assert_eq!(snapshot.host_working_set_bytes, 4_000);
+        assert_eq!(snapshot.kv_cache_capacity_bytes, 8_192);
+        assert_eq!(snapshot.kv_cache_used_bytes, 4_096);
+        assert_eq!(snapshot.kv_cache_occupied_cells, 12);
+        assert_eq!(snapshot.kv_cache_total_cells, 32);
+        assert_eq!(snapshot.kv_cache_active_sequences, 2);
+        assert_eq!(snapshot.kv_cache_resident_sequences, 3);
+        assert!(!telemetry.record_kv_cache_observation(
+            8_192,
+            9_000,
+            12,
+            32,
+            None,
+            None,
+        ));
+    }
+
+    #[test]
     fn invalid_alpha_is_rejected() {
         assert_eq!(
             RuntimeTelemetry::new(TelemetryConfig {
