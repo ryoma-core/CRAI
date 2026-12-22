@@ -1557,3 +1557,9 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Updated llama.cpp HTTP adapter to track a set of loaded model IDs and route completion requests using the model ID carried by RuntimeCore dispatch. The compatibility generate method now rejects ambiguous multi-model state rather than silently sending a request to the wrong model.
 - RuntimeCore now invokes the model-aware execution boundary for both plain and context-backed requests.
 - CI intentionally skipped per user instruction. No runtime, services, databases, Knowledge index, or model files were touched.
+
+## Runtime gap audit refresh
+
+- Updated RUNTIME_CORE_GAP_AUDIT.md to reflect model-aware multi-model llama.cpp dispatch and dispatch-time conversation slot ownership.
+- Explicitly retained the production integration boundary: Backend chat traffic is not yet routed through RuntimeCore, and existing RuntimeManager failover/distributed admission must remain authoritative during integration.
+- CI remains skipped as requested.
