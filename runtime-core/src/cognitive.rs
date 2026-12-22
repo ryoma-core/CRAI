@@ -6,12 +6,7 @@
 //! bounded candidates returned by those sources; it is not a replacement for
 //! either source of truth.
 
-use std::{
-    collections::HashSet,
-    future::Future,
-    pin::Pin,
-    sync::Arc,
-};
+use std::{collections::HashSet, future::Future, pin::Pin, sync::Arc};
 
 pub type CognitiveFuture<'a, T> =
     Pin<Box<dyn Future<Output = Result<T, CognitiveError>> + Send + 'a>>;
