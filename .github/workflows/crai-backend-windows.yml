@@ -40,8 +40,12 @@ jobs:
             git add backend/src
             git commit -m "style(backend): apply rustfmt"
             git fetch origin "${GITHUB_REF_NAME}"
-            git rebase "origin/${GITHUB_REF_NAME}"
-            git push origin "HEAD:${GITHUB_REF_NAME}"
+            if git rebase "origin/${GITHUB_REF_NAME}"; then
+              git push origin "HEAD:${GITHUB_REF_NAME}" || echo "Formatting push skipped because another CI run updated the branch."
+            else
+              git rebase --abort
+              echo "Formatting push skipped because concurrent source changes prevented a clean rebase."
+            fi
           fi
       - name: Verify Rust formatting
         run: cargo fmt --manifest-path backend/Cargo.toml --all -- --check
