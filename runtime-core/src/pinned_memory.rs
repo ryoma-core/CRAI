@@ -14,6 +14,7 @@ use crate::transfer::{TransferCoordinator, TransferDirection, TransferError, Tra
 
 pub trait PinnedHostAllocation: Send + Sync {
     fn len(&self) -> usize;
+    fn is_empty(&self) -> bool { self.len() == 0 }
     fn as_ptr(&self) -> *const u8;
     fn copy_from(&mut self, source: &[u8]) -> Result<(), PinnedMemoryError>;
 }
@@ -274,8 +275,8 @@ mod tests {
         let adapter: Arc<dyn CudaTransferAdapter> =
             Arc::new(FakeCudaAdapter { complete: AtomicBool::new(true), context: 61 });
         let mut shutdown = CudaShutdownCoordinator::new(context.clone(), transfers.clone(), adapter).unwrap();
-        assert_eq!(shutdown.begin_shutdown().unwrap().accepting_submissions, false);
-        assert_eq!(context.snapshot().accepting_allocations, false);
+        assert!(!shutdown.begin_shutdown().unwrap().accepting_submissions);
+        assert!(!context.snapshot().accepting_allocations);
 
         let rejected = CudaDeviceBuffer::new(
             context.clone(),
@@ -596,10 +597,10 @@ mod tests {
         assert_eq!(budget.snapshot().pinned_host_ram_reserved_bytes, 48);
         assert_eq!(device_drops.load(Ordering::SeqCst), 0);
         assert_eq!(context_drops.load(Ordering::SeqCst), 0);
-        assert_eq!(tracked.poll_complete().unwrap(), false);
+        assert!(!tracked.poll_complete().unwrap());
         assert_eq!(transfers.snapshot().in_flight_bytes, 48);
         adapter.complete.store(true, Ordering::SeqCst);
-        assert_eq!(tracked.poll_complete().unwrap(), true);
+        assert!(tracked.poll_complete().unwrap());
         drop(tracked);
         assert_eq!(transfers.snapshot().in_flight_bytes, 0);
         assert_eq!(budget.snapshot().pinned_host_ram_reserved_bytes, 0);
@@ -639,6 +640,7 @@ pub trait CudaDeviceAllocationOwner: Send + Sync {
     /// Must equal the unique identity reported by the allocation's context owner.
     fn context_id(&self) -> u64;
     fn len(&self) -> u64;
+    fn is_empty(&self) -> bool { self.len() == 0 }
     fn handle(&self) -> u64;
 }
 
@@ -765,6 +767,7 @@ impl CudaDeviceBuffer {
     pub fn context_id(&self) -> u64 { self.context.context_id() }
     pub fn device_ordinal(&self) -> u32 { self.context.device_ordinal() }
     pub fn len(&self) -> u64 { self.allocation.len() }
+    pub fn is_empty(&self) -> bool { self.allocation.is_empty() }
     pub fn handle(&self) -> u64 { self.allocation.handle() }
 }
 
