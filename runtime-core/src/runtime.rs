@@ -450,9 +450,20 @@ impl RuntimeCore {
         bytes_per_token: u64,
         allocator: &dyn KvBackingAllocator,
     ) -> Result<(), RuntimeError> {
+        // Hold the lifecycle gate across device allocation and registration so
+        // unload cannot complete between the readiness check and pool install.
+        let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+        let model = self.lifecycle.snapshot(model_id)?;
+        if !matches!(model.state, ModelState::Ready { .. }) {
+            return Err(RuntimeError::ModelNotReady(model_id.to_owned()));
+        }
+        if state.kv_pools.contains_key(model_id) {
+            return Err(RuntimeError::KvCacheAlreadyConfigured(model_id.to_owned()));
+        }
         let pool =
             KvCachePool::new_with_allocator(block_tokens, block_count, bytes_per_token, allocator)?;
-        self.register_kv_cache_pool(model_id, pool)
+        state.kv_pools.insert(model_id.to_owned(), pool);
+        Ok(())
     }
 
     /// Installs a bounded prefix cache for a model that already has a KV pool.
