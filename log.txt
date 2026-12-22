@@ -1569,3 +1569,13 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Added a RuntimeCore regression test that loads two model identities into one backend, queues requests for both, and asserts each dispatch reaches the matching model ID.
 - The test backend deliberately fails if the legacy model-agnostic generate method is used, so it detects accidental fallback to ambiguous routing.
 - The test is authored but not executed because CI and local validation remain skipped by instruction.
+
+## Streaming and cancellation adapter implementation
+
+- Replaced the llama.cpp adapter's non-streaming completion request with OpenAI-compatible SSE streaming.
+- Streams assistant content deltas into Runtime Core TokenSink, records TTFT from the first observed content delta, and extracts prompt/completion usage when the server supplies it.
+- Cooperative cancellation polls the Runtime Core cancellation flag while reading the upstream stream and drops the response body on cancellation.
+- Added a 1 MiB SSE line bound to prevent unbounded buffering from malformed or hostile backend responses.
+- Adapter capability reporting now advertises streaming and cancellation, while KV telemetry and batching remain false.
+- Updated Runtime Core gap audit. Backend Chat is still not wired through RuntimeCore; this remains a distinct integration task because existing RuntimeManager lease/failover ownership must be preserved.
+- CI is now being enabled for branch push so the full Windows workflow can validate the accumulated changes after this implementation pass.
