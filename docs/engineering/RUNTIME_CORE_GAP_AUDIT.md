@@ -11,9 +11,9 @@ Runtime Core has a substantial backend-neutral control-plane and ownership-polic
 
 | Area | Implemented | Remaining acceptance boundary |
 |---|---|---|
-| KV Cache Ownership | Block allocator, reference-counted prefix leases, checked capacity, optional backend-owned backing allocation contract, active sequence lease tracking, RuntimeCore registration and unload guard | No concrete llama.cpp/CUDA allocator, tensor layout, KV read/write path, backend copy-on-write, or real prefix reuse integration |
+| KV Cache Ownership | Reference-counted block ownership, unique sequence IDs, model-scoped prefix LRU, allocator-backed CUDA pool bridge, per-block offsets, RuntimeCore unload guards, llama.cpp server slot ownership and prompt-cache reuse | HTTP path delegates physical K/V allocation to llama.cpp; no production Rust CUDA provider or native per-block tensor binding yet; physical occupied-byte value is occupancy-derived estimate |
 | Pinned Memory / Transfer | Provider contract, budget accounting, pinned buffer ownership, transfer leases, detached submitted-resource retention, completion and shutdown coordination | No production CUDA provider/event adapter wired to the active inference backend; current tests use fake providers/adapters |
-| Conversation Slots | Bounded slots, LRU selection, interactive keep-alive protection, active lease safety, RuntimeCore submit_with_session binding, dispatch-time lease acquisition, lossless backpressure/requeue | Slot cached-token accounting uses backend-reported prompt/generated counts; actual backend KV prefix reuse and backend-confirmed KV eviction remain unimplemented |
+| Conversation Slots | Bounded slots, LRU selection, interactive keep-alive protection, active lease safety, RuntimeCore submit_with_session binding, dispatch-time lease acquisition, lossless backpressure/requeue, model-scoped llama.cpp slot ownership and idle eviction | Stable CRAI conversation ID is not yet pinned to a fixed llama.cpp slot; local cached-token accounting remains a hint rather than backend KV identity |
 | Runtime Telemetry | Request EWMA, TTFT/prefill/decode rates, backend RAM/VRAM/KV gauges, transfer/expert counters, failed/cancelled request counters | Real memory and KV values depend on a concrete backend reporting observed values; no native allocator/process sampling integration in Runtime Core itself |
 | Working Set | Request-scoped RAM buffers, bounded spill, streaming copy, cleanup accounting, spill quota and orphan accounting; RequestContext integration | No crash-recovery scavenger for stale spill files; Windows ACL hardening of spill directory is explicitly outside this module |
 | RuntimeCore Orchestrator | Model lifecycle, admission queue, cancellation, model-aware backend dispatch, unload guard, context integration, telemetry, transfer snapshot, model-scoped KV pool ownership, dispatch-time conversation slots | BatchPlanner is exposed but not used to dispatch a backend batch; no worker pool/continuous batching |
@@ -36,7 +36,7 @@ Runtime Core has a substantial backend-neutral control-plane and ownership-polic
 - RuntimeCore passes the selected model ID to backend execution. This closes the prior ambiguity where a shared adapter could only infer a single globally loaded model.
 - LlamaCppHttpAdapter now tracks multiple loaded model IDs, verifies externally loaded model adoption, and supports per-model endpoint bindings so a RuntimeManager-selected primary/failover endpoint can be pinned to a model identity.
 - RuntimeCore and ModelLifecycle now support verified adoption of a model already loaded by an external lifecycle owner, avoiding a duplicate load request. Adoption tests assert that the backend load method is not called.
-- This remains adapter-level capability. CRAI Backend's existing chat path and RuntimeManager are not yet routed through RuntimeCore. RuntimeManager remains the owner of primary/failover selection, distributed admission, and resource-pressure policy; integration must preserve those controls.
+- The Backend Chat path is now routed through RuntimeCore. RuntimeManager remains the owner of primary/failover selection, distributed admission, and resource-pressure policy; RuntimeCore receives the selected model identity and holds the admission lease for the request lifetime.
 
 ## Chat integration through RuntimeCore (2026-12-22)
 
@@ -46,7 +46,7 @@ Runtime Core has a substantial backend-neutral control-plane and ownership-polic
 - Structured messages preserve their original JSON object, including tool-call metadata and non-string content fields. Additional OpenAI-compatible generation options are serialized separately and merged by the HTTP adapter without overriding RuntimeCore-owned model/messages/token/temperature/stream fields.
 - Streaming output is bridged from RuntimeCore TokenSink events to OpenAI-compatible SSE chunks. Dropping the response invokes RuntimeCore cancellation, which cooperatively cancels the upstream llama.cpp stream. Non-streaming requests aggregate the same token events into the existing Chat response shape.
 - Updated Full Chat HTTP E2E mock runtime to expose model residency and SSE generation endpoints, and added request-ticket isolation tests.
-- Implementation and regression tests are committed. Windows CI, Backend tests, Clippy/Rustfmt, and the Full Chat HTTP E2E have not yet been run for this integration pass; no validation claim is made until those checks finish.
+- Implementation and regression tests are committed. The user confirmed the item-1 CI run succeeded; this section records the implemented path, while item-2 KV changes are validated separately.
 
 ## Actual llama.cpp KV integration (2026-12-22)
 
@@ -56,7 +56,7 @@ Runtime Core has a substantial backend-neutral control-plane and ownership-polic
 - Chat requests explicitly set `cache_prompt=true`, delegating actual token-prefix matching/reuse and KV cell management to llama.cpp's server slot scheduler.
 - Added `/slots` observation support. Slot IDs, processing state, context capacity, prompt tokens, cached prompt tokens, and generated tokens are read from llama.cpp rather than estimated by RuntimeCore. A pinned llama.cpp patch returns `id_slot` in OpenAI chat SSE events, and the adapter keeps a bounded request-ID-to-slot ownership map. Backend-neutral KV snapshot and idle-eviction contracts now expose this through RuntimeCore.
 - Added guarded idle-slot eviction. CRAI refuses to erase a slot reported as processing. Patch 0005 removes the unnecessary save-path requirement for the erase action while retaining the save/restore requirement.
-- Added a bounded RuntimeCore prefix-lease cache with LRU eviction. It retains/relinquishes block ownership and active forks safely. This is ownership metadata only; physical token-prefix reuse is performed by llama.cpp, not by this Rust metadata cache.
+- Added a bounded model-scoped RuntimeCore prefix-lease cache with LRU eviction, unique lease IDs, cross-model pool validation, and unload cleanup. It retains/relinquishes block ownership and active forks safely. This is ownership metadata only; physical token-prefix reuse is performed by llama.cpp, not by this Rust metadata cache.
 - Added tests for physical telemetry parsing, invalid allocator counters, slot parsing, active-slot rejection boundary (parser-level), prefix lease sharing, LRU eviction, and cache counters.
 
 ### RuntimeCore KV allocator and lifecycle integration (2026-12-22)
