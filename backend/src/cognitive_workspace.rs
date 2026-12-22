@@ -1694,9 +1694,19 @@ impl WorkspaceManager {
                 )
                 .await?;
                 if !status.is_success()
-                    || payload.get("failures").and_then(Value::as_array).is_some_and(|items| !items.is_empty())
-                    || payload.get("version_conflicts").and_then(Value::as_u64).unwrap_or(0) > 0
-                    || payload.get("timed_out").and_then(Value::as_bool).unwrap_or(false)
+                    || payload
+                        .get("failures")
+                        .and_then(Value::as_array)
+                        .is_some_and(|items| !items.is_empty())
+                    || payload
+                        .get("version_conflicts")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0)
+                        > 0
+                    || payload
+                        .get("timed_out")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
                 {
                     return Err(format!(
                         "Conflict workspace pruning failed for {}: HTTP {status}: {payload}",
@@ -1749,15 +1759,28 @@ impl WorkspaceManager {
             )
             .await?;
             if !metadata_status.is_success()
-                || metadata_payload.get("failures").and_then(Value::as_array).is_some_and(|items| !items.is_empty())
-                || metadata_payload.get("version_conflicts").and_then(Value::as_u64).unwrap_or(0) > 0
-                || metadata_payload.get("timed_out").and_then(Value::as_bool).unwrap_or(false)
+                || metadata_payload
+                    .get("failures")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| !items.is_empty())
+                || metadata_payload
+                    .get("version_conflicts")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    > 0
+                || metadata_payload
+                    .get("timed_out")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
             {
                 return Err(format!(
                     "Conflict metadata pruning failed: HTTP {metadata_status}: {metadata_payload}"
                 ));
             }
-            let removed = metadata_payload.get("deleted").and_then(Value::as_u64).unwrap_or(0);
+            let removed = metadata_payload
+                .get("deleted")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
             deleted = deleted.saturating_add(removed as usize);
             if removed < 500 {
                 metadata_drained = true;
@@ -3094,7 +3117,10 @@ mod elasticsearch_workspace_e2e_tests {
         let manager = Arc::new(WorkspaceManager::from_env().unwrap());
         manager.initialize().await.unwrap();
         let execution_id = format!("conflict-retention-e2e-{}", Uuid::new_v4());
-        let lease = manager.create_workspace(execution_id.clone()).await.unwrap();
+        let lease = manager
+            .create_workspace(execution_id.clone())
+            .await
+            .unwrap();
         let workspace_id = lease.id().to_owned();
         lease
             .index_records(
@@ -3137,7 +3163,11 @@ mod elasticsearch_workspace_e2e_tests {
             )
             .await
             .unwrap();
-        for kind in [WorkspaceIndex::Documents, WorkspaceIndex::Evidence, WorkspaceIndex::Metadata] {
+        for kind in [
+            WorkspaceIndex::Documents,
+            WorkspaceIndex::Evidence,
+            WorkspaceIndex::Metadata,
+        ] {
             lease.refresh(kind).await.unwrap();
         }
 
@@ -3146,7 +3176,10 @@ mod elasticsearch_workspace_e2e_tests {
             .cleanup_execution_after_delivery(&execution_id)
             .await
             .unwrap();
-        assert!(pruned > 0, "delivery ACK should prune non-conflict workspace records");
+        assert!(
+            pruned > 0,
+            "delivery ACK should prune non-conflict workspace records"
+        );
 
         let retained = manager
             .search_for_execution(
@@ -3220,7 +3253,11 @@ mod elasticsearch_workspace_e2e_tests {
         let _: Value = expire_response.json().await.unwrap();
         manager.reclaim_expired().await.unwrap();
         assert!(
-            manager.find_workspace_id(&execution_id).await.unwrap().is_none(),
+            manager
+                .find_workspace_id(&execution_id)
+                .await
+                .unwrap()
+                .is_none(),
             "TTL reclamation must finally remove retained conflict payloads and ledger"
         );
     }
