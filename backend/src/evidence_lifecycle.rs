@@ -181,42 +181,53 @@ impl EvidenceLifecycle {
         claim_id: &str,
         evidence: EvidenceReference,
     ) -> Result<bool, LifecycleError> {
-        let state = self
-            .claims
-            .get_mut(claim_id)
-            .ok_or_else(|| LifecycleError::UnknownClaim(claim_id.to_owned()))?;
+        let (state_kind, state_evidence_len, chunk_seen, evidence_seen) = {
+            let state = self
+                .claims
+                .get(claim_id)
+                .ok_or_else(|| LifecycleError::UnknownClaim(claim_id.to_owned()))?;
+            (
+                state.state,
+                state.evidence.len(),
+                state.seen_chunks.contains(&evidence.chunk_id),
+                state.evidence.contains_key(&evidence.evidence_id),
+            )
+        };
         if matches!(
-            state.state,
+            state_kind,
             ClaimLifecycleState::Resolved
                 | ClaimLifecycleState::Finalized
                 | ClaimLifecycleState::Expired
         ) {
             return Err(LifecycleError::InvalidTransition {
                 claim_id: claim_id.to_owned(),
-                state: state.state,
+                state: state_kind,
             });
         }
-        if state.evidence.contains_key(&evidence.evidence_id) {
+        if evidence_seen || chunk_seen {
             return Ok(false);
         }
-        if state.seen_chunks.contains(&evidence.chunk_id) {
-            return Ok(false);
-        }
-        if state.evidence.len() >= self.config.max_evidence_per_claim
+        if state_evidence_len >= self.config.max_evidence_per_claim
             || self.total_evidence >= self.config.max_total_evidence
         {
             return Err(LifecycleError::EvidenceLimitReached);
         }
+        let next_total = self.total_evidence.saturating_add(1);
+        let state = self
+            .claims
+            .get_mut(claim_id)
+            .ok_or_else(|| LifecycleError::UnknownClaim(claim_id.to_owned()))?;
         state.seen_chunks.insert(evidence.chunk_id.clone());
         state.seen_documents.insert(evidence.document_id.clone());
         state.evidence.insert(evidence.evidence_id.clone(), evidence.clone());
         state.state = ClaimLifecycleState::EvidenceGathering;
-        self.total_evidence += 1;
+        self.total_evidence = next_total;
+        let evidence_id = evidence.evidence_id;
         self.push_trace(
             claim_id,
-            state.state,
+            ClaimLifecycleState::EvidenceGathering,
             EvidenceLifecycleEvent::EvidenceAdded,
-            vec![evidence.evidence_id],
+            vec![evidence_id],
             "Evidence staged into the current execution workspace.",
         );
         Ok(true)
