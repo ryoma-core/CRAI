@@ -295,13 +295,26 @@ pub async fn verify_completed_answer(
             // Documents and extracted Evidence returned by the ES workspace.
             let mut records=workspace.search(WorkspaceIndex::Evidence,&query,MAX_EVIDENCE*2).await?;
             records.extend(workspace.search(WorkspaceIndex::Documents,&query,MAX_EVIDENCE*2).await?);
-            let mut additions=Vec::new();
+            let seen_documents=lifecycle.document_diversity_hints(&claim.claim_id)
+                .map_err(|error|format!("claim diversity lookup failed: {error}"))?
+                .into_iter().collect::<HashSet<_>>();
+            let mut candidates=Vec::new();
             for record in records {
-                let Some((reference,content))=evidence_reference(&record,evidence.len()+additions.len()) else {continue};
-                if seen_chunks.insert(reference.chunk_id.clone()) && evidence.len()+additions.len()<MAX_EVIDENCE {
+                if let Some((reference,content))=evidence_reference(&record,evidence.len()+candidates.len()) {
+                    if !seen_chunks.contains(&reference.chunk_id) {
+                        candidates.push((reference,content));
+                    }
+                }
+            }
+            // Prefer a new document family, but never hard-exclude a relevant
+            // second chunk from a previously seen document.
+            candidates.sort_by_key(|(reference,_)|seen_documents.contains(&reference.document_id));
+            let remaining=MAX_EVIDENCE.saturating_sub(evidence.len());
+            let mut additions=Vec::new();
+            for (reference,content) in candidates.into_iter().take(remaining) {
+                if seen_chunks.insert(reference.chunk_id.clone()) {
                     additions.push((reference,content));
                 }
-                if evidence.len()+additions.len()>=MAX_EVIDENCE {break;}
             }
             if round>0 && additions.is_empty() {
                 trace.push(json!({"claim_id":claim.claim_id,"round":round,"event":"no_new_independent_chunk","decision":"retain_conflict"}));
