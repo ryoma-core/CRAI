@@ -887,6 +887,7 @@ impl RuntimeCore {
         let mut dispatch = Vec::with_capacity(assignments.len());
         let mut guards = Vec::with_capacity(assignments.len());
         let mut session_guards = HashMap::new();
+        let mut scheduled_by_id = HashMap::new();
         {
             let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
             for (scheduled, queued, _) in selected.drain(..) {
@@ -942,6 +943,7 @@ impl RuntimeCore {
                 if let Some(lease) = session_lease {
                     session_guards.insert(scheduled.request_id.clone(), lease);
                 }
+                scheduled_by_id.insert(scheduled.request_id.clone(), scheduled.clone());
                 dispatch.push(BatchGenerationRequest {
                     model_id: queued.model_id,
                     request: queued.request,
@@ -986,8 +988,12 @@ impl RuntimeCore {
                     if let Some(slot) = session_guards.remove(&request_id) {
                         slot.complete(stats.prompt_tokens.saturating_add(stats.generated_tokens));
                     }
+                    let queue_wait = scheduled_by_id
+                        .get(&request_id)
+                        .map(|scheduled| scheduled.waited)
+                        .unwrap_or_default();
                     self.telemetry.record_request(RequestObservation {
-                        queue_wait: Duration::ZERO,
+                        queue_wait,
                         time_to_first_token: stats.time_to_first_token,
                         prompt_tokens: stats.prompt_tokens,
                         prefill_duration: stats.prefill_duration,
@@ -1007,12 +1013,7 @@ impl RuntimeCore {
                     ))))
                 }
             };
-            // Keep the scheduled identity alongside its individual result.
-            let scheduled = selected
-                .iter()
-                .find(|(scheduled, _, _)| scheduled.request_id == request_id)
-                .map(|(scheduled, _, _)| scheduled.clone());
-            if let Some(scheduled) = scheduled {
+            if let Some(scheduled) = scheduled_by_id.remove(&request_id) {
                 completed.push((scheduled, result));
             }
         }
