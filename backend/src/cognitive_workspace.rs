@@ -34,6 +34,7 @@ const MAX_RECORD_BYTES: usize = 256 * 1024;
 const MAX_BULK_REQUEST_BYTES: usize = 8 * 1024 * 1024;
 const MAX_IN_FLIGHT_BULK_REQUESTS: usize = 2;
 const MAX_BULK_RETRIES: usize = 3;
+const MAX_CLAIM_CLEANUP_BATCHES: usize = 8;
 const MAX_SEARCH_SIZE: usize = 50;
 const MAX_WORKSPACE_RESPONSE_BYTES: usize = 3 * 1024 * 1024;
 const MAX_ERROR_RESPONSE_BYTES: usize = 64 * 1024;
@@ -1558,7 +1559,8 @@ impl WorkspaceManager {
         validate_workspace_scope_id(workspace_id, "workspace_id")?;
         let mut deleted = 0usize;
         for kind in WORKSPACE_INDEX_KINDS {
-            loop {
+            let mut drained = false;
+            for _batch in 0..MAX_CLAIM_CLEANUP_BATCHES {
                 let url = self.url(&format!(
                     "{}/_delete_by_query?conflicts=proceed&refresh=true&max_docs=500",
                     self.index_name(kind)
@@ -1608,8 +1610,15 @@ impl WorkspaceManager {
                 let removed = payload.get("deleted").and_then(Value::as_u64).unwrap_or(0);
                 deleted = deleted.saturating_add(removed as usize);
                 if removed < 500 {
+                    drained = true;
                     break;
                 }
+            }
+            if !drained {
+                return Err(format!(
+                    "Claim workspace cleanup exceeded the bounded batch budget for {}",
+                    kind.suffix()
+                ));
             }
         }
         Ok(deleted)
