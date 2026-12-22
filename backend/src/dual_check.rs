@@ -37,6 +37,10 @@ fn record_source(record: &Value) -> &Value {
     record.get("_source").unwrap_or(record)
 }
 
+fn bounded_text(value: &str, max: usize) -> String {
+    value.chars().take(max).collect()
+}
+
 fn evidence_reference(record: &Value, index: usize) -> Option<(EvidenceReference, String)> {
     let source = record_source(record);
     let content = source.get("content").and_then(Value::as_str)?;
