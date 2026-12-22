@@ -1,10 +1,23 @@
-use std::{sync::{Arc, Mutex}, time::{Duration, Instant}};
+use std::{
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub enum RequestClass { InteractiveChat, AgentExecution, AssetAnalysis, KnowledgeProcessing }
+pub enum RequestClass {
+    InteractiveChat,
+    AgentExecution,
+    AssetAnalysis,
+    KnowledgeProcessing,
+}
 impl RequestClass {
     const fn base_priority(self) -> u8 {
-        match self { Self::InteractiveChat => 0, Self::AgentExecution => 1, Self::AssetAnalysis => 2, Self::KnowledgeProcessing => 3 }
+        match self {
+            Self::InteractiveChat => 0,
+            Self::AgentExecution => 1,
+            Self::AssetAnalysis => 2,
+            Self::KnowledgeProcessing => 3,
+        }
     }
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
