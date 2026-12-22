@@ -8011,8 +8011,10 @@ async fn start_runtime_core_chat(
                         .ok()
                         .flatten()
                         .map(|slots| {
-                            let active = slots.iter().filter(|slot| slot.is_processing).count() as u64;
-                            let resident = slots.iter().filter(|slot| slot.prompt_tokens > 0).count() as u64;
+                            let active =
+                                slots.iter().filter(|slot| slot.is_processing).count() as u64;
+                            let resident =
+                                slots.iter().filter(|slot| slot.prompt_tokens > 0).count() as u64;
                             (active, resident)
                         });
                     let _ = telemetry_runtime.record_kv_cache_observation(

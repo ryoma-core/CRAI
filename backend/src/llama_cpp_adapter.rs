@@ -46,22 +46,41 @@ fn parse_native_slots(body: &Value) -> Result<Vec<LlamaCppSlotTelemetry>, Backen
         .map(|slot| {
             let required = |field: &str| {
                 slot.get(field).and_then(Value::as_u64).ok_or_else(|| {
-                    BackendError::new(format!("llama.cpp /slots entry is missing or has invalid '{field}'"))
+                    BackendError::new(format!(
+                        "llama.cpp /slots entry is missing or has invalid '{field}'"
+                    ))
                 })
             };
             let is_processing = slot
                 .get("is_processing")
                 .and_then(Value::as_bool)
-                .ok_or_else(|| BackendError::new("llama.cpp /slots entry has invalid 'is_processing'"))?;
-            let next = slot.get("next_token").and_then(Value::as_array).and_then(|items| items.first());
+                .ok_or_else(|| {
+                    BackendError::new("llama.cpp /slots entry has invalid 'is_processing'")
+                })?;
+            let next = slot
+                .get("next_token")
+                .and_then(Value::as_array)
+                .and_then(|items| items.first());
             Ok(LlamaCppSlotTelemetry {
                 id: required("id")?,
                 context_tokens: required("n_ctx")?,
                 is_processing,
-                prompt_tokens: slot.get("n_prompt_tokens").and_then(Value::as_u64).unwrap_or(0),
-                processed_prompt_tokens: slot.get("n_prompt_tokens_processed").and_then(Value::as_u64).unwrap_or(0),
-                cached_prompt_tokens: slot.get("n_prompt_tokens_cache").and_then(Value::as_u64).unwrap_or(0),
-                generated_tokens: next.and_then(|item| item.get("n_decoded")).and_then(Value::as_u64).unwrap_or(0),
+                prompt_tokens: slot
+                    .get("n_prompt_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+                processed_prompt_tokens: slot
+                    .get("n_prompt_tokens_processed")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+                cached_prompt_tokens: slot
+                    .get("n_prompt_tokens_cache")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
+                generated_tokens: next
+                    .and_then(|item| item.get("n_decoded"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0),
                 task_id: slot.get("id_task").and_then(Value::as_u64),
             })
         })
@@ -174,25 +193,22 @@ impl LlamaCppHttpAdapter {
             .timeout(Duration::from_secs(10))
             .send()
             .await
-            .map_err(|error| BackendError::new(format!("llama.cpp /slots request failed: {error}")))?;
+            .map_err(|error| {
+                BackendError::new(format!("llama.cpp /slots request failed: {error}"))
+            })?;
         if matches!(response.status().as_u16(), 404 | 405 | 501) {
             return Ok(None);
         }
         let response = Self::ensure_success(response, "slot status").await?;
-        let body: Value = response
-            .json()
-            .await
-            .map_err(|error| BackendError::new(format!("invalid llama.cpp /slots response: {error}")))?;
+        let body: Value = response.json().await.map_err(|error| {
+            BackendError::new(format!("invalid llama.cpp /slots response: {error}"))
+        })?;
         parse_native_slots(&body).map(Some)
     }
 
     /// Erases an idle llama-server slot and releases the KV sequence it owns.
     /// The CRAI llama.cpp patch permits this action without enabling slot save/restore.
-    pub async fn evict_idle_slot(
-        &self,
-        model_id: &str,
-        slot_id: u64,
-    ) -> Result<u64, BackendError> {
+    pub async fn evict_idle_slot(&self, model_id: &str, slot_id: u64) -> Result<u64, BackendError> {
         let slots = self
             .native_slots(model_id)
             .await?
@@ -207,22 +223,21 @@ impl LlamaCppHttpAdapter {
             )));
         }
 
-        let endpoint = self.endpoint_for_model(
-            model_id,
-            &format!("/slots?id_slot={slot_id}&action=erase"),
-        )?;
+        let endpoint =
+            self.endpoint_for_model(model_id, &format!("/slots?id_slot={slot_id}&action=erase"))?;
         let response = self
             .client
             .post(endpoint)
             .timeout(Duration::from_secs(30))
             .send()
             .await
-            .map_err(|error| BackendError::new(format!("llama.cpp KV slot eviction failed: {error}")))?;
+            .map_err(|error| {
+                BackendError::new(format!("llama.cpp KV slot eviction failed: {error}"))
+            })?;
         let response = Self::ensure_success(response, "KV slot eviction").await?;
-        let body: Value = response
-            .json()
-            .await
-            .map_err(|error| BackendError::new(format!("invalid llama.cpp KV eviction response: {error}")))?;
+        let body: Value = response.json().await.map_err(|error| {
+            BackendError::new(format!("invalid llama.cpp KV eviction response: {error}"))
+        })?;
         body.get("n_erased")
             .and_then(Value::as_u64)
             .ok_or_else(|| BackendError::new("llama.cpp KV eviction response omitted n_erased"))
