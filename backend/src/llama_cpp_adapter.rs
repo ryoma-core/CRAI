@@ -297,7 +297,7 @@ impl LlamaCppHttpAdapter {
         let response = self
             .client
             .get(self.endpoint_for_model(model_id, "/slots")?)
-            .timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(2))
             .send()
             .await
             .map_err(|error| {
@@ -363,7 +363,7 @@ impl LlamaCppHttpAdapter {
         let response = self
             .client
             .get(self.endpoint_for_model(model_id, "/props")?)
-            .timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(2))
             .send()
             .await
             .map_err(|error| {
