@@ -7848,6 +7848,151 @@ async fn acknowledge_cognitive_workspace_delivery(
     }
 }
 
+struct RuntimeCoreChannelSink {
+    sender: tokio::sync::mpsc::UnboundedSender<Result<crazy_ai_runtime_core::GenerationEvent, String>>,
+}
+
+impl crazy_ai_runtime_core::TokenSink for RuntimeCoreChannelSink {
+    fn push(
+        &mut self,
+        event: crazy_ai_runtime_core::GenerationEvent,
+    ) -> Result<(), crazy_ai_runtime_core::BackendError> {
+        self.sender
+            .send(Ok(event))
+            .map_err(|_| crazy_ai_runtime_core::BackendError::new("chat response consumer disconnected"))
+    }
+}
+
+struct RuntimeCoreTicketGuard {
+    runtime: Arc<crazy_ai_runtime_core::RuntimeCore>,
+    ticket: crazy_ai_runtime_core::RequestTicket,
+}
+
+impl Drop for RuntimeCoreTicketGuard {
+    fn drop(&mut self) {
+        let _ = self.runtime.cancel(self.ticket);
+    }
+}
+
+async fn start_runtime_core_chat(
+    state: &Arc<AppState>,
+    payload: &Value,
+    model_id: &str,
+    base_url: &str,
+) -> Result<(
+    crazy_ai_runtime_core::RequestTicket,
+    tokio::sync::mpsc::UnboundedReceiver<Result<crazy_ai_runtime_core::GenerationEvent, String>>,
+    tokio::sync::oneshot::Receiver<Result<crazy_ai_runtime_core::ExecutionStats, String>>,
+), String> {
+    use crazy_ai_runtime_core::{ChatMessage, GenerationRequest, ModelSpec, RequestClass};
+
+    if model_id.trim().is_empty() {
+        return Err("RuntimeManager did not select a model ID".into());
+    }
+    state
+        .runtime_http_adapter
+        .bind_model_endpoint(model_id.to_owned(), base_url.to_owned())
+        .map_err(|error| error.to_string())?;
+
+    let mut registrations = state.runtime_model_registration.lock().await;
+    if !registrations.contains(model_id) {
+        let context_tokens = std::env::var("CRAI_CONTEXT_SIZE")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(32_768);
+        state
+            .runtime_core
+            .adopt_ready_model(ModelSpec {
+                model_id: model_id.to_owned(),
+                model_path: format!("llama.cpp-http://{}", base_url.trim_end_matches('/')),
+                context_tokens,
+            })
+            .await
+            .map_err(|error| format!("RuntimeCore model adoption failed: {error}"))?;
+        registrations.insert(model_id.to_owned());
+    }
+    drop(registrations);
+
+    let raw_messages = payload
+        .get("messages")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "chat messages must be an array".to_string())?;
+    if raw_messages.is_empty() {
+        return Err("chat messages must not be empty".into());
+    }
+    let mut messages = Vec::with_capacity(raw_messages.len());
+    for message in raw_messages {
+        let role = message
+            .get("role")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "every chat message must contain a string role".to_string())?;
+        let content = message
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let structured = ChatMessage {
+            role: role.to_owned(),
+            content: content.to_owned(),
+            raw_json: message.to_string(),
+        };
+        structured.validate().map_err(|error| error.to_string())?;
+        messages.push(structured);
+    }
+
+    let mut extra = payload.clone();
+    if let Some(object) = extra.as_object_mut() {
+        for key in ["messages", "model", "max_tokens", "temperature", "stream"] {
+            object.remove(key);
+        }
+    }
+    let request = GenerationRequest {
+        request_id: Uuid::new_v4().to_string(),
+        prompt: String::new(),
+        messages,
+        extra_json: extra.to_string(),
+        max_new_tokens: payload
+            .get("max_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(1024)
+            .clamp(1, u64::from(u32::MAX)) as u32,
+        temperature: payload
+            .get("temperature")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.7) as f32,
+    };
+    let class = if payload.get("project_id").and_then(Value::as_str).is_some() {
+        RequestClass::AgentExecution
+    } else {
+        RequestClass::InteractiveChat
+    };
+    let ticket = state
+        .runtime_core
+        .submit(model_id.to_owned(), request, class)
+        .map_err(|error| format!("RuntimeCore admission failed: {error}"))?;
+
+    let (event_sender, event_receiver) = tokio::sync::mpsc::unbounded_channel();
+    let (stats_sender, stats_receiver) = tokio::sync::oneshot::channel();
+    let runtime = state.runtime_core.clone();
+    tokio::spawn(async move {
+        let mut sink = RuntimeCoreChannelSink { sender: event_sender.clone() };
+        let result = runtime
+            .run_ticket(ticket, &mut sink)
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|result| {
+                result
+                    .map(|(_, stats)| stats)
+                    .ok_or_else(|| "RuntimeCore request ticket was not queued".to_string())
+            });
+        if let Err(error) = &result {
+            let _ = event_sender.send(Err(error.clone()));
+        }
+        let _ = stats_sender.send(result);
+    });
+    Ok((ticket, event_receiver, stats_receiver))
+}
+
 async fn chat(
     State(state): State<Arc<AppState>>,
     Json(mut payload): Json<Value>,
