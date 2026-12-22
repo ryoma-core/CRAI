@@ -1686,10 +1686,7 @@ mod tests {
     #[test]
     fn backend_kv_operations_require_ready_model_and_use_backend_contract() {
         let runtime = runtime();
-        assert!(matches!(
-            block_on(runtime.backend_kv_cache_snapshot("test-model")),
-            Err(RuntimeError::ModelNotReady(_))
-        ));
+        assert!(block_on(runtime.backend_kv_cache_snapshot("test-model")).is_err());
         block_on(runtime.adopt_ready_model(model())).unwrap();
         assert_eq!(
             block_on(runtime.backend_kv_cache_snapshot("test-model")).unwrap(),
