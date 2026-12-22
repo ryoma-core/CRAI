@@ -1446,3 +1446,13 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Added regression coverage for distinct failure/cancellation accounting.
 - Commits: 2574f9f2b4dc162c1463ec4e3052537aaabc79ed, cea468d522a8bbc500fb64dad85fdb2fbcd8712b.
 - Validation: pending Runtime Core Windows CI.
+
+
+## 2026-12-22 KV lease teardown hardening
+
+- Extended KV pool accounting with active_sequences, independent of allocated block count. This closes a teardown edge case where a zero-token sequence held a pool/backing Arc but consumed no blocks and could otherwise be invisible to unload admission.
+- Sequence creation and prefix forks increment active lease accounting with checked arithmetic; lease drop decrements it exactly once.
+- RuntimeCore unload now blocks while any sequence lease is active, not merely while physical block references are nonzero.
+- Added pool and RuntimeCore regression tests for zero-token lease tracking and unload refusal until release.
+- Commits: 9bf7d3814c3219e056f29257cc2df229e383be32, f6a9f0c46d1572ba4ce46965898adbf0909a15de, 34ee68730d3efe213f6b2342f17cfb6d152e5319.
+- Validation: pending Runtime Core Windows CI.
