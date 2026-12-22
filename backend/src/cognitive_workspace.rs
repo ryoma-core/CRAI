@@ -2100,6 +2100,35 @@ impl WorkspaceLease {
             .await
     }
 
+    /// Persist a compact decision ledger entry without retaining source text.
+    pub async fn record_claim_decision(
+        &self,
+        claim_id: &str,
+        decision: &Value,
+    ) -> Result<usize, String> {
+        validate_workspace_scope_id(claim_id, "claim_id")?;
+        let serialized = serde_json::to_vec(decision)
+            .map_err(|error| format!("Claim decision serialization failed: {error}"))?;
+        if serialized.len() > 16 * 1024 {
+            return Err("Claim decision exceeds the 16 KiB ledger record limit".into());
+        }
+        self.index_records(
+            WorkspaceIndex::Metadata,
+            vec![json!({
+                "record_kind": "claim_decision_ledger",
+                "claim_id": claim_id,
+                "temporary_payload": false,
+                "title": "Claim verification decision",
+                "content": "Compact claim-level verification decision; no source body retained.",
+                "metadata": {
+                    "claim_id": claim_id,
+                    "decision": decision
+                }
+            })],
+        )
+        .await
+    }
+
         kind: WorkspaceIndex,
         records: impl IntoIterator<Item = Value>,
     ) -> Result<usize, String> {
