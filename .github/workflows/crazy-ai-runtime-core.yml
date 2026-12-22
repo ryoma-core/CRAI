@@ -1,9 +1,6 @@
-name: CRazy AI Runtime Core CI - Manual Only
+name: CRazy AI Runtime Core CI
 
 on:
-  push:
-    branches:
-      - crazy-ai/runtime-core
   workflow_dispatch:
 
 permissions:
@@ -13,7 +10,7 @@ jobs:
   runtime-core-windows:
     name: Runtime Core Windows format, tests, and Clippy
     runs-on: windows-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -26,11 +23,15 @@ jobs:
         with:
           workspaces: |
             runtime-core -> target
-      - name: Apply Rust formatting
-        run: cargo fmt --manifest-path runtime-core/Cargo.toml --all
+      - name: Check Runtime Core formatting
+        run: cargo fmt --manifest-path runtime-core/Cargo.toml --all -- --check
+      - name: Check Backend formatting
+        run: cargo fmt --manifest-path backend/Cargo.toml --all -- --check
       - name: Runtime core tests
         run: cargo test --manifest-path runtime-core/Cargo.toml --locked
       - name: Runtime core Clippy
         run: cargo clippy --manifest-path runtime-core/Cargo.toml --all-targets --locked -- -D warnings
       - name: Backend compile with Runtime Core adapter
         run: cargo check --manifest-path backend/Cargo.toml --locked
+      - name: Backend tests
+        run: cargo test --manifest-path backend/Cargo.toml --locked
