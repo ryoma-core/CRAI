@@ -152,11 +152,18 @@ impl ContextAssembler {
             if u64::try_from(bytes).map_err(|_| ContextAssemblyError::ArithmeticOverflow)? > self.config.max_prompt_bytes {
                 summary.rejected_over_budget_records += 1; continue;
             }
-            let mut candidate = prompt.clone();
-            candidate.push_str(separator); candidate.push_str(&rendered);
-            let tokens = estimator.estimate_tokens(&candidate)?;
-            if tokens > budget { summary.rejected_over_budget_records += 1; continue; }
-            prompt = candidate;
+            // Append in place and roll back on rejection. Cloning the accumulated
+            // prompt for every candidate creates an avoidable second full-size
+            // allocation and transiently doubles the configured prompt ceiling.
+            let previous_len = prompt.len();
+            prompt.push_str(separator);
+            prompt.push_str(&rendered);
+            let tokens = estimator.estimate_tokens(&prompt)?;
+            if tokens > budget {
+                prompt.truncate(previous_len);
+                summary.rejected_over_budget_records += 1;
+                continue;
+            }
             summary.prompt_tokens_estimated = tokens;
             summary.selected_evidence_records += 1;
         }
@@ -258,6 +265,31 @@ mod tests {
         assert!(!p.contains("large") && p.contains("usable"));
         assert_eq!(ctx.summary().rejected_oversized_records, 1);
     }
+    #[test]
+    fn rejected_candidate_rolls_back_before_later_evidence() {
+        let asm = ContextAssembler::new(ContextAssemblyConfig {
+            context_window_tokens: 48,
+            generation_reserve_tokens: 8,
+            max_evidence_bytes: 128,
+            max_prompt_bytes: 2048,
+            max_evidence_records: 4,
+        }, manager(None)).unwrap();
+        let ctx = asm.assemble(
+            "system",
+            "question",
+            &ret(vec![
+                ev("too-large-for-token-budget", &"word ".repeat(80)),
+                ev("fits-after-rejection", "short evidence"),
+            ]),
+            &WordEstimator,
+        ).unwrap();
+        let prompt = ctx.to_prompt_string().unwrap();
+        assert!(!prompt.contains("too-large-for-token-budget"));
+        assert!(prompt.contains("fits-after-rejection"));
+        assert_eq!(ctx.summary().rejected_over_budget_records, 1);
+        assert_eq!(ctx.summary().selected_evidence_records, 1);
+    }
+
     #[test]
     fn conservative_estimator_enforces_generation_reserve() {
         let asm = ContextAssembler::new(ContextAssemblyConfig {
