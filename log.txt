@@ -1588,3 +1588,11 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Added per-model llama.cpp endpoint binding. This provides the adapter primitive needed to bind a model ID to the primary/failover endpoint selected by RuntimeManager. Route lock poisoning fails closed rather than silently falling back to another endpoint.
 - Updated the Runtime Core gap audit.
 - Important remaining integration boundary: AppState/Chat handlers have not yet been refactored to own and invoke a shared RuntimeCore instance. RuntimeManager remains the active request path and its lease must remain held through RuntimeCore execution. No production integration claim is made.
+
+## CI verification and compile fix (2026-12-22)
+
+- Windows Runtime Core CI initially exposed a moved-value defect in run_next: queued.model_id was moved into InFlightGuard before model-aware backend dispatch borrowed it. Fixed by cloning the model ID into the guard while retaining the queued request identity for backend dispatch.
+- Runtime Core CI on commit 8b4e41347e36ca72c5ff12b753f0cebdbfd0c0e3: Runtime Core formatting, Backend formatting, Runtime Core unit tests, Runtime Core Clippy, and Backend cargo check all passed. Backend cargo test was still running when this entry was written.
+- Backend and Elasticsearch CI on commit 479d506feea82829851433cc76dc4b5e04b9f0c1: all three Elasticsearch claim lifecycle E2E checks passed (claim-scoped cleanup, unresolved conflict retention, Maker-Checker Elasticsearch E2E). Backend unit tests and Clippy were still running.
+- The latest Runtime Core workflow on commit 479d506feea82829851433cc76dc4b5e04b9f0c1 had passed formatting, Runtime Core tests, and Runtime Core Clippy; Backend cargo check was still running.
+- CI is not yet fully green at this point. Do not treat the in-progress Backend tests/Clippy as passed.
