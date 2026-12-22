@@ -380,8 +380,12 @@ impl RuntimeCore {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::context_assembler::RequestContext;
-use crate::backend::{BackendFuture, GenerationEvent};
+    use crate::{
+        backend::{BackendFuture, GenerationEvent},
+        cognitive::{CognitiveRetrievalResult, RetrievalSummary},
+        context_assembler::{ContextAssembler, ContextAssemblyConfig, RequestContext, Utf8ByteUpperBound},
+        working_set::{WorkingSetConfig, WorkingSetManager},
+    };
     use std::{
         future::Future,
         sync::Arc,
@@ -452,6 +456,94 @@ use crate::backend::{BackendFuture, GenerationEvent};
 
     fn request(id: &str) -> GenerationRequest {
         GenerationRequest { request_id: id.into(), prompt: "hello".into(), max_new_tokens: 8, temperature: 0.7 }
+    }
+
+    fn request_context(manager: &WorkingSetManager) -> RequestContext {
+        let assembler = ContextAssembler::new(
+            ContextAssemblyConfig {
+                context_window_tokens: 1024,
+                generation_reserve_tokens: 128,
+                max_evidence_bytes: 1024,
+                max_prompt_bytes: 8192,
+                max_evidence_records: 4,
+            },
+            manager.clone(),
+        ).unwrap();
+        assembler.assemble(
+            "You are a test assistant.",
+            "Explain request ownership.",
+            &CognitiveRetrievalResult {
+                evidence: Vec::new(),
+                summary: RetrievalSummary::default(),
+            },
+            &Utf8ByteUpperBound,
+        ).unwrap()
+    }
+
+    #[test]
+    fn context_reservation_is_held_while_queued_and_released_after_generation() {
+        let runtime = runtime();
+        let manager = WorkingSetManager::new(WorkingSetConfig::default()).unwrap();
+        block_on(runtime.load_model(model())).unwrap();
+
+        let context = request_context(&manager);
+        assert_eq!(manager.snapshot().active_requests, 1);
+        let mut context_request = request("context-success");
+        context_request.prompt.clear();
+        let ticket = runtime.submit_with_context(
+            "test-model",
+            context_request,
+            context,
+            RequestClass::InteractiveChat,
+        ).unwrap();
+        assert_eq!(manager.snapshot().active_requests, 1);
+
+        let (scheduled, stats) = block_on(runtime.run_next(&mut VecSink::default()))
+            .unwrap().unwrap();
+        assert_eq!(scheduled.ticket, ticket);
+        assert_eq!(stats.generated_tokens, 1);
+        assert_eq!(manager.snapshot().active_requests, 0);
+        assert_eq!(manager.snapshot().memory_reserved_bytes, 0);
+    }
+
+    #[test]
+    fn cancelling_queued_context_request_releases_working_set_reservation() {
+        let runtime = runtime();
+        let manager = WorkingSetManager::new(WorkingSetConfig::default()).unwrap();
+        block_on(runtime.load_model(model())).unwrap();
+
+        let context = request_context(&manager);
+        let mut context_request = request("context-cancel");
+        context_request.prompt.clear();
+        let ticket = runtime.submit_with_context(
+            "test-model",
+            context_request,
+            context,
+            RequestClass::AgentExecution,
+        ).unwrap();
+        assert_eq!(manager.snapshot().active_requests, 1);
+        assert!(runtime.cancel(ticket).unwrap());
+        assert_eq!(manager.snapshot().active_requests, 0);
+        assert_eq!(manager.snapshot().memory_reserved_bytes, 0);
+        assert!(block_on(runtime.run_next(&mut VecSink::default())).unwrap().is_none());
+    }
+
+    #[test]
+    fn context_submission_rejects_invalid_generation_options() {
+        let runtime = runtime();
+        block_on(runtime.load_model(model())).unwrap();
+        let manager = WorkingSetManager::new(WorkingSetConfig::default()).unwrap();
+        let context = request_context(&manager);
+        let mut invalid = request("invalid-context");
+        invalid.prompt.clear();
+        invalid.max_new_tokens = 0;
+        assert!(runtime.submit_with_context(
+            "test-model",
+            invalid,
+            context,
+            RequestClass::InteractiveChat,
+        ).is_err());
+        assert_eq!(manager.snapshot().active_requests, 0);
     }
 
     #[test]
