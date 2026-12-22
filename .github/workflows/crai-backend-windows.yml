@@ -2,6 +2,12 @@ name: CRAI Backend Windows CI - Manual Only
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - crazy-ai/runtime-core
+    paths:
+      - "backend/**"
+      - ".github/workflows/crai-backend-windows.yml"
 
 permissions:
   contents: read
