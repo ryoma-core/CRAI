@@ -275,12 +275,10 @@ const PROJECT_MANIFEST_CONTEXT_LIMIT: usize = 32 * 1024;
 const PROJECT_MANIFEST_FILE_LIMIT: usize = 16 * 1024;
 
 pub(crate) struct RuntimeBatchChannel {
-    event_sender: tokio::sync::mpsc::UnboundedSender<
-        Result<crazy_ai_runtime_core::GenerationEvent, String>,
-    >,
-    stats_sender: tokio::sync::oneshot::Sender<
-        Result<crazy_ai_runtime_core::ExecutionStats, String>,
-    >,
+    event_sender:
+        tokio::sync::mpsc::UnboundedSender<Result<crazy_ai_runtime_core::GenerationEvent, String>>,
+    stats_sender:
+        tokio::sync::oneshot::Sender<Result<crazy_ai_runtime_core::ExecutionStats, String>>,
 }
 
 pub struct AppState {
@@ -291,9 +289,8 @@ pub struct AppState {
     pub(crate) runtime_core: Arc<crazy_ai_runtime_core::RuntimeCore>,
     pub(crate) runtime_http_adapter: Arc<llama_cpp_adapter::LlamaCppHttpAdapter>,
     pub(crate) runtime_model_registration: tokio::sync::Mutex<std::collections::HashSet<String>>,
-    pub(crate) runtime_batch_channels: Arc<
-        std::sync::Mutex<std::collections::HashMap<String, RuntimeBatchChannel>>,
-    >,
+    pub(crate) runtime_batch_channels:
+        Arc<std::sync::Mutex<std::collections::HashMap<String, RuntimeBatchChannel>>>,
     pub(crate) client: Client,
     pub(crate) runtime_url: String,
     system_prompt: String,
@@ -742,9 +739,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         runtime_core,
         runtime_http_adapter,
         runtime_model_registration: tokio::sync::Mutex::new(std::collections::HashSet::new()),
-        runtime_batch_channels: Arc::new(std::sync::Mutex::new(
-            std::collections::HashMap::new(),
-        )),
+        runtime_batch_channels: Arc::new(std::sync::Mutex::new(std::collections::HashMap::new())),
         client: Client::builder()
             .timeout(Duration::from_secs(300))
             .build()?,
@@ -7865,9 +7860,7 @@ async fn acknowledge_cognitive_workspace_delivery(
 }
 
 struct RuntimeCoreBatchSink {
-    channels: Arc<
-        std::sync::Mutex<std::collections::HashMap<String, RuntimeBatchChannel>>,
-    >,
+    channels: Arc<std::sync::Mutex<std::collections::HashMap<String, RuntimeBatchChannel>>>,
 }
 
 impl crazy_ai_runtime_core::BatchTokenSink for RuntimeCoreBatchSink {
@@ -8074,8 +8067,8 @@ async fn start_runtime_core_chat(
                     .unwrap_or_else(|poison| poison.into_inner())
                     .remove(&request_id)
                 {
-                    let message = "RuntimeCore request was cancelled before batch completion"
-                        .to_string();
+                    let message =
+                        "RuntimeCore request was cancelled before batch completion".to_string();
                     let _ = channel.event_sender.send(Err(message.clone()));
                     let _ = channel.stats_sender.send(Err(message));
                 }
