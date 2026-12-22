@@ -1740,3 +1740,13 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Exact issue: a pre-existing GPU telemetry test assertion had been accidentally renamed to `device_vram_occupied_bytes_estimate` during the KV occupancy field rename. The actual public field remains `device_vram_used_bytes`.
 - Root cause: an overly broad text replacement changed a device VRAM test reference while renaming KV occupancy telemetry.
 - Fix: restore the assertion to `device_vram_used_bytes`; no production telemetry field or behavior needs to change.
+
+
+## KV Stage 2 CI lifecycle-test failure (2026-12-22)
+
+- Workflow: Runtime Core Windows CI run 51006896325, job 157473279921.
+- Runtime Core and Backend Rustfmt checks passed. RuntimeCore unit tests reported 165 passed and 1 failed.
+- Failing test: `runtime::tests::backend_kv_operations_require_ready_model_and_use_backend_contract`.
+- The test expected `ModelNotReady` for an unknown model ID, but lifecycle lookup correctly returns the model-not-found error before a readiness state can be evaluated.
+- Root cause: the new test asserted the wrong error variant for a model that had not been registered.
+- Fix: assert that the pre-registration operation is rejected, then verify the registered/ready backend returns its default `None` snapshot and unsupported eviction error.
