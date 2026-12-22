@@ -10807,18 +10807,21 @@ async fn chat(
                 .unwrap_or_else(|_| default_model.to_owned());
             let checker_model = std::env::var("CRAI_DUAL_CHECK_CHECKER_MODEL")
                 .unwrap_or_else(|_| default_model.to_owned());
-            match dual_check::verify_completed_answer(
-                &state.client,
-                &chat_runtime_url,
-                &maker_model,
-                &checker_model,
-                &question,
-                answer,
-                Some(workspace),
+            match tokio::time::timeout(
+                std::time::Duration::from_secs(90),
+                dual_check::verify_completed_answer(
+                    &state.client,
+                    &chat_runtime_url,
+                    &maker_model,
+                    &checker_model,
+                    &question,
+                    answer,
+                    Some(workspace),
+                ),
             )
             .await
             {
-                Ok(report) => {
+                Ok(Ok(report)) => {
                     body["crai_verification"] = json!({
                         "status": report.status,
                         "claims": report.claims,
@@ -10829,13 +10832,21 @@ async fn chat(
                         "trace": report.trace
                     });
                 }
-                Err(error) => {
+                Ok(Err(error)) => {
                     eprintln!(
                         "CRAI Dual Check failed without modifying the generated answer: {error}"
                     );
                     body["crai_verification"] = json!({
                         "status":"verification_error",
                         "error":error,
+                        "answer_modified":false
+                    });
+                }
+                Err(_) => {
+                    eprintln!("CRAI Dual Check exceeded its 90-second request budget.");
+                    body["crai_verification"] = json!({
+                        "status":"verification_timeout",
+                        "timeout_seconds":90,
                         "answer_modified":false
                     });
                 }
