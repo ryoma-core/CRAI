@@ -114,7 +114,7 @@ index 0000000..0000000 100644
 +    }
 +
  private:
-@@ -5892,8 +5925,11 @@
+@@ -5892,8 +5925,12 @@
 +        json props;
          if (queue_tasks.is_sleeping()) {
              std::unique_lock<std::mutex> lock(mutex_cache);
