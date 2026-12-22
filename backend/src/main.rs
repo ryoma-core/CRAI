@@ -10656,7 +10656,7 @@ async fn chat(
                         if let Some(guard) = span_guard.as_mut() {
                             guard.finish("completed", None).await;
                         }
-                        let done = b"data: [DONE]\\n\\n".to_vec();
+                        let done = b"data: [DONE]\n\n".to_vec();
                         return Some((
                             Ok::<_, std::io::Error>(done),
                             (events, buffer, span_guard, metrics_guard, lease_guard, ticket_guard, stats_receiver, 2),
@@ -10685,7 +10685,7 @@ async fn chat(
                                     "finish_reason": finish_reason
                                 }]
                             });
-                            let bytes = format!("data: {}\\n\\n", chunk).into_bytes();
+                            let bytes = format!("data: {}\n\n", chunk).into_bytes();
                             if metrics_guard.ttft_ms.is_none()
                                 && sse_chunk_has_first_content_delta(&mut buffer, &bytes)
                             {
