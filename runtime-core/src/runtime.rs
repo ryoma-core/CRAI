@@ -290,6 +290,22 @@ impl RuntimeCore {
     pub fn record_backend_observation(&self, observation: BackendObservation) {
         self.telemetry.record_backend(observation);
     }
+
+    /// Stores the latest physical KV allocator observation from the backend.
+    pub fn record_kv_cache_observation(
+        &self,
+        capacity_bytes: u64,
+        used_bytes: u64,
+        occupied_cells: u64,
+        total_cells: u64,
+    ) -> bool {
+        self.telemetry.record_kv_cache_observation(
+            capacity_bytes,
+            used_bytes,
+            occupied_cells,
+            total_cells,
+        )
+    }
     pub fn batch_planner(&self) -> &BatchPlanner {
         &self.batch_planner
     }
