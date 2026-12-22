@@ -486,12 +486,13 @@ mod tests {
         context.evaluate(&[]).unwrap();
         context.schedule_retry().unwrap();
         context.begin_retry_gathering().unwrap();
+        assert!(!context.exclusions.excludes_chunk("ch2"));
+        assert!(!context.exclusions.prefers_new_document("doc1"));
         context
             .add_evidence(vec![evidence("e2", "ch2", "doc1", "publisher-a")])
             .unwrap();
         assert_eq!(context.evidence.len(), 2);
-        assert!(!context.exclusions.prefers_new_document("doc1"));
-        assert!(!context.exclusions.excludes_chunk("ch2"));
+        assert!(context.exclusions.excludes_chunk("ch2"));
     }
 
     #[test]
