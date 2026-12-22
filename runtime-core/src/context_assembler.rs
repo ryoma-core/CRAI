@@ -408,7 +408,7 @@ mod tests {
             ContextAssemblyConfig {
                 context_window_tokens: 96,
                 generation_reserve_tokens: 8,
-                max_evidence_bytes: 128,
+                max_evidence_bytes: 512,
                 max_prompt_bytes: 2048,
                 max_evidence_records: 4,
             },
