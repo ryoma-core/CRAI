@@ -424,36 +424,6 @@ impl EvidenceLifecycle {
         Ok(evidence)
     }
 
-    pub fn resolved_claim_ids(&self) -> Vec<String> {
-        let mut ids = self
-            .claims
-            .iter()
-            .filter(|(_, state)| state.state == ClaimLifecycleState::Resolved)
-            .map(|(claim_id, _)| claim_id.clone())
-            .collect::<Vec<_>>();
-        ids.sort();
-        ids
-    }
-
-    pub fn decision(&self, claim_id: &str) -> Result<&ClaimDecision, LifecycleError> {
-        self.claims
-            .get(claim_id)
-            .ok_or_else(|| LifecycleError::UnknownClaim(claim_id.to_owned()))?
-            .decision
-            .as_ref()
-            .ok_or_else(|| LifecycleError::IncompleteFinalization(claim_id.to_owned()))
-    }
-
-    pub fn evidence_snapshot(&self, claim_id: &str) -> Result<Vec<EvidenceReference>, LifecycleError> {
-        let state = self
-            .claims
-            .get(claim_id)
-            .ok_or_else(|| LifecycleError::UnknownClaim(claim_id.to_owned()))?;
-        let mut evidence = state.evidence.values().cloned().collect::<Vec<_>>();
-        evidence.sort_by(|left, right| left.evidence_id.cmp(&right.evidence_id));
-        Ok(evidence)
-    }
-
     fn push_trace(
         &mut self,
         claim_id: &str,
