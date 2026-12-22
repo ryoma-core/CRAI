@@ -13,6 +13,42 @@ use std::{
 
 const MAX_SSE_LINE_BYTES: usize = 1024 * 1024;
 
+/// Observed KV allocator state exported by the CRAI-instrumented llama.cpp server.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LlamaCppKvTelemetry {
+    pub capacity_bytes: u64,
+    pub used_bytes: u64,
+    pub occupied_cells: u64,
+    pub total_cells: u64,
+    pub type_k: Option<String>,
+    pub type_v: Option<String>,
+}
+
+fn parse_native_kv_telemetry(body: &Value) -> Result<Option<LlamaCppKvTelemetry>, BackendError> {
+    let Some(kv) = body.pointer("/crai_native_telemetry/kv").filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let required = |field: &str| {
+        kv.get(field)
+            .and_then(Value::as_u64)
+            .ok_or_else(|| BackendError::new(format!("llama.cpp native KV telemetry is missing or invalid '{field}'")))
+    };
+    let telemetry = LlamaCppKvTelemetry {
+        capacity_bytes: required("capacity_bytes")?,
+        used_bytes: required("used_bytes")?,
+        occupied_cells: required("occupied_cells")?,
+        total_cells: required("total_cells")?,
+        type_k: kv.get("type_k").and_then(Value::as_str).map(str::to_owned),
+        type_v: kv.get("type_v").and_then(Value::as_str).map(str::to_owned),
+    };
+    if telemetry.used_bytes > telemetry.capacity_bytes
+        || telemetry.occupied_cells > telemetry.total_cells
+    {
+        return Err(BackendError::new("llama.cpp native KV telemetry exceeds reported capacity"));
+    }
+    Ok(Some(telemetry))
+}
+
 /// OpenAI-compatible HTTP adapter for a llama.cpp server/router.
 ///
 /// This adapter reports only capabilities implemented by the HTTP transport.
@@ -73,6 +109,28 @@ impl LlamaCppHttpAdapter {
             .map_err(|_| BackendError::new("model endpoint state lock poisoned"))?
             .insert(model_id, base_url);
         Ok(())
+    }
+
+    /// Reads physical KV allocator observations from the CRAI-instrumented llama.cpp /props.
+    /// Returns None when the server was built without the CRAI telemetry patch or has no
+    /// active context. Values are backend observations, not RuntimeCore estimates.
+    pub async fn native_kv_telemetry(
+        &self,
+        model_id: &str,
+    ) -> Result<Option<LlamaCppKvTelemetry>, BackendError> {
+        let response = self
+            .client
+            .get(self.endpoint_for_model(model_id, "/props")?)
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|error| BackendError::new(format!("llama.cpp /props request failed: {error}")))?;
+        let response = Self::ensure_success(response, "properties").await?;
+        let body: Value = response
+            .json()
+            .await
+            .map_err(|error| BackendError::new(format!("invalid llama.cpp /props response: {error}")))?;
+        parse_native_kv_telemetry(&body)
     }
 
     async fn wait_for_model_state(&self, model_id: &str, loaded: bool) -> Result<(), BackendError> {
@@ -301,6 +359,8 @@ impl InferenceBackend for LlamaCppHttpAdapter {
             payload["max_tokens"] = json!(request.max_new_tokens);
             payload["temperature"] = json!(request.temperature);
             payload["stream"] = json!(true);
+            // llama.cpp owns the physical KV cells and reuses matching prompt prefixes.
+            payload["cache_prompt"] = json!(true);
             let response = self
                 .client
                 .post(self.endpoint_for_model(model_id, "/v1/chat/completions")?)
@@ -443,6 +503,59 @@ mod tests {
             "http://127.0.0.1:8080/models"
         );
         assert!(LlamaCppHttpAdapter::new(client, "127.0.0.1:8080").is_err());
+    }
+
+    #[test]
+    fn native_kv_telemetry_parses_observed_allocator_values() {
+        let body = json!({
+            "crai_native_telemetry": {
+                "kv": {
+                    "capacity_bytes": 8_192,
+                    "used_bytes": 4_096,
+                    "occupied_cells": 12,
+                    "total_cells": 32,
+                    "type_k": "q8_0",
+                    "type_v": "q8_0"
+                }
+            }
+        });
+        assert_eq!(
+            parse_native_kv_telemetry(&body).unwrap(),
+            Some(LlamaCppKvTelemetry {
+                capacity_bytes: 8_192,
+                used_bytes: 4_096,
+                occupied_cells: 12,
+                total_cells: 32,
+                type_k: Some("q8_0".into()),
+                type_v: Some("q8_0".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn native_kv_telemetry_is_unavailable_without_instrumented_server() {
+        assert_eq!(parse_native_kv_telemetry(&json!({"model": "qwen"})).unwrap(), None);
+        assert_eq!(
+            parse_native_kv_telemetry(&json!({
+                "crai_native_telemetry": { "kv": null }
+            })).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn native_kv_telemetry_rejects_impossible_allocator_counters() {
+        let body = json!({
+            "crai_native_telemetry": {
+                "kv": {
+                    "capacity_bytes": 10,
+                    "used_bytes": 11,
+                    "occupied_cells": 1,
+                    "total_cells": 2
+                }
+            }
+        });
+        assert!(parse_native_kv_telemetry(&body).is_err());
     }
 
     #[test]
