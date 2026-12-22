@@ -718,7 +718,8 @@ mod tests {
             )
             .route(
                 "/v1/chat/completions",
-                post(|| async {
+                post(|Json(payload): Json<Value>| async move {
+                    assert_eq!(payload.get("cache_prompt").and_then(Value::as_bool), Some(true));
                     (
                         [(header::CONTENT_TYPE, "text/event-stream")],
                         "data: {\"id_slot\":1,\"choices\":[{\"delta\":{\"content\":\"kv\"}}]}\n\ndata: [DONE]\n\n",
