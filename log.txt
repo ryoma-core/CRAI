@@ -1596,3 +1596,12 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Backend and Elasticsearch CI on commit 479d506feea82829851433cc76dc4b5e04b9f0c1: all three Elasticsearch claim lifecycle E2E checks passed (claim-scoped cleanup, unresolved conflict retention, Maker-Checker Elasticsearch E2E). Backend unit tests and Clippy were still running.
 - The latest Runtime Core workflow on commit 479d506feea82829851433cc76dc4b5e04b9f0c1 had passed formatting, Runtime Core tests, and Runtime Core Clippy; Backend cargo check was still running.
 - CI is not yet fully green at this point. Do not treat the in-progress Backend tests/Clippy as passed.
+
+## Structured chat request foundation (2026-12-22)
+
+- Added a typed role/content ChatMessage and structured message collection to GenerationRequest.
+- RuntimeCore request validation now validates structured message roles and non-empty content while retaining legacy prompt requests.
+- LlamaCppHttpAdapter forwards the structured message list to OpenAI-compatible /v1/chat/completions without flattening roles; legacy single-prompt requests retain their user-message fallback.
+- Added unit tests for valid multi-role messages and invalid role/empty content rejection.
+- This does not yet complete the Axum Chat handler integration. The handler still performs direct HTTP dispatch and must be migrated while preserving RuntimeManager's full-lifetime admission lease and response/SSE contract.
+- No CUDA allocator, real llama.cpp native C API, or true backend batch execution is claimed by this change.
