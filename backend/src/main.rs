@@ -39,6 +39,7 @@ mod embedding;
 mod embedding_pipeline;
 mod engineering_intelligence;
 mod evaluation;
+mod dual_check;
 mod evidence_contract;
 mod evidence_envelope;
 mod evidence_lifecycle;
@@ -10778,6 +10779,53 @@ async fn chat(
                 payload.clone(),
             )
             .await;
+        }
+    }
+
+    // Dual Check is enabled explicitly while its accuracy/latency evaluation
+    // is being established. It runs only on completed non-streaming responses.
+    let dual_check_enabled = std::env::var("CRAI_DUAL_CHECK_ENABLED")
+        .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false);
+    if dual_check_enabled {
+        if let (Some(workspace), Some(answer)) = (
+            cognitive_workspace_lease.as_ref(),
+            body.pointer("/choices/0/message/content").and_then(Value::as_str),
+        ) {
+            let model = payload.get("model").and_then(Value::as_str).unwrap_or("default");
+            match dual_check::verify_completed_answer(
+                &state.client,
+                &chat_runtime_url,
+                model,
+                &question,
+                answer,
+                Some(workspace),
+            ).await {
+                Ok(report) => {
+                    body["crai_verification"] = json!({
+                        "status": report.status,
+                        "claims": report.claims,
+                        "retry_count": report.retries,
+                        "evidence_loaded": report.evidence_loaded,
+                        "evidence_cleaned": report.evidence_cleaned,
+                        "unresolved_claims": report.unresolved_claims,
+                        "trace": report.trace
+                    });
+                }
+                Err(error) => {
+                    eprintln!("CRAI Dual Check failed without modifying the generated answer: {error}");
+                    body["crai_verification"] = json!({
+                        "status":"verification_error",
+                        "error":error,
+                        "answer_modified":false
+                    });
+                }
+            }
+        } else {
+            body["crai_verification"] = json!({
+                "status":"skipped",
+                "reason":"workspace or assistant message content unavailable"
+            });
         }
     }
 
