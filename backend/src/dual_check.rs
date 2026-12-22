@@ -266,13 +266,24 @@ fn cross_check(
             let c = checker
                 .iter()
                 .find(|a| a.claim_id == claim.claim_id && a.evidence_id == reference.evidence_id);
-            let (Some(m), Some(c)) = (m, c) else {
-                conditional = true;
-                rationales.push(format!(
-                    "Incomplete independent assessment for {}; both agents must assess every evidence item.",
-                    reference.evidence_id
-                ));
-                continue;
+            let (m, c) = match (m, c) {
+                (Some(m), Some(c)) => (m, c),
+                (None, None) => {
+                    // No agent assessed this evidence item. It cannot support
+                    // or contradict the claim, so leave the result Insufficient
+                    // unless another item creates a real conflict.
+                    continue;
+                }
+                _ => {
+                    // A one-sided assessment is an incomplete independent
+                    // check and must remain unresolved rather than be ignored.
+                    conditional = true;
+                    rationales.push(format!(
+                        "Incomplete independent assessment for {}; both agents must assess every evidence item.",
+                        reference.evidence_id
+                    ));
+                    continue;
+                }
             };
             if m.polarity != c.polarity
                 || m.directly_relevant != c.directly_relevant
