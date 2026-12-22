@@ -242,6 +242,17 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
     .unwrap();
     let workspace_manager = Arc::new(cognitive_workspace::WorkspaceManager::from_env().unwrap());
     workspace_manager.initialize().await.unwrap();
+    let runtime_http_adapter = Arc::new(
+        llama_cpp_adapter::LlamaCppHttpAdapter::new(Client::new(), runtime_url.clone()).unwrap(),
+    );
+    let runtime_core = Arc::new(
+        crazy_ai_runtime_core::RuntimeCore::new(
+            runtime_http_adapter.clone(),
+            crazy_ai_runtime_core::SchedulerConfig::default(),
+            crazy_ai_runtime_core::ResourceBudget::new(0, 0, 0),
+        )
+        .unwrap(),
+    );
     let state = Arc::new(AppState {
         backend_instance_id: Uuid::new_v4().to_string(),
         knowledge_root: knowledge_root.clone(),
@@ -252,20 +263,9 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
             String::new(),
             String::new(),
         )),
-        runtime_core: {
-            let adapter = Arc::new(
-                llama_cpp_adapter::LlamaCppHttpAdapter::new(Client::new(), runtime_url.clone()).unwrap(),
-            );
-            // Retain the same adapter instance used by RuntimeCore for endpoint binding.
-            let core = crazy_ai_runtime_core::RuntimeCore::new(
-                adapter.clone(),
-                crazy_ai_runtime_core::SchedulerConfig::default(),
-                crazy_ai_runtime_core::ResourceBudget::new(0, 0, 0),
-            ).unwrap();
-            adapter_for_state = Some(adapter);
-            Arc::new(core)
-        },
-        runtime_http_adapter: adapter_for_state.take().expect("runtime adapter initialized"),
+        runtime_core,
+        runtime_http_adapter,
+        runtime_model_registration: tokio::sync::Mutex::new(std::collections::HashSet::new()),
         runtime_model_registration: tokio::sync::Mutex::new(std::collections::HashSet::new()),
         client: Client::builder()
             .timeout(Duration::from_secs(30))
