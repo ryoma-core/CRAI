@@ -8,7 +8,10 @@ pub struct ExpertId {
 }
 impl ExpertId {
     pub const fn new(layer_index: u32, expert_index: u32) -> Self {
-        Self { layer_index, expert_index }
+        Self {
+            layer_index,
+            expert_index,
+        }
     }
 }
 
