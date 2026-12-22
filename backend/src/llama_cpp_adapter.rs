@@ -6,12 +6,19 @@ use futures_util::StreamExt;
 use reqwest::Client;
 use serde_json::{json, Value};
 use std::{
-    collections::{HashMap, HashSet},
-    sync::RwLock,
+    collections::{HashMap, HashSet, VecDeque},
+    sync::{Mutex, RwLock},
     time::{Duration, Instant},
 };
 
 const MAX_SSE_LINE_BYTES: usize = 1024 * 1024;
+const MAX_TRACKED_SLOT_OWNERS: usize = 4096;
+
+#[derive(Default)]
+struct SlotOwnershipState {
+    by_request: HashMap<String, u64>,
+    order: VecDeque<String>,
+}
 
 /// Observed KV allocator state exported by the CRAI-instrumented llama.cpp server.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -129,6 +136,7 @@ pub struct LlamaCppHttpAdapter {
     base_url: String,
     model_endpoints: RwLock<HashMap<String, String>>,
     loaded_models: RwLock<HashSet<String>>,
+    slot_owners: Mutex<SlotOwnershipState>,
 }
 
 impl LlamaCppHttpAdapter {
@@ -145,6 +153,7 @@ impl LlamaCppHttpAdapter {
             base_url,
             model_endpoints: RwLock::new(HashMap::new()),
             loaded_models: RwLock::new(HashSet::new()),
+            slot_owners: Mutex::new(SlotOwnershipState::default()),
         })
     }
 
@@ -179,6 +188,45 @@ impl LlamaCppHttpAdapter {
             .write()
             .map_err(|_| BackendError::new("model endpoint state lock poisoned"))?
             .insert(model_id, base_url);
+        Ok(())
+    }
+
+    fn record_slot_owner(&self, request_id: &str, slot_id: u64) -> Result<(), BackendError> {
+        let mut owners = self
+            .slot_owners
+            .lock()
+            .map_err(|_| BackendError::new("KV slot ownership lock poisoned"))?;
+        if owners.by_request.contains_key(request_id) {
+            owners.order.retain(|existing| existing != request_id);
+        }
+        owners.by_request.insert(request_id.to_owned(), slot_id);
+        owners.order.push_back(request_id.to_owned());
+        while owners.by_request.len() > MAX_TRACKED_SLOT_OWNERS {
+            if let Some(expired) = owners.order.pop_front() {
+                owners.by_request.remove(&expired);
+            } else {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns the llama.cpp slot currently associated with a completed or in-flight request.
+    pub fn slot_for_request(&self, request_id: &str) -> Result<Option<u64>, BackendError> {
+        let owners = self
+            .slot_owners
+            .lock()
+            .map_err(|_| BackendError::new("KV slot ownership lock poisoned"))?;
+        Ok(owners.by_request.get(request_id).copied())
+    }
+
+    fn forget_slot_owners_for_slot(&self, slot_id: u64) -> Result<(), BackendError> {
+        let mut owners = self
+            .slot_owners
+            .lock()
+            .map_err(|_| BackendError::new("KV slot ownership lock poisoned"))?;
+        owners.by_request.retain(|_, owned_slot| *owned_slot != slot_id);
+        owners.order.retain(|request_id| owners.by_request.contains_key(request_id));
         Ok(())
     }
 
@@ -239,9 +287,12 @@ impl LlamaCppHttpAdapter {
         let body: Value = response.json().await.map_err(|error| {
             BackendError::new(format!("invalid llama.cpp KV eviction response: {error}"))
         })?;
-        body.get("n_erased")
+        let erased = body
+            .get("n_erased")
             .and_then(Value::as_u64)
-            .ok_or_else(|| BackendError::new("llama.cpp KV eviction response omitted n_erased"))
+            .ok_or_else(|| BackendError::new("llama.cpp KV eviction response omitted n_erased"))?;
+        self.forget_slot_owners_for_slot(slot_id)?;
+        Ok(erased)
     }
 
     /// Reads physical KV allocator observations from the CRAI-instrumented llama.cpp /props.
@@ -462,6 +513,7 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                     "model '{model_id}' is not loaded in the llama.cpp adapter"
                 )));
             }
+            let request_id = request.request_id.clone();
             let started = Instant::now();
             let mut payload: Value =
                 serde_json::from_str(&request.extra_json).map_err(|error| {
@@ -553,6 +605,9 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                     let event: Value = serde_json::from_str(data).map_err(|error| {
                         BackendError::new(format!("invalid llama.cpp SSE event: {error}"))
                     })?;
+                    if let Some(slot_id) = event.get("id_slot").and_then(Value::as_u64) {
+                        self.record_slot_owner(&request_id, slot_id)?;
+                    }
                     if let Some(message) = event.get("error") {
                         return Err(BackendError::new(format!(
                             "llama.cpp stream error: {message}"
