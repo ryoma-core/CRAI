@@ -209,7 +209,7 @@ impl ModelLifecycle {
         }
         let mut registry = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if let Some(record) = registry.models.get(&model_id) {
-            match record.state {
+            match &record.state {
                 ModelState::Ready { .. } => return Err(LifecycleError::ModelAlreadyReady(model_id)),
                 ModelState::Loading { .. } | ModelState::Unloading { .. } => {
                     return Err(LifecycleError::OperationInProgress(model_id));
