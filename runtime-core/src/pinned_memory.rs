@@ -907,6 +907,18 @@ pub trait CudaDeviceAllocationOwner: Send + Sync {
     fn handle(&self) -> u64;
 }
 
+/// Concrete CUDA providers implement this with the allocator used by the inference
+/// backend (for example, the backend's CUDA driver/runtime integration). The returned
+/// owner must release the allocation in Drop while the supplied context is alive.
+/// This trait deliberately does not load or link a CUDA runtime in RuntimeCore.
+pub trait CudaDeviceMemoryProvider: Send + Sync {
+    fn allocate_device(
+        &self,
+        context: &CudaContext,
+        bytes: u64,
+    ) -> Result<Box<dyn CudaDeviceAllocationOwner>, CudaTransferError>;
+}
+
 /// Reference-counted ownership of one concrete CUDA context.
 #[derive(Clone)]
 pub struct CudaContext {
