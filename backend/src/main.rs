@@ -7981,7 +7981,6 @@ async fn start_runtime_core_chat(
     let (event_sender, event_receiver) = tokio::sync::mpsc::unbounded_channel();
     let (stats_sender, stats_receiver) = tokio::sync::oneshot::channel();
     let runtime = state.runtime_core.clone();
-    let runtime_adapter = state.runtime_http_adapter.clone();
     let runtime_model_id = model_id.to_owned();
     tokio::spawn(async move {
         let mut sink = RuntimeCoreChannelSink {
@@ -7998,32 +7997,19 @@ async fn start_runtime_core_chat(
             });
         if result.is_ok() {
             let telemetry_runtime = runtime.clone();
-            let telemetry_adapter = runtime_adapter.clone();
             let telemetry_model_id = runtime_model_id.clone();
             tokio::spawn(async move {
-                if let Ok(Some(kv)) = telemetry_adapter
-                    .native_kv_telemetry(&telemetry_model_id)
+                if let Ok(Some(kv)) = telemetry_runtime
+                    .backend_kv_cache_snapshot(&telemetry_model_id)
                     .await
                 {
-                    let sequence_counts = telemetry_adapter
-                        .native_slots(&telemetry_model_id)
-                        .await
-                        .ok()
-                        .flatten()
-                        .map(|slots| {
-                            let active =
-                                slots.iter().filter(|slot| slot.is_processing).count() as u64;
-                            let resident =
-                                slots.iter().filter(|slot| slot.prompt_tokens > 0).count() as u64;
-                            (active, resident)
-                        });
                     let _ = telemetry_runtime.record_kv_cache_observation(
                         kv.capacity_bytes,
                         kv.occupied_bytes_estimate,
                         kv.occupied_cells,
                         kv.total_cells,
-                        sequence_counts.map(|(active, _)| active),
-                        sequence_counts.map(|(_, resident)| resident),
+                        kv.active_sequences,
+                        kv.resident_sequences,
                     );
                 }
             });
