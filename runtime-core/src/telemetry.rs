@@ -29,6 +29,11 @@ pub struct BackendObservation {
     pub device_vram_used_bytes: u64,
     pub kv_host_bytes: u64,
     pub kv_device_bytes: u64,
+    /// Physical KV allocator observations reported by the inference backend.
+    pub kv_cache_capacity_bytes: u64,
+    pub kv_cache_used_bytes: u64,
+    pub kv_cache_occupied_cells: u64,
+    pub kv_cache_total_cells: u64,
     pub transfer_host_to_device_bytes: u64,
     pub transfer_device_to_host_bytes: u64,
     pub expert_cache_hits: u64,
@@ -52,6 +57,11 @@ pub struct TelemetrySnapshot {
     pub device_vram_used_bytes: u64,
     pub kv_host_bytes: u64,
     pub kv_device_bytes: u64,
+    /// Physical KV allocator observations reported by the inference backend.
+    pub kv_cache_capacity_bytes: u64,
+    pub kv_cache_used_bytes: u64,
+    pub kv_cache_occupied_cells: u64,
+    pub kv_cache_total_cells: u64,
     pub transfer_host_to_device_bytes_total: u64,
     pub transfer_device_to_host_bytes_total: u64,
     pub expert_cache_hits_total: u64,
@@ -151,6 +161,10 @@ impl RuntimeTelemetry {
         state.device_vram_used_bytes = observation.device_vram_used_bytes;
         state.kv_host_bytes = observation.kv_host_bytes;
         state.kv_device_bytes = observation.kv_device_bytes;
+        state.kv_cache_capacity_bytes = observation.kv_cache_capacity_bytes;
+        state.kv_cache_used_bytes = observation.kv_cache_used_bytes;
+        state.kv_cache_occupied_cells = observation.kv_cache_occupied_cells;
+        state.kv_cache_total_cells = observation.kv_cache_total_cells;
         state.transfer_host_to_device_bytes_total = state
             .transfer_host_to_device_bytes_total
             .saturating_add(observation.transfer_host_to_device_bytes);
@@ -163,6 +177,26 @@ impl RuntimeTelemetry {
         state.expert_cache_misses_total = state
             .expert_cache_misses_total
             .saturating_add(observation.expert_cache_misses);
+    }
+
+    /// Records allocator-reported KV capacity and occupancy without overwriting
+    /// unrelated host/device memory gauges.
+    pub fn record_kv_cache_observation(
+        &self,
+        capacity_bytes: u64,
+        used_bytes: u64,
+        occupied_cells: u64,
+        total_cells: u64,
+    ) -> bool {
+        if used_bytes > capacity_bytes || occupied_cells > total_cells {
+            return false;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.kv_cache_capacity_bytes = capacity_bytes;
+        state.kv_cache_used_bytes = used_bytes;
+        state.kv_cache_occupied_cells = occupied_cells;
+        state.kv_cache_total_cells = total_cells;
+        true
     }
 
     pub fn snapshot(&self) -> TelemetrySnapshot {
