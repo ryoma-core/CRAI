@@ -1,7 +1,12 @@
 use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub enum MemoryTier { DeviceVram, PinnedHostRam, HostRam, FileBacked }
+pub enum MemoryTier {
+    DeviceVram,
+    PinnedHostRam,
+    HostRam,
+    FileBacked,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MemoryPlacementConfig {
