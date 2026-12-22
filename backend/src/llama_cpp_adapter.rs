@@ -4,7 +4,7 @@ use crazy_ai_runtime_core::{
 };
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::{sync::RwLock, time::{Duration, Instant}};
+use std::{collections::HashSet, sync::RwLock, time::{Duration, Instant}};
 
 /// OpenAI-compatible HTTP adapter for a llama.cpp server/router.
 ///
@@ -13,7 +13,7 @@ use std::{sync::RwLock, time::{Duration, Instant}};
 pub struct LlamaCppHttpAdapter {
     client: Client,
     base_url: String,
-    loaded_model: RwLock<Option<String>>,
+    loaded_models: RwLock<HashSet<String>>,
 }
 
 impl LlamaCppHttpAdapter {
@@ -25,7 +25,7 @@ impl LlamaCppHttpAdapter {
                 "llama.cpp base_url must use http:// or https://",
             ));
         }
-        Ok(Self { client, base_url, loaded_model: RwLock::new(None) })
+        Ok(Self { client, base_url, loaded_models: RwLock::new(HashSet::new()) })
     }
 
     fn endpoint(&self, path: &str) -> String {
@@ -100,7 +100,7 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                 .map_err(|error| BackendError::new(format!("llama.cpp model load failed: {error}")))?;
             Self::ensure_success(response, "model load").await?;
             self.wait_for_model_state(&model.model_id, true).await?;
-            *self.loaded_model.write().map_err(|_| BackendError::new("loaded model state lock poisoned"))? = Some(model.model_id.clone());
+            self.loaded_models.write().map_err(|_| BackendError::new("loaded model state lock poisoned"))?.insert(model.model_id.clone());
             Ok(())
         })
     }
@@ -120,8 +120,7 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                 .map_err(|error| BackendError::new(format!("llama.cpp model unload failed: {error}")))?;
             Self::ensure_success(response, "model unload").await?;
             self.wait_for_model_state(model_id, false).await?;
-            let mut loaded = self.loaded_model.write().map_err(|_| BackendError::new("loaded model state lock poisoned"))?;
-            if loaded.as_deref() == Some(model_id) { *loaded = None; }
+            self.loaded_models.write().map_err(|_| BackendError::new("loaded model state lock poisoned"))?.remove(model_id);
             Ok(())
         })
     }
@@ -133,15 +132,38 @@ impl InferenceBackend for LlamaCppHttpAdapter {
         sink: &'a mut dyn TokenSink,
     ) -> BackendFuture<'a, ExecutionStats> {
         Box::pin(async move {
+            let model_id = {
+                let loaded = self.loaded_models.read()
+                    .map_err(|_| BackendError::new("loaded model state lock poisoned"))?;
+                if loaded.len() != 1 {
+                    return Err(BackendError::new(
+                        "model identity is required when zero or multiple models are loaded",
+                    ));
+                }
+                loaded.iter().next().cloned().expect("one loaded model")
+            };
+            self.generate_for_model(&model_id, request, cancellation, sink).await
+        })
+    }
+
+    fn generate_for_model<'a>(
+        &'a self,
+        model_id: &'a str,
+        request: GenerationRequest,
+        cancellation: CancellationFlag,
+        sink: &'a mut dyn TokenSink,
+    ) -> BackendFuture<'a, ExecutionStats> {
+        Box::pin(async move {
             request.validate()?;
             if cancellation.is_cancelled() {
                 return Err(BackendError::new("generation cancelled before dispatch"));
             }
-
-            let model_id = self.loaded_model.read()
+            let is_loaded = self.loaded_models.read()
                 .map_err(|_| BackendError::new("loaded model state lock poisoned"))?
-                .clone()
-                .ok_or_else(|| BackendError::new("no model is registered as loaded in the llama.cpp adapter"))?;
+                .contains(model_id);
+            if !is_loaded {
+                return Err(BackendError::new(format!("model '{model_id}' is not loaded in the llama.cpp adapter")));
+            }
             let started = Instant::now();
             let response = self
                 .client
@@ -158,41 +180,25 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                 .await
                 .map_err(|error| BackendError::new(format!("llama.cpp generation failed: {error}")))?;
             let response = Self::ensure_success(response, "chat completion").await?;
-            let body: Value = response
-                .json()
-                .await
+            let body: Value = response.json().await
                 .map_err(|error| BackendError::new(format!("invalid llama.cpp response: {error}")))?;
-
             if cancellation.is_cancelled() {
-                return Err(BackendError::new(
-                    "generation cancelled after backend response; result discarded",
-                ));
+                return Err(BackendError::new("generation cancelled after backend response; result discarded"));
             }
-
-            let content = body
-                .pointer("/choices/0/message/content")
-                .and_then(Value::as_str)
+            let content = body.pointer("/choices/0/message/content").and_then(Value::as_str)
                 .ok_or_else(|| BackendError::new("llama.cpp response has no assistant message content"))?;
             let usage = body.get("usage");
-            let prompt_tokens = usage
-                .and_then(|value| value.get("prompt_tokens"))
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let generated_tokens = usage
-                .and_then(|value| value.get("completion_tokens"))
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-
+            let prompt_tokens = usage.and_then(|value| value.get("prompt_tokens")).and_then(Value::as_u64).unwrap_or(0);
+            let generated_tokens = usage.and_then(|value| value.get("completion_tokens")).and_then(Value::as_u64).unwrap_or(0);
             sink.push(GenerationEvent::Token(content.to_owned()))?;
             sink.push(GenerationEvent::Finished)?;
-            let total_duration = started.elapsed();
             Ok(ExecutionStats {
                 prompt_tokens,
                 generated_tokens,
                 time_to_first_token: None,
                 prefill_duration: Default::default(),
                 decode_duration: Default::default(),
-                total_duration,
+                total_duration: started.elapsed(),
             })
         })
     }
