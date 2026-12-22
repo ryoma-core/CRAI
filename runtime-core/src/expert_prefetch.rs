@@ -456,7 +456,7 @@ mod tests {
             Err(PrefetchError::CapacityExceeded { .. })
         ));
         assert!(matches!(
-            s.enqueue(ExpertId::new(2, 1), 1, PrefetchPriority::Predicted),
+            s.enqueue(ExpertId::new(2, 1), 41, PrefetchPriority::Predicted),
             Err(PrefetchError::CapacityExceeded { .. })
         ));
     }
@@ -479,7 +479,12 @@ mod tests {
 
     #[test]
     fn oversized_high_priority_item_does_not_block_smaller_prefetch() {
-        let s = scheduler();
+        let s = ExpertPrefetchScheduler::new(PrefetchConfig {
+            max_queued_items: 3,
+            max_queued_bytes: 128,
+            max_in_flight_items: 1,
+            max_in_flight_bytes: 64,
+        }).unwrap();
         let large = ExpertId::new(0, 8);
         let small = ExpertId::new(0, 9);
         s.enqueue(large, 80, PrefetchPriority::Imminent).unwrap();
