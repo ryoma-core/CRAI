@@ -10849,13 +10849,10 @@ async fn chat(
             .await
             {
                 Ok(Ok(report)) => {
-                    let finalized_answer =
-                        dual_check::finalize_verified_answer(&answer, &report);
+                    let finalized_answer = dual_check::finalize_verified_answer(&answer, &report);
                     let answer_modified = finalized_answer != answer;
                     if answer_modified {
-                        if let Some(content) =
-                            body.pointer_mut("/choices/0/message/content")
-                        {
+                        if let Some(content) = body.pointer_mut("/choices/0/message/content") {
                             *content = Value::String(finalized_answer);
                         }
                     }
@@ -10874,12 +10871,9 @@ async fn chat(
                 }
                 Ok(Err(error)) => {
                     eprintln!("CRAI Dual Check failed; withholding unverified claims: {error}");
-                    if let Some(content) =
-                        body.pointer_mut("/choices/0/message/content")
-                    {
-                        *content = Value::String(
-                            dual_check::verification_unavailable_answer(&answer),
-                        );
+                    if let Some(content) = body.pointer_mut("/choices/0/message/content") {
+                        *content =
+                            Value::String(dual_check::verification_unavailable_answer(&answer));
                     }
                     body["crai_verification"] = json!({
                         "status":"verification_error",
@@ -10890,12 +10884,9 @@ async fn chat(
                 }
                 Err(_) => {
                     eprintln!("CRAI Dual Check exceeded its 90-second request budget; withholding unverified claims.");
-                    if let Some(content) =
-                        body.pointer_mut("/choices/0/message/content")
-                    {
-                        *content = Value::String(
-                            dual_check::verification_unavailable_answer(&answer),
-                        );
+                    if let Some(content) = body.pointer_mut("/choices/0/message/content") {
+                        *content =
+                            Value::String(dual_check::verification_unavailable_answer(&answer));
                     }
                     body["crai_verification"] = json!({
                         "status":"verification_timeout",
@@ -10911,12 +10902,8 @@ async fn chat(
                 .and_then(Value::as_str)
                 .map(str::to_owned)
             {
-                if let Some(content) =
-                    body.pointer_mut("/choices/0/message/content")
-                {
-                    *content = Value::String(
-                        dual_check::verification_unavailable_answer(&answer),
-                    );
+                if let Some(content) = body.pointer_mut("/choices/0/message/content") {
+                    *content = Value::String(dual_check::verification_unavailable_answer(&answer));
                 }
             }
             body["crai_verification"] = json!({

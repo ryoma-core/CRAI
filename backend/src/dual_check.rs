@@ -472,7 +472,11 @@ pub async fn verify_completed_answer(
                 .await?;
             records.extend(
                 workspace
-                    .search(WorkspaceIndex::Documents, &query, MAX_EVIDENCE_PER_ROUND * 2)
+                    .search(
+                        WorkspaceIndex::Documents,
+                        &query,
+                        MAX_EVIDENCE_PER_ROUND * 2,
+                    )
                     .await?,
             );
             let seen_documents = lifecycle
@@ -683,7 +687,9 @@ pub async fn verify_completed_answer(
 }
 
 pub fn verification_unavailable_answer(original: &str) -> String {
-    let korean = original.chars().any(|character| ('가'..='힣').contains(&character));
+    let korean = original
+        .chars()
+        .any(|character| ('가'..='힣').contains(&character));
     if korean {
         "근거 검증을 완료하지 못해 사실 주장을 제공하지 않습니다. 잠시 후 다시 시도하거나 검증이 가능한 상태에서 질문해 주세요.".into()
     } else {
@@ -695,7 +701,9 @@ pub fn finalize_verified_answer(original: &str, report: &DualCheckReport) -> Str
     if report.claims.is_empty() || report.excluded_claims.is_empty() {
         return original.to_owned();
     }
-    let korean = original.chars().any(|character| ('가'..='힣').contains(&character));
+    let korean = original
+        .chars()
+        .any(|character| ('가'..='힣').contains(&character));
     if korean {
         if report.verified_claims.is_empty() {
             return format!(
@@ -776,8 +784,12 @@ mod tests {
 
     #[test]
     fn verification_failure_uses_a_safe_abstention() {
-        assert!(verification_unavailable_answer("이 기능은 지원됩니다.").contains("검증을 완료하지 못해"));
-        assert!(verification_unavailable_answer("This feature is supported.").contains("verification could not be completed"));
+        assert!(verification_unavailable_answer("이 기능은 지원됩니다.")
+            .contains("검증을 완료하지 못해"));
+        assert!(
+            verification_unavailable_answer("This feature is supported.")
+                .contains("verification could not be completed")
+        );
     }
 
     #[test]
@@ -1225,8 +1237,14 @@ mod tests {
         assert_eq!(report.status, "verified");
         assert_eq!(report.claims.len(), 1);
         assert_eq!(report.claims[0].status, ClaimDecisionStatus::Supported);
-        assert_eq!(report.retries, 1, "initial Maker/Checker disagreement must trigger one retry");
-        assert_eq!(report.evidence_loaded, 5, "retry must stage a new source chunk");
+        assert_eq!(
+            report.retries, 1,
+            "initial Maker/Checker disagreement must trigger one retry"
+        );
+        assert_eq!(
+            report.evidence_loaded, 5,
+            "retry must stage a new source chunk"
+        );
         assert!(
             report.evidence_cleaned >= 5,
             "resolved claim payload must be reclaimed"

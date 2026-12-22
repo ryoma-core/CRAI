@@ -417,7 +417,8 @@ impl EvidenceLifecycle {
             event: EvidenceLifecycleEvent::ConflictDetected,
             evidence_ids: decision.evidence_ids.clone(),
             retry_count,
-            detail: "No new evidence was retrieved; the previous conflict decision remains final.".into(),
+            detail: "No new evidence was retrieved; the previous conflict decision remains final."
+                .into(),
         });
         Ok(decision)
     }
@@ -659,7 +660,10 @@ mod tests {
             .finish_retry_without_new_evidence("claim-1")
             .unwrap();
         assert_eq!(restored.status, ClaimDecisionStatus::Conditional);
-        assert_eq!(lifecycle.state("claim-1").unwrap(), ClaimLifecycleState::Conflict);
+        assert_eq!(
+            lifecycle.state("claim-1").unwrap(),
+            ClaimLifecycleState::Conflict
+        );
         assert_eq!(lifecycle.finalize().unwrap().len(), 1);
     }
 

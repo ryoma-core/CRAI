@@ -307,9 +307,7 @@ pub fn validate_decision(
         .iter()
         .map(String::as_str)
         .collect::<HashSet<_>>();
-    if declared_families.len() != decision.source_families.len()
-        || declared_families != families
-    {
+    if declared_families.len() != decision.source_families.len() || declared_families != families {
         return Err(ContractError::DecisionSourceFamiliesMismatch);
     }
     if decision.rationale.trim().is_empty()
