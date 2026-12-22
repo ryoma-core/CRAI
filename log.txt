@@ -1051,3 +1051,14 @@ Date: 2026-12-18
 - Added a unit test that assembles a prompt within an 8192-token assembly budget, submits it to a 4096-token model, expects `ContextBudgetExceeded`, and verifies that the rejected request's WorkingSet reservation is released.
 - This check is specific to context-backed requests because inline prompts do not currently carry a tokenizer-derived token estimate. It is conservative when using `Utf8ByteUpperBound`; a model-specific tokenizer estimator should be supplied by the eventual backend integration.
 - The code and test are authored but remain uncompiled/unexecuted until a fresh Windows CI run is available.
+
+
+## Runtime Core Windows CI formatting failure #2 (2026-12-22)
+
+- Windows GitHub Actions run #37 (run ID `50951814245`) checked out commit `942051ee8eccc617be0ecc100b34d594a5759cfc` on `crazy-ai/runtime-core`.
+- Runner: Windows Server 2025. The workflow's stable toolchain action installed Rust `1.100.1`, but the repository-level `rust-toolchain.toml` pins `1.100.0`. The action log explicitly reports that `1.100.0-x86_64-pc-windows-msvc` is in use because of that file.
+- The `Rust formatting` step failed again at `cargo fmt --manifest-path runtime-core/Cargo.toml --all -- --check`. The rustfmt output reports formatting differences in the Runtime Core source tree, including files already formatted in the previous remediation (for example batching.rs, cognitive.rs, context_assembler.rs, runtime.rs, transfer.rs, and working_set.rs). This means the previous formatting pass did not match the formatter selected by the repository's pinned toolchain.
+- The workflow stopped at the formatting gate. Runtime core tests and Clippy were skipped. There is no compile/test/Clippy result from this run.
+- Root cause established from the logs: formatter-version mismatch between the prior formatting pass and the repository-pinned Rust 1.100.0 formatter. The CI job's installed stable 1.100.1 is not the formatter actually selected by Cargo because `rust-toolchain.toml` overrides it.
+- The diff spans many lines across the source tree; this is not a runtime behavior or unit-test failure. Do not treat the run as evidence of a code compilation failure.
+- Next remediation: format the affected source with the exact pinned Rust 1.100.0 rustfmt, not the floating stable toolchain, then push to this branch and verify that the formatting gate passes before interpreting tests or Clippy. Keep master unchanged.
