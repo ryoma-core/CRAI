@@ -8997,10 +8997,13 @@ async fn chat(
                                     "title": "Query-to-evidence relationship",
                                     "content": format!("{} -> {}", query_execution_id.as_deref().unwrap_or_default(), source_id),
                                     "source_id": source_id,
+                                    "claim_id": Value::Null,
+                                    "temporary_payload": false,
                                     "metadata": {
                                         "query_execution_id": query_execution_id,
                                         "workspace_id": workspace.id(),
-                                        "relation": "retrieved_for"
+                                        "relation": "retrieved_for",
+                                        "canonical_chunk_reference": true
                                     }
                                 }))
                             })
