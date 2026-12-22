@@ -1759,3 +1759,10 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - The run overlapped the RuntimeCore formatting workflow, which also modified/pushed RuntimeCore formatting. The Backend formatting command's `--all` scope can touch path-dependent crates, leaving unrelated worktree changes during the rebase.
 - This is a workflow coordination/scope issue, not a Rust compile/test failure. Backend test and Clippy validation on the earlier 0531068 commit later passed.
 - Fix direction: constrain the Backend formatting workflow to the Backend crate (remove unnecessary `--all` from its cargo fmt commands) so it cannot leave RuntimeCore formatting changes unstaged while rebasing.
+
+
+## Backend CI formatting workflow hardening (2026-12-22)
+
+- Updated `.github/workflows/crai-backend-windows.yml` to run `cargo fmt` for the Backend package without `--all`, preventing the Backend formatting step from modifying path-dependent RuntimeCore files.
+- Made `git rebase --abort` best-effort (`|| true`) so a failed rebase that never started does not turn the intended concurrency skip into a second fatal error.
+- This is a CI workflow reliability fix. Backend source formatting is already applied in the branch.
