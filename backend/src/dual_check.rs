@@ -478,11 +478,15 @@ pub async fn verify_completed_answer(
             }
             if evidence.is_empty() && additions.is_empty() {
                 trace.push(json!({"claim_id":claim.claim_id,"event":"no_evidence","status":"insufficient"}));
-                let decision=ClaimDecision{
-                    claim_id:claim.claim_id.clone(),status:ClaimDecisionStatus::Insufficient,
-                    evidence_ids:vec![],source_families:vec![],retry_count:round as u8,
-                    rationale:"No source document or extracted evidence was available in the Elasticsearch workspace.".into()
-                };
+                let decision = lifecycle
+                    .mark_insufficient_without_evidence(
+                        &claim.claim_id,
+                        "No source document or extracted evidence was available in the Elasticsearch workspace.",
+                    )
+                    .map_err(|error|format!("insufficient claim transition failed: {error}"))?;
+                lifecycle
+                    .finalize()
+                    .map_err(|error|format!("insufficient claim finalization failed: {error}"))?;
                 final_decision = Some(decision);
                 break;
             }
