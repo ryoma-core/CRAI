@@ -773,6 +773,18 @@ mod tests {
     }
 
     #[test]
+    fn request_slot_ownership_is_bounded_and_cleared_on_eviction() {
+        let adapter = LlamaCppHttpAdapter::new(Client::new(), "http://127.0.0.1:8080")
+            .expect("valid HTTP URL");
+        adapter.record_slot_owner("request-a", 3).unwrap();
+        adapter.record_slot_owner("request-b", 4).unwrap();
+        assert_eq!(adapter.slot_for_request("request-a").unwrap(), Some(3));
+        adapter.forget_slot_owners_for_slot(3).unwrap();
+        assert_eq!(adapter.slot_for_request("request-a").unwrap(), None);
+        assert_eq!(adapter.slot_for_request("request-b").unwrap(), Some(4));
+    }
+
+    #[test]
     fn native_slots_preserve_backend_sequence_ownership_and_usage() {
         let body = json!([
             {
