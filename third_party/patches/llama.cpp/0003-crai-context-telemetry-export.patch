@@ -52,9 +52,10 @@ index 0000000..0000000 100644
 +    if (kv != nullptr) {
 +        result.kv_available = true;
 +        result.kv_capacity_bytes = kv->get_size_bytes();
-+        result.kv_used_bytes = kv->get_size_k_bytes() + kv->get_size_v_bytes();
 +        result.kv_occupied_cells = kv->get_used_cells_total();
 +        result.kv_total_cells = kv->get_total_cells();
++        result.kv_occupied_bytes_estimate = result.kv_total_cells == 0 ? 0 :
++            static_cast<size_t>((static_cast<long double>(result.kv_capacity_bytes) * result.kv_occupied_cells) / result.kv_total_cells);
 +        result.kv_type_k = (int32_t) kv->type_k();
 +        result.kv_type_v = (int32_t) kv->type_v();
 +    }
