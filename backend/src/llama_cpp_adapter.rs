@@ -90,6 +90,17 @@ impl InferenceBackend for LlamaCppHttpAdapter {
         BackendCapabilities { streaming: true, cancellation: true, ..Default::default() }
     }
 
+    fn adopt_loaded_model<'a>(&'a self, model: &'a ModelSpec) -> BackendFuture<'a, ()> {
+        Box::pin(async move {
+            model.validate()?;
+            self.wait_for_model_state(&model.model_id, true).await?;
+            self.loaded_models.write()
+                .map_err(|_| BackendError::new("loaded model state lock poisoned"))?
+                .insert(model.model_id.clone());
+            Ok(())
+        })
+    }
+
     fn load<'a>(&'a self, model: &'a ModelSpec) -> BackendFuture<'a, ()> {
         Box::pin(async move {
             model.validate()?;
