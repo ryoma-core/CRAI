@@ -1158,3 +1158,11 @@ The Runtime Core implementation work is paused. This change is limited to the ex
 - Commits: `ce60788322131964bfed058b9e0dfea6759d469d`, `2918f04722a4708772515402769fe72aff2e06ee`, `78862561955b22217247ad5a5a81703c31451e5d`.
 - Trace is currently in-memory state-machine output only. Durable persistence and live chat integration remain intentionally out of scope until the Knowledge Sync evaluation and adapter design are complete.
 - Windows CI validation is pending for the latest branch head.
+
+
+## Evidence-Backed Dual Check: validation regression correction (2026-12-22)
+
+- CI run `50967464041` exposed one test expectation mismatch: the unknown-claim test used an empty rationale, which is now rejected earlier by the new rationale-boundary validation.
+- Updated the fixture to provide a valid rationale so the test continues to exercise the intended `UnknownClaim` path.
+- Test-only correction commit: `6ab917610a035573e4d7b1ad0d753c21901b735a`.
+- This was a test fixture issue, not a change to the production verification policy. Latest Windows CI is pending.
