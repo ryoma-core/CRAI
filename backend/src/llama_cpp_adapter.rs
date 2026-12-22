@@ -226,7 +226,10 @@ impl LlamaCppHttpAdapter {
             .lock()
             .map_err(|_| BackendError::new("KV slot ownership lock poisoned"))?;
         owners.by_request.retain(|_, owned_slot| *owned_slot != slot_id);
-        owners.order.retain(|request_id| owners.by_request.contains_key(request_id));
+        let retained_requests = owners.by_request.keys().cloned().collect::<HashSet<_>>();
+        owners
+            .order
+            .retain(|request_id| retained_requests.contains(request_id));
         Ok(())
     }
 
