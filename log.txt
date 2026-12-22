@@ -1481,3 +1481,11 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Added tests for session slot reuse and invalid session identity. Scheduler ticket/age restoration has its own regression test.
 - Commits: 596298c2121b43ad4fc2e825bd602b558c94e803, bed053eb60387cdb0aee90fe6242cd8daaed3fa2, fb47a930a1201f5cc9450e9a97d52024484ec99c.
 - Validation: pending Runtime Core Windows CI.
+
+
+## 2026-12-22 Conversation-slot backpressure regression
+
+- Added a backend fixture that reports a sufficiently large prompt context, allowing tests to exercise the configured interactive-session protection policy.
+- Verified that two recently used interactive sessions remain protected from a side request, and that RuntimeCore returns a slot-backpressure error while preserving both the pending payload and original scheduler queue entry.
+- Commit: 2e2f54b21e2c8ac4d79b2922d3a07bf57851de71.
+- Validation: pending Runtime Core Windows CI.
