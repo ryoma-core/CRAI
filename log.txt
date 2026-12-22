@@ -1813,3 +1813,11 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - An update to `.github/workflows/crai-backend-windows.yml` was initially submitted without the explicit `branch` argument, so GitHub applied it to the repository default branch instead of `crazy-ai/runtime-core`.
 - Corrective action: deleted the only file added by that commit from `master` in commit `ce315474a404fd4175212434cf08c0a60792204c`. Verified the resulting master tree no longer contains `.github/workflows/crai-backend-windows.yml`, restoring the prior file tree. The add/delete commits remain in master history; no other master files were changed by this incident.
 - Re-applied the intended workflow path-filter update explicitly to `crazy-ai/runtime-core` in commit `46c58dd5019c908a1bb92939799f6bb196494363`. All further GitHub file writes must include `branch: "crazy-ai/runtime-core"` explicitly.
+
+
+## KV Cache CI formatting push race (2026-12-22)
+
+- Runtime Core CI run `51011938091`, job `157490180909`, successfully validated llama.cpp patch syntax and PowerShell script parsing, then applied Rust formatting. The automatic formatting commit was created in the runner as `42f5b66` but its direct push was rejected (`fetch first`) because a concurrent log commit advanced `crazy-ai/runtime-core` after checkout. Unit tests/Clippy/Backend steps were skipped by the workflow's fail-fast dependency.
+- Root cause: the Runtime Core formatting workflow pushed without fetching/rebasing against the current branch, unlike the Backend workflow.
+- Fix: updated `.github/workflows/crazy-ai-runtime-core.yml` to fetch the current branch, rebase the formatting commit, and push only if the rebase succeeds. Concurrent conflicts now skip the formatting push cleanly instead of failing the job. Commit `a113406ba2cee2dd6719caa8239990be266a9647` (`[skip ci]`).
+- No source/test failure was reported in this run. A fresh Runtime Core CI run is required to execute Rust tests, Clippy, Backend check, and Backend tests.
