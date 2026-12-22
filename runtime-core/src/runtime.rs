@@ -1301,6 +1301,51 @@ mod tests {
         }
     }
 
+    struct PendingBatchBackend(Arc<Mutex<Vec<(String, CancellationFlag)>>>);
+    impl InferenceBackend for PendingBatchBackend {
+        fn kind(&self) -> BackendKind {
+            BackendKind::Custom
+        }
+        fn capabilities(&self) -> BackendCapabilities {
+            BackendCapabilities {
+                cancellation: true,
+                continuous_batching: true,
+                ..Default::default()
+            }
+        }
+        fn load<'a>(&'a self, _model: &'a ModelSpec) -> BackendFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn unload<'a>(&'a self, _model_id: &'a str) -> BackendFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn generate<'a>(
+            &'a self,
+            _request: GenerationRequest,
+            _cancellation: CancellationFlag,
+            _sink: &'a mut dyn TokenSink,
+        ) -> BackendFuture<'a, ExecutionStats> {
+            Box::pin(async { Err(BackendError::new("single-request path should not be used")) })
+        }
+        fn generate_batch<'a>(
+            &'a self,
+            requests: Vec<BatchGenerationRequest>,
+            _sink: &'a dyn BatchTokenSink,
+        ) -> BackendFuture<'a, Vec<crate::backend::BatchGenerationResult>> {
+            let captured = Arc::clone(&self.0);
+            Box::pin(async move {
+                let mut flags = captured.lock().unwrap_or_else(|poison| poison.into_inner());
+                flags.extend(
+                    requests
+                        .into_iter()
+                        .map(|item| (item.request.request_id, item.cancellation)),
+                );
+                drop(flags);
+                std::future::pending().await
+            })
+        }
+    }
+
     struct FakeBackend;
     impl InferenceBackend for FakeBackend {
         fn kind(&self) -> BackendKind {
@@ -1473,6 +1518,49 @@ mod tests {
                 Ok(ExecutionStats::default())
             })
         }
+    }
+
+    #[test]
+    fn cancelling_one_inflight_batch_request_does_not_cancel_its_neighbours() {
+        let flags = Arc::new(Mutex::new(Vec::new()));
+        let runtime = RuntimeCore::new(
+            Arc::new(PendingBatchBackend(Arc::clone(&flags))),
+            SchedulerConfig {
+                max_queued_requests: 8,
+                ..Default::default()
+            },
+            ResourceBudget::new(8 * 1024 * 1024, 4 * 1024 * 1024, 1024 * 1024),
+        )
+        .unwrap();
+        block_on(runtime.load_model(model())).unwrap();
+        let first = runtime
+            .submit("test-model", request("cancel-batch-a"), RequestClass::InteractiveChat)
+            .unwrap();
+        runtime
+            .submit("test-model", request("cancel-batch-b"), RequestClass::InteractiveChat)
+            .unwrap();
+
+        let sink = BatchEventCapture::default();
+        let mut execution = Box::pin(runtime.run_batch(&sink));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(matches!(execution.as_mut().poll(&mut context), Poll::Pending));
+        assert_eq!(runtime.snapshot().in_flight_requests, 2);
+        assert!(runtime.cancel(first).unwrap());
+
+        let flags = flags.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(flags.len(), 2);
+        let cancelled = flags
+            .iter()
+            .find(|(id, _)| id == "cancel-batch-a")
+            .unwrap();
+        let neighbour = flags
+            .iter()
+            .find(|(id, _)| id == "cancel-batch-b")
+            .unwrap();
+        assert!(cancelled.1.is_cancelled());
+        assert!(!neighbour.1.is_cancelled());
+        drop(flags);
+        drop(execution);
     }
 
     #[test]
