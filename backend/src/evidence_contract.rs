@@ -389,7 +389,7 @@ mod tests {
             claim_id: "claim-1".into(),
             evidence_id: "ev-1".into(),
             polarity: EvidencePolarity::Supports,
-            directly_supports: true,
+            directly_relevant: true,
             scope_matches: true,
             rationale: "A valid reason.".into(),
             assessor: "checker".into(),
