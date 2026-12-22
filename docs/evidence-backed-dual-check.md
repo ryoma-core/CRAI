@@ -40,6 +40,7 @@ Different source families are tracked independently. Multiple chunks from one so
 - Maximum evidence items per claim: 12.
 - Maximum retry rounds per claim: 2.
 - Model call timeout: 30 seconds per call.
+- Total post-generation verification budget: 90 seconds per Chat request.
 - Evidence text passed to a verifier: 5,000 characters per item.
 - Answer text passed to Maker: 16,000 characters.
 - Elasticsearch cleanup is execution- and claim-scoped, limited to temporary payloads, and uses bounded batches.
