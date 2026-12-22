@@ -222,3 +222,24 @@ mod tests {
         assert_eq!(cache.snapshot().entries, 0);
     }
 }
+
+    #[test]
+    fn replacing_a_prefix_key_releases_the_previous_cache_lease() {
+        let pool = KvCachePool::new(8, 8, 128).unwrap();
+        let source = pool.allocate("source", 24).unwrap();
+        let cache = KvPrefixCache::new(2);
+        cache.insert("prompt", &source, 16).unwrap();
+        cache.insert("prompt", &source, 8).unwrap();
+
+        assert_eq!(cache.snapshot().entries, 1);
+        assert_eq!(pool.snapshot().active_sequences, 2);
+        let replacement = cache.acquire("prompt", "replacement").unwrap().unwrap();
+        assert_eq!(replacement.token_count(), 8);
+
+        drop(source);
+        drop(replacement);
+        cache.clear();
+        assert_eq!(pool.snapshot().active_sequences, 0);
+        assert_eq!(pool.snapshot().free_blocks, 8);
+    }
+}
