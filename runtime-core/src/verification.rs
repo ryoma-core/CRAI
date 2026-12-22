@@ -7,6 +7,14 @@
 
 use std::collections::{HashMap, HashSet};
 
+const MAX_QUERY_CHARS: usize = 4_096;
+const MAX_CLAIMS: usize = 64;
+const MAX_EVIDENCE: usize = 256;
+const MAX_ID_CHARS: usize = 128;
+const MAX_TEXT_CHARS: usize = 16_384;
+const MAX_ASSESSMENTS: usize = 1_024;
+const MAX_RATIONALE_CHARS: usize = 1_024;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VerificationStatus {
     Supported,
@@ -180,7 +188,11 @@ impl VerificationContext {
         policy: VerificationPolicy,
     ) -> Result<Self, VerificationError> {
         let query = query.into();
-        if query.trim().is_empty() || claims.is_empty() {
+        if query.trim().is_empty()
+            || query.chars().count() > MAX_QUERY_CHARS
+            || claims.is_empty()
+            || claims.len() > MAX_CLAIMS
+        {
             return Err(VerificationError::InvalidInput(
                 "query and at least one claim are required".into(),
             ));
@@ -188,7 +200,9 @@ impl VerificationContext {
         let mut ids = HashSet::with_capacity(claims.len());
         for claim in &claims {
             if claim.claim_id.trim().is_empty()
+                || claim.claim_id.chars().count() > MAX_ID_CHARS
                 || claim.text.trim().is_empty()
+                || claim.text.chars().count() > MAX_TEXT_CHARS
                 || !ids.insert(claim.claim_id.as_str())
             {
                 return Err(VerificationError::InvalidInput(
@@ -196,9 +210,12 @@ impl VerificationContext {
                 ));
             }
         }
-        if policy.min_independent_sources == 0 {
+        if policy.min_independent_sources == 0
+            || policy.min_independent_sources > 16
+            || policy.max_retries > 2
+        {
             return Err(VerificationError::InvalidInput(
-                "min_independent_sources must be non-zero".into(),
+                "min_independent_sources must be 1..=16 and max_retries must be 0..=2".into(),
             ));
         }
         Ok(Self {
@@ -224,6 +241,11 @@ impl VerificationContext {
     /// rejected: a different chunk may contain decisive evidence.
     pub fn add_evidence(&mut self, evidence: Vec<Evidence>) -> Result<(), VerificationError> {
         self.require_stage(VerificationStage::GatherEvidence)?;
+        if self.evidence.len().saturating_add(evidence.len()) > MAX_EVIDENCE {
+            return Err(VerificationError::InvalidInput(format!(
+                "evidence count exceeds the {MAX_EVIDENCE} record limit"
+            )));
+        }
         let mut known: HashSet<&str> = self
             .evidence
             .iter()
@@ -231,10 +253,16 @@ impl VerificationContext {
             .collect();
         for item in &evidence {
             if item.evidence_id.trim().is_empty()
+                || item.evidence_id.chars().count() > MAX_ID_CHARS
                 || item.chunk_id.trim().is_empty()
+                || item.chunk_id.chars().count() > MAX_ID_CHARS
                 || item.document_id.trim().is_empty()
+                || item.document_id.chars().count() > MAX_ID_CHARS
                 || item.source_family.trim().is_empty()
+                || item.source_family.chars().count() > MAX_ID_CHARS
                 || item.content.trim().is_empty()
+                || item.content.chars().count() > MAX_TEXT_CHARS
+                || item.scope.as_ref().is_some_and(|scope| scope.chars().count() > MAX_TEXT_CHARS)
             {
                 return Err(VerificationError::InvalidInput(
                     "evidence identity, provenance, and content must be non-empty".into(),
@@ -283,8 +311,21 @@ impl VerificationContext {
             .map(|item| (item.evidence_id.as_str(), item))
             .collect();
 
+        if assessments.len() > MAX_ASSESSMENTS {
+            return Err(VerificationError::InvalidInput(format!(
+                "assessment count exceeds the {MAX_ASSESSMENTS} record limit"
+            )));
+        }
+        let mut seen_pairs: HashMap<(&str, &str), (EvidenceRelation, bool)> = HashMap::new();
         let mut by_claim: HashMap<&str, Vec<&EvidenceAssessment>> = HashMap::new();
         for assessment in assessments {
+            if assessment.rationale.trim().is_empty()
+                || assessment.rationale.chars().count() > MAX_RATIONALE_CHARS
+            {
+                return Err(VerificationError::InvalidInput(
+                    "assessment rationale must be non-empty and within the supported limit".into(),
+                ));
+            }
             if !claims.contains(assessment.claim_id.as_str()) {
                 return Err(VerificationError::UnknownClaim(assessment.claim_id.clone()));
             }
@@ -292,6 +333,19 @@ impl VerificationContext {
                 return Err(VerificationError::UnknownEvidence(
                     assessment.evidence_id.clone(),
                 ));
+            }
+            let key = (assessment.claim_id.as_str(), assessment.evidence_id.as_str());
+            if let Some(previous) = seen_pairs.insert(
+                key,
+                (assessment.relation, assessment.scope_matches),
+            ) {
+                if previous != (assessment.relation, assessment.scope_matches) {
+                    return Err(VerificationError::InvalidInput(format!(
+                        "conflicting assessments for claim {} and evidence {}",
+                        assessment.claim_id, assessment.evidence_id
+                    )));
+                }
+                continue;
             }
             by_claim
                 .entry(&assessment.claim_id)
@@ -319,7 +373,10 @@ impl VerificationContext {
                         supporting_families.insert(item.source_family.as_str());
                     }
                     EvidenceRelation::DirectSupport => conditional_scope = true,
-                    EvidenceRelation::Contradiction => has_contradiction = true,
+                    EvidenceRelation::Contradiction if assessment.scope_matches => {
+                        has_contradiction = true;
+                    }
+                    EvidenceRelation::Contradiction => conditional_scope = true,
                     EvidenceRelation::ContextOnly => {}
                 }
             }
@@ -329,7 +386,7 @@ impl VerificationContext {
                 VerificationStatus::Conditional
             } else if has_contradiction {
                 VerificationStatus::Contradicted
-            } else if conditional_scope && independent_source_count == 0 {
+            } else if conditional_scope {
                 VerificationStatus::Conditional
             } else if independent_source_count >= self.policy.min_independent_sources {
                 VerificationStatus::Supported
@@ -344,7 +401,7 @@ impl VerificationContext {
                 has_contradiction,
                 conditional_scope,
                 rationale: format!(
-                    "validated evidence links; {independent_source_count} independent supporting source families; contradiction={has_contradiction}; scope_condition={conditional_scope}"
+                    "validated evidence links; {independent_source_count} independent supporting source families; in-scope contradiction={has_contradiction}; scope_condition={conditional_scope}"
                 ),
             });
         }
@@ -546,6 +603,117 @@ mod tests {
             context.schedule_retry(),
             Err(VerificationError::RetryLimitReached)
         );
+    }
+
+
+    #[test]
+    fn same_source_family_never_counts_as_two_independent_sources() {
+        let mut context = context();
+        context.begin_evidence_gathering().unwrap();
+        context.add_evidence(vec![
+            evidence("e1", "ch1", "doc1", "publisher-a"),
+            evidence("e2", "ch2", "doc2", "publisher-a"),
+        ]).unwrap();
+        context.begin_cross_check().unwrap();
+        let results = context.evaluate(&[
+            EvidenceAssessment {
+                claim_id: "c1".into(), evidence_id: "e1".into(),
+                relation: EvidenceRelation::DirectSupport, scope_matches: true,
+                rationale: "first document".into(),
+            },
+            EvidenceAssessment {
+                claim_id: "c1".into(), evidence_id: "e2".into(),
+                relation: EvidenceRelation::DirectSupport, scope_matches: true,
+                rationale: "second document from same publisher".into(),
+            },
+        ]).unwrap();
+        assert_eq!(results[0].status, VerificationStatus::Insufficient);
+        assert_eq!(results[0].independent_source_count, 1);
+    }
+
+    #[test]
+    fn out_of_scope_support_cannot_become_unconditional_support() {
+        let mut context = context();
+        context.begin_evidence_gathering().unwrap();
+        context.add_evidence(vec![
+            evidence("e1", "ch1", "doc1", "publisher-a"),
+            evidence("e2", "ch2", "doc2", "publisher-b"),
+        ]).unwrap();
+        context.begin_cross_check().unwrap();
+        let results = context.evaluate(&[
+            EvidenceAssessment {
+                claim_id: "c1".into(), evidence_id: "e1".into(),
+                relation: EvidenceRelation::DirectSupport, scope_matches: true,
+                rationale: "applies to target environment".into(),
+            },
+            EvidenceAssessment {
+                claim_id: "c1".into(), evidence_id: "e2".into(),
+                relation: EvidenceRelation::DirectSupport, scope_matches: false,
+                rationale: "only applies to a different deployment".into(),
+            },
+        ]).unwrap();
+        assert_eq!(results[0].status, VerificationStatus::Conditional);
+        assert!(results[0].conditional_scope);
+    }
+
+    #[test]
+    fn out_of_scope_contradiction_does_not_override_in_scope_evidence() {
+        let mut context = context();
+        context.begin_evidence_gathering().unwrap();
+        context.add_evidence(vec![
+            evidence("e1", "ch1", "doc1", "publisher-a"),
+            evidence("e2", "ch2", "doc2", "publisher-b"),
+        ]).unwrap();
+        context.begin_cross_check().unwrap();
+        let results = context.evaluate(&[
+            EvidenceAssessment {
+                claim_id: "c1".into(), evidence_id: "e1".into(),
+                relation: EvidenceRelation::DirectSupport, scope_matches: true,
+                rationale: "applies to target environment".into(),
+            },
+            EvidenceAssessment {
+                claim_id: "c1".into(), evidence_id: "e2".into(),
+                relation: EvidenceRelation::Contradiction, scope_matches: false,
+                rationale: "different deployment scope".into(),
+            },
+        ]).unwrap();
+        assert_eq!(results[0].status, VerificationStatus::Conditional);
+        assert!(!results[0].has_contradiction);
+        assert!(results[0].conditional_scope);
+    }
+
+    #[test]
+    fn conflicting_duplicate_assessments_are_rejected() {
+        let mut context = context();
+        context.begin_evidence_gathering().unwrap();
+        context.add_evidence(vec![evidence("e1", "ch1", "doc1", "publisher-a")]).unwrap();
+        context.begin_cross_check().unwrap();
+        let support = EvidenceAssessment {
+            claim_id: "c1".into(), evidence_id: "e1".into(),
+            relation: EvidenceRelation::DirectSupport, scope_matches: true,
+            rationale: "supports".into(),
+        };
+        let contradiction = EvidenceAssessment {
+            relation: EvidenceRelation::Contradiction,
+            rationale: "contradicts".into(),
+            ..support.clone()
+        };
+        assert!(matches!(
+            context.evaluate(&[support, contradiction]),
+            Err(VerificationError::InvalidInput(_))
+        ));
+    }
+
+    #[test]
+    fn policy_rejects_more_than_two_retries_and_unbounded_source_threshold() {
+        assert!(VerificationContext::new(
+            "query", vec![claim()],
+            VerificationPolicy { max_retries: 3, min_independent_sources: 2 }
+        ).is_err());
+        assert!(VerificationContext::new(
+            "query", vec![claim()],
+            VerificationPolicy { max_retries: 2, min_independent_sources: 17 }
+        ).is_err());
     }
 
     #[test]
