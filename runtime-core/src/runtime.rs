@@ -942,6 +942,52 @@ mod tests {
     }
 
     #[test]
+    fn session_requests_acquire_and_reuse_conversation_slots() {
+        let runtime = runtime();
+        block_on(runtime.load_model(model())).unwrap();
+        runtime.submit_with_session(
+            "test-model",
+            request("session-first"),
+            "conversation-a",
+            RequestClass::InteractiveChat,
+        ).unwrap();
+        block_on(runtime.run_next(&mut VecSink::default())).unwrap().unwrap();
+
+        let first = runtime.snapshot().conversation_slots;
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].session_id, "conversation-a");
+        assert!(!first[0].active);
+        assert_eq!(first[0].cached_tokens, 1);
+
+        runtime.submit_with_session(
+            "test-model",
+            request("session-second"),
+            "conversation-a",
+            RequestClass::InteractiveChat,
+        ).unwrap();
+        block_on(runtime.run_next(&mut VecSink::default())).unwrap().unwrap();
+        let second = runtime.snapshot().conversation_slots;
+        assert_eq!(second.len(), 1);
+        assert_eq!(second[0].slot_index, first[0].slot_index);
+        assert_eq!(second[0].cached_tokens, 1);
+    }
+
+    #[test]
+    fn session_request_rejects_empty_session_identity() {
+        let runtime = runtime();
+        block_on(runtime.load_model(model())).unwrap();
+        assert_eq!(
+            runtime.submit_with_session(
+                "test-model",
+                request("empty-session"),
+                "  ",
+                RequestClass::InteractiveChat,
+            ).unwrap_err(),
+            RuntimeError::ConversationSlot(ConversationSlotError::InvalidSessionId)
+        );
+    }
+
+    #[test]
     fn kv_cache_leases_block_model_unload_until_released() {
         let runtime = runtime();
         block_on(runtime.load_model(model())).unwrap();
