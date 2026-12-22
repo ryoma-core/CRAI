@@ -67,6 +67,8 @@ impl ModelSpec {
 pub struct ChatMessage {
     pub role: String,
     pub content: String,
+    /// Original OpenAI-compatible message JSON, preserving tool calls and metadata.
+    pub raw_json: String,
 }
 
 impl ChatMessage {
@@ -80,8 +82,8 @@ impl ChatMessage {
                 self.role
             )));
         }
-        if self.content.trim().is_empty() {
-            return Err(BackendError::new("chat message content must not be empty"));
+        if self.content.trim().is_empty() && self.raw_json.trim().is_empty() {
+            return Err(BackendError::new("chat message content or raw_json must not be empty"));
         }
         Ok(())
     }
@@ -306,10 +308,12 @@ mod tests {
                 ChatMessage {
                     role: "system".into(),
                     content: "Be concise".into(),
+                    raw_json: String::new(),
                 },
                 ChatMessage {
                     role: "user".into(),
                     content: "Explain ownership".into(),
+                    raw_json: String::new(),
                 },
             ],
             extra_json: "{}".into(),
@@ -326,11 +330,13 @@ mod tests {
         let invalid_role = ChatMessage {
             role: "root".into(),
             content: "hello".into(),
+            raw_json: String::new(),
         };
         assert!(invalid_role.validate().is_err());
         let empty_content = ChatMessage {
             role: "user".into(),
             content: "  ".into(),
+            raw_json: String::new(),
         };
         assert!(empty_content.validate().is_err());
     }
