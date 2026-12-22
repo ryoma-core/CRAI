@@ -1845,3 +1845,10 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Root cause: the best-effort 2-second telemetry timeout was implemented with `tokio::time::timeout` inside RuntimeCore, introducing an undeclared runtime dependency. RuntimeCore must remain executor/backend-neutral.
 - Fix: removed Tokio usage from RuntimeCore and bounded the HTTP adapter's `/props` and `/slots` probes to two seconds instead. Also removed an unnecessary `mut` warning from the unload gate. Commits: `1b25797c40f6b21a9253fc5bd1e3c65d93271886` and `2287448783fd13e3223dae3a69cc0c874b171ea9` (`[skip ci]`).
 - Next validation must rerun Runtime Core tests/Clippy and Backend tests after this correction.
+
+
+## Second default-branch scope correction (2026-12-22)
+
+- A follow-up adapter timeout-constant edit was also submitted once without the explicit branch argument. GitHub therefore added `backend/src/llama_cpp_adapter.rs` to `master` (the file did not exist on the default branch) rather than updating the feature branch.
+- Corrective action: deleted only that newly added file from `master` in commit `f372c91a608037146fea6c4dc870565a26a73c4a`, restoring the prior master tree for that path. The add/delete commits remain in master history; no other master paths were changed by this incident.
+- Re-applied the intended adapter change to `crazy-ai/runtime-core` in commit `8f3b0dfac38300b7bdf7a6f33b3e518bba8619df`. Explicit `branch: "crazy-ai/runtime-core"` is mandatory for every subsequent update/delete operation.
