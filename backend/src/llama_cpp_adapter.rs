@@ -261,9 +261,9 @@ impl LlamaCppHttpAdapter {
             .slot_owners
             .lock()
             .map_err(|_| BackendError::new("KV slot ownership lock poisoned"))?;
-        owners.by_request.retain(|_, owner| {
-            owner.model_id != model_id || owner.slot_id != slot_id
-        });
+        owners
+            .by_request
+            .retain(|_, owner| owner.model_id != model_id || owner.slot_id != slot_id);
         let retained_requests = owners.by_request.keys().cloned().collect::<HashSet<_>>();
         owners
             .order
@@ -909,8 +909,12 @@ mod tests {
     fn request_slot_ownership_is_bounded_and_cleared_on_eviction() {
         let adapter = LlamaCppHttpAdapter::new(Client::new(), "http://127.0.0.1:8080")
             .expect("valid HTTP URL");
-        adapter.record_slot_owner("model-a", "request-a", 3).unwrap();
-        adapter.record_slot_owner("model-b", "request-b", 4).unwrap();
+        adapter
+            .record_slot_owner("model-a", "request-a", 3)
+            .unwrap();
+        adapter
+            .record_slot_owner("model-b", "request-b", 4)
+            .unwrap();
         assert_eq!(adapter.slot_for_request("request-a").unwrap(), Some(3));
         adapter.forget_slot_owners_for_slot("model-a", 3).unwrap();
         assert_eq!(adapter.slot_for_request("request-a").unwrap(), None);
