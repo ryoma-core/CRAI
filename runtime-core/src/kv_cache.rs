@@ -231,7 +231,7 @@ impl KvSequenceLease {
             });
         }
         let b = self.inner.block_tokens as u64;
-        if prefix_tokens % b != 0 {
+        if !prefix_tokens.is_multiple_of(b) {
             return Err(KvCacheError::PrefixMustBeBlockAligned {
                 block_tokens: self.inner.block_tokens,
                 requested_tokens: prefix_tokens,
