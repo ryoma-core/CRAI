@@ -1877,3 +1877,13 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Runtime Core CI run 51015546419 applied and committed rustfmt corrections to `runtime-core/src/runtime.rs`, then stopped at the Backend formatting verification step.
 - The only reported diff was rustfmt line wrapping in the new concurrent batch adapter test assertions in `backend/src/llama_cpp_adapter.rs`. No Rust compile or test step had run in that attempt.
 - Applied the exact formatter layout in commit `e523de72571c994af7b061fc796a43023e0a4c19`. The next CI run will validate compilation, unit tests, Clippy, and Backend integration.
+
+
+## Batch Execution CI test corrections (2026-12-22)
+
+- RuntimeCore Windows CI run 51016327563: RuntimeCore formatting, unit tests, Clippy, and Backend compile all passed. RuntimeCore tests include the new batch planner dispatch and request-isolated cancellation coverage.
+- Backend + Elasticsearch CI run 51016327620: Elasticsearch E2E passed. Backend tests reported 1,196 passed and 1 failed.
+- First compile issue: the new concurrent adapter test omitted the local `Arc` import. Added `std::sync::Arc`.
+- Second compile issue: the RuntimeCore pending-batch test held a `std::sync::MutexGuard` across an await. Restricted the guard to a lexical scope before awaiting the pending future.
+- Final test issue: the existing adapter capability test still expected `continuous_batching=false` after concurrent batch dispatch was implemented. Updated it to assert the supported capability and renamed the test accordingly.
+- These were test-only corrections; production batch dispatch compiled and the RuntimeCore test suite passed.
