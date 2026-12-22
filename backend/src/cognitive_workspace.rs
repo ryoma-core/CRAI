@@ -2092,8 +2092,15 @@ impl WorkspaceLease {
 
     pub async fn index_records(
         &self,
+        kind: WorkspaceIndex,
+        records: impl IntoIterator<Item = Value>,
+    ) -> Result<usize, String> {
+        self.manager
+            .index_records(kind, &self.workspace_id, &self.execution_id, records)
+            .await
+    }
+
     /// Remove only temporary payload records for this execution and claim.
-    /// Metadata decision records are deliberately preserved.
     pub async fn cleanup_claim_payload(&self, claim_id: &str) -> Result<usize, String> {
         self.manager
             .delete_claim_records(&self.workspace_id, claim_id)
@@ -2112,35 +2119,24 @@ impl WorkspaceLease {
         if serialized.len() > 16 * 1024 {
             return Err("Claim decision exceeds the 16 KiB ledger record limit".into());
         }
-        self.index_records(
+        self.manager.index_records(
             WorkspaceIndex::Metadata,
+            &self.workspace_id,
+            &self.execution_id,
             vec![json!({
                 "record_kind": "claim_decision_ledger",
+                "source_id": claim_id,
                 "claim_id": claim_id,
                 "temporary_payload": false,
                 "title": "Claim verification decision",
                 "content": "Compact claim-level verification decision; no source body retained.",
-                "metadata": {
-                    "claim_id": claim_id,
-                    "decision": decision
-                }
+                "metadata": { "claim_id": claim_id, "decision": decision }
             })],
-        )
-        .await
-    }
-
-        kind: WorkspaceIndex,
-        records: impl IntoIterator<Item = Value>,
-    ) -> Result<usize, String> {
-        self.manager
-            .index_records(kind, &self.workspace_id, &self.execution_id, records)
-            .await
+        ).await
     }
 
     /// Stage records and wait for visibility when the same execution must
     /// immediately read them back. Other writes remain asynchronous.
-    /// Makes previously acknowledged writes visible after a multi-batch
-    /// ingestion pass without forcing a refresh for every individual batch.
     pub async fn refresh(&self, kind: WorkspaceIndex) -> Result<(), String> {
         self.manager.refresh_index(kind).await
     }
@@ -2151,9 +2147,7 @@ impl WorkspaceLease {
         query: &str,
         limit: usize,
     ) -> Result<Vec<Value>, String> {
-        self.manager
-            .search(kind, &self.workspace_id, query, limit)
-            .await
+        self.manager.search(kind, &self.workspace_id, query, limit).await
     }
 }
 
