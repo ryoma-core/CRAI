@@ -2089,6 +2089,14 @@ impl WorkspaceLease {
 
     pub async fn index_records(
         &self,
+    /// Remove only temporary payload records for this execution and claim.
+    /// Metadata decision records are deliberately preserved.
+    pub async fn cleanup_claim_payload(&self, claim_id: &str) -> Result<usize, String> {
+        self.manager
+            .delete_claim_records(&self.workspace_id, claim_id)
+            .await
+    }
+
         kind: WorkspaceIndex,
         records: impl IntoIterator<Item = Value>,
     ) -> Result<usize, String> {
