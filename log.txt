@@ -1109,3 +1109,18 @@ Date: 2026-12-18
 - Changes were committed directly to `crazy-ai/runtime-core`; master was not modified.
 - Source commits: `25099f15`, `0990a4a2`, `409cd457`, `f5819f2a`, `55f8dd36`, `eaf1c655`, `164eaaa6`, `fe9bc957`.
 - Validation status: the above fixes are source changes only. A new Windows Actions run is required to confirm rustfmt, tests, and Clippy. No green result is claimed yet.
+
+
+## Runtime Core Clippy follow-up (2026-12-22)
+
+- Windows Actions run #83 (run ID 50966057931, HEAD 6c53e5fdf86f73e22608264736acb6343c0daf1a) passed formatting and all unit tests, then failed Clippy with six diagnostics.
+- Root causes in the first remediation:
+  - Four GGUF test fixtures still used manual modulo alignment checks; the earlier replacement covered only the first matching occurrence.
+  - The new `is_empty` implementations compared lengths directly with zero, triggering `len_zero`; the device buffer also repeated that comparison instead of delegating to its allocation contract.
+  - The runtime test executor still contained two custom no-op Waker constructions; only the separately flagged pending-future construction had been replaced.
+- Follow-up fixes applied without lint suppression:
+  - Replaced every remaining GGUF alignment loop condition with `is_multiple_of(32)`.
+  - Implemented the default `is_empty` checks using checked subtraction and delegated `CudaDeviceBuffer::is_empty` to its allocation owner. Device allocation validation now calls `allocation.is_empty()`.
+  - Removed the custom `NoopWake` type and use `Waker::noop()` in both the test executor and pending-future tests.
+- Source commits: `e8cc5961`, `97b6a7c3`, `35981f78`.
+- Validation: awaiting a fresh Windows Actions run for the updated branch HEAD. No green Clippy result is claimed.
