@@ -360,7 +360,8 @@ fn make_temp_record(claim_id: &str, reference: &EvidenceReference, content: &str
 pub async fn verify_completed_answer(
     client: &reqwest::Client,
     runtime_url: &str,
-    model: &str,
+    maker_model: &str,
+    checker_model: &str,
     question: &str,
     answer: &str,
     workspace: Option<&WorkspaceLease>,
@@ -379,7 +380,7 @@ pub async fn verify_completed_answer(
             trace: vec![],
         });
     };
-    let claims = maker_claims(client, runtime_url, model, question, answer).await?;
+    let claims = maker_claims(client, runtime_url, maker_model, question, answer).await?;
     if claims.is_empty() {
         return Ok(DualCheckReport {
             status: "no_factual_claims",
@@ -485,7 +486,7 @@ pub async fn verify_completed_answer(
             let maker = assess(
                 client,
                 runtime_url,
-                model,
+                maker_model,
                 "maker",
                 question,
                 std::slice::from_ref(&claim),
@@ -495,7 +496,7 @@ pub async fn verify_completed_answer(
             let checker = assess(
                 client,
                 runtime_url,
-                model,
+                checker_model,
                 "checker",
                 question,
                 std::slice::from_ref(&claim),
