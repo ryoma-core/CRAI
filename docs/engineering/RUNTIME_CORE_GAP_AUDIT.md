@@ -1,0 +1,68 @@
+# Runtime Core Implementation and Gap Audit
+
+Updated: 2026-12-22  
+Branch: `crazy-ai/runtime-core`
+
+## Executive status
+
+Runtime Core has a substantial backend-neutral control-plane and ownership-policy foundation. It is not yet the active CRAI inference engine. The presence of a policy, lease, or adapter trait must not be interpreted as proof that the corresponding CUDA/llama.cpp resource is physically allocated or used.
+
+## Module status
+
+| Area | Implemented | Remaining acceptance boundary |
+|---|---|---|
+| KV Cache Ownership | Block allocator, reference-counted prefix leases, checked capacity, optional backend-owned backing allocation contract, active sequence lease tracking, RuntimeCore registration and unload guard | No concrete llama.cpp/CUDA allocator, tensor layout, KV read/write path, backend copy-on-write, or real prefix reuse integration |
+| Pinned Memory / Transfer | Provider contract, budget accounting, pinned buffer ownership, transfer leases, detached submitted-resource retention, completion and shutdown coordination | No production CUDA provider/event adapter wired to the active inference backend; current tests use fake providers/adapters |
+| Conversation Slots | Bounded slots, LRU selection, interactive keep-alive protection, active lease safety | RuntimeCore does not bind a conversation/session ID to every generation request; slot retention is not yet backed by actual backend KV sequence reuse |
+| Runtime Telemetry | Request EWMA, TTFT/prefill/decode rates, backend RAM/VRAM/KV gauges, transfer/expert counters, failed/cancelled request counters | Real memory and KV values depend on a concrete backend reporting observed values; no native allocator/process sampling integration in Runtime Core itself |
+| Working Set | Request-scoped RAM buffers, bounded spill, streaming copy, cleanup accounting, spill quota and orphan accounting; RequestContext integration | No crash-recovery scavenger for stale spill files; Windows ACL hardening of spill directory is explicitly outside this module |
+| RuntimeCore Orchestrator | Model lifecycle, admission queue, cancellation, backend dispatch, unload guard, context integration, telemetry, transfer snapshot, model-scoped KV pool ownership | BatchPlanner is exposed but not used to dispatch a backend batch; no worker pool/continuous batching; conversation slots are not attached to request lifecycle |
+| Scheduler | Bounded queue, priorities, aging, FIFO tie-break, cancellation | Scheduling is currently one request per run_next call; no backend iteration scheduler |
+| Weight / Expert Placement | GGUF parser, tensor inventory, Windows file mapping, placement/cache/prefetch policy, staging and transfer ownership | No production model-family router adapter feeding actual expert route IDs and no complete CPU/GPU overlap execution path |
+| Verification | Claim/evidence state machine and bounded retry policy | Model calls and retrieval are intentionally external; not a runtime inference engine feature |
+
+## Changes in this pass
+
+- Added backend-owned KV backing allocation contracts with checked total byte calculations and exact size validation.
+- Added active KV sequence accounting, including zero-token leases, so model unload cannot race a live sequence owner.
+- Integrated model-scoped KV pool registration and allocation into RuntimeCore; unload refuses while sequence leases are active and removes a pool only after successful backend unload.
+- Added separate successful, failed, and cancelled request telemetry and connected backend generation errors to failure accounting.
+- Added regression tests for backing ownership, mismatch rejection, KV unload coordination, zero-token leases, and backend failure accounting.
+
+## Required remaining implementation
+
+### 1. Concrete inference adapter
+- Select and implement the first supported llama.cpp integration boundary (server HTTP adapter or native C API adapter).
+- Map model load/unload, generation, streaming, cancellation, exact model identity, and observed metrics.
+- Keep capability flags truthful; do not advertise continuous batching, paged KV, prefix cache, or speculative decoding unless the adapter actually supports them.
+
+### 2. Real KV execution
+- Implement a backend-specific allocator for the exact model's K/V layout and device.
+- Connect block IDs to real tensor addresses/handles and implement append/read semantics.
+- Implement backend-confirmed prefix sharing and copy-on-write; metadata-only sharing is not sufficient.
+- Reconcile KV allocation lifetime with model unload, backend context reset, cancellation, and transfer completion.
+
+### 3. Request/session integration
+- Add an explicit session identity contract to generation requests without trusting caller-provided cache state.
+- Acquire/release conversation slots at dispatch boundaries and update cached-token counts only from backend-confirmed state.
+- Bind slot eviction to actual backend KV eviction/release.
+
+### 4. Transfer and memory integration
+- Implement concrete pinned-host and CUDA transfer providers for the selected backend.
+- Tie event completion to TransferCoordinator completion; drain all submitted resources before context/device teardown.
+- Report actual RAM, pinned RAM, VRAM, and KV allocation observations rather than estimates.
+
+### 5. Execution scheduling
+- Define a backend batch API and implement safe multi-request dispatch where supported.
+- Use BatchPlanner in the dispatch path, including prefill/decode fairness and bounded chunked prefill.
+- Keep single-request fallback for backends that cannot safely batch.
+
+### 6. Integration and acceptance
+- Integrate Runtime Core into CRAI Backend without bypassing existing RuntimeManager failover, distributed admission, and model identity checks.
+- Add end-to-end tests against a real llama.cpp process and a disposable model.
+- Run concurrency, cancellation, model unload, memory pressure, prefix reuse, failover continuity, and long-duration soak tests on the target Windows machine.
+- Record model hash, backend build, driver, GPU, context, quantization, workload, output parity, and observed memory in each benchmark.
+
+## Completion rule
+
+Runtime Core is production-integrated only when the concrete adapter, backend integration, real KV/transfer ownership, request/session binding, and Windows acceptance evidence all pass. Unit tests of policy modules alone do not close those gates.
