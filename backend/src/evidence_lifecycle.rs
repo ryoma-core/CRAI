@@ -266,13 +266,14 @@ impl EvidenceLifecycle {
         &mut self,
         decision: ClaimDecision,
     ) -> Result<bool, LifecycleError> {
+        let claim_id = decision.claim_id.clone();
         let state = self
             .claims
-            .get_mut(&decision.claim_id)
-            .ok_or_else(|| LifecycleError::UnknownClaim(decision.claim_id.clone()))?;
+            .get_mut(&claim_id)
+            .ok_or_else(|| LifecycleError::UnknownClaim(claim_id.clone()))?;
         if state.state != ClaimLifecycleState::CrossChecking {
             return Err(LifecycleError::InvalidTransition {
-                claim_id: decision.claim_id.clone(),
+                claim_id,
                 state: state.state,
             });
         }
@@ -303,26 +304,34 @@ impl EvidenceLifecycle {
             ClaimDecisionStatus::Supported | ClaimDecisionStatus::Contradicted
         );
         let evidence_ids = decision.evidence_ids.clone();
-        state.decision = Some(decision.clone());
-        if resolved {
-            state.state = ClaimLifecycleState::Resolved;
-            self.push_trace(
-                &decision.claim_id,
-                ClaimLifecycleState::Resolved,
-                EvidenceLifecycleEvent::ClaimResolved,
-                evidence_ids,
-                "Claim decision is terminal; temporary claim payloads may now be reclaimed.",
-            );
+        let retry_count = state.retry_count;
+        state.decision = Some(decision);
+        state.state = if resolved {
+            ClaimLifecycleState::Resolved
         } else {
-            state.state = ClaimLifecycleState::Conflict;
-            self.push_trace(
-                &decision.claim_id,
-                ClaimLifecycleState::Conflict,
-                EvidenceLifecycleEvent::ConflictDetected,
-                evidence_ids,
-                "Claim remains conditional or insufficient; retain bounded conflict evidence.",
-            );
-        }
+            ClaimLifecycleState::Conflict
+        };
+        self.trace.push(EvidenceLifecycleTrace {
+            sequence: self.trace.len() as u64 + 1,
+            claim_id,
+            state: if resolved {
+                ClaimLifecycleState::Resolved
+            } else {
+                ClaimLifecycleState::Conflict
+            },
+            event: if resolved {
+                EvidenceLifecycleEvent::ClaimResolved
+            } else {
+                EvidenceLifecycleEvent::ConflictDetected
+            },
+            evidence_ids,
+            retry_count,
+            detail: if resolved {
+                "Claim decision is terminal; temporary claim payloads may now be reclaimed.".into()
+            } else {
+                "Claim remains conditional or insufficient; retain bounded conflict evidence.".into()
+            },
+        });
         Ok(resolved)
     }
 
