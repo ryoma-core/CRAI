@@ -429,7 +429,7 @@ impl RequestWorkingSet {
                 .ok_or(WorkingSetError::ArithmeticOverflow)?;
         }
         let spill_id = NEXT_SPILL_FILE_ID
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .map_err(|_| {
                 let mut state = self.inner.state.lock().unwrap_or_else(|p| p.into_inner());
                 state.spill_reserved_bytes = state.spill_reserved_bytes.saturating_sub(len);
