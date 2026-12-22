@@ -371,7 +371,10 @@ impl EvidenceLifecycle {
             evidence_ids: Vec::new(),
             source_families: Vec::new(),
             retry_count: state.retry_count,
-            rationale: rationale.chars().take(crate::evidence_contract::MAX_RATIONALE_CHARS).collect(),
+            rationale: rationale
+                .chars()
+                .take(crate::evidence_contract::MAX_RATIONALE_CHARS)
+                .collect(),
         };
         state.state = ClaimLifecycleState::Conflict;
         state.decision = Some(decision.clone());
@@ -634,13 +637,13 @@ mod tests {
         let mut lifecycle =
             EvidenceLifecycle::new(vec![claim()], ClaimLifecycleConfig::default()).unwrap();
         let decision = lifecycle
-            .mark_insufficient_without_evidence(
-                "claim-1",
-                "No source evidence was available.",
-            )
+            .mark_insufficient_without_evidence("claim-1", "No source evidence was available.")
             .unwrap();
         assert_eq!(decision.status, ClaimDecisionStatus::Insufficient);
-        assert_eq!(lifecycle.state("claim-1").unwrap(), ClaimLifecycleState::Conflict);
+        assert_eq!(
+            lifecycle.state("claim-1").unwrap(),
+            ClaimLifecycleState::Conflict
+        );
         assert_eq!(lifecycle.finalize().unwrap().len(), 1);
     }
 

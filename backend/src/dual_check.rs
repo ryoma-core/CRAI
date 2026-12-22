@@ -486,7 +486,7 @@ pub async fn verify_completed_answer(
                     .map_err(|error|format!("insufficient claim transition failed: {error}"))?;
                 lifecycle
                     .finalize()
-                    .map_err(|error|format!("insufficient claim finalization failed: {error}"))?;
+                    .map_err(|error| format!("insufficient claim finalization failed: {error}"))?;
                 final_decision = Some(decision);
                 break;
             }
