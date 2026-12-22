@@ -1124,3 +1124,13 @@ Date: 2026-12-18
   - Removed the custom `NoopWake` type and use `Waker::noop()` in both the test executor and pending-future tests.
 - Source commits: `e8cc5961`, `97b6a7c3`, `35981f78`.
 - Validation: awaiting a fresh Windows Actions run for the updated branch HEAD. No green Clippy result is claimed.
+
+
+## Runtime Core CI follow-up: stale NoopWake reference (2026-12-22)
+
+- Windows CI run `50966716488` failed during `Runtime core tests`; formatting completed, but the test target did not compile.
+- Compiler diagnostic: `runtime-core/src/runtime.rs:888` referenced `NoopWake` after the test helper type had been removed as part of the Clippy cleanup.
+- Root cause: the earlier replacement updated one `block_on` waker and one test call site but missed the manually constructed waker in `dropping_context_backed_execution_releases_working_set_reservation`.
+- Fix: replaced the stale `Waker::from(Arc::new(NoopWake))` construction with `Context::from_waker(Waker::noop())`.
+- Fix commit: `8a3878ecabb74c187ce72f97db7cdf9e9f9f17c0`.
+- Validation: a new Windows CI run is required; no green result is claimed yet.
