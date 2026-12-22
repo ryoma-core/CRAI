@@ -290,6 +290,23 @@ impl RuntimeCore {
         pool.allocate(sequence_id, token_count).map_err(RuntimeError::KvCache)
     }
 
+    /// Adopts a model already loaded by an external owner such as RuntimeManager.
+    /// Backend residency is verified by the adapter; no second model-load request is sent.
+    pub async fn adopt_ready_model(&self, spec: ModelSpec) -> Result<ModelSnapshot, RuntimeError> {
+        spec.validate()?;
+        {
+            let state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+            if state.models.contains_key(&spec.model_id) {
+                return Err(RuntimeError::Lifecycle(LifecycleError::ModelAlreadyReady(spec.model_id)));
+            }
+        }
+        self.backend.adopt_loaded_model(&spec).await?;
+        let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+        let snapshot = self.lifecycle.adopt_ready(spec.model_id.clone())?;
+        state.models.insert(spec.model_id.clone(), spec);
+        Ok(snapshot)
+    }
+
     pub async fn load_model(&self, spec: ModelSpec) -> Result<ModelSnapshot, RuntimeError> {
         spec.validate()?;
         let operation = {
