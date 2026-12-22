@@ -1062,3 +1062,11 @@ Date: 2026-12-18
 - Root cause established from the logs: formatter-version mismatch between the prior formatting pass and the repository-pinned Rust 1.100.0 formatter. The CI job's installed stable 1.100.1 is not the formatter actually selected by Cargo because `rust-toolchain.toml` overrides it.
 - The diff spans many lines across the source tree; this is not a runtime behavior or unit-test failure. Do not treat the run as evidence of a code compilation failure.
 - Next remediation: format the affected source with the exact pinned Rust 1.100.0 rustfmt, not the floating stable toolchain, then push to this branch and verify that the formatting gate passes before interpreting tests or Clippy. Keep master unchanged.
+
+
+## Runtime Core formatter/toolchain alignment (2026-12-22)
+
+- Corrected the toolchain mismatch identified in Windows CI run #37.
+- Updated `rust-toolchain.toml` from Rust `1.100.0` to `1.100.1`, matching the compiler/rustfmt release that the previous formatting remediation used and that CI had installed.
+- Pinned the workflow action from floating `stable` to `dtolnay/rust-toolchain@1.100.1`. Cargo and rustfmt now resolve to the same explicit version instead of installing 1.100.1 and then silently selecting the repository's 1.100.0 override.
+- This is a deterministic toolchain-alignment fix; it does not claim that formatting, compilation, tests, or Clippy have passed. The push-triggered Windows workflow must verify the result.
