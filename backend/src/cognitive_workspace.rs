@@ -1948,9 +1948,10 @@ impl WorkspaceManager {
             if payload.get("failures").and_then(Value::as_array).is_some_and(|items| !items.is_empty())
                 || payload.get("version_conflicts").and_then(Value::as_u64).unwrap_or(0) > 0
                 || payload.get("timed_out").and_then(Value::as_bool).unwrap_or(false)
+                || payload.get("deleted").and_then(Value::as_u64).unwrap_or(0) >= 500
             {
                 return Err(format!(
-                    "Claim workspace cleanup was partial or timed out for {}: {payload}",
+                    "Claim workspace cleanup was partial, capped, or timed out for {}: {payload}",
                     kind.suffix()
                 ));
             }
