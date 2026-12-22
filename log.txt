@@ -1702,3 +1702,12 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Extended the adapter HTTP integration test to exercise `/props`, `/slots`, Chat SSE with `id_slot`, the `cache_prompt=true` payload, active-slot eviction rejection, idle-slot erase, and owner-map cleanup.
 - Added patch 0006 to the pinned llama.cpp patch series. The patch hunk counts and source-order checks are valid.
 - Remaining validation is still the pinned Windows CUDA build and live server run. Stage 2 CI remains intentionally unstarted.
+
+
+## KV request-to-slot correlation completion (2026-12-22)
+
+- Added pinned llama.cpp patch 0006 to include `id_slot` in OpenAI chat responses and all relevant SSE chunks.
+- Backend adapter now captures `id_slot` from streamed events and stores a bounded request-ID-to-slot map. Evicting a slot clears every request mapping that pointed to it.
+- Extended the adapter integration test with a mock llama.cpp server that verifies `cache_prompt=true`, emits an SSE event containing `id_slot`, and validates that active-slot eviction is rejected while idle-slot eviction succeeds and clears ownership.
+- Updated the architecture audit to reflect request-level slot ownership.
+- Stage 2 remains unvalidated against the actual pinned CUDA server; no CI has been started.
