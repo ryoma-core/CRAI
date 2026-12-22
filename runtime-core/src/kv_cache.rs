@@ -760,3 +760,29 @@ mod tests {
         assert_eq!(context.snapshot().live_allocations, 0);
     }
 }
+
+    #[test]
+    fn sequence_ids_are_unique_until_the_last_lease_is_dropped() {
+        let pool = KvCachePool::new(8, 4, 64).unwrap();
+        let original = pool.allocate("same-id", 8).unwrap();
+        assert_eq!(
+            pool.allocate("same-id", 8).unwrap_err(),
+            KvCacheError::DuplicateSequenceId("same-id".into())
+        );
+        drop(original);
+        assert!(pool.allocate("same-id", 8).is_ok());
+    }
+
+    #[test]
+    fn prefix_fork_rejects_duplicate_sequence_id_without_mutation() {
+        let pool = KvCachePool::new(8, 4, 64).unwrap();
+        let original = pool.allocate("original", 16).unwrap();
+        let first = original.fork_prefix("fork", 8).unwrap();
+        assert_eq!(
+            original.fork_prefix("fork", 8).unwrap_err(),
+            KvCacheError::DuplicateSequenceId("fork".into())
+        );
+        assert_eq!(pool.snapshot().shared_blocks, 1);
+        drop(first);
+    }
+}
