@@ -13,7 +13,7 @@ Runtime Core has a substantial backend-neutral control-plane and ownership-polic
 |---|---|---|
 | KV Cache Ownership | Block allocator, reference-counted prefix leases, checked capacity, optional backend-owned backing allocation contract, active sequence lease tracking, RuntimeCore registration and unload guard | No concrete llama.cpp/CUDA allocator, tensor layout, KV read/write path, backend copy-on-write, or real prefix reuse integration |
 | Pinned Memory / Transfer | Provider contract, budget accounting, pinned buffer ownership, transfer leases, detached submitted-resource retention, completion and shutdown coordination | No production CUDA provider/event adapter wired to the active inference backend; current tests use fake providers/adapters |
-| Conversation Slots | Bounded slots, LRU selection, interactive keep-alive protection, active lease safety | RuntimeCore does not bind a conversation/session ID to every generation request; slot retention is not yet backed by actual backend KV sequence reuse |
+| Conversation Slots | Bounded slots, LRU selection, interactive keep-alive protection, active lease safety, RuntimeCore submit_with_session binding, dispatch-time lease acquisition, lossless backpressure/requeue | Slot cached-token accounting uses backend-reported prompt/generated counts; actual backend KV prefix reuse and backend-confirmed KV eviction remain unimplemented |
 | Runtime Telemetry | Request EWMA, TTFT/prefill/decode rates, backend RAM/VRAM/KV gauges, transfer/expert counters, failed/cancelled request counters | Real memory and KV values depend on a concrete backend reporting observed values; no native allocator/process sampling integration in Runtime Core itself |
 | Working Set | Request-scoped RAM buffers, bounded spill, streaming copy, cleanup accounting, spill quota and orphan accounting; RequestContext integration | No crash-recovery scavenger for stale spill files; Windows ACL hardening of spill directory is explicitly outside this module |
 | RuntimeCore Orchestrator | Model lifecycle, admission queue, cancellation, backend dispatch, unload guard, context integration, telemetry, transfer snapshot, model-scoped KV pool ownership | BatchPlanner is exposed but not used to dispatch a backend batch; no worker pool/continuous batching; conversation slots are not attached to request lifecycle |
@@ -27,6 +27,7 @@ Runtime Core has a substantial backend-neutral control-plane and ownership-polic
 - Added active KV sequence accounting, including zero-token leases, so model unload cannot race a live sequence owner.
 - Integrated model-scoped KV pool registration and allocation into RuntimeCore; unload refuses while sequence leases are active and removes a pool only after successful backend unload.
 - Added separate successful, failed, and cancelled request telemetry and connected backend generation errors to failure accounting.
+- Bound explicit session IDs to RuntimeCore generation requests, acquired slots only at dispatch, and preserved queued requests/tickets when protected slots are unavailable.
 - Added regression tests for backing ownership, mismatch rejection, KV unload coordination, zero-token leases, and backend failure accounting.
 
 ## Required remaining implementation
@@ -43,8 +44,8 @@ Runtime Core has a substantial backend-neutral control-plane and ownership-polic
 - Reconcile KV allocation lifetime with model unload, backend context reset, cancellation, and transfer completion.
 
 ### 3. Request/session integration
-- Add an explicit session identity contract to generation requests without trusting caller-provided cache state.
-- Acquire/release conversation slots at dispatch boundaries and update cached-token counts only from backend-confirmed state.
+- Connect the existing submit_with_session identity to the frontend/API request contract and ensure session identity is authenticated/authorized by the Backend.
+- Replace token-count estimates with backend-confirmed reusable KV state and actual prefix identity.
 - Bind slot eviction to actual backend KV eviction/release.
 
 ### 4. Transfer and memory integration
