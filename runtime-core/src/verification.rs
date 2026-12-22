@@ -856,7 +856,7 @@ mod tests {
             evidence_id: "e1".into(),
             relation: EvidenceRelation::DirectSupport,
             scope_matches: true,
-            rationale: String::new(),
+            rationale: "valid rationale for unknown claim test".into(),
         };
         assert_eq!(
             context.evaluate(&[invalid]),
