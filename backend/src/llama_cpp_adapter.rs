@@ -14,6 +14,7 @@ use std::{
 
 const MAX_SSE_LINE_BYTES: usize = 1024 * 1024;
 const MAX_TRACKED_SLOT_OWNERS: usize = 4096;
+const KV_TELEMETRY_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct SlotOwner {
@@ -297,7 +298,7 @@ impl LlamaCppHttpAdapter {
         let response = self
             .client
             .get(self.endpoint_for_model(model_id, "/slots")?)
-            .timeout(Duration::from_secs(2))
+            .timeout(KV_TELEMETRY_TIMEOUT)
             .send()
             .await
             .map_err(|error| {
@@ -363,7 +364,7 @@ impl LlamaCppHttpAdapter {
         let response = self
             .client
             .get(self.endpoint_for_model(model_id, "/props")?)
-            .timeout(Duration::from_secs(2))
+            .timeout(KV_TELEMETRY_TIMEOUT)
             .send()
             .await
             .map_err(|error| {
@@ -750,6 +751,7 @@ impl InferenceBackend for LlamaCppHttpAdapter {
             })
         })
     }
+    /// Collects allocator occupancy and backend sequence ownership concurrently.
     fn kv_cache_snapshot<'a>(
         &'a self,
         model_id: &'a str,
