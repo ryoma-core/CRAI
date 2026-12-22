@@ -279,7 +279,9 @@ impl ModelLifecycle {
             .ok_or_else(|| LifecycleError::UnknownModel(model_id.to_owned()))?;
         match &record.state {
             ModelState::Ready { .. } => {
-                record.state = ModelState::Failed { message: message.into() };
+                record.state = ModelState::Failed {
+                    message: message.into(),
+                };
             }
             ModelState::Failed { .. } => {}
             _ => return Err(LifecycleError::OperationInProgress(model_id.to_owned())),
