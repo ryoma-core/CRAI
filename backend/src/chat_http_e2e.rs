@@ -344,6 +344,14 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
         .to_owned();
 
     let request_log = calls.lock().await.clone();
+    assert!(
+        request_log.iter().all(|request| request.get("stream").and_then(Value::as_bool) == Some(true)),
+        "RuntimeCore HTTP adapter must use its streaming execution contract for every Chat request"
+    );
+    assert!(
+        request_log.iter().all(|request| request.get("messages").and_then(Value::as_array).is_some_and(|messages| !messages.is_empty())),
+        "RuntimeCore must forward structured message arrays"
+    );
     let translator_calls = request_log
         .iter()
         .filter(|request| {
