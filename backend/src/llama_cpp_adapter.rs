@@ -1,6 +1,7 @@
 use crazy_ai_runtime_core::{
     BackendCapabilities, BackendError, BackendFuture, BackendKind, BackendKvCacheSnapshot,
-    BackendKvSequenceSnapshot, CancellationFlag, ExecutionStats, GenerationEvent, GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
+    BackendKvSequenceSnapshot, CancellationFlag, ExecutionStats, GenerationEvent,
+    GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
 };
 use futures_util::StreamExt;
 use reqwest::Client;
@@ -225,7 +226,9 @@ impl LlamaCppHttpAdapter {
             .slot_owners
             .lock()
             .map_err(|_| BackendError::new("KV slot ownership lock poisoned"))?;
-        owners.by_request.retain(|_, owned_slot| *owned_slot != slot_id);
+        owners
+            .by_request
+            .retain(|_, owned_slot| *owned_slot != slot_id);
         let retained_requests = owners.by_request.keys().cloned().collect::<HashSet<_>>();
         owners
             .order
@@ -680,7 +683,8 @@ impl InferenceBackend for LlamaCppHttpAdapter {
             let (active_sequences, resident_sequences, sequences) = match slots {
                 Some(slots) => {
                     let active = slots.iter().filter(|slot| slot.is_processing).count() as u64;
-                    let resident = slots.iter().filter(|slot| slot.prompt_tokens > 0).count() as u64;
+                    let resident =
+                        slots.iter().filter(|slot| slot.prompt_tokens > 0).count() as u64;
                     let sequences = slots
                         .into_iter()
                         .map(|slot| BackendKvSequenceSnapshot {
@@ -722,7 +726,11 @@ mod tests {
 
     #[tokio::test]
     async fn adapter_reads_native_kv_and_evicts_only_idle_backend_slots() {
-        use axum::{http::header, routing::{get, post}, Json, Router};
+        use axum::{
+            http::header,
+            routing::{get, post},
+            Json, Router,
+        };
 
         let app = Router::new()
             .route(
@@ -772,9 +780,7 @@ mod tests {
                     )
                 }),
             );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
@@ -832,7 +838,10 @@ mod tests {
             .unwrap();
         assert_eq!(adapter.slot_for_request("chat-request-1").unwrap(), Some(1));
         assert!(sink.0.contains(&GenerationEvent::Token("kv".into())));
-        assert_eq!(adapter.evict_idle_slot("test-model", 1).await.unwrap(), 2_048);
+        assert_eq!(
+            adapter.evict_idle_slot("test-model", 1).await.unwrap(),
+            2_048
+        );
         assert_eq!(adapter.slot_for_request("chat-request-1").unwrap(), None);
 
         server.abort();
