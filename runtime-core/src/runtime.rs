@@ -5,10 +5,11 @@ use std::{
 
 use crate::{
     backend::{
-        BackendCapabilities, BackendError, BackendKind, BackendKvCacheSnapshot, CancellationFlag,
-        ExecutionStats, GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
+        BackendCapabilities, BackendError, BackendKind, BackendKvCacheSnapshot,
+        BatchGenerationRequest, BatchTokenSink, CancellationFlag, ExecutionStats, GenerationRequest,
+        InferenceBackend, ModelSpec, TokenSink,
     },
-    batching::BatchPlanner,
+    batching::{BatchCandidate, BatchPlanner, WorkPhase},
     budget::ResourceBudget,
     context_assembler::RequestContext,
     kv_cache::{KvBackingAllocator, KvCacheError, KvCachePool, KvCacheSnapshot, KvSequenceLease},
@@ -70,6 +71,7 @@ pub struct RuntimeCore {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RuntimeError {
     Backend(BackendError),
+    BatchPlanner(crate::batching::BatchPlannerError),
     Lifecycle(LifecycleError),
     Scheduler(SchedulerError),
     ModelNotReady(String),
@@ -98,6 +100,7 @@ impl std::fmt::Display for RuntimeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Backend(error) => write!(f, "backend error: {error}"),
+            Self::BatchPlanner(error) => write!(f, "batch planner error: {error}"),
             Self::Lifecycle(error) => write!(f, "model lifecycle error: {error}"),
             Self::Scheduler(error) => write!(f, "scheduler error: {error}"),
             Self::ModelNotReady(id) => write!(f, "model is not ready: {id}"),
@@ -124,6 +127,11 @@ impl std::fmt::Display for RuntimeError {
     }
 }
 impl std::error::Error for RuntimeError {}
+impl From<crate::batching::BatchPlannerError> for RuntimeError {
+    fn from(value: crate::batching::BatchPlannerError) -> Self {
+        Self::BatchPlanner(value)
+    }
+}
 impl From<BackendError> for RuntimeError {
     fn from(value: BackendError) -> Self {
         Self::Backend(value)
@@ -790,6 +798,237 @@ impl RuntimeCore {
         sink: &mut dyn TokenSink,
     ) -> Result<Option<(ScheduledRequest, ExecutionStats)>, RuntimeError> {
         self.run_scheduled(Some(ticket), sink).await
+    }
+
+    /// Dequeues a compatible model group, plans its prefill budget, and submits
+    /// the selected requests as one independently cancellable backend batch.
+    /// llama.cpp performs iteration-level prefill/decode scheduling internally.
+    pub async fn run_batch(
+        &self,
+        sink: &dyn BatchTokenSink,
+    ) -> Result<Vec<(ScheduledRequest, Result<ExecutionStats, RuntimeError>)>, RuntimeError> {
+        let scan_limit = self.batch_planner.max_active_sequences().saturating_mul(8).max(1);
+        let (model_id, mut selected) = {
+            let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+            let mut model_id: Option<String> = None;
+            let mut selected = Vec::new();
+            let mut scanned = 0usize;
+            while scanned < scan_limit && selected.len() < scan_limit {
+                let Some(scheduled) = self.scheduler.dequeue_next() else {
+                    break;
+                };
+                scanned += 1;
+                let Some(queued) = state.pending.remove(&scheduled.ticket) else {
+                    return Err(RuntimeError::QueuePayloadMissing);
+                };
+                if let Some(expected_model) = model_id.as_deref() {
+                    if expected_model != queued.model_id {
+                        state.pending.insert(scheduled.ticket, queued);
+                        self.scheduler.requeue(scheduled, std::time::Instant::now())?;
+                        continue;
+                    }
+                } else {
+                    model_id = Some(queued.model_id.clone());
+                }
+                let model = self.lifecycle.snapshot(&queued.model_id)?;
+                if !matches!(model.state, ModelState::Ready { .. }) {
+                    state.pending.insert(scheduled.ticket, queued);
+                    self.scheduler.requeue(scheduled, std::time::Instant::now())?;
+                    continue;
+                }
+                let remaining_tokens = queued
+                    .context
+                    .as_ref()
+                    .map(|context| context.summary().prompt_tokens_estimated as usize)
+                    .unwrap_or_else(|| {
+                        let bytes = if queued.request.messages.is_empty() {
+                            queued.request.prompt.len()
+                        } else {
+                            queued
+                                .request
+                                .messages
+                                .iter()
+                                .map(|message| message.content.len())
+                                .sum()
+                        };
+                        (bytes / 4).max(1)
+                    });
+                selected.push((
+                    scheduled.clone(),
+                    queued,
+                    BatchCandidate {
+                        request_id: scheduled.request_id.clone(),
+                        phase: WorkPhase::Prefill,
+                        remaining_tokens,
+                        arrival_order: scheduled.ticket.value(),
+                    },
+                ));
+            }
+            let Some(model_id) = model_id else {
+                return Ok(Vec::new());
+            };
+            (model_id, selected)
+        };
+
+        if selected.is_empty() {
+            return Ok(Vec::new());
+        }
+        let candidates = selected
+            .iter()
+            .map(|(_, _, candidate)| candidate.clone())
+            .collect::<Vec<_>>();
+        let plan = self.batch_planner.plan(&candidates)?;
+        let assignments = plan
+            .assignments
+            .into_iter()
+            .map(|assignment| (assignment.request_id, (assignment.phase, assignment.token_budget)))
+            .collect::<HashMap<_, _>>();
+
+        let mut dispatch = Vec::with_capacity(assignments.len());
+        let mut guards = Vec::with_capacity(assignments.len());
+        let mut session_guards = HashMap::new();
+        {
+            let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+            for (scheduled, queued, _) in selected.drain(..) {
+                let Some((phase, token_budget)) = assignments.get(&scheduled.request_id).copied()
+                else {
+                    state.pending.insert(scheduled.ticket, queued);
+                    self.scheduler.requeue(scheduled, std::time::Instant::now())?;
+                    continue;
+                };
+                let session_lease = if let Some(session_id) = queued.session_id.as_deref() {
+                    let slot_class = match scheduled.class {
+                        RequestClass::InteractiveChat => ConversationClass::InteractiveChat,
+                        RequestClass::AgentExecution => ConversationClass::AgentTask,
+                        RequestClass::AssetAnalysis | RequestClass::KnowledgeProcessing => {
+                            ConversationClass::SideRequest
+                        }
+                    };
+                    match self.conversation_slots.acquire(
+                        session_id,
+                        slot_class,
+                        std::time::Instant::now(),
+                    ) {
+                        Ok(lease) => Some(SessionSlotGuard::new(lease)),
+                        Err(error) => {
+                            state.pending.insert(scheduled.ticket, queued);
+                            self.scheduler.requeue(scheduled, std::time::Instant::now())?;
+                            if dispatch.is_empty() {
+                                return Err(RuntimeError::ConversationSlot(error));
+                            }
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
+                let cancellation = CancellationFlag::default();
+                state.in_flight.insert(
+                    scheduled.ticket,
+                    InFlightRequest {
+                        model_id: queued.model_id.clone(),
+                        request_id: queued.request.request_id.clone(),
+                        cancellation: cancellation.clone(),
+                    },
+                );
+                guards.push(InFlightGuard {
+                    state: self.gate.clone(),
+                    lifecycle: self.lifecycle.clone(),
+                    ticket: scheduled.ticket,
+                    model_id: queued.model_id.clone(),
+                    cancellation: cancellation.clone(),
+                    active: true,
+                });
+                if let Some(lease) = session_lease {
+                    session_guards.insert(scheduled.request_id.clone(), lease);
+                }
+                dispatch.push(BatchGenerationRequest {
+                    model_id: queued.model_id,
+                    request: queued.request,
+                    cancellation,
+                    phase,
+                    token_budget,
+                    context: queued.context,
+                });
+            }
+        }
+        if dispatch.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let backend_results = self.backend.generate_batch(dispatch, sink).await;
+        let backend_results = match backend_results {
+            Ok(results) => results,
+            Err(error) => {
+                for guard in guards {
+                    guard.complete();
+                }
+                return Err(RuntimeError::Backend(error));
+            }
+        };
+        let mut results_by_id = backend_results
+            .into_iter()
+            .map(|result| (result.request_id, result.result))
+            .collect::<HashMap<_, _>>();
+        let mut completed = Vec::with_capacity(guards.len());
+        for guard in guards {
+            let request_id = {
+                let state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
+                state
+                    .in_flight
+                    .get(&guard.ticket)
+                    .map(|request| request.request_id.clone())
+                    .unwrap_or_default()
+            };
+            guard.complete();
+            let result = match results_by_id.remove(&request_id) {
+                Some(Ok(stats)) => {
+                    if let Some(slot) = session_guards.remove(&request_id) {
+                        slot.complete(stats.prompt_tokens.saturating_add(stats.generated_tokens));
+                    }
+                    self.telemetry.record_request(RequestObservation {
+                        queue_wait: Duration::ZERO,
+                        time_to_first_token: stats.time_to_first_token,
+                        prompt_tokens: stats.prompt_tokens,
+                        prefill_duration: stats.prefill_duration,
+                        generated_tokens: stats.generated_tokens,
+                        decode_duration: stats.decode_duration,
+                    });
+                    Ok(stats)
+                }
+                Some(Err(error)) => {
+                    self.telemetry.record_failed_request(false);
+                    Err(RuntimeError::Backend(error))
+                }
+                None => {
+                    self.telemetry.record_failed_request(false);
+                    Err(RuntimeError::Backend(BackendError::new(format!(
+                        "backend batch omitted result for request '{request_id}'"
+                    ))))
+                }
+            };
+            // Keep the scheduled identity alongside its individual result.
+            let scheduled = selected
+                .iter()
+                .find(|(scheduled, _, _)| scheduled.request_id == request_id)
+                .map(|(scheduled, _, _)| scheduled.clone());
+            if let Some(scheduled) = scheduled {
+                completed.push((scheduled, result));
+            }
+        }
+        if self.backend.capabilities().kv_cache_telemetry {
+            if let Ok(Some(observed)) = self.backend.kv_cache_snapshot(&model_id).await {
+                let _ = self.record_kv_cache_observation(
+                    observed.capacity_bytes,
+                    observed.occupied_bytes_estimate,
+                    observed.occupied_cells,
+                    observed.total_cells,
+                    observed.active_sequences,
+                    observed.resident_sequences,
+                );
+            }
+        }
+        Ok(completed)
     }
 
     async fn run_scheduled(
