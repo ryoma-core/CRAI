@@ -675,6 +675,71 @@ mod tests {
         }
     }
 
+    struct ModelRoutingCaptureBackend(Arc<Mutex<Vec<String>>>);
+    impl InferenceBackend for ModelRoutingCaptureBackend {
+        fn kind(&self) -> BackendKind { BackendKind::Custom }
+        fn capabilities(&self) -> BackendCapabilities { BackendCapabilities::default() }
+        fn load<'a>(&'a self, _model: &'a ModelSpec) -> BackendFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn unload<'a>(&'a self, _model_id: &'a str) -> BackendFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn generate<'a>(
+            &'a self,
+            _request: GenerationRequest,
+            _cancellation: CancellationFlag,
+            _sink: &'a mut dyn TokenSink,
+        ) -> BackendFuture<'a, ExecutionStats> {
+            Box::pin(async { Err(BackendError::new("model-aware dispatch was bypassed")) })
+        }
+        fn generate_for_model<'a>(
+            &'a self,
+            model_id: &'a str,
+            _request: GenerationRequest,
+            _cancellation: CancellationFlag,
+            sink: &'a mut dyn TokenSink,
+        ) -> BackendFuture<'a, ExecutionStats> {
+            let routed = Arc::clone(&self.0);
+            Box::pin(async move {
+                routed.lock().unwrap_or_else(|p| p.into_inner()).push(model_id.to_owned());
+                sink.push(GenerationEvent::Finished)?;
+                Ok(ExecutionStats::default())
+            })
+        }
+    }
+
+    #[test]
+    fn queued_requests_are_dispatched_to_their_selected_model() {
+        let routed = Arc::new(Mutex::new(Vec::new()));
+        let runtime = RuntimeCore::new(
+            Arc::new(ModelRoutingCaptureBackend(Arc::clone(&routed))),
+            SchedulerConfig { max_queued_requests: 8, ..Default::default() },
+            ResourceBudget::new(8 * 1024 * 1024, 4 * 1024 * 1024, 1024 * 1024),
+        ).unwrap();
+        let model_a = ModelSpec {
+            model_id: "model-a".into(),
+            model_path: "model-a.gguf".into(),
+            context_tokens: 4096,
+        };
+        let model_b = ModelSpec {
+            model_id: "model-b".into(),
+            model_path: "model-b.gguf".into(),
+            context_tokens: 8192,
+        };
+        block_on(runtime.load_model(model_a)).unwrap();
+        block_on(runtime.load_model(model_b)).unwrap();
+        runtime.submit("model-a", request("route-a"), RequestClass::InteractiveChat).unwrap();
+        runtime.submit("model-b", request("route-b"), RequestClass::InteractiveChat).unwrap();
+
+        block_on(runtime.run_next(&mut VecSink::default())).unwrap().unwrap();
+        block_on(runtime.run_next(&mut VecSink::default())).unwrap().unwrap();
+
+        let mut actual = routed.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        actual.sort();
+        assert_eq!(actual, vec!["model-a".to_owned(), "model-b".to_owned()]);
+    }
+
     #[test]
     fn context_prompt_reaches_legacy_backend_adapter() {
         let captured = Arc::new(Mutex::new(None));
