@@ -1543,3 +1543,9 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Follow-up hardening: generation now uses the model identity confirmed by a successful adapter load rather than a hard-coded router alias. Successful unload clears that identity. Unknown TTFT/prefill metrics remain unset instead of being fabricated, and the adapter advertises no unsupported optional capabilities.
 
 - CI coverage improvement: the Runtime Core workflow previously tested only the standalone crate. Added a Windows `cargo check --manifest-path backend/Cargo.toml --locked` step so the new backend adapter and local path dependency are compiled in CI. This validates compilation, not live llama.cpp execution or CRAI startup integration.
+
+## 2026-12-22 - Adapter model residency and request bounds
+
+- Hardened the HTTP adapter so successful /models/load and /models/unload responses are not treated as completed lifecycle transitions until GET /models confirms the expected residency.
+- Added bounded timeouts to model load, unload, status polling, and generation requests. Failed/incomplete model states now fail explicitly instead of being advertised as ready.
+- CI was explicitly skipped as requested. No claim of compilation or runtime success is made for these latest changes.
