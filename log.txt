@@ -1618,3 +1618,10 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Updated the Full Chat HTTP E2E mock runtime with /models residency and SSE completion responses. Added scheduler and RuntimeCore tests for request-ticket isolation.
 - Updated docs/engineering/RUNTIME_CORE_GAP_AUDIT.md.
 - Validation status: changes are committed, but no CI has been started for this integration pass, per instruction. Rustfmt, Clippy, Backend tests, and Full Chat HTTP E2E remain pending. Do not mark task 1 validated until CI completes.
+
+
+## Chat integration pre-CI review (2026-12-22)
+
+- Corrected the Backend E2E assertion formatting identified by the push-triggered Runtime Core workflow. Runtime Core formatting itself passed in that run; Backend formatting was the only failed step, so tests and compile steps were skipped.
+- The final implementation includes exact-ticket dispatch, structured/raw message preservation, generation-option forwarding, model adoption and endpoint binding, RuntimeManager lease lifetime, SSE token bridging, and disconnect cancellation.
+- Updated the E2E mock server to model the adapter's /models and SSE contract. CI is now being run against the completed integration; results will be recorded separately and failures will be fixed before marking this task complete.
