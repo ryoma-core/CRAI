@@ -734,8 +734,7 @@ mod tests {
 
         let mut sink = VecSink::default();
         let mut execution = Box::pin(runtime.run_next(&mut sink));
-        let waker = Waker::from(Arc::new(NoopWake));
-        let mut task_context = Context::from_waker(&waker);
+        let mut task_context = Context::from_waker(Waker::noop());
         assert!(matches!(execution.as_mut().poll(&mut task_context), Poll::Pending));
         assert_eq!(manager.snapshot().active_requests, 1);
         drop(execution);
