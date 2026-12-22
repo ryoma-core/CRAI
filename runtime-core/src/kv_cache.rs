@@ -34,6 +34,9 @@ pub enum KvCacheError {
         block_id: usize,
         total_blocks: usize,
     },
+    InvalidSequenceId,
+    DuplicateSequenceId(String),
+    SequencePoolMismatch,
 }
 impl std::fmt::Display for KvCacheError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -87,6 +90,11 @@ impl std::fmt::Display for KvCacheError {
                     f,
                     "KV block {block_id} is outside pool capacity {total_blocks}"
                 )
+            }
+            Self::InvalidSequenceId => f.write_str("KV sequence ID must not be empty"),
+            Self::DuplicateSequenceId(id) => write!(f, "KV sequence ID is already active: {id}"),
+            Self::SequencePoolMismatch => {
+                f.write_str("KV sequence lease belongs to a different model pool")
             }
         }
     }
