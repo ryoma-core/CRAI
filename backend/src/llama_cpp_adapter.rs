@@ -616,6 +616,81 @@ impl InferenceBackend for LlamaCppHttpAdapter {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn adapter_reads_native_kv_and_evicts_only_idle_backend_slots() {
+        use axum::{routing::get, Json, Router};
+
+        let app = Router::new()
+            .route(
+                "/props",
+                get(|| async {
+                    Json(json!({
+                        "crai_native_telemetry": {
+                            "kv": {
+                                "capacity_bytes": 16_384,
+                                "occupied_bytes_estimate": 8_192,
+                                "occupied_cells": 16,
+                                "total_cells": 32,
+                                "type_k": "q8_0",
+                                "type_v": "q8_0"
+                            }
+                        }
+                    }))
+                }),
+            )
+            .route(
+                "/slots",
+                get(|| async {
+                    Json(json!([
+                        {
+                            "id": 0,
+                            "n_ctx": 8192,
+                            "is_processing": true,
+                            "n_prompt_tokens": 1024
+                        },
+                        {
+                            "id": 1,
+                            "n_ctx": 8192,
+                            "is_processing": false,
+                            "n_prompt_tokens": 2048
+                        }
+                    ]))
+                })
+                .post(|| async { Json(json!({ "id_slot": 1, "n_erased": 2048 })) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let adapter = LlamaCppHttpAdapter::new(Client::new(), format!("http://{address}"))
+            .expect("test adapter should initialize");
+        adapter
+            .loaded_models
+            .write()
+            .unwrap()
+            .insert("test-model".into());
+
+        let kv = adapter
+            .native_kv_telemetry("test-model")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(kv.capacity_bytes, 16_384);
+        assert_eq!(kv.occupied_bytes_estimate, 8_192);
+        assert_eq!(kv.occupied_cells, 16);
+
+        let slots = adapter.native_slots("test-model").await.unwrap().unwrap();
+        assert_eq!(slots.len(), 2);
+        assert!(adapter.evict_idle_slot("test-model", 0).await.is_err());
+        assert_eq!(adapter.evict_idle_slot("test-model", 1).await.unwrap(), 2_048);
+
+        server.abort();
+    }
+
     #[test]
     fn adapter_normalizes_base_url_and_rejects_non_http_urls() {
         let client = Client::new();
