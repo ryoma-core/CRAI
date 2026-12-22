@@ -4,7 +4,7 @@ use crazy_ai_runtime_core::{
 };
 use reqwest::Client;
 use serde_json::{json, Value};
-use std::time::Instant;
+use std::{sync::RwLock, time::Instant};
 
 /// OpenAI-compatible HTTP adapter for a llama.cpp server/router.
 ///
@@ -13,6 +13,7 @@ use std::time::Instant;
 pub struct LlamaCppHttpAdapter {
     client: Client,
     base_url: String,
+    loaded_model: RwLock<Option<String>>,
 }
 
 impl LlamaCppHttpAdapter {
@@ -24,7 +25,7 @@ impl LlamaCppHttpAdapter {
                 "llama.cpp base_url must use http:// or https://",
             ));
         }
-        Ok(Self { client, base_url })
+        Ok(Self { client, base_url, loaded_model: RwLock::new(None) })
     }
 
     fn endpoint(&self, path: &str) -> String {
@@ -70,6 +71,7 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                 .await
                 .map_err(|error| BackendError::new(format!("llama.cpp model load failed: {error}")))?;
             Self::ensure_success(response, "model load").await?;
+            *self.loaded_model.write().map_err(|_| BackendError::new("loaded model state lock poisoned"))? = Some(model.model_id.clone());
             Ok(())
         })
     }
@@ -87,6 +89,8 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                 .await
                 .map_err(|error| BackendError::new(format!("llama.cpp model unload failed: {error}")))?;
             Self::ensure_success(response, "model unload").await?;
+            let mut loaded = self.loaded_model.write().map_err(|_| BackendError::new("loaded model state lock poisoned"))?;
+            if loaded.as_deref() == Some(model_id) { *loaded = None; }
             Ok(())
         })
     }
@@ -103,12 +107,16 @@ impl InferenceBackend for LlamaCppHttpAdapter {
                 return Err(BackendError::new("generation cancelled before dispatch"));
             }
 
+            let model_id = self.loaded_model.read()
+                .map_err(|_| BackendError::new("loaded model state lock poisoned"))?
+                .clone()
+                .ok_or_else(|| BackendError::new("no model is registered as loaded in the llama.cpp adapter"))?;
             let started = Instant::now();
             let response = self
                 .client
                 .post(self.endpoint("/v1/chat/completions"))
                 .json(&json!({
-                    "model": "default",
+                    "model": model_id,
                     "messages": [{ "role": "user", "content": request.prompt }],
                     "max_tokens": request.max_new_tokens,
                     "temperature": request.temperature,
