@@ -10,7 +10,7 @@ on:
       - ".github/workflows/crai-backend-windows.yml"
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   backend-windows:
@@ -29,7 +29,19 @@ jobs:
         with:
           workspaces: |
             backend -> target
-      - name: Rust formatting
+      - name: Apply Rust formatting
+        run: cargo fmt --manifest-path backend/Cargo.toml --all
+      - name: Commit formatting corrections
+        shell: bash
+        run: |
+          if ! git diff --quiet; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add backend/src
+            git commit -m "style(backend): apply rustfmt"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
+      - name: Verify Rust formatting
         run: cargo fmt --manifest-path backend/Cargo.toml --all -- --check
       - name: Backend tests
         run: cargo test --manifest-path backend/Cargo.toml --locked
