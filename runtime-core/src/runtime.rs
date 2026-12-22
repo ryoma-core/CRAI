@@ -989,6 +989,21 @@ mod tests {
     }
 
     #[test]
+    fn abandoned_session_execution_invalidates_cached_token_claim() {
+        let manager = ConversationSlotManager::default();
+        let lease = manager.acquire(
+            "session",
+            ConversationClass::InteractiveChat,
+            std::time::Instant::now(),
+        ).unwrap();
+        lease.set_cached_tokens(4096).unwrap();
+        drop(SessionSlotGuard::new(lease));
+        let snapshot = manager.snapshot();
+        assert_eq!(snapshot[0].cached_tokens, 0);
+        assert!(!snapshot[0].active);
+    }
+
+    #[test]
     fn session_requests_acquire_and_reuse_conversation_slots() {
         let runtime = runtime();
         block_on(runtime.load_model(model())).unwrap();
