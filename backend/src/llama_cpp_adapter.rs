@@ -676,7 +676,7 @@ mod tests {
 
     #[tokio::test]
     async fn adapter_reads_native_kv_and_evicts_only_idle_backend_slots() {
-        use axum::{routing::get, Json, Router};
+        use axum::{http::header, routing::{get, post}, Json, Router};
 
         let app = Router::new()
             .route(
@@ -715,6 +715,15 @@ mod tests {
                     ]))
                 })
                 .post(|| async { Json(json!({ "id_slot": 1, "n_erased": 2048 })) }),
+            )
+            .route(
+                "/v1/chat/completions",
+                post(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "text/event-stream")],
+                        "data: {\\"id_slot\\":1,\\"choices\\":[{\\"delta\\":{\\"content\\":\\"kv\\\"}}]}\\n\\ndata: [DONE]\\n\\n",
+                    )
+                }),
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -744,7 +753,40 @@ mod tests {
         let slots = adapter.native_slots("test-model").await.unwrap().unwrap();
         assert_eq!(slots.len(), 2);
         assert!(adapter.evict_idle_slot("test-model", 0).await.is_err());
+
+        #[derive(Default)]
+        struct Sink(Vec<GenerationEvent>);
+        impl TokenSink for Sink {
+            fn push(&mut self, event: GenerationEvent) -> Result<(), BackendError> {
+                self.0.push(event);
+                Ok(())
+            }
+        }
+        let mut sink = Sink::default();
+        adapter
+            .generate_for_model(
+                "test-model",
+                GenerationRequest {
+                    request_id: "chat-request-1".into(),
+                    prompt: String::new(),
+                    messages: vec![crazy_ai_runtime_core::ChatMessage {
+                        role: "user".into(),
+                        content: "hello".into(),
+                        raw_json: r#"{"role":"user","content":"hello"}"#.into(),
+                    }],
+                    extra_json: "{}".into(),
+                    max_new_tokens: 8,
+                    temperature: 0.0,
+                },
+                CancellationFlag::default(),
+                &mut sink,
+            )
+            .await
+            .unwrap();
+        assert_eq!(adapter.slot_for_request("chat-request-1").unwrap(), Some(1));
+        assert!(sink.0.contains(&GenerationEvent::Token("kv".into())));
         assert_eq!(adapter.evict_idle_slot("test-model", 1).await.unwrap(), 2_048);
+        assert_eq!(adapter.slot_for_request("chat-request-1").unwrap(), None);
 
         server.abort();
     }
