@@ -47,7 +47,7 @@ jobs:
             if git rebase "origin/${GITHUB_REF_NAME}"; then
               git push origin "HEAD:${GITHUB_REF_NAME}" || echo "Formatting push skipped because another CI run updated the branch."
             else
-              git rebase --abort
+              git rebase --abort || true
               echo "Formatting push skipped because concurrent source changes prevented a clean rebase."
             fi
           fi
