@@ -1733,6 +1733,41 @@ mod tests {
     }
 
     #[test]
+    fn active_decode_requests_reserve_capacity_when_new_prefill_arrives() {
+        let flags = Arc::new(Mutex::new(Vec::new()));
+        let mut runtime = RuntimeCore::new(
+            Arc::new(PendingBatchBackend(Arc::clone(&flags))),
+            SchedulerConfig {
+                max_queued_requests: 8,
+                ..Default::default()
+            },
+            ResourceBudget::new(8 * 1024 * 1024, 4 * 1024 * 1024, 1024 * 1024),
+        )
+        .unwrap();
+        runtime.batch_planner = BatchPlanner::new(crate::batching::BatchPlannerConfig {
+            max_active_sequences: 3,
+            reserved_prefill_sequences: 1,
+            max_decode_tokens_per_iteration: 2,
+            max_prefill_tokens_per_iteration: 512,
+            max_prefill_chunk_tokens: 256,
+        })
+        .unwrap();
+        block_on(runtime.load_model(model())).unwrap();
+        for id in ["active-decode-a", "active-decode-b"] {
+            runtime
+                .submit("test-model", request(id), RequestClass::InteractiveChat)
+                .unwrap();
+        }
+
+        let sink = BatchEventCapture::default();
+        let mut active = Box::pin(runtime.run_batch(&sink));
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(matches!(active.as_mut().poll(&mut context), Poll::Pending));
+        drop(active);
+        assert_eq!(runtime.snapshot().in_flight_requests, 0);
+    }
+
+    #[test]
     fn runtime_batch_uses_scheduler_planner_and_request_scoped_events() {
         let captured = Arc::new(Mutex::new(Vec::new()));
         let runtime = RuntimeCore::new(
