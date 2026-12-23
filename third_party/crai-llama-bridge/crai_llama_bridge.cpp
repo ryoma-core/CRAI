@@ -60,10 +60,13 @@ CRAI_EXPORT void crai_llama_context_free(void * opaque) {
     if (handle->value) llama_free(handle->value);
     delete handle;
 }
+using crai_token_callback = int32_t (*)(const char *, uint32_t, void *);
+using crai_cancel_callback = int32_t (*)(void *);
 CRAI_EXPORT int32_t crai_llama_generate(void * opaque, const char * prompt, uint32_t max_tokens,
                                          char * output, uint32_t output_capacity,
                                          uint32_t * output_bytes, uint32_t * prompt_tokens,
-                                         uint32_t * generated_tokens) {
+                                         uint32_t * generated_tokens, crai_token_callback on_token,
+                                         crai_cancel_callback is_cancelled, void * user_data) {
     auto * ctx = static_cast<crai_llama_context *>(opaque);
     if (!ctx || !ctx->value || !prompt || !output || !output_bytes || !prompt_tokens || !generated_tokens) return -1;
     *output_bytes = 0; *prompt_tokens = 0; *generated_tokens = 0;
@@ -80,11 +83,13 @@ CRAI_EXPORT int32_t crai_llama_generate(void * opaque, const char * prompt, uint
     for (uint32_t i = 0; i < max_tokens; ++i) {
         const llama_token token = llama_sampler_sample(ctx->sampler, ctx->value, -1);
         llama_sampler_accept(ctx->sampler, token);
+        if (is_cancelled && is_cancelled(user_data)) return 1;
         if (llama_vocab_is_eog(ctx->vocab, token)) break;
         char piece[4096];
         const int32_t piece_size = llama_token_to_piece(ctx->vocab, token, piece, sizeof(piece), 0, true);
         if (piece_size < 0) return -5;
         if (written + static_cast<uint32_t>(piece_size) > output_capacity) return -6;
+        if (on_token && on_token(piece, static_cast<uint32_t>(piece_size), user_data) != 0) return -8;
         std::memcpy(output + written, piece, static_cast<size_t>(piece_size));
         written += static_cast<uint32_t>(piece_size);
         ++(*generated_tokens);
