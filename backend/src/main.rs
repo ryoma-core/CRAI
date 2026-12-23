@@ -5380,19 +5380,12 @@ async fn runtime_status(
             let model_weight_bytes = model_memory
                 .get("model_weight_bytes")
                 .and_then(Value::as_u64);
+            state.runtime_core.record_model_weight_bytes(model_weight_bytes);
             if let Some(gpu) = gpu_memory {
-                state.runtime_core.record_backend_observation(
-                    crazy_ai_runtime_core::BackendObservation {
-                        device_vram_used_bytes: gpu.used_mib.saturating_mul(1024 * 1024),
-                        device_vram_total_bytes: Some(
-                            gpu.total_mib.saturating_mul(1024 * 1024),
-                        ),
-                        device_vram_free_bytes: Some(
-                            gpu.free_mib.saturating_mul(1024 * 1024),
-                        ),
-                        model_weight_bytes,
-                        ..Default::default()
-                    },
+                let _ = state.runtime_core.record_gpu_memory_observation(
+                    gpu.used_mib.saturating_mul(1024 * 1024),
+                    gpu.total_mib.saturating_mul(1024 * 1024),
+                    gpu.free_mib.saturating_mul(1024 * 1024),
                 );
             }
 
