@@ -217,30 +217,77 @@ impl TokenSink for BatchTokenBridge<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::{BackendError, BackendFuture, BackendKvCacheSnapshot, BackendKind, BackendCapabilities, BatchGenerationRequest, BatchGenerationResult, BatchTokenSink, CancellationFlag, ExecutionStats, GenerationRequest, ModelSpec, TokenSink};
+    use crate::backend::{
+        BackendCapabilities, BackendError, BackendFuture, BackendKind, BackendKvCacheSnapshot,
+        BatchGenerationRequest, BatchGenerationResult, BatchTokenSink, CancellationFlag,
+        ExecutionStats, GenerationRequest, ModelSpec, TokenSink,
+    };
     use std::time::Duration;
 
-    struct TestBackend { kind: BackendKind, capabilities: BackendCapabilities }
+    struct TestBackend {
+        kind: BackendKind,
+        capabilities: BackendCapabilities,
+    }
     impl InferenceBackend for TestBackend {
-        fn kind(&self) -> BackendKind { self.kind }
-        fn capabilities(&self) -> BackendCapabilities { self.capabilities }
-        fn load<'a>(&'a self, _model: &'a ModelSpec) -> BackendFuture<'a, ()> { Box::pin(async { Ok(()) }) }
-        fn unload<'a>(&'a self, _model_id: &'a str) -> BackendFuture<'a, ()> { Box::pin(async { Ok(()) }) }
-        fn generate<'a>(&'a self, _request: GenerationRequest, _cancellation: CancellationFlag, sink: &'a mut dyn TokenSink) -> BackendFuture<'a, ExecutionStats> {
-            Box::pin(async move { sink.push(crate::backend::GenerationEvent::Finished)?; Ok(ExecutionStats { total_duration: Duration::ZERO, ..Default::default() }) })
+        fn kind(&self) -> BackendKind {
+            self.kind
         }
-        fn generate_batch<'a>(&'a self, _requests: Vec<BatchGenerationRequest>, _sink: &'a dyn BatchTokenSink) -> BackendFuture<'a, Vec<BatchGenerationResult>> {
+        fn capabilities(&self) -> BackendCapabilities {
+            self.capabilities
+        }
+        fn load<'a>(&'a self, _model: &'a ModelSpec) -> BackendFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn unload<'a>(&'a self, _model_id: &'a str) -> BackendFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn generate<'a>(
+            &'a self,
+            _request: GenerationRequest,
+            _cancellation: CancellationFlag,
+            sink: &'a mut dyn TokenSink,
+        ) -> BackendFuture<'a, ExecutionStats> {
+            Box::pin(async move {
+                sink.push(crate::backend::GenerationEvent::Finished)?;
+                Ok(ExecutionStats {
+                    total_duration: Duration::ZERO,
+                    ..Default::default()
+                })
+            })
+        }
+        fn generate_batch<'a>(
+            &'a self,
+            _requests: Vec<BatchGenerationRequest>,
+            _sink: &'a dyn BatchTokenSink,
+        ) -> BackendFuture<'a, Vec<BatchGenerationResult>> {
             Box::pin(async { Ok(Vec::new()) })
         }
-        fn kv_cache_snapshot<'a>(&'a self, _model_id: &'a str) -> BackendFuture<'a, Option<BackendKvCacheSnapshot>> { Box::pin(async { Ok(None) }) }
+        fn kv_cache_snapshot<'a>(
+            &'a self,
+            _model_id: &'a str,
+        ) -> BackendFuture<'a, Option<BackendKvCacheSnapshot>> {
+            Box::pin(async { Ok(None) })
+        }
     }
 
     #[test]
     fn routes_model_kind_and_capabilities_to_registered_backend() {
-        let fallback = Arc::new(TestBackend { kind: BackendKind::LlamaCpp, capabilities: BackendCapabilities::default() });
-        let native = Arc::new(TestBackend { kind: BackendKind::Native, capabilities: BackendCapabilities { streaming: true, gpu_offload: true, ..Default::default() } });
+        let fallback = Arc::new(TestBackend {
+            kind: BackendKind::LlamaCpp,
+            capabilities: BackendCapabilities::default(),
+        });
+        let native = Arc::new(TestBackend {
+            kind: BackendKind::Native,
+            capabilities: BackendCapabilities {
+                streaming: true,
+                gpu_offload: true,
+                ..Default::default()
+            },
+        });
         let router = BackendRouter::new(fallback);
-        router.register_model_backend("native-model", native).unwrap();
+        router
+            .register_model_backend("native-model", native)
+            .unwrap();
         assert_eq!(router.kind_for_model("native-model"), BackendKind::Native);
         assert!(router.capabilities_for_model("native-model").gpu_offload);
         assert_eq!(router.kind_for_model("unregistered"), BackendKind::LlamaCpp);
@@ -249,8 +296,14 @@ mod tests {
 
     #[test]
     fn unregister_restores_fallback_backend() {
-        let fallback = Arc::new(TestBackend { kind: BackendKind::LlamaCpp, capabilities: BackendCapabilities::default() });
-        let native = Arc::new(TestBackend { kind: BackendKind::Native, capabilities: BackendCapabilities::default() });
+        let fallback = Arc::new(TestBackend {
+            kind: BackendKind::LlamaCpp,
+            capabilities: BackendCapabilities::default(),
+        });
+        let native = Arc::new(TestBackend {
+            kind: BackendKind::Native,
+            capabilities: BackendCapabilities::default(),
+        });
         let router = BackendRouter::new(fallback);
         router.register_model_backend("m", native).unwrap();
         assert!(router.unregister_model_backend("m"));
@@ -260,9 +313,15 @@ mod tests {
 
     #[test]
     fn rejects_empty_model_registration() {
-        let fallback = Arc::new(TestBackend { kind: BackendKind::LlamaCpp, capabilities: BackendCapabilities::default() });
+        let fallback = Arc::new(TestBackend {
+            kind: BackendKind::LlamaCpp,
+            capabilities: BackendCapabilities::default(),
+        });
         let router = BackendRouter::new(fallback);
-        let native = Arc::new(TestBackend { kind: BackendKind::Native, capabilities: BackendCapabilities::default() });
+        let native = Arc::new(TestBackend {
+            kind: BackendKind::Native,
+            capabilities: BackendCapabilities::default(),
+        });
         assert!(router.register_model_backend("  ", native).is_err());
     }
 }
