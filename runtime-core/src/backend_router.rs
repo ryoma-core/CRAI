@@ -164,7 +164,10 @@ impl InferenceBackend for BackendRouter {
                                 &item.model_id,
                                 item.request,
                                 item.cancellation,
-                                &mut BatchTokenBridge { request_id: &request_id, sink: &bridge },
+                                &mut BatchTokenBridge {
+                                    request_id: &request_id,
+                                    sink: &bridge,
+                                },
                             )
                             .await
                     }
