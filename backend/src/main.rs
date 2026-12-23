@@ -7722,7 +7722,7 @@ fn parse_sse_telemetry(buffer: &mut Vec<u8>, chunk: &[u8]) -> SseTelemetryUpdate
     buffer.extend_from_slice(chunk);
     let mut update = SseTelemetryUpdate::default();
     loop {
-        let Some(newline) = buffer.iter().position(|byte| *byte == b'\\n') else {
+        let Some(newline) = buffer.iter().position(|byte| *byte == b'\n') else {
             if buffer.len() > MAX_SSE_LINE_BYTES {
                 buffer.clear();
             }
@@ -7730,7 +7730,7 @@ fn parse_sse_telemetry(buffer: &mut Vec<u8>, chunk: &[u8]) -> SseTelemetryUpdate
         };
         let mut line = buffer.drain(..=newline).collect::<Vec<_>>();
         line.pop();
-        if line.last() == Some(&b'\\r') {
+        if line.last() == Some(&b'\r') {
             line.pop();
         }
         if !line.starts_with(b"data:") {
@@ -7769,12 +7769,12 @@ mod sse_instrumentation_tests {
     #[test]
     fn parser_ignores_comments_empty_deltas_and_done() {
         let mut buffer = Vec::new();
-        assert!(!parse_sse_telemetry(&mut buffer, b": keepalive\\n").first_content_delta);
+        assert!(!parse_sse_telemetry(&mut buffer, b": keepalive\n").first_content_delta);
         assert!(!parse_sse_telemetry(
             &mut buffer,
-            b"data: {\\"choices\\":[{\\"delta\\":{\\"content\\":\\"\\"}}]}\\n"
+            b"data: {\"choices\":[{\"delta\":{\"content\":\"\"}}]}\n"
         ).first_content_delta);
-        assert!(!parse_sse_telemetry(&mut buffer, b"data: [DONE]\\n").first_content_delta);
+        assert!(!parse_sse_telemetry(&mut buffer, b"data: [DONE]\n").first_content_delta);
     }
 
     #[test]
@@ -7782,11 +7782,11 @@ mod sse_instrumentation_tests {
         let mut buffer = Vec::new();
         assert!(!parse_sse_telemetry(
             &mut buffer,
-            b"data: {\\"choices\\":[{\\"delta\\":{\\"content\\":"
+            b"data: {\"choices\":[{\"delta\":{\"content\":"
         ).first_content_delta);
         assert!(parse_sse_telemetry(
             &mut buffer,
-            b"\\"hello\\"}}]}\\r\\n\\r\\n"
+            b"\"hello\"}}]}\r\n\r\n"
         ).first_content_delta);
     }
 
@@ -7795,7 +7795,7 @@ mod sse_instrumentation_tests {
         let mut buffer = Vec::new();
         assert!(!parse_sse_telemetry(
             &mut buffer,
-            b"data: {\\"choices\\":[{\\"delta\\":{\\"reasoning_content\\":\\"thinking\\"}}]}\\n"
+            b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking\"}}]}\n"
         ).first_content_delta);
     }
 
@@ -7804,7 +7804,7 @@ mod sse_instrumentation_tests {
         let mut buffer = Vec::new();
         let update = parse_sse_telemetry(
             &mut buffer,
-            b"data: {\\"choices\\":[],\\"usage\\":{\\"prompt_tokens\\":12,\\"completion_tokens\\":34}}\\n\\n"
+            b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":34}}\n\n"
         );
         assert_eq!(update.completion_tokens, Some(34));
         assert!(!update.first_content_delta);
@@ -7816,12 +7816,12 @@ mod sse_instrumentation_tests {
         assert_eq!(
             parse_sse_telemetry(
                 &mut buffer,
-                b"data: {\\"choices\\":[],\\"usage\\":{\\"completion_tokens\\":"
+                b"data: {\"choices\":[],\"usage\":{\"completion_tokens\":"
             ).completion_tokens,
             None
         );
         assert_eq!(
-            parse_sse_telemetry(&mut buffer, b"34}}\\r\\n\\r\\n").completion_tokens,
+            parse_sse_telemetry(&mut buffer, b"34}}\r\n\r\n").completion_tokens,
             Some(34)
         );
     }
