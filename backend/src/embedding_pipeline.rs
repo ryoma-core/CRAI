@@ -13,7 +13,7 @@ use std::{
 };
 use tokio::io::AsyncBufReadExt;
 
-const INITIAL_EMBEDDING_BATCH_SIZE: usize = 128;
+const INITIAL_EMBEDDING_BATCH_SIZE: usize = 256;
 const DEFAULT_MAX_EMBEDDING_BATCH_SIZE: usize = 512;
 const MAX_EMBEDDING_BATCH_SIZE: usize = 512;
 const DEFAULT_EMBEDDING_REQUEST_TIMEOUT_SECS: u64 = 300;
@@ -138,7 +138,7 @@ fn configured_embedding_batch_ceiling() -> usize {
                 .ok()
                 .and_then(|value| value.parse::<u64>().ok())
                 .filter(|value| (512..=8192).contains(value))
-                .unwrap_or(2048);
+                .unwrap_or(1024);
             let headroom_mib = free_mib.saturating_sub(reserve_mib);
             let gpu_ceiling = vram_batch_ceiling(headroom_mib);
             let selected = configured.min(gpu_ceiling);
@@ -161,8 +161,8 @@ fn configured_embedding_batch_ceiling() -> usize {
 fn vram_batch_ceiling(headroom_mib: u64) -> usize {
     match headroom_mib {
         8192.. => 512,
-        6144..=8191 => 384,
-        4096..=6143 => 256,
+        6144..=8191 => 512,
+        4096..=6143 => 384,
         2048..=4095 => 128,
         1024..=2047 => 64,
         512..=1023 => 32,
@@ -252,9 +252,9 @@ fn adapt_embedding_batch_size(current: usize, ceiling: usize, elapsed: Duration)
 
     // Grow cautiously when the provider is responding quickly. A slow successful
     // request reduces the next batch to limit memory pressure and queueing latency.
-    if elapsed <= Duration::from_secs(2) {
-        current.saturating_add((current / 4).max(1)).min(ceiling)
-    } else if elapsed >= Duration::from_secs(15) {
+    if elapsed <= Duration::from_secs(4) {
+        current.saturating_add((current / 3).max(1)).min(ceiling)
+    } else if elapsed >= Duration::from_secs(20) {
         (current.saturating_mul(3) / 4).max(1)
     } else {
         current
@@ -1239,10 +1239,10 @@ mod tests {
     fn adaptive_batch_size_grows_and_shrinks_with_provider_latency() {
         assert_eq!(
             adapt_embedding_batch_size(128, 512, Duration::from_secs(1)),
-            160
+            170
         );
         assert_eq!(
-            adapt_embedding_batch_size(128, 512, Duration::from_secs(20)),
+            adapt_embedding_batch_size(128, 512, Duration::from_secs(25)),
             96
         );
         assert_eq!(
