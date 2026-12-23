@@ -195,6 +195,10 @@ pub(crate) fn query_gpu_memory_snapshot() -> Option<GpuMemorySnapshot> {
         return None;
     }
     let stdout = String::from_utf8(output.stdout).ok()?;
+    parse_gpu_memory_snapshot(&stdout)
+}
+
+fn parse_gpu_memory_snapshot(stdout: &str) -> Option<GpuMemorySnapshot> {
     let mut gpu_count = 0_u64;
     let mut total_mib = 0_u64;
     let mut used_mib = 0_u64;
@@ -1523,6 +1527,19 @@ mod tests {
         assert!(old_checkpoint_dir.exists());
 
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn parses_aggregated_and_per_device_gpu_memory_without_guessing() {
+        let snapshot = parse_gpu_memory_snapshot("12288, 4096, 8192\\n24576, 8192, 16384\\n")
+            .unwrap();
+        assert_eq!(snapshot.gpu_count, 2);
+        assert_eq!(snapshot.total_mib, 36_864);
+        assert_eq!(snapshot.used_mib, 12_288);
+        assert_eq!(snapshot.free_mib, 24_576);
+        assert_eq!(snapshot.min_free_mib, 8_192);
+        assert!(parse_gpu_memory_snapshot("N/A, 1, 2\\n").is_none());
+        assert!(parse_gpu_memory_snapshot("").is_none());
     }
 
     #[test]
