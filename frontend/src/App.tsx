@@ -413,7 +413,7 @@ function App() {
     'connected' | 'disconnected' | 'checking'
   >(VISUAL_ONLY_PREVIEW ? 'disconnected' : 'checking')
   const [runtimeInfo, setRuntimeInfo] = useState<RuntimeStatus | null>(null)
-  const [nativeRuntimeTelemetry, setNativeRuntimeTelemetry] = useState<NativeRuntimeTelemetrySample | null>(null)
+  const [nativeRuntimeTelemetry, setNativeRuntimeTelemetry] = useState<{ projectId: string; sample: NativeRuntimeTelemetrySample } | null>(null)
   const [runtimeModel, setRuntimeModel] = useState<RuntimeModelInfo | null>(null)
   const [runtimeProfile, setRuntimeProfile] = useState<'general' | 'asset' | null>(null)
   const [runtimeProfileError, setRuntimeProfileError] = useState('')
@@ -765,10 +765,7 @@ function App() {
   }, [])
 
   useEffect(() => {
-    if (backendStatus !== 'connected' || !selectedProjectId) {
-      setNativeRuntimeTelemetry(null)
-      return
-    }
+    if (backendStatus !== 'connected' || !selectedProjectId) return
     let cancelled = false
     let inFlight = false
     const refreshNativeTelemetry = async () => {
@@ -781,7 +778,9 @@ function App() {
         )
         if (!cancelled) {
           const samples = Array.isArray(result.samples) ? result.samples : []
-          setNativeRuntimeTelemetry(samples.length ? samples[samples.length - 1] : null)
+          setNativeRuntimeTelemetry(samples.length
+            ? { projectId: selectedProjectId, sample: samples[samples.length - 1] }
+            : { projectId: selectedProjectId, sample: null as never })
         }
       } catch {
         if (!cancelled) setNativeRuntimeTelemetry(null)
@@ -3104,14 +3103,14 @@ ${fileContext}`
           </div>
           <div className="detail-row">
             <span>KV Cache Memory</span>
-            <strong>{nativeRuntimeTelemetry?.kv?.used_bytes != null && nativeRuntimeTelemetry.kv.capacity_bytes != null
-              ? `${(nativeRuntimeTelemetry.kv.used_bytes / 1048576).toFixed(1)} / ${(nativeRuntimeTelemetry.kv.capacity_bytes / 1048576).toFixed(1)} MiB`
+            <strong>{nativeRuntimeTelemetry?.projectId === selectedProjectId && nativeRuntimeTelemetry.sample?.kv?.used_bytes != null && nativeRuntimeTelemetry.sample.kv.capacity_bytes != null
+              ? `${(nativeRuntimeTelemetry.sample.kv.used_bytes / 1048576).toFixed(1)} / ${(nativeRuntimeTelemetry.sample.kv.capacity_bytes / 1048576).toFixed(1)} MiB`
               : 'NOT REPORTED'}</strong>
           </div>
           <div className="detail-row">
             <span>KV Cache Cells</span>
-            <strong>{nativeRuntimeTelemetry?.kv?.occupied_cells != null && nativeRuntimeTelemetry.kv.total_cells != null
-              ? `${nativeRuntimeTelemetry.kv.occupied_cells.toLocaleString()} / ${nativeRuntimeTelemetry.kv.total_cells.toLocaleString()}`
+            <strong>{nativeRuntimeTelemetry?.projectId === selectedProjectId && nativeRuntimeTelemetry.sample?.kv?.occupied_cells != null && nativeRuntimeTelemetry.sample.kv.total_cells != null
+              ? `${nativeRuntimeTelemetry.sample.kv.occupied_cells.toLocaleString()} / ${nativeRuntimeTelemetry.sample.kv.total_cells.toLocaleString()}`
               : 'NOT REPORTED'}</strong>
           </div>
           <div className="detail-row">
