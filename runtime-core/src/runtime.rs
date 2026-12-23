@@ -179,13 +179,12 @@ struct RuntimeBatchPhaseSink<'a> {
 }
 
 impl BatchTokenSink for RuntimeBatchPhaseSink<'_> {
-    fn push(
-        &self,
-        request_id: &str,
-        event: GenerationEvent,
-    ) -> Result<(), BackendError> {
+    fn push(&self, request_id: &str, event: GenerationEvent) -> Result<(), BackendError> {
         if matches!(event, GenerationEvent::Token(_)) {
-            let mut state = self.state.lock().unwrap_or_else(|poison| poison.into_inner());
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
             if let Some(request) = state
                 .in_flight
                 .values_mut()
@@ -932,11 +931,7 @@ impl RuntimeCore {
             return Ok(Vec::new());
         }
         let mut candidates = active_decode_candidates;
-        candidates.extend(
-            selected
-                .iter()
-                .map(|(_, _, candidate)| candidate.clone()),
-        );
+        candidates.extend(selected.iter().map(|(_, _, candidate)| candidate.clone()));
         let plan = self.batch_planner.plan(&candidates)?;
         let assignments = plan
             .assignments
@@ -1654,7 +1649,10 @@ mod tests {
         ));
         assert_eq!(runtime.snapshot().in_flight_requests, 2);
         {
-            let state = runtime.gate.lock().unwrap_or_else(|poison| poison.into_inner());
+            let state = runtime
+                .gate
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
             assert!(state
                 .in_flight
                 .values()
@@ -1711,13 +1709,19 @@ mod tests {
         )
         .unwrap();
 
-        let state = runtime.gate.lock().unwrap_or_else(|poison| poison.into_inner());
+        let state = runtime
+            .gate
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         assert_eq!(
             state.in_flight.get(&ticket).unwrap().phase,
             WorkPhase::Decode
         );
         drop(state);
-        let events = downstream.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        let events = downstream
+            .0
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
         assert_eq!(
             events.as_slice(),
             &[(
