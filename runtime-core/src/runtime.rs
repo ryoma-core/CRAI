@@ -7,7 +7,7 @@ use crate::{
     backend::{
         BackendCapabilities, BackendError, BackendKind, BackendKvCacheSnapshot,
         BatchGenerationRequest, BatchTokenSink, CancellationFlag, ExecutionStats,
-        GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
+        GenerationEvent, GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
     },
     batching::{BatchCandidate, BatchPlanner, WorkPhase},
     budget::ResourceBudget,
