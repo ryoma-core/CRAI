@@ -7629,6 +7629,7 @@ struct StreamingLlmMetricsGuard {
     model_id: Option<String>,
     started_at: std::time::Instant,
     ttft_ms: Option<f64>,
+    completion_tokens: Option<u64>,
     queue_wait_ms: Option<f64>,
     agent_role: Option<String>,
     task_id: Option<String>,
@@ -7649,6 +7650,13 @@ impl StreamingLlmMetricsGuard {
         let model_id = self.model_id.clone();
         let latency_ms = self.started_at.elapsed().as_secs_f64() * 1000.0;
         let ttft_ms = self.ttft_ms;
+        let completion_tokens = self.completion_tokens;
+        let tokens_per_second = self.ttft_ms.and_then(|ttft_ms| {
+            let generation_seconds = (latency_ms - ttft_ms).max(0.0) / 1000.0;
+            (generation_seconds > 0.0)
+                .then(|| completion_tokens.map(|tokens| tokens as f64 / generation_seconds))
+                .flatten()
+        });
         let queue_wait_ms = self.queue_wait_ms;
         let agent_role = self.agent_role.clone();
         let task_id = self.task_id.clone();
@@ -7671,8 +7679,8 @@ impl StreamingLlmMetricsGuard {
                     request_latency_ms: Some(latency_ms),
                     inference_latency_ms: None,
                     ttft_ms,
-                    tokens_per_second: None,
-                    completion_tokens: None,
+                    tokens_per_second,
+                    completion_tokens: completion_tokens.map(|tokens| tokens as i64),
                     queue_wait_ms,
                     agent_role,
                     task_id,
@@ -7703,19 +7711,26 @@ impl Drop for StreamingLlmMetricsGuard {
     }
 }
 
-fn sse_chunk_has_first_content_delta(buffer: &mut Vec<u8>, chunk: &[u8]) -> bool {
+#[derive(Debug, Default, PartialEq, Eq)]
+struct SseTelemetryUpdate {
+    first_content_delta: bool,
+    completion_tokens: Option<u64>,
+}
+
+fn parse_sse_telemetry(buffer: &mut Vec<u8>, chunk: &[u8]) -> SseTelemetryUpdate {
     const MAX_SSE_LINE_BYTES: usize = 1024 * 1024;
     buffer.extend_from_slice(chunk);
+    let mut update = SseTelemetryUpdate::default();
     loop {
-        let Some(newline) = buffer.iter().position(|byte| *byte == b'\n') else {
+        let Some(newline) = buffer.iter().position(|byte| *byte == b'\\n') else {
             if buffer.len() > MAX_SSE_LINE_BYTES {
                 buffer.clear();
             }
-            return false;
+            return update;
         };
         let mut line = buffer.drain(..=newline).collect::<Vec<_>>();
         line.pop();
-        if line.last() == Some(&b'\r') {
+        if line.last() == Some(&b'\\r') {
             line.pop();
         }
         if !line.starts_with(b"data:") {
@@ -7736,7 +7751,13 @@ fn sse_chunk_has_first_content_delta(buffer: &mut Vec<u8>, chunk: &[u8]) -> bool
             .and_then(Value::as_str)
             .is_some_and(|value| !value.is_empty())
         {
-            return true;
+            update.first_content_delta = true;
+        }
+        if let Some(tokens) = event
+            .pointer("/usage/completion_tokens")
+            .and_then(Value::as_u64)
+        {
+            update.completion_tokens = Some(tokens);
         }
     }
 }
@@ -10406,6 +10427,12 @@ async fn chat(
         object.remove("crai_task_lease_owner");
         object.remove("crai_task_lease_epoch");
     }
+    // llama.cpp emits a final usage-only SSE event only when explicitly requested.
+    // Keep usage opt-in to streaming calls so token throughput is based on measured
+    // completion tokens rather than an estimate from text length.
+    if payload.get("stream").and_then(Value::as_bool) == Some(true) {
+        payload["stream_options"] = json!({ "include_usage": true });
+    }
     let url = format!("{chat_runtime_url}/v1/chat/completions");
     let llm_request_started = std::time::Instant::now();
 
@@ -10453,6 +10480,7 @@ async fn chat(
                 .map(str::to_string),
             started_at: llm_request_started,
             ttft_ms: None,
+            completion_tokens: None,
             queue_wait_ms: runtime_lease
                 .as_ref()
                 .map(|lease| lease.queue_wait_ms() as f64),
@@ -10494,11 +10522,13 @@ async fn chat(
                 }
                 match upstream.next().await {
                     Some(Ok(chunk)) => {
-                        if metrics_guard.ttft_ms.is_none()
-                            && sse_chunk_has_first_content_delta(&mut buffer, &chunk)
-                        {
+                        let telemetry = parse_sse_telemetry(&mut buffer, &chunk);
+                        if metrics_guard.ttft_ms.is_none() && telemetry.first_content_delta {
                             metrics_guard.ttft_ms =
                                 Some(metrics_guard.started_at.elapsed().as_secs_f64() * 1000.0);
+                        }
+                        if telemetry.completion_tokens.is_some() {
+                            metrics_guard.completion_tokens = telemetry.completion_tokens;
                         }
                         Some((
                             Ok::<_, std::io::Error>(chunk),

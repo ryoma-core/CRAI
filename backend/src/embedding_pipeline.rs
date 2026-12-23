@@ -176,25 +176,15 @@ fn vram_batch_ceiling(headroom_mib: u64) -> usize {
 /// Per-device NVIDIA telemetry. Returns None when nvidia-smi is unavailable.
 pub(crate) fn query_gpu_telemetry() -> Option<Vec<serde_json::Value>> {
     let mut child = Command::new("nvidia-smi")
-        .args([
-            "--query-gpu=index,utilization.gpu,memory.used,memory.total,memory.free",
-            "--format=csv,noheader,nounits",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
+        .args(["--query-gpu=index,utilization.gpu,memory.used,memory.total,memory.free", "--format=csv,noheader,nounits"])
+        .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let deadline = Instant::now() + Duration::from_secs(2);
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => break,
             Ok(Some(_)) => return None,
             Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
+            _ => { let _ = child.kill(); let _ = child.wait(); return None; }
         }
     }
     let mut output = String::new();
