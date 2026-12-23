@@ -5176,6 +5176,16 @@ async fn switch_runtime_profile(
     Ok(Json(result))
 }
 
+fn effective_model_weight_bytes(memory: &Value) -> Option<u64> {
+    let devices = memory.get("effective")?.get("devices")?.as_array()?;
+    if devices.is_empty() {
+        return None;
+    }
+    devices.iter().try_fold(0_u64, |total, device| {
+        total.checked_add(device.get("model")?.as_u64()?)
+    })
+}
+
 fn runtime_model_memory_from_response(body: &Value, model_id: &str) -> Value {
     let Some(entries) = body.get("data").and_then(Value::as_array) else {
         return json!({ "status": "unsupported_response_shape" });
@@ -5191,6 +5201,7 @@ fn runtime_model_memory_from_response(body: &Value, model_id: &str) -> Value {
             "status": "reported",
             "source": "llama.cpp GET /models memory field",
             "model_id": model_id,
+            "effective_model_weight_bytes": effective_model_weight_bytes(memory),
             "memory": memory
         }),
         _ => json!({
@@ -5213,6 +5224,33 @@ mod runtime_model_memory_tests {
         let result = runtime_model_memory_from_response(&body, "qwen.gguf");
         assert_eq!(result["status"], "reported");
         assert_eq!(result["memory"]["effective"], 150);
+    }
+
+    #[test]
+    fn sums_effective_model_weight_bytes_across_host_and_devices() {
+        let memory = json!({
+            "effective": {
+                "devices": [
+                    { "kind": "device", "model": 1024 },
+                    { "kind": "host", "model": 2048 }
+                ]
+            }
+        });
+        assert_eq!(effective_model_weight_bytes(&memory), Some(3072));
+    }
+
+    #[test]
+    fn does_not_report_partial_or_missing_effective_model_weight_bytes() {
+        let memory = json!({
+            "effective": {
+                "devices": [
+                    { "kind": "device", "model": 1024 },
+                    { "kind": "host" }
+                ]
+            }
+        });
+        assert_eq!(effective_model_weight_bytes(&memory), None);
+        assert_eq!(effective_model_weight_bytes(&json!({"effective": null})), None);
     }
 
     #[test]

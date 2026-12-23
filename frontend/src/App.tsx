@@ -188,7 +188,7 @@ type RuntimeStatus = {
   runtime_url?: string
   primary_runtime_url?: string
   model?: RuntimeModelInfo | null
-  model_memory?: { status?: string; memory?: { min?: number; max?: number; effective?: number } }
+  model_memory?: { status?: string; effective_model_weight_bytes?: number | null; memory?: { min?: unknown; max?: unknown; effective?: unknown } }
   active_sequences?: { status?: string; active_sequences?: number; total_slots?: number }
   gpu_telemetry?: { status?: string; devices?: { index: number; utilization_percent: number; memory_used_mib: number; memory_total_mib: number; memory_free_mib: number }[] }
   runtime_profile?: {
@@ -3116,7 +3116,7 @@ ${fileContext}`
           </div>
           <div className="detail-row">
             <span>Model Weight Memory</span>
-            <strong>{runtimeInfo?.model_memory?.status === 'reported' && runtimeInfo.model_memory.memory?.effective != null ? `${(runtimeInfo.model_memory.memory.effective / 1048576).toFixed(1)} MiB` : 'NOT REPORTED'}</strong>
+            <strong>{runtimeInfo?.model_memory?.status === 'reported' && runtimeInfo.model_memory.effective_model_weight_bytes != null ? `${(runtimeInfo.model_memory.effective_model_weight_bytes / 1048576).toFixed(1)} MiB` : 'NOT REPORTED'}</strong>
           </div>
           <div className="detail-row">
             <span>Queue Timeout</span>
