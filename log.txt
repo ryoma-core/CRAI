@@ -1960,3 +1960,10 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Runtime Core CI run 51214882454 and follow-up run 51215103213 failed at the Backend formatting verification step. The failure was Rustfmt-only in `backend/src/embedding_pipeline.rs` and `backend/src/main.rs`; RuntimeCore tests and Clippy were not reached in those runs.
 - Applied the exact Rustfmt layout reported by the Windows CI diff to the GPU parser test, model-weight extraction test, RuntimeCore model-weight update call, and GPU JSON closure.
 - No runtime or telemetry semantics were changed by this correction. A fresh full Runtime Core and Backend/Elasticsearch CI run is required.
+
+
+## GPU Telemetry backend test compile failure and correction (2026-12-23)
+
+- Backend Windows CI run 51215409499 failed while compiling the new model-weight extraction test. Two JSON fixture integer literals exceeded the default `i32` range; the production telemetry parser and RuntimeCore code were not the cause.
+- Added explicit `u64` suffixes to the 4 GiB test fixture values so serde_json receives the intended unsigned byte counts.
+- Runtime Core formatting, unit tests, and Clippy passed in run 51215439180; Backend tests must be rerun after this correction.
