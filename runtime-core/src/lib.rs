@@ -2,6 +2,7 @@
 //! Control-plane contracts and bounded policy bookkeeping; no tensor kernels.
 
 pub mod backend;
+pub mod backend_router;
 pub mod batching;
 pub mod budget;
 pub mod capability;
@@ -124,3 +125,5 @@ pub use working_set::{
     BufferDescriptor, BufferStorage, RequestWorkingSet, WorkingSetConfig, WorkingSetError,
     WorkingSetManager, WorkingSetSnapshot, WorkingSetTier,
 };
+
+pub use backend_router::BackendRouter;
