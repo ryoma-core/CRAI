@@ -11412,8 +11412,12 @@ async fn run_knowledge_pipeline(
         "Knowledge embedding preparation entered: generation_id={}",
         stats.generation_id
     );
-    let embedding_result =
-        embedding_pipeline::build_generation_embeddings(&generation_dir, &knowledge_root).await;
+    let embedding_result = embedding_pipeline::build_generation_embeddings_with_pause(
+        &generation_dir,
+        &knowledge_root,
+        track_sync_job.then(|| state.sync_jobs.clone()),
+    )
+    .await;
 
     let embedding_stats = match embedding_result {
         Ok(result) => {
@@ -11446,6 +11450,24 @@ async fn run_knowledge_pipeline(
             ));
         }
     };
+
+    if embedding_stats.paused {
+        state.sync_jobs.mark_paused().map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"Could not persist Sync pause after embedding checkpoint", "details":error})),
+            )
+        })?;
+        return Ok(Json(json!({
+            "success": false,
+            "paused": true,
+            "resumable": true,
+            "stage": "embedding",
+            "generation_id": stats.generation_id,
+            "embedding_checkpointed_vectors": embedding_stats.generated_embeddings,
+            "message": "Sync paused at a durable embedding batch boundary. Resume reuses completed embedding checkpoints."
+        })));
+    }
 
     let secondary_embedding_stats = match embedding_pipeline::build_generation_secondary_embeddings(
         &generation_dir,
