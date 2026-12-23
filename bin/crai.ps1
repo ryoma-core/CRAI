@@ -162,10 +162,21 @@ function Start-CraiServices {
 function Stop-CraiServices {
     param([string]$Target)
     $names = @(Get-CraiServiceNames -Target $Target)
-    if ($names -contains 'CRAI-Backend') {
+    # Resolve the configured backend service name instead of assuming the
+    # default literal. Custom CRAI_BACKEND_SERVICE must receive the same
+    # Knowledge Sync protection as CRAI-Backend.
+    $backendNames = @(Get-CraiServiceNames -Target 'backend')
+    $includesBackend = @($names | Where-Object { $backendNames -contains $_ }).Count -gt 0
+    if ($includesBackend) {
         $job = Get-CraiSyncJob
-        if ($job -and $job.status -eq 'running') {
-            throw "Knowledge Sync job $($job.job_id) is still running at stage '$($job.stage)'. Stop refused to protect active Knowledge writes."
+        if ($job) {
+            $syncStatus = [string]$job.status
+            $terminalStatuses = @('completed', 'failed', 'paused', 'interrupted', 'cancelled', 'canceled')
+            # Fail closed for unknown, queued, starting, or running states.
+            # A status API outage is already rejected by Get-CraiSyncJob.
+            if ($syncStatus -notin $terminalStatuses) {
+                throw "Knowledge Sync job $($job.job_id) is in non-terminal state '$syncStatus' at stage '$($job.stage)'. Stop refused to protect active or uncertain Knowledge writes."
+            }
         }
     }
     [array]::Reverse($names)
