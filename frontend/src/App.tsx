@@ -171,6 +171,18 @@ type RuntimeModelInfo = {
   context_size: number | null
 }
 
+type NativeRuntimeTelemetrySample = {
+  observed_at_unix_ms: number
+  kv?: {
+    capacity_bytes?: number | null
+    used_bytes?: number | null
+    occupied_cells?: number | null
+    total_cells?: number | null
+    type_k?: string | null
+    type_v?: string | null
+  }
+}
+
 type RuntimeStatus = {
   status: string
   runtime_url?: string
@@ -401,6 +413,7 @@ function App() {
     'connected' | 'disconnected' | 'checking'
   >(VISUAL_ONLY_PREVIEW ? 'disconnected' : 'checking')
   const [runtimeInfo, setRuntimeInfo] = useState<RuntimeStatus | null>(null)
+  const [nativeRuntimeTelemetry, setNativeRuntimeTelemetry] = useState<NativeRuntimeTelemetrySample | null>(null)
   const [runtimeModel, setRuntimeModel] = useState<RuntimeModelInfo | null>(null)
   const [runtimeProfile, setRuntimeProfile] = useState<'general' | 'asset' | null>(null)
   const [runtimeProfileError, setRuntimeProfileError] = useState('')
@@ -750,6 +763,39 @@ function App() {
     setRuntimeModel(status?.model ?? null)
     setRuntime(status?.status === 'connected' ? 'connected' : 'disconnected')
   }, [])
+
+  useEffect(() => {
+    if (backendStatus !== 'connected' || !selectedProjectId) {
+      setNativeRuntimeTelemetry(null)
+      return
+    }
+    let cancelled = false
+    let inFlight = false
+    const refreshNativeTelemetry = async () => {
+      if (cancelled || inFlight || document.visibilityState !== 'visible') return
+      inFlight = true
+      try {
+        const result = await apiRequest<{ samples?: NativeRuntimeTelemetrySample[] }>(
+          `${API_BASE}/projects/${encodeURIComponent(selectedProjectId)}/runtime/native-telemetry`,
+          { cache: 'no-store' },
+        )
+        if (!cancelled) {
+          const samples = Array.isArray(result.samples) ? result.samples : []
+          setNativeRuntimeTelemetry(samples.length ? samples[samples.length - 1] : null)
+        }
+      } catch {
+        if (!cancelled) setNativeRuntimeTelemetry(null)
+      } finally {
+        inFlight = false
+      }
+    }
+    void refreshNativeTelemetry()
+    const timer = window.setInterval(() => void refreshNativeTelemetry(), 5000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [backendStatus, selectedProjectId])
 
   const checkRuntime = useCallback(async () => {
     applyRuntimeStatus(await fetchRuntimeStatus())
@@ -3055,6 +3101,18 @@ ${fileContext}`
           <div className="detail-row">
             <span>Active Sequences</span>
             <strong>{runtimeInfo?.active_sequences?.status === 'reported' ? `${runtimeInfo.active_sequences.active_sequences ?? 0}/${runtimeInfo.active_sequences.total_slots ?? 0}` : 'UNAVAILABLE'}</strong>
+          </div>
+          <div className="detail-row">
+            <span>KV Cache Memory</span>
+            <strong>{nativeRuntimeTelemetry?.kv?.used_bytes != null && nativeRuntimeTelemetry.kv.capacity_bytes != null
+              ? `${(nativeRuntimeTelemetry.kv.used_bytes / 1048576).toFixed(1)} / ${(nativeRuntimeTelemetry.kv.capacity_bytes / 1048576).toFixed(1)} MiB`
+              : 'NOT REPORTED'}</strong>
+          </div>
+          <div className="detail-row">
+            <span>KV Cache Cells</span>
+            <strong>{nativeRuntimeTelemetry?.kv?.occupied_cells != null && nativeRuntimeTelemetry.kv.total_cells != null
+              ? `${nativeRuntimeTelemetry.kv.occupied_cells.toLocaleString()} / ${nativeRuntimeTelemetry.kv.total_cells.toLocaleString()}`
+              : 'NOT REPORTED'}</strong>
           </div>
           <div className="detail-row">
             <span>Model Weight Memory</span>
