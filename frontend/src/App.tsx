@@ -413,7 +413,7 @@ function App() {
     'connected' | 'disconnected' | 'checking'
   >(VISUAL_ONLY_PREVIEW ? 'disconnected' : 'checking')
   const [runtimeInfo, setRuntimeInfo] = useState<RuntimeStatus | null>(null)
-  const [nativeRuntimeTelemetry, setNativeRuntimeTelemetry] = useState<{ projectId: string; sample: NativeRuntimeTelemetrySample } | null>(null)
+  const [nativeRuntimeTelemetry, setNativeRuntimeTelemetry] = useState<{ projectId: string; sample: NativeRuntimeTelemetrySample | null } | null>(null)
   const [runtimeModel, setRuntimeModel] = useState<RuntimeModelInfo | null>(null)
   const [runtimeProfile, setRuntimeProfile] = useState<'general' | 'asset' | null>(null)
   const [runtimeProfileError, setRuntimeProfileError] = useState('')
@@ -780,7 +780,7 @@ function App() {
           const samples = Array.isArray(result.samples) ? result.samples : []
           setNativeRuntimeTelemetry(samples.length
             ? { projectId: selectedProjectId, sample: samples[samples.length - 1] }
-            : { projectId: selectedProjectId, sample: null as never })
+            : { projectId: selectedProjectId, sample: null })
         }
       } catch {
         if (!cancelled) setNativeRuntimeTelemetry(null)
