@@ -897,7 +897,7 @@ mod tests {
                     active.fetch_sub(1, Ordering::SeqCst);
                     (
                         [(header::CONTENT_TYPE, "text/event-stream")],
-                        "data: {\"id_slot\":1,\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n",
+                        "data: {\"id_slot\":1,\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: {\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":3}}\n\ndata: [DONE]\n\n",
                     )
                 }
             }),
@@ -963,6 +963,13 @@ mod tests {
             .iter()
             .filter(|item| item.request_id.starts_with("active-"))
             .all(|item| item.result.is_ok()));
+        assert!(results
+            .iter()
+            .filter(|item| item.request_id.starts_with("active-"))
+            .all(|item| {
+                let stats = item.result.as_ref().unwrap();
+                stats.prompt_tokens == 10 && stats.generated_tokens == 3
+            }));
         assert_eq!(received.load(Ordering::SeqCst), 2);
         assert!(max_active.load(Ordering::SeqCst) >= 2);
         let events = sink.0.lock().unwrap_or_else(|poison| poison.into_inner());
