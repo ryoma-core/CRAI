@@ -162,6 +162,31 @@ impl RuntimeTelemetry {
         }
     }
 
+    /// Updates GPU-wide memory gauges without overwriting KV or host telemetry.
+    pub fn record_gpu_memory_observation(
+        &self,
+        used_bytes: u64,
+        total_bytes: u64,
+        free_bytes: u64,
+    ) -> bool {
+        if used_bytes > total_bytes || free_bytes > total_bytes {
+            return false;
+        }
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.device_vram_used_bytes = used_bytes;
+        state.device_vram_total_bytes = Some(total_bytes);
+        state.device_vram_free_bytes = Some(free_bytes);
+        true
+    }
+
+    /// Records only explicitly reported model-weight bytes; unknown units remain unknown.
+    pub fn record_model_weight_bytes(&self, bytes: Option<u64>) {
+        self.state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .model_weight_bytes = bytes;
+    }
+
     /// Gauges are replaced by the latest backend observation; counters are cumulative.
     pub fn record_backend(&self, observation: BackendObservation) {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
