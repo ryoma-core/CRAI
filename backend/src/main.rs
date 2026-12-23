@@ -5396,7 +5396,7 @@ async fn runtime_status(
                 );
             }
 
-            let kv_cache = if let Some(model_id) = effective_model_id {
+            let kv_cache_snapshot = if let Some(model_id) = effective_model_id {
                 if state
                     .runtime_http_adapter
                     .bind_model_endpoint(model_id, effective_url)
@@ -5414,6 +5414,23 @@ async fn runtime_status(
             } else {
                 None
             };
+            let kv_cache = kv_cache_snapshot.map_or(Value::Null, |snapshot| {
+                json!({
+                    "capacity_bytes": snapshot.capacity_bytes,
+                    "occupied_bytes_estimate": snapshot.occupied_bytes_estimate,
+                    "occupied_cells": snapshot.occupied_cells,
+                    "total_cells": snapshot.total_cells,
+                    "active_sequences": snapshot.active_sequences,
+                    "resident_sequences": snapshot.resident_sequences,
+                    "sequences": snapshot.sequences.iter().map(|sequence| json!({
+                        "sequence_id": sequence.sequence_id,
+                        "active": sequence.active,
+                        "prompt_tokens": sequence.prompt_tokens,
+                        "cached_prompt_tokens": sequence.cached_prompt_tokens,
+                        "generated_tokens": sequence.generated_tokens
+                    })).collect::<Vec<_>>()
+                })
+            });
             let telemetry = state.runtime_core.telemetry_snapshot();
             let runtime_core_telemetry = json!({
                 "completed_requests": telemetry.completed_requests,
