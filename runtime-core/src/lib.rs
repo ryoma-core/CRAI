@@ -3,8 +3,8 @@
 
 pub mod backend;
 pub mod batching;
-pub mod capability;
 pub mod budget;
+pub mod capability;
 pub mod cognitive;
 pub mod context_assembler;
 pub mod expert_cache;
@@ -37,12 +37,12 @@ pub use backend::{
     CancellationFlag, ChatMessage, ExecutionStats, GenerationEvent, GenerationRequest,
     InferenceBackend, ModelSpec, TokenSink,
 };
-pub use capability::{BackendCapabilityError, BackendCapabilityRequirements};
 pub use batching::{
     BatchAssignment, BatchCandidate, BatchPlan, BatchPlanner, BatchPlannerConfig,
     BatchPlannerError, WorkPhase,
 };
 pub use budget::{BudgetError, BudgetKind, BudgetLease, BudgetSnapshot, ResourceBudget};
+pub use capability::{BackendCapabilityError, BackendCapabilityRequirements};
 pub use cognitive::{
     CognitiveError, CognitiveFuture, CognitiveRetrievalCoordinator, CognitiveRetrievalResult,
     CognitiveWorkspace, EvidenceRecord, EvidenceSource, EvidenceSourceKind, RetrievalRequest,

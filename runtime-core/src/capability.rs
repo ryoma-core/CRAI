@@ -124,7 +124,12 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             error.missing,
-            vec!["native_execution", "streaming", "cancellation", "gpu_offload"]
+            vec![
+                "native_execution",
+                "streaming",
+                "cancellation",
+                "gpu_offload"
+            ]
         );
     }
 
