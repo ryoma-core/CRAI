@@ -283,11 +283,21 @@ pub struct EmbeddingPipelineStats {
     pub embedding_elapsed_ms: u64,
     #[serde(default)]
     pub artifact_write_elapsed_ms: u64,
+    #[serde(default)]
+    pub paused: bool,
 }
 
 pub async fn build_generation_embeddings(
     generation_dir: &Path,
     knowledge_root: &Path,
+) -> Result<EmbeddingPipelineStats, String> {
+    build_generation_embeddings_with_pause(generation_dir, knowledge_root, None).await
+}
+
+pub async fn build_generation_embeddings_with_pause(
+    generation_dir: &Path,
+    knowledge_root: &Path,
+    sync_jobs: Option<crate::knowledge_sync_job::SyncJobManager>,
 ) -> Result<EmbeddingPipelineStats, String> {
     let base_url = std::env::var("CRAI_EMBEDDING_URL").ok();
     let model_id = std::env::var("CRAI_EMBEDDING_MODEL").ok();
@@ -303,6 +313,7 @@ pub async fn build_generation_embeddings(
             cache_restore_elapsed_ms: 0,
             embedding_elapsed_ms: 0,
             artifact_write_elapsed_ms: 0,
+            paused: false,
         });
     };
 
@@ -452,6 +463,21 @@ pub async fn build_generation_embeddings(
             generated_embeddings += completed;
             batch.clear();
             batch_memory_bytes = 0;
+            if sync_jobs.as_ref().is_some_and(|jobs| jobs.pause_requested()) {
+                eprintln!("Knowledge embedding pause acknowledged at durable batch boundary: batches={}, generated_vectors={}", batch_number, generated_embeddings);
+            return Ok(EmbeddingPipelineStats {
+                enabled: true,
+                model_id: Some(model_id.clone()),
+                total_chunks,
+                reused_embeddings,
+                generated_embeddings,
+                checkpoint_restored_embeddings: checkpoint_count,
+                cache_restore_elapsed_ms,
+                embedding_elapsed_ms: embedding_started.elapsed().as_millis() as u64,
+                artifact_write_elapsed_ms: 0,
+                paused: true,
+            });
+            }
         }
         batch_memory_bytes = batch_memory_bytes.saturating_add(chunk_bytes);
         batch.push(chunk);
@@ -500,6 +526,21 @@ pub async fn build_generation_embeddings(
             }
             batch.clear();
             batch_memory_bytes = 0;
+            if sync_jobs.as_ref().is_some_and(|jobs| jobs.pause_requested()) {
+                eprintln!("Knowledge embedding pause acknowledged at durable batch boundary: batches={}, generated_vectors={}", batch_number, generated_embeddings);
+            return Ok(EmbeddingPipelineStats {
+                enabled: true,
+                model_id: Some(model_id.clone()),
+                total_chunks,
+                reused_embeddings,
+                generated_embeddings,
+                checkpoint_restored_embeddings: checkpoint_count,
+                cache_restore_elapsed_ms,
+                embedding_elapsed_ms: embedding_started.elapsed().as_millis() as u64,
+                artifact_write_elapsed_ms: 0,
+                paused: true,
+            });
+            }
         }
     }
 
@@ -567,6 +608,7 @@ pub async fn build_generation_embeddings(
         cache_restore_elapsed_ms,
         embedding_elapsed_ms,
         artifact_write_elapsed_ms,
+        paused: false,
     })
 }
 
@@ -752,6 +794,7 @@ pub async fn build_generation_secondary_embeddings(
         cache_restore_elapsed_ms: 0,
         embedding_elapsed_ms: started.elapsed().as_millis() as u64,
         artifact_write_elapsed_ms: 0,
+        paused: false,
     }))
 }
 
