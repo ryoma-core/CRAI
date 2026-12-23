@@ -61,7 +61,7 @@ mod lock_order;
 mod memory_lifecycle;
 mod native_runtime_telemetry;
 #[cfg(windows)]
-mod native_llama_adapter;
+pub mod native_llama_adapter;
 mod navigation;
 mod patch_engine;
 mod pipeline;
