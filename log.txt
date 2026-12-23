@@ -1934,3 +1934,10 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Added a planner-level mixed-phase test asserting decode token budget accounting, reserved Prefill admission, and deferral of excess Prefill work.
 - Added equivalent Prefill initialization to the legacy single-request RuntimeCore path so the in-flight phase invariant is consistent across both dispatch APIs.
 - CI has not yet been run for this increment.
+
+
+## Prefill/Decode phase CI compile correction (2026-12-23)
+
+- Runtime Core CI run 51211064893 failed during compilation before unit tests. The new phase-tracking sink referenced `GenerationEvent` without importing it, and the legacy `run_next` in-flight initializer did not yet initialize the new phase field.
+- Added the missing `GenerationEvent` import and initialized legacy single-request dispatch as Prefill. No test or runtime behavior was inferred from the failed compile.
+- The subsequent CI run is required to validate the corrected source and the active-decode admission integration test.
