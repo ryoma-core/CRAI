@@ -5243,9 +5243,18 @@ fn runtime_model_memory_from_response(body: &Value, model_id: &str) -> Value {
 /// memory object is retained verbatim because its other fields may be estimates
 /// or use version-specific units.
 fn runtime_model_weight_bytes(memory: &Value) -> Option<u64> {
-    ["model_weights_bytes", "weights_bytes", "effective_bytes"]
+    let devices = memory.pointer("/effective/devices")?.as_array()?;
+    let mut total_bytes = 0_u64;
+    let mut device_count = 0_u64;
+    for device in devices
         .iter()
-        .find_map(|field| memory.get(*field).and_then(Value::as_u64))
+        .filter(|device| device.get("kind").and_then(Value::as_str) == Some("device"))
+    {
+        let model_bytes = device.get("model").and_then(Value::as_u64)?;
+        total_bytes = total_bytes.checked_add(model_bytes)?;
+        device_count = device_count.saturating_add(1);
+    }
+    (device_count > 0).then_some(total_bytes)
 }
 
 #[cfg(test)]
@@ -5263,14 +5272,49 @@ mod runtime_model_memory_tests {
     }
 
     #[test]
-    fn extracts_model_weight_memory_only_from_explicit_byte_fields() {
+    fn extracts_loaded_device_weight_bytes_from_llama_models_memory_shape() {
         let memory = json!({
-            "weights_bytes": 4_294_967_296_u64,
-            "effective": 4_500_000_000_u64
+            "status": "measured",
+            "effective": {
+                "devices": [
+                    {
+                        "kind": "device",
+                        "name": "CUDA0",
+                        "model": 4_294_967_296_u64,
+                        "context": 536_870_912_u64,
+                        "compute": 301_989_888_u64
+                    },
+                    {
+                        "kind": "device",
+                        "name": "CUDA1",
+                        "model": 1_073_741_824_u64,
+                        "context": 134_217_728_u64,
+                        "compute": 67_108_864_u64
+                    },
+                    {
+                        "kind": "host",
+                        "name": "Host",
+                        "model": 268_435_456_u64,
+                        "context": 0_u64,
+                        "compute": 16_777_216_u64
+                    }
+                ]
+            }
         });
-        assert_eq!(runtime_model_weight_bytes(&memory), Some(4_294_967_296));
         assert_eq!(
-            runtime_model_weight_bytes(&json!({ "effective": 4096 })),
+            runtime_model_weight_bytes(&memory),
+            Some(5_368_709_120)
+        );
+        assert_eq!(
+            runtime_model_weight_bytes(&json!({
+                "effective": { "devices": [{ "kind": "host", "model": 4096_u64 }] }
+            })),
+            None
+        );
+        assert_eq!(
+            runtime_model_weight_bytes(&json!({
+                "effective": { "devices": [{ "kind": "device" }] }
+            })),
             None
         );
     }
