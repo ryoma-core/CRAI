@@ -1984,3 +1984,10 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Replaced the speculative flat-field parser with an exact parser that sums only `model` bytes from entries whose `kind` is `device`. Host model memory is not mixed into GPU weight residency. Missing/incomplete effective device measurements remain unavailable rather than being estimated.
 - Added tests for multiple CUDA devices, host-only memory, and incomplete device measurements.
 - The previous CI-green snapshot was before this final parser refinement; a fresh full Windows CI run is required.
+
+
+## Model-weight parser CI formatting correction (2026-12-23)
+
+- Runtime Core CI run 51217444264 stopped at Backend formatting verification. Rustfmt requested a one-line `assert_eq!` for the multi-device model-weight byte test; no compilation or test execution occurred.
+- The Backend workflow applied that exact formatting correction and advanced the branch to the formatted source. The parser logic and expected 5,368,709,120-byte aggregate are unchanged.
+- A fresh Runtime Core and Backend/Elasticsearch CI run is required for the final parser revision.
