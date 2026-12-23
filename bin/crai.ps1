@@ -174,7 +174,47 @@ function Stop-CraiServices {
             $terminalStatuses = @('completed', 'failed', 'paused', 'interrupted', 'cancelled', 'canceled')
             # Fail closed for unknown, queued, starting, or running states.
             # A status API outage is already rejected by Get-CraiSyncJob.
-            if ($syncStatus -notin $terminalStatuses) {
+            if ($syncStatus -eq 'running') {
+                # Stop is a cooperative lifecycle operation: request a pause and
+                # wait for the backend to reach its next safe stage boundary.
+                # In particular, an active Embedding batch is allowed to finish
+                # and persist its checkpoint before services are stopped.
+                Write-Host "[CRAI] Requesting cooperative Knowledge Sync pause for job $($job.job_id) (stage=$($job.stage))..." -ForegroundColor Yellow
+                try {
+                    $pauseResult = Invoke-RestMethod -Method Post -Uri ($BackendUrl.TrimEnd('/') + '/api/knowledge/sync/pause') -TimeoutSec 15 -ErrorAction Stop
+                    if ($pauseResult.success -eq $false) {
+                        throw "Backend rejected the pause request."
+                    }
+                } catch {
+                    throw "Could not request a safe Knowledge Sync pause. Services remain online. $($_.Exception.Message)"
+                }
+
+                $pauseDeadline = [DateTime]::UtcNow.AddMinutes(30)
+                do {
+                    Start-Sleep -Seconds 2
+                    $job = Get-CraiSyncJob
+                    if (-not $job) {
+                        throw "Knowledge Sync state disappeared while waiting for pause. Services remain online."
+                    }
+                    $syncStatus = [string]$job.status
+                    Write-Host ("[CRAI] Waiting for Sync safe boundary: {0} / {1}" -f $syncStatus, $job.stage) -ForegroundColor DarkGray
+                    if ($syncStatus -in @('paused', 'interrupted', 'completed', 'failed')) {
+                        break
+                    }
+                    if ([DateTime]::UtcNow -ge $pauseDeadline) {
+                        throw "Timed out waiting for Knowledge Sync to pause at a safe boundary. Job=$($job.job_id), stage=$($job.stage). Services remain online; retry 'crai stop' after checking 'crai status'."
+                    }
+                } while ($true)
+
+                if ($syncStatus -eq 'failed') {
+                    throw "Knowledge Sync entered failed state while stopping: $($job.last_error). Services remain online for inspection."
+                }
+                if ($syncStatus -eq 'completed') {
+                    Write-Host "[CRAI] Knowledge Sync completed while the stop request was waiting." -ForegroundColor Green
+                } else {
+                    Write-Host "[CRAI] Knowledge Sync reached safe state '$syncStatus'. Proceeding with service shutdown." -ForegroundColor Green
+                }
+            } elseif ($syncStatus -notin $terminalStatuses) {
                 throw "Knowledge Sync job $($job.job_id) is in non-terminal state '$syncStatus' at stage '$($job.stage)'. Stop refused to protect active or uncertain Knowledge writes."
             }
         }
