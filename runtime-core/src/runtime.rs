@@ -6,8 +6,8 @@ use std::{
 use crate::{
     backend::{
         BackendCapabilities, BackendError, BackendKind, BackendKvCacheSnapshot,
-        BatchGenerationRequest, BatchTokenSink, CancellationFlag, ExecutionStats,
-        GenerationEvent, GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
+        BatchGenerationRequest, BatchTokenSink, CancellationFlag, ExecutionStats, GenerationEvent,
+        GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
     },
     batching::{BatchCandidate, BatchPlanner, WorkPhase},
     budget::ResourceBudget,
@@ -1764,7 +1764,10 @@ mod tests {
         let mut context = Context::from_waker(Waker::noop());
         assert!(matches!(active.as_mut().poll(&mut context), Poll::Pending));
         {
-            let state = runtime.gate.lock().unwrap_or_else(|poison| poison.into_inner());
+            let state = runtime
+                .gate
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner());
             assert!(state
                 .in_flight
                 .values()
@@ -1778,7 +1781,13 @@ mod tests {
         }
         let mut next = Box::pin(runtime.run_batch(&sink));
         assert!(matches!(next.as_mut().poll(&mut context), Poll::Pending));
-        assert_eq!(flags.lock().unwrap_or_else(|poison| poison.into_inner()).len(), 3);
+        assert_eq!(
+            flags
+                .lock()
+                .unwrap_or_else(|poison| poison.into_inner())
+                .len(),
+            3
+        );
         assert_eq!(runtime.snapshot().pending_requests, 1);
         drop(next);
         drop(active);
