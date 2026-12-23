@@ -5269,7 +5269,10 @@ mod runtime_model_memory_tests {
             "effective": 4_500_000_000
         });
         assert_eq!(runtime_model_weight_bytes(&memory), Some(4_294_967_296));
-        assert_eq!(runtime_model_weight_bytes(&json!({ "effective": 4096 })), None);
+        assert_eq!(
+            runtime_model_weight_bytes(&json!({ "effective": 4096 })),
+            None
+        );
     }
 
     #[test]
@@ -5380,7 +5383,9 @@ async fn runtime_status(
             let model_weight_bytes = model_memory
                 .get("model_weight_bytes")
                 .and_then(Value::as_u64);
-            state.runtime_core.record_model_weight_bytes(model_weight_bytes);
+            state
+                .runtime_core
+                .record_model_weight_bytes(model_weight_bytes);
             if let Some(gpu) = gpu_memory {
                 let _ = state.runtime_core.record_gpu_memory_observation(
                     gpu.used_mib.saturating_mul(1024 * 1024),
@@ -5448,15 +5453,17 @@ async fn runtime_status(
             });
             let gpu_memory_json = gpu_memory.map_or_else(
                 || json!({ "status": "unavailable", "source": "nvidia-smi" }),
-                |gpu| json!({
-                    "status": "reported",
-                    "source": "nvidia-smi",
-                    "gpu_count": gpu.gpu_count,
-                    "total_bytes": gpu.total_mib.saturating_mul(1024 * 1024),
-                    "used_bytes": gpu.used_mib.saturating_mul(1024 * 1024),
-                    "free_bytes": gpu.free_mib.saturating_mul(1024 * 1024),
-                    "minimum_device_free_bytes": gpu.min_free_mib.saturating_mul(1024 * 1024)
-                }),
+                |gpu| {
+                    json!({
+                        "status": "reported",
+                        "source": "nvidia-smi",
+                        "gpu_count": gpu.gpu_count,
+                        "total_bytes": gpu.total_mib.saturating_mul(1024 * 1024),
+                        "used_bytes": gpu.used_mib.saturating_mul(1024 * 1024),
+                        "free_bytes": gpu.free_mib.saturating_mul(1024 * 1024),
+                        "minimum_device_free_bytes": gpu.min_free_mib.saturating_mul(1024 * 1024)
+                    })
+                },
             );
 
             Ok(Json(json!({
