@@ -644,6 +644,9 @@ impl InferenceBackend for LlamaCppHttpAdapter {
             payload["max_tokens"] = json!(request.max_new_tokens);
             payload["temperature"] = json!(request.temperature);
             payload["stream"] = json!(true);
+            // Request the final usage event so RuntimeCore can calculate actual
+            // generated-token throughput instead of inferring token counts from text chunks.
+            payload["stream_options"] = json!({ "include_usage": true });
             // llama.cpp owns the physical KV cells and reuses matching prompt prefixes.
             payload["cache_prompt"] = json!(true);
             let response = self
