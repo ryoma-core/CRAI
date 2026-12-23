@@ -5263,6 +5263,16 @@ mod runtime_model_memory_tests {
     }
 
     #[test]
+    fn extracts_model_weight_memory_only_from_explicit_byte_fields() {
+        let memory = json!({
+            "weights_bytes": 4_294_967_296,
+            "effective": 4_500_000_000
+        });
+        assert_eq!(runtime_model_weight_bytes(&memory), Some(4_294_967_296));
+        assert_eq!(runtime_model_weight_bytes(&json!({ "effective": 4096 })), None);
+    }
+
+    #[test]
     fn reports_unsupported_memory_field_without_fabricating_usage() {
         let body = json!({ "data": [{ "id": "qwen.gguf" }] });
         let result = runtime_model_memory_from_response(&body, "qwen.gguf");
