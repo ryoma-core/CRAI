@@ -59,9 +59,9 @@ mod knowledge_sync_job;
 pub mod llama_cpp_adapter;
 mod lock_order;
 mod memory_lifecycle;
-mod native_runtime_telemetry;
 #[cfg(windows)]
 pub mod native_llama_adapter;
+mod native_runtime_telemetry;
 mod navigation;
 mod patch_engine;
 mod pipeline;

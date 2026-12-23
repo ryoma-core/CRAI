@@ -20,8 +20,17 @@ type ContextFreeFn = unsafe extern "C" fn(*mut c_void);
 type TokenCallback = unsafe extern "C" fn(*const c_char, u32, *mut c_void) -> i32;
 type CancelCallback = unsafe extern "C" fn(*mut c_void) -> i32;
 type GenerateFn = unsafe extern "C" fn(
-    *mut c_void, *const c_char, u32, *mut c_char, u32,
-    *mut u32, *mut u32, *mut u32, Option<TokenCallback>, Option<CancelCallback>, *mut c_void,
+    *mut c_void,
+    *const c_char,
+    u32,
+    *mut c_char,
+    u32,
+    *mut u32,
+    *mut u32,
+    *mut u32,
+    Option<TokenCallback>,
+    Option<CancelCallback>,
+    *mut c_void,
 ) -> i32;
 
 #[link(name = "Kernel32")]
@@ -43,7 +52,9 @@ unsafe impl Send for NativeApi {}
 unsafe impl Sync for NativeApi {}
 impl Drop for NativeApi {
     fn drop(&mut self) {
-        unsafe { let _ = FreeLibrary(self.module); }
+        unsafe {
+            let _ = FreeLibrary(self.module);
+        }
     }
 }
 
@@ -63,14 +74,20 @@ impl NativeApi {
         let wide = path.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
         let module = unsafe { LoadLibraryW(wide.as_ptr()) };
         if module.is_null() {
-            return Err(BackendError::new(format!("failed to load CRAI llama bridge: {path}")));
+            return Err(BackendError::new(format!(
+                "failed to load CRAI llama bridge: {path}"
+            )));
         }
         let loaded = unsafe {
             (|| {
                 let version: VersionFn = symbol(module, b"crai_llama_bridge_version\0")?;
                 let version_ptr = version();
-                if version_ptr.is_null() || CStr::from_ptr(version_ptr).to_bytes() != b"crai-llama-bridge/1" {
-                    return Err(BackendError::new("unsupported CRAI llama bridge ABI version"));
+                if version_ptr.is_null()
+                    || CStr::from_ptr(version_ptr).to_bytes() != b"crai-llama-bridge/1"
+                {
+                    return Err(BackendError::new(
+                        "unsupported CRAI llama bridge ABI version",
+                    ));
                 }
                 Ok(Self {
                     module,
@@ -85,7 +102,9 @@ impl NativeApi {
         match loaded {
             Ok(api) => Ok(Arc::new(api)),
             Err(error) => {
-                unsafe { let _ = FreeLibrary(module); }
+                unsafe {
+                    let _ = FreeLibrary(module);
+                }
                 Err(error)
             }
         }
@@ -111,14 +130,24 @@ struct GenerationCallbackContext<'a> {
 }
 unsafe extern "C" fn on_native_token(data: *const c_char, len: u32, user_data: *mut c_void) -> i32 {
     let context = &mut *user_data.cast::<GenerationCallbackContext<'_>>();
-    if data.is_null() { return -1; }
+    if data.is_null() {
+        return -1;
+    }
     let bytes = std::slice::from_raw_parts(data.cast::<u8>(), len as usize);
     match std::str::from_utf8(bytes) {
         Ok(token) => match context.sink.push(GenerationEvent::Token(token.to_owned())) {
             Ok(()) => 0,
-            Err(error) => { context.error = Some(error); -1 }
+            Err(error) => {
+                context.error = Some(error);
+                -1
+            }
         },
-        Err(error) => { context.error = Some(BackendError::new(format!("native token was not UTF-8: {error}"))); -1 }
+        Err(error) => {
+            context.error = Some(BackendError::new(format!(
+                "native token was not UTF-8: {error}"
+            )));
+            -1
+        }
     }
 }
 unsafe extern "C" fn native_cancelled(user_data: *mut c_void) -> i32 {
@@ -143,7 +172,9 @@ impl NativeLlamaCppAdapter {
         threads: i32,
     ) -> Result<Self, BackendError> {
         if threads <= 0 {
-            return Err(BackendError::new("native llama.cpp thread count must be positive"));
+            return Err(BackendError::new(
+                "native llama.cpp thread count must be positive",
+            ));
         }
         Ok(Self {
             api: NativeApi::open(bridge_dll.as_ref())?,
@@ -163,39 +194,68 @@ impl NativeLlamaCppAdapter {
     ) -> Result<ExecutionStats, BackendError> {
         request.validate()?;
         if cancellation.is_cancelled() {
-            return Err(BackendError::new("generation cancelled before native execution"));
+            return Err(BackendError::new(
+                "generation cancelled before native execution",
+            ));
         }
         let prompt = if request.messages.is_empty() {
             request.prompt.clone()
         } else {
-            request.messages.iter().map(|m| format!("{}: {}", m.role, m.content)).collect::<Vec<_>>().join("\n")
+            request
+                .messages
+                .iter()
+                .map(|m| format!("{}: {}", m.role, m.content))
+                .collect::<Vec<_>>()
+                .join("\n")
         };
-        let prompt = CString::new(prompt).map_err(|_| BackendError::new("native prompt contains an interior NUL byte"))?;
-        let mut models = self.models.lock().map_err(|_| BackendError::new("native model registry lock poisoned"))?;
-        let loaded = models.get_mut(model_id).ok_or_else(|| BackendError::new(format!("native model is not loaded: {model_id}")))?;
+        let prompt = CString::new(prompt)
+            .map_err(|_| BackendError::new("native prompt contains an interior NUL byte"))?;
+        let mut models = self
+            .models
+            .lock()
+            .map_err(|_| BackendError::new("native model registry lock poisoned"))?;
+        let loaded = models
+            .get_mut(model_id)
+            .ok_or_else(|| BackendError::new(format!("native model is not loaded: {model_id}")))?;
         let mut output = vec![0_i8; self.output_capacity];
         let (mut bytes, mut prompt_tokens, mut generated_tokens) = (0_u32, 0_u32, 0_u32);
         let started = Instant::now();
-        let mut callback_context = GenerationCallbackContext { sink, cancellation: &cancellation, error: None };
+        let mut callback_context = GenerationCallbackContext {
+            sink,
+            cancellation: &cancellation,
+            error: None,
+        };
         let status = unsafe {
             (self.api.generate)(
-                loaded.context, prompt.as_ptr(), request.max_new_tokens,
-                output.as_mut_ptr(), output.len() as u32,
-                &mut bytes, &mut prompt_tokens, &mut generated_tokens,
-                Some(on_native_token), Some(native_cancelled),
+                loaded.context,
+                prompt.as_ptr(),
+                request.max_new_tokens,
+                output.as_mut_ptr(),
+                output.len() as u32,
+                &mut bytes,
+                &mut prompt_tokens,
+                &mut generated_tokens,
+                Some(on_native_token),
+                Some(native_cancelled),
                 (&mut callback_context as *mut GenerationCallbackContext<'_>).cast(),
             )
         };
-        if let Some(error) = callback_context.error { return Err(error); }
+        if let Some(error) = callback_context.error {
+            return Err(error);
+        }
         let elapsed = started.elapsed();
         if status == 1 && cancellation.is_cancelled() {
             return Err(BackendError::new("native generation cancelled"));
         }
         if status != 0 {
-            return Err(BackendError::new(format!("native llama generation failed with bridge status {status}")));
+            return Err(BackendError::new(format!(
+                "native llama generation failed with bridge status {status}"
+            )));
         }
         if cancellation.is_cancelled() {
-            return Err(BackendError::new("generation cancellation arrived after native decode completed"));
+            return Err(BackendError::new(
+                "generation cancellation arrived after native decode completed",
+            ));
         }
         callback_context.sink.push(GenerationEvent::Finished)?;
         Ok(ExecutionStats {
@@ -225,50 +285,104 @@ impl Drop for NativeLlamaCppAdapter {
 }
 
 impl InferenceBackend for NativeLlamaCppAdapter {
-    fn kind(&self) -> BackendKind { BackendKind::Native }
+    fn kind(&self) -> BackendKind {
+        BackendKind::Native
+    }
     fn capabilities(&self) -> BackendCapabilities {
         // Token callbacks are synchronous and cancellation is polled between decode steps.
-        BackendCapabilities { streaming: true, cancellation: true, gpu_offload: self.gpu_layers != 0, ..Default::default() }
+        BackendCapabilities {
+            streaming: true,
+            cancellation: true,
+            gpu_offload: self.gpu_layers != 0,
+            ..Default::default()
+        }
     }
     fn load<'a>(&'a self, model: &'a ModelSpec) -> BackendFuture<'a, ()> {
         Box::pin(async move {
             model.validate()?;
-            let path = CString::new(model.model_path.as_str()).map_err(|_| BackendError::new("model path contains an interior NUL byte"))?;
+            let path = CString::new(model.model_path.as_str())
+                .map_err(|_| BackendError::new("model path contains an interior NUL byte"))?;
             let native_model = unsafe { (self.api.model_load)(path.as_ptr(), self.gpu_layers) };
-            if native_model.is_null() { return Err(BackendError::new("llama.cpp failed to load native model")); }
-            let context = unsafe { (self.api.context_create)(native_model, model.context_tokens, self.threads) };
+            if native_model.is_null() {
+                return Err(BackendError::new("llama.cpp failed to load native model"));
+            }
+            let context = unsafe {
+                (self.api.context_create)(native_model, model.context_tokens, self.threads)
+            };
             if context.is_null() {
-                unsafe { (self.api.model_free)(native_model); }
-                return Err(BackendError::new("llama.cpp failed to create native context"));
+                unsafe {
+                    (self.api.model_free)(native_model);
+                }
+                return Err(BackendError::new(
+                    "llama.cpp failed to create native context",
+                ));
             }
-            let mut models = self.models.lock().map_err(|_| BackendError::new("native model registry lock poisoned"))?;
+            let mut models = self
+                .models
+                .lock()
+                .map_err(|_| BackendError::new("native model registry lock poisoned"))?;
             if models.contains_key(&model.model_id) {
-                unsafe { (self.api.context_free)(context); (self.api.model_free)(native_model); }
-                return Err(BackendError::new(format!("native model is already loaded: {}", model.model_id)));
+                unsafe {
+                    (self.api.context_free)(context);
+                    (self.api.model_free)(native_model);
+                }
+                return Err(BackendError::new(format!(
+                    "native model is already loaded: {}",
+                    model.model_id
+                )));
             }
-            models.insert(model.model_id.clone(), LoadedModel { model: native_model, context });
+            models.insert(
+                model.model_id.clone(),
+                LoadedModel {
+                    model: native_model,
+                    context,
+                },
+            );
             Ok(())
         })
     }
     fn unload<'a>(&'a self, model_id: &'a str) -> BackendFuture<'a, ()> {
         Box::pin(async move {
-            let mut models = self.models.lock().map_err(|_| BackendError::new("native model registry lock poisoned"))?;
+            let mut models = self
+                .models
+                .lock()
+                .map_err(|_| BackendError::new("native model registry lock poisoned"))?;
             if let Some(mut loaded) = models.remove(model_id) {
-                unsafe { (self.api.context_free)(loaded.context); (self.api.model_free)(loaded.model); }
+                unsafe {
+                    (self.api.context_free)(loaded.context);
+                    (self.api.model_free)(loaded.model);
+                }
                 loaded.context = ptr::null_mut();
                 loaded.model = ptr::null_mut();
             }
             Ok(())
         })
     }
-    fn generate<'a>(&'a self, request: GenerationRequest, cancellation: CancellationFlag, sink: &'a mut dyn TokenSink) -> BackendFuture<'a, ExecutionStats> {
+    fn generate<'a>(
+        &'a self,
+        request: GenerationRequest,
+        cancellation: CancellationFlag,
+        sink: &'a mut dyn TokenSink,
+    ) -> BackendFuture<'a, ExecutionStats> {
         Box::pin(async move {
-            let model_id = self.models.lock().map_err(|_| BackendError::new("native model registry lock poisoned"))?
-                .keys().next().cloned().ok_or_else(|| BackendError::new("no native model is loaded"))?;
+            let model_id = self
+                .models
+                .lock()
+                .map_err(|_| BackendError::new("native model registry lock poisoned"))?
+                .keys()
+                .next()
+                .cloned()
+                .ok_or_else(|| BackendError::new("no native model is loaded"))?;
             self.generate_inner(&model_id, request, cancellation, sink)
         })
     }
-    fn generate_for_model<'a>(&'a self, model_id: &'a str, request: GenerationRequest, cancellation: CancellationFlag, sink: &'a mut dyn TokenSink) -> BackendFuture<'a, ExecutionStats> {
+    fn generate_for_model<'a>(
+        &'a self,
+        model_id: &'a str,
+        request: GenerationRequest,
+        cancellation: CancellationFlag,
+        sink: &'a mut dyn TokenSink,
+    ) -> BackendFuture<'a, ExecutionStats> {
         Box::pin(async move { self.generate_inner(model_id, request, cancellation, sink) })
     }
 }
