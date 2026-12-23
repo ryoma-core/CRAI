@@ -3,12 +3,10 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-use crate::{
-    backend::{
-        BackendCapabilities, BackendError, BackendFuture, BackendKind, BackendKvCacheSnapshot,
-        BatchGenerationRequest, BatchGenerationResult, BatchTokenSink, CancellationFlag,
-        ExecutionStats, GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
-    },
+use crate::backend::{
+    BackendCapabilities, BackendError, BackendFuture, BackendKind, BackendKvCacheSnapshot,
+    BatchGenerationRequest, BatchGenerationResult, BatchTokenSink, CancellationFlag,
+    ExecutionStats, GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
 };
 
 /// Routes each model to its owning backend while retaining a fallback backend.
@@ -153,7 +151,10 @@ impl InferenceBackend for BackendRouter {
                                 item.request,
                                 context,
                                 item.cancellation,
-                                &mut BatchTokenBridge { request_id: &request_id, sink: &bridge },
+                                &mut BatchTokenBridge {
+                                    request_id: &request_id,
+                                    sink: &bridge,
+                                },
                             )
                             .await
                     }
@@ -188,11 +189,7 @@ impl InferenceBackend for BackendRouter {
         sequence_id: u64,
     ) -> BackendFuture<'a, u64> {
         let backend = self.backend_for_model(model_id);
-        Box::pin(async move {
-            backend
-                .evict_idle_kv_sequence(model_id, sequence_id)
-                .await
-        })
+        Box::pin(async move { backend.evict_idle_kv_sequence(model_id, sequence_id).await })
     }
 }
 
