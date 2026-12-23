@@ -323,6 +323,28 @@ impl RuntimeCore {
     pub fn backend_capabilities(&self) -> BackendCapabilities {
         self.backend.capabilities()
     }
+
+    /// Checks adapter-declared capabilities before a model is loaded or adopted.
+    /// This is a policy gate, not a substitute for probing the concrete backend.
+    pub fn validate_backend_capabilities(
+        &self,
+        requirements: crate::capability::BackendCapabilityRequirements,
+    ) -> Result<(), crate::capability::BackendCapabilityError> {
+        requirements.validate(self.backend.kind(), self.backend.capabilities())
+    }
+
+    /// Loads a model only after the selected backend satisfies the requested
+    /// execution contract. Existing callers can keep using load_model when no
+    /// additional capability policy is required.
+    pub async fn load_model_with_requirements(
+        &self,
+        spec: ModelSpec,
+        requirements: crate::capability::BackendCapabilityRequirements,
+    ) -> Result<ModelSnapshot, RuntimeError> {
+        self.validate_backend_capabilities(requirements)
+            .map_err(|error| RuntimeError::Backend(BackendError::new(error.to_string())))?;
+        self.load_model(spec).await
+    }
     pub fn resource_budget(&self) -> &ResourceBudget {
         &self.budget
     }
