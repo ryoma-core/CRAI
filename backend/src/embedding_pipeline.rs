@@ -1546,8 +1546,8 @@ mod tests {
 
     #[test]
     fn parses_aggregated_and_per_device_gpu_memory_without_guessing() {
-        let snapshot = parse_gpu_memory_snapshot("12288, 4096, 8192\n24576, 8192, 16384\n")
-            .unwrap();
+        let snapshot =
+            parse_gpu_memory_snapshot("12288, 4096, 8192\n24576, 8192, 16384\n").unwrap();
         assert_eq!(snapshot.gpu_count, 2);
         assert_eq!(snapshot.total_mib, 36_864);
         assert_eq!(snapshot.used_mib, 12_288);
