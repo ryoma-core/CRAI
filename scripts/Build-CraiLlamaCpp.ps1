@@ -36,13 +36,21 @@ foreach ($patch in $lock.patch_series) {
     if ($LASTEXITCODE -ne 0) { throw "Patch application failed: $($patch.path)" }
     Write-Host "Applied: $($patch.path)"
 }
+$bridgeCmake = Join-Path $repositoryRoot "third_party\crai-llama-bridge\CMakeLists.txt"
+if (-not (Test-Path -LiteralPath $bridgeCmake)) { throw "Missing CRAI native bridge CMake project: $bridgeCmake" }
+$upstreamCmake = Join-Path $sourceDirectory "CMakeLists.txt"
+$bridgeInclude = 'add_subdirectory("' + (Split-Path -Parent $bridgeCmake).Replace('\','/') + '")'
+$upstreamText = Get-Content -LiteralPath $upstreamCmake -Raw
+if (-not $upstreamText.Contains($bridgeInclude)) {
+    Add-Content -LiteralPath $upstreamCmake -Value ([Environment]::NewLine + "# CRAI pinned native C ABI bridge" + [Environment]::NewLine + $bridgeInclude + [Environment]::NewLine)
+}
 if (-not $SkipConfigure) {
     $configureArgs = @("-S", $sourceDirectory, "-B", $buildDirectory, "-G", "Visual Studio 17 2022", "-A", "x64", "-DGGML_CUDA=ON", "-DBUILD_SHARED_LIBS=$([int]$BuildNativeSharedLibraries)", "-DLLAMA_BUILD_SERVER=ON", "-DLLAMA_BUILD_TESTS=OFF", "-DLLAMA_BUILD_EXAMPLES=OFF", "-DCMAKE_BUILD_TYPE=$Configuration")
     cmake @configureArgs
     if ($LASTEXITCODE -ne 0) { throw "CMake configuration failed. Verify Visual Studio 2022 and CUDA Toolkit." }
 }
 if ($BuildNativeSharedLibraries) {
-    cmake --build $buildDirectory --config $Configuration --target llama --parallel
+    cmake --build $buildDirectory --config $Configuration --target llama crai-llama-bridge --parallel
     if ($LASTEXITCODE -ne 0) { throw "llama C API shared library build failed." }
 }
 cmake --build $buildDirectory --config $Configuration --target llama-server --parallel
