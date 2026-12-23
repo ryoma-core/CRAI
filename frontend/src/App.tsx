@@ -176,6 +176,9 @@ type RuntimeStatus = {
   runtime_url?: string
   primary_runtime_url?: string
   model?: RuntimeModelInfo | null
+  model_memory?: { status?: string; memory?: { min?: number; max?: number; effective?: number } }
+  active_sequences?: { status?: string; active_sequences?: number; total_slots?: number }
+  gpu_telemetry?: { status?: string; devices?: { index: number; utilization_percent: number; memory_used_mib: number; memory_total_mib: number; memory_free_mib: number }[] }
   runtime_profile?: {
     failover_active?: boolean
     failover_configured?: boolean
@@ -3040,6 +3043,22 @@ ${fileContext}`
             <strong>{runtimeInfo?.runtime_profile?.request_admission?.max_in_flight == null || runtimeInfo.runtime_profile.request_admission.available_slots == null
               ? 'UNKNOWN'
               : `${runtimeInfo.runtime_profile.request_admission.max_in_flight - runtimeInfo.runtime_profile.request_admission.available_slots}/${runtimeInfo.runtime_profile.request_admission.max_in_flight} IN USE`}</strong>
+          </div>
+          <div className="detail-row">
+            <span>GPU VRAM</span>
+            <strong>{runtimeInfo?.gpu_telemetry?.devices?.length ? runtimeInfo.gpu_telemetry.devices.map((gpu) => `GPU${gpu.index} ${gpu.memory_used_mib.toLocaleString()}/${gpu.memory_total_mib.toLocaleString()} MiB`).join(' · ') : 'UNAVAILABLE'}</strong>
+          </div>
+          <div className="detail-row">
+            <span>GPU Utilization</span>
+            <strong>{runtimeInfo?.gpu_telemetry?.devices?.length ? runtimeInfo.gpu_telemetry.devices.map((gpu) => `GPU${gpu.index} ${gpu.utilization_percent}%`).join(' · ') : 'UNAVAILABLE'}</strong>
+          </div>
+          <div className="detail-row">
+            <span>Active Sequences</span>
+            <strong>{runtimeInfo?.active_sequences?.status === 'reported' ? `${runtimeInfo.active_sequences.active_sequences ?? 0}/${runtimeInfo.active_sequences.total_slots ?? 0}` : 'UNAVAILABLE'}</strong>
+          </div>
+          <div className="detail-row">
+            <span>Model Weight Memory</span>
+            <strong>{runtimeInfo?.model_memory?.status === 'reported' && runtimeInfo.model_memory.memory?.effective != null ? `${(runtimeInfo.model_memory.memory.effective / 1048576).toFixed(1)} MiB` : 'NOT REPORTED'}</strong>
           </div>
           <div className="detail-row">
             <span>Queue Timeout</span>

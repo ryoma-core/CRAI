@@ -5268,6 +5268,21 @@ async fn runtime_model_memory_telemetry(
 }
 
 // Runtime Status
+async fn runtime_slots_telemetry(client: &reqwest::Client, runtime_url: &str) -> Value {
+    let url = format!("{}/slots", runtime_url.trim_end_matches('/'));
+    let response = match client.get(url).timeout(Duration::from_secs(3)).send().await {
+        Ok(r) if r.status().is_success() => r,
+        Ok(r) => return json!({"status":"unavailable","http_status":r.status().as_u16()}),
+        Err(_) => return json!({"status":"unavailable"}),
+    };
+    let body = match response.json::<Value>().await { Ok(v) => v, Err(_) => return json!({"status":"invalid_response"}) };
+    let Some(items) = body.as_array().or_else(|| body.get("slots").and_then(Value::as_array)) else {
+        return json!({"status":"unsupported_response_shape"});
+    };
+    let active = items.iter().filter(|s| s.get("is_processing").and_then(Value::as_bool).unwrap_or(false)).count();
+    json!({"status":"reported","active_sequences":active,"total_slots":items.len()})
+}
+
 async fn runtime_status(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
@@ -5319,6 +5334,11 @@ async fn runtime_status(
             let model_memory =
                 runtime_model_memory_telemetry(&state.client, effective_url, effective_model_id)
                     .await;
+            let active_sequences = runtime_slots_telemetry(&state.client, effective_url).await;
+            let gpu_telemetry = tokio::task::spawn_blocking(embedding_pipeline::query_gpu_telemetry)
+                .await.ok().flatten()
+                .map(|devices| json!({"status":"reported","devices":devices}))
+                .unwrap_or_else(|| json!({"status":"unavailable"}));
 
             Ok(Json(json!({
                 "status": "connected",
@@ -5326,6 +5346,8 @@ async fn runtime_status(
                 "primary_runtime_url": state.runtime_url,
                 "model": model,
                 "model_memory": model_memory,
+                "active_sequences": active_sequences,
+                "gpu_telemetry": gpu_telemetry,
                 "runtime_profile": runtime_profile
             })))
         }

@@ -172,6 +172,37 @@ fn vram_batch_ceiling(headroom_mib: u64) -> usize {
 
 /// Reads the minimum free memory across visible NVIDIA GPUs. nvidia-smi is
 /// bounded to two seconds so a broken driver cannot stall Knowledge Sync.
+
+/// Per-device NVIDIA telemetry. Returns None when nvidia-smi is unavailable.
+pub(crate) fn query_gpu_telemetry() -> Option<Vec<serde_json::Value>> {
+    let mut child = Command::new("nvidia-smi")
+        .args(["--query-gpu=index,utilization.gpu,memory.used,memory.total,memory.free", "--format=csv,noheader,nounits"])
+        .stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            _ => { let _ = child.kill(); let _ = child.wait(); return None; }
+        }
+    }
+    let mut output = String::new();
+    child.stdout.take()?.read_to_string(&mut output).ok()?;
+    let devices = output.lines().filter_map(|line| {
+        let f = line.split(',').map(str::trim).collect::<Vec<_>>();
+        if f.len() != 5 { return None; }
+        let index = f[0].parse::<u32>().ok()?;
+        let utilization = f[1].parse::<u64>().ok()?;
+        let used = f[2].parse::<u64>().ok()?;
+        let total = f[3].parse::<u64>().ok()?;
+        let free = f[4].parse::<u64>().ok()?;
+        if used > total || free > total { return None; }
+        Some(serde_json::json!({"index":index,"utilization_percent":utilization,"memory_used_mib":used,"memory_total_mib":total,"memory_free_mib":free}))
+    }).collect::<Vec<_>>();
+    (!devices.is_empty()).then_some(devices)
+}
+
 pub(crate) fn query_free_vram_mib() -> Option<u64> {
     let mut child = Command::new("nvidia-smi")
         .args(["--query-gpu=memory.free", "--format=csv,noheader,nounits"])
