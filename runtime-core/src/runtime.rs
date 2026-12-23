@@ -992,6 +992,7 @@ impl RuntimeCore {
                         model_id: queued.model_id.clone(),
                         request_id: queued.request.request_id.clone(),
                         cancellation: cancellation.clone(),
+                        phase: WorkPhase::Prefill,
                     },
                 );
                 guards.push(InFlightGuard {
