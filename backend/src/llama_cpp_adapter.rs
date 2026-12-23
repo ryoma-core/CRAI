@@ -1034,6 +1034,10 @@ mod tests {
                 "/v1/chat/completions",
                 post(|Json(payload): Json<Value>| async move {
                     assert_eq!(payload.get("cache_prompt").and_then(Value::as_bool), Some(true));
+                    assert_eq!(
+                        payload.pointer("/stream_options/include_usage").and_then(Value::as_bool),
+                        Some(true)
+                    );
                     (
                         [(header::CONTENT_TYPE, "text/event-stream")],
                         "data: {\"id_slot\":1,\"choices\":[{\"delta\":{\"content\":\"kv\"}}]}\n\ndata: [DONE]\n\n",
@@ -1070,6 +1074,16 @@ mod tests {
         let slots = adapter.native_slots("test-model").await.unwrap().unwrap();
         assert_eq!(slots.len(), 2);
         assert!(adapter.evict_idle_slot("test-model", 0).await.is_err());
+        let snapshot = adapter
+            .kv_cache_snapshot("test-model")
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(snapshot.capacity_bytes, 16_384);
+        assert_eq!(snapshot.occupied_bytes_estimate, 8_192);
+        assert_eq!(snapshot.active_sequences, Some(1));
+        assert_eq!(snapshot.resident_sequences, Some(2));
+        assert_eq!(snapshot.sequences.len(), 2);
 
         #[derive(Default)]
         struct Sink(Vec<GenerationEvent>);
