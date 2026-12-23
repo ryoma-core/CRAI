@@ -5275,11 +5275,24 @@ async fn runtime_slots_telemetry(client: &reqwest::Client, runtime_url: &str) ->
         Ok(r) => return json!({"status":"unavailable","http_status":r.status().as_u16()}),
         Err(_) => return json!({"status":"unavailable"}),
     };
-    let body = match response.json::<Value>().await { Ok(v) => v, Err(_) => return json!({"status":"invalid_response"}) };
-    let Some(items) = body.as_array().or_else(|| body.get("slots").and_then(Value::as_array)) else {
+    let body = match response.json::<Value>().await {
+        Ok(v) => v,
+        Err(_) => return json!({"status":"invalid_response"}),
+    };
+    let Some(items) = body
+        .as_array()
+        .or_else(|| body.get("slots").and_then(Value::as_array))
+    else {
         return json!({"status":"unsupported_response_shape"});
     };
-    let active = items.iter().filter(|s| s.get("is_processing").and_then(Value::as_bool).unwrap_or(false)).count();
+    let active = items
+        .iter()
+        .filter(|s| {
+            s.get("is_processing")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        })
+        .count();
     json!({"status":"reported","active_sequences":active,"total_slots":items.len()})
 }
 
@@ -5335,10 +5348,13 @@ async fn runtime_status(
                 runtime_model_memory_telemetry(&state.client, effective_url, effective_model_id)
                     .await;
             let active_sequences = runtime_slots_telemetry(&state.client, effective_url).await;
-            let gpu_telemetry = tokio::task::spawn_blocking(embedding_pipeline::query_gpu_telemetry)
-                .await.ok().flatten()
-                .map(|devices| json!({"status":"reported","devices":devices}))
-                .unwrap_or_else(|| json!({"status":"unavailable"}));
+            let gpu_telemetry =
+                tokio::task::spawn_blocking(embedding_pipeline::query_gpu_telemetry)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|devices| json!({"status":"reported","devices":devices}))
+                    .unwrap_or_else(|| json!({"status":"unavailable"}));
 
             Ok(Json(json!({
                 "status": "connected",
