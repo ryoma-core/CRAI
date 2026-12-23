@@ -1925,3 +1925,12 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Added tests for the first-token Prefill-to-Decode transition and for mixed active-Decode/new-Prefill planner capacity and deferral.
 - Existing independent cancellation and per-request stream routing remain unchanged.
 - Validation: CI has not yet been run for these changes. The next step is RuntimeCore tests/Clippy and Backend CI after the remaining implementation review.
+
+
+## Active Decode admission tests (2026-12-23)
+
+- Extended the pending batch backend test double to emit a first token before remaining in flight. This exercises the same observable Prefill-to-Decode transition as the real streaming adapter.
+- Added an integration test with a three-sequence planner: two active Decode requests remain in flight, one newly queued Prefill request is admitted, and the additional Prefill request remains queued. This verifies that active decode occupancy is included in subsequent RuntimeCore batch planning rather than treated as absent work.
+- Added a planner-level mixed-phase test asserting decode token budget accounting, reserved Prefill admission, and deferral of excess Prefill work.
+- Added equivalent Prefill initialization to the legacy single-request RuntimeCore path so the in-flight phase invariant is consistent across both dispatch APIs.
+- CI has not yet been run for this increment.
