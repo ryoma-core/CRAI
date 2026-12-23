@@ -565,6 +565,25 @@ pub async fn build_generation_embeddings_with_pause(
         generated_embeddings += completed;
     }
 
+    if sync_jobs.as_ref().is_some_and(|jobs| jobs.pause_requested()) {
+        eprintln!(
+            "Knowledge embedding pause acknowledged after final durable batch: batches={}, generated_vectors={}",
+            batch_number, generated_embeddings
+        );
+        return Ok(EmbeddingPipelineStats {
+            enabled: true,
+            model_id: Some(model_id.clone()),
+            total_chunks,
+            reused_embeddings,
+            generated_embeddings,
+            checkpoint_restored_embeddings: checkpoint_count,
+            cache_restore_elapsed_ms,
+            embedding_elapsed_ms: embedding_started.elapsed().as_millis() as u64,
+            artifact_write_elapsed_ms: 0,
+            paused: true,
+        });
+    }
+
     eprintln!(
         "Knowledge embedding scan complete: batches={}, total_chunks={}, generated_vectors={}, reused_vectors={}, elapsed_secs={:.1}",
         batch_number,
