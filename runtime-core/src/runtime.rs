@@ -333,6 +333,20 @@ impl RuntimeCore {
         self.telemetry.record_backend(observation);
     }
 
+    pub fn record_gpu_memory_observation(
+        &self,
+        used_bytes: u64,
+        total_bytes: u64,
+        free_bytes: u64,
+    ) -> bool {
+        self.telemetry
+            .record_gpu_memory_observation(used_bytes, total_bytes, free_bytes)
+    }
+
+    pub fn record_model_weight_bytes(&self, bytes: Option<u64>) {
+        self.telemetry.record_model_weight_bytes(bytes);
+    }
+
     /// Stores the latest physical KV allocator observation from the backend.
     pub fn record_kv_cache_observation(
         &self,
