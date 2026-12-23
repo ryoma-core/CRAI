@@ -1976,3 +1976,11 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Backend + Elasticsearch CI run 51216000696 completed successfully on `bcedf6309f41a455ff0fd593fdfb43f58e4545fd`.
 - Passed: Backend Rustfmt, Backend tests, Backend Clippy, Elasticsearch claim cleanup E2E, unresolved conflict retention E2E, and Maker-Checker Elasticsearch E2E.
 - The telemetry implementation is CI-green. Live device readings still depend on the runtime host's `nvidia-smi` availability and the deployed llama.cpp server exposing CRAI-patched `/props` plus `/slots`; model-weight bytes remain null unless the model endpoint supplies an explicitly byte-denominated field.
+
+
+## Model-weight byte extraction refinement (2026-12-23)
+
+- Checked the llama.cpp server API documentation for the `GET /models` memory payload. The loaded-model measurement is under `memory.effective.devices[]`; each device entry reports `model`, `context`, and `compute` sizes in bytes.
+- Replaced the speculative flat-field parser with an exact parser that sums only `model` bytes from entries whose `kind` is `device`. Host model memory is not mixed into GPU weight residency. Missing/incomplete effective device measurements remain unavailable rather than being estimated.
+- Added tests for multiple CUDA devices, host-only memory, and incomplete device measurements.
+- The previous CI-green snapshot was before this final parser refinement; a fresh full Windows CI run is required.
