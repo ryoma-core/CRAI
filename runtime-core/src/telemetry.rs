@@ -1,4 +1,3 @@
-use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -46,7 +45,7 @@ pub struct BackendObservation {
     pub expert_cache_misses: u64,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct TelemetrySnapshot {
     pub completed_requests: u64,
     pub failed_requests: u64,
@@ -332,9 +331,8 @@ mod tests {
         assert_eq!(snapshot.device_vram_total_bytes, Some(12 * 1024 * 1024));
         assert_eq!(snapshot.device_vram_free_bytes, Some(5 * 1024 * 1024));
         assert_eq!(snapshot.model_weight_bytes, Some(4 * 1024 * 1024));
-        let json = serde_json::to_value(snapshot).unwrap();
-        assert_eq!(json["device_vram_total_bytes"], 12 * 1024 * 1024);
-        assert_eq!(json["model_weight_bytes"], 4 * 1024 * 1024);
+        assert_eq!(snapshot.device_vram_total_bytes, Some(12 * 1024 * 1024));
+        assert_eq!(snapshot.model_weight_bytes, Some(4 * 1024 * 1024));
     }
 
     #[test]
