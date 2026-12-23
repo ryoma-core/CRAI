@@ -153,7 +153,7 @@ impl InferenceBackend for BackendRouter {
                                 item.request,
                                 context,
                                 item.cancellation,
-                                &mut BatchTokenBridge { sink: &bridge },
+                                &mut BatchTokenBridge { request_id: &request_id, sink: &bridge },
                             )
                             .await
                     }
@@ -197,10 +197,11 @@ impl InferenceBackend for BackendRouter {
 }
 
 struct BatchTokenBridge<'a> {
+    request_id: &'a str,
     sink: &'a dyn BatchTokenSink,
 }
 impl TokenSink for BatchTokenBridge<'_> {
     fn push(&mut self, event: crate::backend::GenerationEvent) -> Result<(), BackendError> {
-        self.sink.push("", event)
+        self.sink.push(self.request_id, event)
     }
 }
