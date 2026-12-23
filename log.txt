@@ -2000,3 +2000,10 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Backend + Elasticsearch CI run 51217396008 completed successfully on `cb9c1b3626dccf15643f8eabcab9c3932996e762`.
 - Passed: Backend formatting, Backend tests, Backend Clippy, and all three Elasticsearch lifecycle E2E checks.
 - The final model-weight parser uses the documented `GET /models` `memory.effective.devices[].model` byte measurements and aggregates only GPU devices. No estimated weight bytes are substituted when the loaded-model measurement is absent.
+
+
+## Clarification: earlier GPU model-weight parser CI failure and rerun (2026-12-23)
+
+- Run 51217444264 (`d56737cf`) genuinely failed at Backend formatting verification. Rustfmt wanted the multi-device byte aggregation assertion on one line. This was not dismissed as an irrelevant failure.
+- The exact formatting change was applied by the subsequent Backend workflow on `cb9c1b36`; Backend tests and Clippy plus Elasticsearch E2E passed on run 51217396008.
+- The latest branch-head Runtime Core workflow (run 51218911801, `b6d3951f`) has passed formatting, RuntimeCore tests/Clippy, and Backend compile. Backend tests are running at the time of this log entry; this run is not yet marked green.
