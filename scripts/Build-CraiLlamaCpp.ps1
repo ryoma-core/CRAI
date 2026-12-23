@@ -3,7 +3,8 @@ param(
     [string]$SourceDirectory = (Join-Path $PSScriptRoot "..\third_party\llama.cpp"),
     [string]$BuildDirectory = (Join-Path $PSScriptRoot "..\third_party\build\llama.cpp-cuda"),
     [string]$Configuration = "Release",
-    [switch]$SkipConfigure
+    [switch]$SkipConfigure,
+    [switch]$BuildNativeSharedLibraries = $true
 )
 $ErrorActionPreference = "Stop"
 $repositoryRoot = Split-Path -Parent $PSScriptRoot
@@ -36,9 +37,13 @@ foreach ($patch in $lock.patch_series) {
     Write-Host "Applied: $($patch.path)"
 }
 if (-not $SkipConfigure) {
-    $configureArgs = @("-S", $sourceDirectory, "-B", $buildDirectory, "-G", "Visual Studio 17 2022", "-A", "x64", "-DGGML_CUDA=ON", "-DLLAMA_BUILD_SERVER=ON", "-DLLAMA_BUILD_TESTS=OFF", "-DLLAMA_BUILD_EXAMPLES=OFF", "-DCMAKE_BUILD_TYPE=$Configuration")
+    $configureArgs = @("-S", $sourceDirectory, "-B", $buildDirectory, "-G", "Visual Studio 17 2022", "-A", "x64", "-DGGML_CUDA=ON", "-DBUILD_SHARED_LIBS=$([int]$BuildNativeSharedLibraries)", "-DLLAMA_BUILD_SERVER=ON", "-DLLAMA_BUILD_TESTS=OFF", "-DLLAMA_BUILD_EXAMPLES=OFF", "-DCMAKE_BUILD_TYPE=$Configuration")
     cmake @configureArgs
     if ($LASTEXITCODE -ne 0) { throw "CMake configuration failed. Verify Visual Studio 2022 and CUDA Toolkit." }
+}
+if ($BuildNativeSharedLibraries) {
+    cmake --build $buildDirectory --config $Configuration --target llama --parallel
+    if ($LASTEXITCODE -ne 0) { throw "llama C API shared library build failed." }
 }
 cmake --build $buildDirectory --config $Configuration --target llama-server --parallel
 if ($LASTEXITCODE -ne 0) { throw "llama-server build failed." }
@@ -46,4 +51,18 @@ $serverCandidates = @((Join-Path $buildDirectory "bin\$Configuration\llama-serve
 $serverPath = $serverCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 if (-not $serverPath) { throw "llama-server.exe was not found under $buildDirectory." }
 Write-Host "CRAI-instrumented llama.cpp build ready: $serverPath"
+if ($BuildNativeSharedLibraries) {
+    $nativeCandidates = @(
+        (Join-Path $buildDirectory "bin\\$Configuration\\llama.dll"),
+        (Join-Path $buildDirectory "bin\\llama.dll"),
+        (Join-Path $buildDirectory "bin\\$Configuration\\ggml.dll"),
+        (Join-Path $buildDirectory "bin\\ggml.dll")
+    )
+    $nativeLibraries = @($nativeCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -Unique)
+    if (-not ($nativeLibraries | Where-Object { [IO.Path]::GetFileName($_) -eq "llama.dll" })) {
+        throw "Native C API library llama.dll was not found. Check BUILD_SHARED_LIBS and the llama.cpp CMake output."
+    }
+    Write-Host "Native C API libraries:"
+    $nativeLibraries | ForEach-Object { Write-Host "  $_" }
+}
 Write-Host "The /props endpoint exposes crai_native_telemetry.kv when an instrumented context is active."
