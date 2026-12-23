@@ -13,14 +13,14 @@ use std::{
 };
 use tokio::io::AsyncBufReadExt;
 
-const INITIAL_EMBEDDING_BATCH_SIZE: usize = 256;
-const DEFAULT_MAX_EMBEDDING_BATCH_SIZE: usize = 512;
-const MAX_EMBEDDING_BATCH_SIZE: usize = 512;
+const INITIAL_EMBEDDING_BATCH_SIZE: usize = 384;
+const DEFAULT_MAX_EMBEDDING_BATCH_SIZE: usize = 768;
+const MAX_EMBEDDING_BATCH_SIZE: usize = 768;
 const DEFAULT_EMBEDDING_REQUEST_TIMEOUT_SECS: u64 = 300;
 const DEFAULT_EMBEDDING_MAX_ATTEMPTS: u32 = 8;
 const DEFAULT_EMBEDDING_JOB_TIMEOUT_SECS: u64 = 86_400;
-const DEFAULT_EMBEDDING_BATCH_MEMORY_MIB: u64 = 1024;
-const MAX_EMBEDDING_BATCH_MEMORY_MIB: u64 = 2048;
+const DEFAULT_EMBEDDING_BATCH_MEMORY_MIB: u64 = 1536;
+const MAX_EMBEDDING_BATCH_MEMORY_MIB: u64 = 3072;
 
 fn configured_embedding_job_timeout() -> Duration {
     let seconds = std::env::var("CRAI_EMBEDDING_JOB_TIMEOUT_SECS")
@@ -138,7 +138,7 @@ fn configured_embedding_batch_ceiling() -> usize {
                 .ok()
                 .and_then(|value| value.parse::<u64>().ok())
                 .filter(|value| (512..=8192).contains(value))
-                .unwrap_or(1024);
+                .unwrap_or(768);
             let headroom_mib = free_mib.saturating_sub(reserve_mib);
             let gpu_ceiling = vram_batch_ceiling(headroom_mib);
             let selected = configured.min(gpu_ceiling);
@@ -160,11 +160,11 @@ fn configured_embedding_batch_ceiling() -> usize {
 /// allocate/free CUDA memory or change model GPU-layer residency in the server.
 fn vram_batch_ceiling(headroom_mib: u64) -> usize {
     match headroom_mib {
-        8192.. => 512,
-        6144..=8191 => 512,
-        4096..=6143 => 384,
-        2048..=4095 => 128,
-        1024..=2047 => 64,
+        8192.. => 768,
+        6144..=8191 => 640,
+        4096..=6143 => 512,
+        2048..=4095 => 256,
+        1024..=2047 => 128,
         512..=1023 => 32,
         _ => 8,
     }
@@ -1330,11 +1330,11 @@ mod tests {
 
     #[test]
     fn gpu_vram_governor_reduces_batch_size_as_free_memory_falls() {
-        assert_eq!(vram_batch_ceiling(10_240), 512);
-        assert_eq!(vram_batch_ceiling(7_000), 384);
-        assert_eq!(vram_batch_ceiling(5_000), 256);
-        assert_eq!(vram_batch_ceiling(3_000), 128);
-        assert_eq!(vram_batch_ceiling(1_500), 64);
+        assert_eq!(vram_batch_ceiling(10_240), 768);
+        assert_eq!(vram_batch_ceiling(7_000), 640);
+        assert_eq!(vram_batch_ceiling(5_000), 512);
+        assert_eq!(vram_batch_ceiling(3_000), 256);
+        assert_eq!(vram_batch_ceiling(1_500), 128);
         assert_eq!(vram_batch_ceiling(700), 32);
         assert_eq!(vram_batch_ceiling(100), 8);
     }
