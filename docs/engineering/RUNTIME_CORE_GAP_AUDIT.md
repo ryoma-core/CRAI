@@ -121,3 +121,15 @@ Runtime Core has a substantial backend-neutral control-plane and ownership-polic
 ## Completion rule
 
 Runtime Core is production-integrated only when the concrete adapter, backend integration, real KV/transfer ownership, request/session binding, and Windows acceptance evidence all pass. Unit tests of policy modules alone do not close those gates.
+
+
+## GPU Telemetry integration (2026-12-23)
+
+- Added a bounded two-second `nvidia-smi` sampler for every visible NVIDIA device. The runtime status response reports aggregate total/used/free VRAM, GPU count, and minimum per-device free VRAM; the minimum remains the conservative value used by RuntimeManager admission budgeting.
+- RuntimeCore telemetry now stores GPU total/used/free bytes and model-weight bytes independently from KV gauges. GPU samples cannot overwrite KV occupancy or active-sequence observations.
+- The Backend runtime status endpoint now refreshes the RuntimeCore telemetry snapshot and exposes `gpu_memory`, `model_memory`, `kv_cache`, and `runtime_core_telemetry`.
+- Model-weight bytes are populated only when llama.cpp `GET /models` reports an explicitly byte-denominated field (`model_weights_bytes`, `weights_bytes`, or `effective_bytes`). The original memory payload is retained when units/semantics are version-specific; no generic numeric value is mislabeled as bytes.
+- Physical KV capacity/occupied-byte estimate/cell occupancy come from the CRAI-patched llama.cpp `/props`; active and resident sequence counts and per-slot prompt/decode observations come from `/slots`. Unsupported endpoints remain unavailable rather than producing fabricated zeroes.
+- Streaming Chat requests now ask for the final usage event using `stream_options.include_usage`. RuntimeCore's existing request observations expose TTFT, prefill throughput, and decode token throughput as EWMA metrics.
+- Added deterministic tests for multi-GPU CSV aggregation, invalid GPU samples, explicit model-weight byte extraction, isolated GPU/KV gauge updates, and adapter KV sequence snapshots/usage request payload.
+- Live telemetry still depends on the deployed llama.cpp build exposing the CRAI native telemetry patch and `--slots`; model-weight byte normalization is intentionally unavailable when the server does not provide explicit byte units.
