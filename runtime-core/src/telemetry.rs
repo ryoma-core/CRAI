@@ -60,6 +60,9 @@ pub struct TelemetrySnapshot {
     pub host_committed_bytes: u64,
     pub pinned_host_bytes: u64,
     pub device_vram_used_bytes: u64,
+    pub device_vram_total_bytes: Option<u64>,
+    pub device_vram_free_bytes: Option<u64>,
+    pub model_weight_bytes: Option<u64>,
     pub kv_host_bytes: u64,
     pub kv_device_bytes: u64,
     /// Physical KV allocator observations reported by the inference backend.
