@@ -1941,3 +1941,15 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Runtime Core CI run 51211064893 failed during compilation before unit tests. The new phase-tracking sink referenced `GenerationEvent` without importing it, and the legacy `run_next` in-flight initializer did not yet initialize the new phase field.
 - Added the missing `GenerationEvent` import and initialized legacy single-request dispatch as Prefill. No test or runtime behavior was inferred from the failed compile.
 - The subsequent CI run is required to validate the corrected source and the active-decode admission integration test.
+
+
+## GPU Telemetry implementation (2026-12-23)
+
+- Added a two-second bounded `nvidia-smi` query for per-device total/used/free VRAM. Runtime status aggregates visible-device memory and also reports the minimum per-device free value used for conservative RuntimeManager headroom.
+- Extended RuntimeCore telemetry with GPU total/used/free bytes and optional model-weight bytes. Added isolated update methods so a GPU sample does not clear existing KV allocator gauges.
+- Integrated live GPU, model memory, native KV allocator, active/resident sequence, and RuntimeCore request telemetry into `GET /api/runtime/status`.
+- KV capacity, occupied-cell count, estimated occupied bytes, and sequence details are sourced from the CRAI llama.cpp `/props` and `/slots` endpoints. Missing endpoints remain null/unavailable.
+- Model weight bytes are extracted only from explicit byte-denominated `/models` fields. The full raw model memory response remains available when the server reports values without explicit units.
+- Added `stream_options.include_usage` to Chat SSE requests so prompt/completion token counts can feed the existing TTFT and prefill/decode throughput EWMA observations.
+- Added tests for GPU CSV parsing and aggregation, invalid samples, explicit model-weight byte extraction, GPU/KV gauge isolation, and native KV sequence snapshot/usage payload handling.
+- CI has not yet been run for this telemetry increment. The full Runtime Core Windows and Backend/Elasticsearch workflows will be run after the telemetry review is complete.
