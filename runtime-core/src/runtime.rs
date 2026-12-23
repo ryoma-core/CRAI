@@ -1417,10 +1417,16 @@ mod tests {
         fn generate_batch<'a>(
             &'a self,
             requests: Vec<BatchGenerationRequest>,
-            _sink: &'a dyn BatchTokenSink,
+            sink: &'a dyn BatchTokenSink,
         ) -> BackendFuture<'a, Vec<crate::backend::BatchGenerationResult>> {
             let captured = Arc::clone(&self.0);
             Box::pin(async move {
+                for item in &requests {
+                    sink.push(
+                        &item.request.request_id,
+                        GenerationEvent::Token("first-token".into()),
+                    )?;
+                }
                 {
                     let mut flags = captured.lock().unwrap_or_else(|poison| poison.into_inner());
                     flags.extend(
@@ -1647,6 +1653,13 @@ mod tests {
             Poll::Pending
         ));
         assert_eq!(runtime.snapshot().in_flight_requests, 2);
+        {
+            let state = runtime.gate.lock().unwrap_or_else(|poison| poison.into_inner());
+            assert!(state
+                .in_flight
+                .values()
+                .all(|request| request.phase == WorkPhase::Decode));
+        }
         assert!(block_on(runtime.run_batch(&sink)).unwrap().is_empty());
         assert!(runtime.cancel(first).unwrap());
 
