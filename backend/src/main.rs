@@ -5250,7 +5250,10 @@ mod runtime_model_memory_tests {
             }
         });
         assert_eq!(effective_model_weight_bytes(&memory), None);
-        assert_eq!(effective_model_weight_bytes(&json!({"effective": null})), None);
+        assert_eq!(
+            effective_model_weight_bytes(&json!({"effective": null})),
+            None
+        );
     }
 
     #[test]
@@ -7808,33 +7811,36 @@ mod sse_instrumentation_tests {
     fn parser_ignores_comments_empty_deltas_and_done() {
         let mut buffer = Vec::new();
         assert!(!parse_sse_telemetry(&mut buffer, b": keepalive\n").first_content_delta);
-        assert!(!parse_sse_telemetry(
-            &mut buffer,
-            b"data: {\"choices\":[{\"delta\":{\"content\":\"\"}}]}\n"
-        ).first_content_delta);
+        assert!(
+            !parse_sse_telemetry(
+                &mut buffer,
+                b"data: {\"choices\":[{\"delta\":{\"content\":\"\"}}]}\n"
+            )
+            .first_content_delta
+        );
         assert!(!parse_sse_telemetry(&mut buffer, b"data: [DONE]\n").first_content_delta);
     }
 
     #[test]
     fn parser_handles_split_sse_frames_and_first_nonempty_content() {
         let mut buffer = Vec::new();
-        assert!(!parse_sse_telemetry(
-            &mut buffer,
-            b"data: {\"choices\":[{\"delta\":{\"content\":"
-        ).first_content_delta);
-        assert!(parse_sse_telemetry(
-            &mut buffer,
-            b"\"hello\"}}]}\r\n\r\n"
-        ).first_content_delta);
+        assert!(
+            !parse_sse_telemetry(&mut buffer, b"data: {\"choices\":[{\"delta\":{\"content\":")
+                .first_content_delta
+        );
+        assert!(parse_sse_telemetry(&mut buffer, b"\"hello\"}}]}\r\n\r\n").first_content_delta);
     }
 
     #[test]
     fn parser_does_not_count_reasoning_only_delta() {
         let mut buffer = Vec::new();
-        assert!(!parse_sse_telemetry(
-            &mut buffer,
-            b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking\"}}]}\n"
-        ).first_content_delta);
+        assert!(
+            !parse_sse_telemetry(
+                &mut buffer,
+                b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking\"}}]}\n"
+            )
+            .first_content_delta
+        );
     }
 
     #[test]
@@ -7842,7 +7848,7 @@ mod sse_instrumentation_tests {
         let mut buffer = Vec::new();
         let update = parse_sse_telemetry(
             &mut buffer,
-            b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":34}}\n\n"
+            b"data: {\"choices\":[],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":34}}\n\n",
         );
         assert_eq!(update.completion_tokens, Some(34));
         assert!(!update.first_content_delta);
@@ -7855,7 +7861,8 @@ mod sse_instrumentation_tests {
             parse_sse_telemetry(
                 &mut buffer,
                 b"data: {\"choices\":[],\"usage\":{\"completion_tokens\":"
-            ).completion_tokens,
+            )
+            .completion_tokens,
             None
         );
         assert_eq!(
