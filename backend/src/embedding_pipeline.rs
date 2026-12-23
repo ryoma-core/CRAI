@@ -170,6 +170,61 @@ fn vram_batch_ceiling(headroom_mib: u64) -> usize {
     }
 }
 
+/// Device-wide NVIDIA memory snapshot in MiB. Aggregate fields sum all visible
+/// GPUs; min_free_mib is retained for conservative single-device admission policy.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct GpuMemorySnapshot {
+    pub gpu_count: u64,
+    pub total_mib: u64,
+    pub used_mib: u64,
+    pub free_mib: u64,
+    pub min_free_mib: u64,
+}
+
+/// Reads total, used, and free VRAM from every visible NVIDIA GPU. Returns None
+/// when the driver/tool is unavailable or the output cannot be parsed completely.
+pub(crate) fn query_gpu_memory_snapshot() -> Option<GpuMemorySnapshot> {
+    let output = Command::new("nvidia-smi")
+        .args([
+            "--query-gpu=memory.total,memory.used,memory.free",
+            "--format=csv,noheader,nounits",
+        ])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8(output.stdout).ok()?;
+    let mut gpu_count = 0_u64;
+    let mut total_mib = 0_u64;
+    let mut used_mib = 0_u64;
+    let mut free_mib = 0_u64;
+    let mut min_free_mib = u64::MAX;
+    for line in stdout.lines().filter(|line| !line.trim().is_empty()) {
+        let values = line
+            .split(',')
+            .map(str::trim)
+            .map(str::parse::<u64>)
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?;
+        if values.len() != 3 {
+            return None;
+        }
+        total_mib = total_mib.checked_add(values[0])?;
+        used_mib = used_mib.checked_add(values[1])?;
+        free_mib = free_mib.checked_add(values[2])?;
+        min_free_mib = min_free_mib.min(values[2]);
+        gpu_count = gpu_count.saturating_add(1);
+    }
+    (gpu_count > 0).then_some(GpuMemorySnapshot {
+        gpu_count,
+        total_mib,
+        used_mib,
+        free_mib,
+        min_free_mib,
+    })
+}
+
 /// Reads the minimum free memory across visible NVIDIA GPUs. nvidia-smi is
 /// bounded to two seconds so a broken driver cannot stall Knowledge Sync.
 pub(crate) fn query_free_vram_mib() -> Option<u64> {
