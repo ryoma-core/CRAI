@@ -333,6 +333,19 @@ impl RuntimeCore {
         requirements.validate(self.backend.kind(), self.backend.capabilities())
     }
 
+    /// Checks the capabilities of the backend selected for a specific model.
+    /// This is essential when RuntimeCore is backed by BackendRouter.
+    pub fn validate_model_backend_capabilities(
+        &self,
+        model_id: &str,
+        requirements: crate::capability::BackendCapabilityRequirements,
+    ) -> Result<(), crate::capability::BackendCapabilityError> {
+        requirements.validate(
+            self.backend.kind_for_model(model_id),
+            self.backend.capabilities_for_model(model_id),
+        )
+    }
+
     /// Loads a model only after the selected backend satisfies the requested
     /// execution contract. Existing callers can keep using load_model when no
     /// additional capability policy is required.
@@ -341,7 +354,7 @@ impl RuntimeCore {
         spec: ModelSpec,
         requirements: crate::capability::BackendCapabilityRequirements,
     ) -> Result<ModelSnapshot, RuntimeError> {
-        self.validate_backend_capabilities(requirements)
+        self.validate_model_backend_capabilities(&spec.model_id, requirements)
             .map_err(|error| RuntimeError::Backend(BackendError::new(error.to_string())))?;
         self.load_model(spec).await
     }
