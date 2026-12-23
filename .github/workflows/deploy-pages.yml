@@ -45,11 +45,10 @@ jobs:
           cp frontend/dist/index.html frontend/dist/404.html
 
       - name: Configure GitHub Pages
+        # Pages must be enabled once in repository Settings > Pages with
+        # Source set to GitHub Actions. The workflow token cannot create the
+        # Pages site because that endpoint requires repository administration.
         uses: actions/configure-pages@v5
-        with:
-          # Pages must be enabled once in repository Settings > Pages with
-          # Source set to GitHub Actions. The workflow token cannot create the
-          # Pages site because that endpoint requires repository administration.
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
