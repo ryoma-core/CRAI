@@ -188,13 +188,16 @@ impl NativeLlamaCppAdapter {
         };
         if let Some(error) = callback_context.error { return Err(error); }
         let elapsed = started.elapsed();
+        if status == 1 && cancellation.is_cancelled() {
+            return Err(BackendError::new("native generation cancelled"));
+        }
         if status != 0 {
             return Err(BackendError::new(format!("native llama generation failed with bridge status {status}")));
         }
         if cancellation.is_cancelled() {
             return Err(BackendError::new("generation cancellation arrived after native decode completed"));
         }
-        sink.push(GenerationEvent::Finished)?;
+        callback_context.sink.push(GenerationEvent::Finished)?;
         Ok(ExecutionStats {
             prompt_tokens: u64::from(prompt_tokens),
             generated_tokens: u64::from(generated_tokens),
