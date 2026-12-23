@@ -13180,7 +13180,7 @@ mod execution_trace_http_contract_tests {
         pools.agent.close().await;
         let mut cleanup_result = None;
         for attempt in 0..20 {
-            match std::fs::remove_dir_all(root) {
+            match std::fs::remove_dir_all(&root) {
                 Ok(()) => {
                     cleanup_result = Some(Ok(()));
                     break;
