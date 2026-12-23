@@ -43,6 +43,7 @@ struct InFlightRequest {
     model_id: String,
     request_id: String,
     cancellation: CancellationFlag,
+    phase: WorkPhase,
 }
 
 #[derive(Default)]
@@ -170,6 +171,31 @@ pub struct RuntimeSnapshot {
     pub transfers: TransferSnapshot,
     pub kv_caches: HashMap<String, KvCacheSnapshot>,
     pub kv_prefix_caches: HashMap<String, KvPrefixCacheSnapshot>,
+}
+
+struct RuntimeBatchPhaseSink<'a> {
+    state: Arc<Mutex<RuntimeState>>,
+    downstream: &'a dyn BatchTokenSink,
+}
+
+impl BatchTokenSink for RuntimeBatchPhaseSink<'_> {
+    fn push(
+        &self,
+        request_id: &str,
+        event: GenerationEvent,
+    ) -> Result<(), BackendError> {
+        if matches!(event, GenerationEvent::Token(_)) {
+            let mut state = self.state.lock().unwrap_or_else(|poison| poison.into_inner());
+            if let Some(request) = state
+                .in_flight
+                .values_mut()
+                .find(|request| request.request_id == request_id)
+            {
+                request.phase = WorkPhase::Decode;
+            }
+        }
+        self.downstream.push(request_id, event)
+    }
 }
 
 struct InFlightGuard {
@@ -813,7 +839,7 @@ impl RuntimeCore {
         &self,
         sink: &dyn BatchTokenSink,
     ) -> Result<Vec<(ScheduledRequest, Result<ExecutionStats, RuntimeError>)>, RuntimeError> {
-        let (model_id, mut selected) = {
+        let (model_id, mut selected, active_decode_candidates) = {
             let mut state = self.gate.lock().unwrap_or_else(|p| p.into_inner());
             let available = self
                 .batch_planner
@@ -886,16 +912,31 @@ impl RuntimeCore {
             let Some(model_id) = model_id else {
                 return Ok(Vec::new());
             };
-            (model_id, selected)
+            let active_decode_candidates = state
+                .in_flight
+                .iter()
+                .filter(|(_, request)| {
+                    request.model_id == model_id && request.phase == WorkPhase::Decode
+                })
+                .map(|(ticket, request)| BatchCandidate {
+                    request_id: request.request_id.clone(),
+                    phase: WorkPhase::Decode,
+                    remaining_tokens: 1,
+                    arrival_order: ticket.value(),
+                })
+                .collect::<Vec<_>>();
+            (model_id, selected, active_decode_candidates)
         };
 
         if selected.is_empty() {
             return Ok(Vec::new());
         }
-        let candidates = selected
-            .iter()
-            .map(|(_, _, candidate)| candidate.clone())
-            .collect::<Vec<_>>();
+        let mut candidates = active_decode_candidates;
+        candidates.extend(
+            selected
+                .iter()
+                .map(|(_, _, candidate)| candidate.clone()),
+        );
         let plan = self.batch_planner.plan(&candidates)?;
         let assignments = plan
             .assignments
@@ -984,7 +1025,11 @@ impl RuntimeCore {
             return Ok(Vec::new());
         }
 
-        let backend_results = self.backend.generate_batch(dispatch, sink).await;
+        let phase_sink = RuntimeBatchPhaseSink {
+            state: self.gate.clone(),
+            downstream: sink,
+        };
+        let backend_results = self.backend.generate_batch(dispatch, &phase_sink).await;
         let backend_results = match backend_results {
             Ok(results) => results,
             Err(error) => {
@@ -1125,6 +1170,7 @@ impl RuntimeCore {
                     model_id: queued.model_id.clone(),
                     request_id: queued.request.request_id.clone(),
                     cancellation: cancellation.clone(),
+                    phase: WorkPhase::Prefill,
                 },
             );
             (scheduled, queued, cancellation, slot_lease)
