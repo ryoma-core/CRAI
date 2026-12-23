@@ -4,7 +4,7 @@ use std::{
 };
 
 use crate::backend::{
-    BackendCapabilities, BackendError, BackendFuture, BackendKind, BackendKvCacheSnapshot,
+    BackendCapabilities, BackendFuture, BackendKind, BackendKvCacheSnapshot,
     BatchGenerationRequest, BatchGenerationResult, BatchTokenSink, CancellationFlag,
     ExecutionStats, GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
 };
