@@ -76,6 +76,14 @@ impl InferenceBackend for BackendRouter {
         self.fallback.capabilities()
     }
 
+    fn capabilities_for_model(&self, model_id: &str) -> BackendCapabilities {
+        BackendRouter::capabilities_for_model(self, model_id)
+    }
+
+    fn kind_for_model(&self, model_id: &str) -> BackendKind {
+        BackendRouter::kind_for_model(self, model_id)
+    }
+
     fn load<'a>(&'a self, model: &'a ModelSpec) -> BackendFuture<'a, ()> {
         let backend = self.backend_for_model(&model.model_id);
         Box::pin(async move { backend.load(model).await })
