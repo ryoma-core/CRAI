@@ -233,6 +233,47 @@ mod tests {
     }
 
     #[test]
+    fn active_decode_sequences_leave_reserved_capacity_for_prefill() {
+        let candidates = vec![
+            BatchCandidate {
+                request_id: "decode-a".into(),
+                phase: WorkPhase::Decode,
+                remaining_tokens: 1,
+                arrival_order: 0,
+            },
+            BatchCandidate {
+                request_id: "decode-b".into(),
+                phase: WorkPhase::Decode,
+                remaining_tokens: 1,
+                arrival_order: 1,
+            },
+            BatchCandidate {
+                request_id: "prefill-a".into(),
+                phase: WorkPhase::Prefill,
+                remaining_tokens: 700,
+                arrival_order: 2,
+            },
+            BatchCandidate {
+                request_id: "prefill-b".into(),
+                phase: WorkPhase::Prefill,
+                remaining_tokens: 700,
+                arrival_order: 3,
+            },
+        ];
+        let plan = planner().plan(&candidates).unwrap();
+        assert_eq!(plan.decode_tokens, 2);
+        assert_eq!(plan.prefill_tokens, 256);
+        assert_eq!(
+            plan.assignments
+                .iter()
+                .filter(|assignment| assignment.phase == WorkPhase::Prefill)
+                .count(),
+            1
+        );
+        assert_eq!(plan.deferred_request_ids, vec!["prefill-b"]);
+    }
+
+    #[test]
     fn duplicate_ids_are_rejected() {
         let c = BatchCandidate {
             request_id: "same".into(),
