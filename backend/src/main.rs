@@ -5227,14 +5227,25 @@ fn runtime_model_memory_from_response(body: &Value, model_id: &str) -> Value {
             "status": "reported",
             "source": "llama.cpp GET /models memory field",
             "model_id": model_id,
-            "memory": memory
+            "memory": memory,
+            "model_weight_bytes": runtime_model_weight_bytes(memory)
         }),
         _ => json!({
             "status": "not_reported",
             "source": "llama.cpp GET /models",
-            "model_id": model_id
+            "model_id": model_id,
+            "model_weight_bytes": null
         }),
     }
+}
+
+/// Accept only explicitly byte-denominated weight fields. The generic llama.cpp
+/// memory object is retained verbatim because its other fields may be estimates
+/// or use version-specific units.
+fn runtime_model_weight_bytes(memory: &Value) -> Option<u64> {
+    ["model_weights_bytes", "weights_bytes", "effective_bytes"]
+        .iter()
+        .find_map(|field| memory.get(*field).and_then(Value::as_u64))
 }
 
 #[cfg(test)]
@@ -5308,9 +5319,10 @@ async fn runtime_status(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let active_profile = state.runtime_manager.active_profile().await;
-    let live_free_vram_mib = tokio::task::spawn_blocking(embedding_pipeline::query_free_vram_mib)
+    let gpu_memory = tokio::task::spawn_blocking(embedding_pipeline::query_gpu_memory_snapshot)
         .await
         .unwrap_or(None);
+    let live_free_vram_mib = gpu_memory.map(|snapshot| snapshot.min_free_mib);
     let runtime_profile = state
         .runtime_manager
         .status_json(active_profile, live_free_vram_mib);
@@ -5355,6 +5367,56 @@ async fn runtime_status(
             let model_memory =
                 runtime_model_memory_telemetry(&state.client, effective_url, effective_model_id)
                     .await;
+            let model_weight_bytes = model_memory
+                .get("model_weight_bytes")
+                .and_then(Value::as_u64);
+            if let Some(gpu) = gpu_memory {
+                state.runtime_core.record_backend_observation(
+                    crazy_ai_runtime_core::BackendObservation {
+                        device_vram_used_bytes: gpu.used_mib.saturating_mul(1024 * 1024),
+                        device_vram_total_bytes: Some(
+                            gpu.total_mib.saturating_mul(1024 * 1024),
+                        ),
+                        device_vram_free_bytes: Some(
+                            gpu.free_mib.saturating_mul(1024 * 1024),
+                        ),
+                        model_weight_bytes,
+                        ..Default::default()
+                    },
+                );
+            }
+
+            let kv_cache = if let Some(model_id) = effective_model_id {
+                if state
+                    .runtime_http_adapter
+                    .bind_model_endpoint(model_id, effective_url)
+                    .is_ok()
+                {
+                    state
+                        .runtime_core
+                        .backend_kv_cache_snapshot(model_id)
+                        .await
+                        .ok()
+                        .flatten()
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let runtime_core_telemetry = state.runtime_core.telemetry_snapshot();
+            let gpu_memory_json = gpu_memory.map_or_else(
+                || json!({ "status": "unavailable", "source": "nvidia-smi" }),
+                |gpu| json!({
+                    "status": "reported",
+                    "source": "nvidia-smi",
+                    "gpu_count": gpu.gpu_count,
+                    "total_bytes": gpu.total_mib.saturating_mul(1024 * 1024),
+                    "used_bytes": gpu.used_mib.saturating_mul(1024 * 1024),
+                    "free_bytes": gpu.free_mib.saturating_mul(1024 * 1024),
+                    "minimum_device_free_bytes": gpu.min_free_mib.saturating_mul(1024 * 1024)
+                }),
+            );
 
             Ok(Json(json!({
                 "status": "connected",
@@ -5362,6 +5424,9 @@ async fn runtime_status(
                 "primary_runtime_url": state.runtime_url,
                 "model": model,
                 "model_memory": model_memory,
+                "gpu_memory": gpu_memory_json,
+                "kv_cache": kv_cache,
+                "runtime_core_telemetry": runtime_core_telemetry,
                 "runtime_profile": runtime_profile
             })))
         }
