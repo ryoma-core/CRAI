@@ -364,6 +364,24 @@ mod tests {
     }
 
     #[test]
+    fn gpu_memory_updates_do_not_clobber_kv_gauges_and_reject_invalid_samples() {
+        let telemetry = RuntimeTelemetry::default();
+        assert!(telemetry.record_kv_cache_observation(10_000, 4_000, 4, 10, Some(2), Some(3)));
+        assert!(telemetry.record_gpu_memory_observation(8_000, 12_000, 4_000));
+        telemetry.record_model_weight_bytes(Some(3_000));
+        let snapshot = telemetry.snapshot();
+        assert_eq!(snapshot.device_vram_used_bytes, 8_000);
+        assert_eq!(snapshot.device_vram_total_bytes, Some(12_000));
+        assert_eq!(snapshot.device_vram_free_bytes, Some(4_000));
+        assert_eq!(snapshot.model_weight_bytes, Some(3_000));
+        assert_eq!(snapshot.kv_cache_capacity_bytes, 10_000);
+        assert_eq!(snapshot.kv_cache_occupied_bytes_estimate, 4_000);
+        assert_eq!(snapshot.kv_cache_active_sequences, 2);
+        assert!(!telemetry.record_gpu_memory_observation(13_000, 12_000, 0));
+        assert_eq!(telemetry.snapshot().device_vram_used_bytes, 8_000);
+    }
+
+    #[test]
     fn kv_allocator_observations_update_without_clobbering_other_gauges() {
         let telemetry = RuntimeTelemetry::default();
         telemetry.record_backend(BackendObservation {
