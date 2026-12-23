@@ -1763,8 +1763,25 @@ mod tests {
         let mut active = Box::pin(runtime.run_batch(&sink));
         let mut context = Context::from_waker(Waker::noop());
         assert!(matches!(active.as_mut().poll(&mut context), Poll::Pending));
+        {
+            let state = runtime.gate.lock().unwrap_or_else(|poison| poison.into_inner());
+            assert!(state
+                .in_flight
+                .values()
+                .all(|request| request.phase == WorkPhase::Decode));
+        }
+
+        for id in ["new-prefill-a", "new-prefill-b"] {
+            runtime
+                .submit("test-model", request(id), RequestClass::InteractiveChat)
+                .unwrap();
+        }
+        let mut next = Box::pin(runtime.run_batch(&sink));
+        assert!(matches!(next.as_mut().poll(&mut context), Poll::Pending));
+        assert_eq!(flags.lock().unwrap_or_else(|poison| poison.into_inner()).len(), 3);
+        assert_eq!(runtime.snapshot().pending_requests, 1);
+        drop(next);
         drop(active);
-        assert_eq!(runtime.snapshot().in_flight_requests, 0);
     }
 
     #[test]
