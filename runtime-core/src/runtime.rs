@@ -1663,6 +1663,7 @@ mod tests {
     #[test]
     fn first_backend_token_transitions_inflight_sequence_from_prefill_to_decode() {
         let runtime = runtime();
+        block_on(runtime.load_model(model())).unwrap();
         let ticket = runtime
             .submit(
                 "test-model",
