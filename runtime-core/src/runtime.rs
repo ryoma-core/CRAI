@@ -1661,6 +1661,59 @@ mod tests {
     }
 
     #[test]
+    fn first_backend_token_transitions_inflight_sequence_from_prefill_to_decode() {
+        let runtime = runtime();
+        let ticket = runtime
+            .submit(
+                "test-model",
+                request("phase-transition"),
+                RequestClass::InteractiveChat,
+            )
+            .unwrap();
+        let cancellation = CancellationFlag::default();
+        runtime
+            .gate
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .in_flight
+            .insert(
+                ticket,
+                InFlightRequest {
+                    model_id: "test-model".into(),
+                    request_id: "phase-transition".into(),
+                    cancellation,
+                    phase: WorkPhase::Prefill,
+                },
+            );
+
+        let downstream = BatchEventCapture::default();
+        let sink = RuntimeBatchPhaseSink {
+            state: runtime.gate.clone(),
+            downstream: &downstream,
+        };
+        sink.push(
+            "phase-transition",
+            GenerationEvent::Token("first-token".into()),
+        )
+        .unwrap();
+
+        let state = runtime.gate.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(
+            state.in_flight.get(&ticket).unwrap().phase,
+            WorkPhase::Decode
+        );
+        drop(state);
+        let events = downstream.0.lock().unwrap_or_else(|poison| poison.into_inner());
+        assert_eq!(
+            events.as_slice(),
+            &[(
+                "phase-transition".into(),
+                GenerationEvent::Token("first-token".into())
+            )]
+        );
+    }
+
+    #[test]
     fn runtime_batch_uses_scheduler_planner_and_request_scoped_events() {
         let captured = Arc::new(Mutex::new(Vec::new()));
         let runtime = RuntimeCore::new(
