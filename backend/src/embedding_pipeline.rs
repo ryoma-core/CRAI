@@ -184,17 +184,32 @@ pub(crate) struct GpuMemorySnapshot {
 /// Reads total, used, and free VRAM from every visible NVIDIA GPU. Returns None
 /// when the driver/tool is unavailable or the output cannot be parsed completely.
 pub(crate) fn query_gpu_memory_snapshot() -> Option<GpuMemorySnapshot> {
-    let output = Command::new("nvidia-smi")
+    let mut child = Command::new("nvidia-smi")
         .args([
             "--query-gpu=memory.total,memory.used,memory.free",
             "--format=csv,noheader,nounits",
         ])
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
         .ok()?;
-    if !output.status.success() {
-        return None;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
     }
-    let stdout = String::from_utf8(output.stdout).ok()?;
+    let mut stdout = String::new();
+    child.stdout.take()?.read_to_string(&mut stdout).ok()?;
     parse_gpu_memory_snapshot(&stdout)
 }
 
