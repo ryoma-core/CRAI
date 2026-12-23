@@ -5301,10 +5301,7 @@ mod runtime_model_memory_tests {
                 ]
             }
         });
-        assert_eq!(
-            runtime_model_weight_bytes(&memory),
-            Some(5_368_709_120)
-        );
+        assert_eq!(runtime_model_weight_bytes(&memory), Some(5_368_709_120));
         assert_eq!(
             runtime_model_weight_bytes(&json!({
                 "effective": { "devices": [{ "kind": "host", "model": 4096_u64 }] }
