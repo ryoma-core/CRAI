@@ -318,6 +318,26 @@ mod tests {
     }
 
     #[test]
+    fn gpu_and_model_weight_memory_gauges_are_exposed_without_estimation() {
+        let telemetry = RuntimeTelemetry::default();
+        telemetry.record_backend(BackendObservation {
+            device_vram_used_bytes: 7 * 1024 * 1024,
+            device_vram_total_bytes: Some(12 * 1024 * 1024),
+            device_vram_free_bytes: Some(5 * 1024 * 1024),
+            model_weight_bytes: Some(4 * 1024 * 1024),
+            ..Default::default()
+        });
+        let snapshot = telemetry.snapshot();
+        assert_eq!(snapshot.device_vram_used_bytes, 7 * 1024 * 1024);
+        assert_eq!(snapshot.device_vram_total_bytes, Some(12 * 1024 * 1024));
+        assert_eq!(snapshot.device_vram_free_bytes, Some(5 * 1024 * 1024));
+        assert_eq!(snapshot.model_weight_bytes, Some(4 * 1024 * 1024));
+        let json = serde_json::to_value(snapshot).unwrap();
+        assert_eq!(json["device_vram_total_bytes"], 12 * 1024 * 1024);
+        assert_eq!(json["model_weight_bytes"], 4 * 1024 * 1024);
+    }
+
+    #[test]
     fn kv_allocator_observations_update_without_clobbering_other_gauges() {
         let telemetry = RuntimeTelemetry::default();
         telemetry.record_backend(BackendObservation {
