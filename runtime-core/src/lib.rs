@@ -3,6 +3,7 @@
 
 pub mod backend;
 pub mod batching;
+pub mod capability;
 pub mod budget;
 pub mod cognitive;
 pub mod context_assembler;
@@ -36,6 +37,7 @@ pub use backend::{
     CancellationFlag, ChatMessage, ExecutionStats, GenerationEvent, GenerationRequest,
     InferenceBackend, ModelSpec, TokenSink,
 };
+pub use capability::{BackendCapabilityError, BackendCapabilityRequirements};
 pub use batching::{
     BatchAssignment, BatchCandidate, BatchPlan, BatchPlanner, BatchPlannerConfig,
     BatchPlannerError, WorkPhase,
