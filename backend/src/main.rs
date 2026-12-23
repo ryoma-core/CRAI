@@ -5414,7 +5414,28 @@ async fn runtime_status(
             } else {
                 None
             };
-            let runtime_core_telemetry = state.runtime_core.telemetry_snapshot();
+            let telemetry = state.runtime_core.telemetry_snapshot();
+            let runtime_core_telemetry = json!({
+                "completed_requests": telemetry.completed_requests,
+                "failed_requests": telemetry.failed_requests,
+                "cancelled_requests": telemetry.cancelled_requests,
+                "prompt_tokens_total": telemetry.prompt_tokens_total,
+                "generated_tokens_total": telemetry.generated_tokens_total,
+                "queue_wait_ms_ewma": telemetry.queue_wait_ms_ewma,
+                "time_to_first_token_ms_ewma": telemetry.time_to_first_token_ms_ewma,
+                "prefill_tokens_per_second_ewma": telemetry.prefill_tokens_per_second_ewma,
+                "decode_tokens_per_second_ewma": telemetry.decode_tokens_per_second_ewma,
+                "device_vram_used_bytes": telemetry.device_vram_used_bytes,
+                "device_vram_total_bytes": telemetry.device_vram_total_bytes,
+                "device_vram_free_bytes": telemetry.device_vram_free_bytes,
+                "model_weight_bytes": telemetry.model_weight_bytes,
+                "kv_cache_capacity_bytes": telemetry.kv_cache_capacity_bytes,
+                "kv_cache_occupied_bytes_estimate": telemetry.kv_cache_occupied_bytes_estimate,
+                "kv_cache_occupied_cells": telemetry.kv_cache_occupied_cells,
+                "kv_cache_total_cells": telemetry.kv_cache_total_cells,
+                "active_sequences": telemetry.kv_cache_active_sequences,
+                "resident_sequences": telemetry.kv_cache_resident_sequences
+            });
             let gpu_memory_json = gpu_memory.map_or_else(
                 || json!({ "status": "unavailable", "source": "nvidia-smi" }),
                 |gpu| json!({
