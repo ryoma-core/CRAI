@@ -253,6 +253,14 @@ impl TokenSink for BatchSinkBridge<'_> {
 pub trait InferenceBackend: Send + Sync {
     fn kind(&self) -> BackendKind;
     fn capabilities(&self) -> BackendCapabilities;
+    /// Returns the capabilities of the backend selected for a model. Routers override this.
+    fn capabilities_for_model(&self, _model_id: &str) -> BackendCapabilities {
+        self.capabilities()
+    }
+    /// Returns the kind of the backend selected for a model. Routers override this.
+    fn kind_for_model(&self, _model_id: &str) -> BackendKind {
+        self.kind()
+    }
     fn load<'a>(&'a self, model: &'a ModelSpec) -> BackendFuture<'a, ()>;
     /// Must be idempotent: success means the backend confirms the model is absent,
     /// including when a previous load/unload operation left residency uncertain.
