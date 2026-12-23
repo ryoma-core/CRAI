@@ -7767,42 +7767,63 @@ mod sse_instrumentation_tests {
     use super::*;
 
     #[test]
-    fn ttft_parser_ignores_comments_empty_deltas_and_done() {
+    fn parser_ignores_comments_empty_deltas_and_done() {
         let mut buffer = Vec::new();
-        assert!(!sse_chunk_has_first_content_delta(
+        assert!(!parse_sse_telemetry(&mut buffer, b": keepalive\\n").first_content_delta);
+        assert!(!parse_sse_telemetry(
             &mut buffer,
-            b": keepalive\n"
-        ));
-        assert!(!sse_chunk_has_first_content_delta(
-            &mut buffer,
-            b"data: {\"choices\":[{\"delta\":{\"content\":\"\"}}]}\n"
-        ));
-        assert!(!sse_chunk_has_first_content_delta(
-            &mut buffer,
-            b"data: [DONE]\n"
-        ));
+            b"data: {\\"choices\\":[{\\"delta\\":{\\"content\\":\\"\\"}}]}\\n"
+        ).first_content_delta);
+        assert!(!parse_sse_telemetry(&mut buffer, b"data: [DONE]\\n").first_content_delta);
     }
 
     #[test]
-    fn ttft_parser_handles_split_sse_frames_and_first_nonempty_content() {
+    fn parser_handles_split_sse_frames_and_first_nonempty_content() {
         let mut buffer = Vec::new();
-        assert!(!sse_chunk_has_first_content_delta(
+        assert!(!parse_sse_telemetry(
             &mut buffer,
-            b"data: {\"choices\":[{\"delta\":{\"content\":"
-        ));
-        assert!(sse_chunk_has_first_content_delta(
+            b"data: {\\"choices\\":[{\\"delta\\":{\\"content\\":"
+        ).first_content_delta);
+        assert!(parse_sse_telemetry(
             &mut buffer,
-            b"\"hello\"}}]}\r\n\r\n"
-        ));
+            b"\\"hello\\"}}]}\\r\\n\\r\\n"
+        ).first_content_delta);
     }
 
     #[test]
-    fn ttft_parser_does_not_count_reasoning_only_delta() {
+    fn parser_does_not_count_reasoning_only_delta() {
         let mut buffer = Vec::new();
-        assert!(!sse_chunk_has_first_content_delta(
+        assert!(!parse_sse_telemetry(
             &mut buffer,
-            b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"thinking\"}}]}\n"
-        ));
+            b"data: {\\"choices\\":[{\\"delta\\":{\\"reasoning_content\\":\\"thinking\\"}}]}\\n"
+        ).first_content_delta);
+    }
+
+    #[test]
+    fn parser_extracts_completion_tokens_from_usage_only_event() {
+        let mut buffer = Vec::new();
+        let update = parse_sse_telemetry(
+            &mut buffer,
+            b"data: {\\"choices\\":[],\\"usage\\":{\\"prompt_tokens\\":12,\\"completion_tokens\\":34}}\\n\\n"
+        );
+        assert_eq!(update.completion_tokens, Some(34));
+        assert!(!update.first_content_delta);
+    }
+
+    #[test]
+    fn parser_handles_usage_event_split_across_chunks() {
+        let mut buffer = Vec::new();
+        assert_eq!(
+            parse_sse_telemetry(
+                &mut buffer,
+                b"data: {\\"choices\\":[],\\"usage\\":{\\"completion_tokens\\":"
+            ).completion_tokens,
+            None
+        );
+        assert_eq!(
+            parse_sse_telemetry(&mut buffer, b"34}}\\r\\n\\r\\n").completion_tokens,
+            Some(34)
+        );
     }
 }
 
