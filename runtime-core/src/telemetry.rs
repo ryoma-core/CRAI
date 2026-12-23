@@ -1,3 +1,4 @@
+use serde::Serialize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -27,6 +28,9 @@ pub struct BackendObservation {
     pub host_committed_bytes: u64,
     pub pinned_host_bytes: u64,
     pub device_vram_used_bytes: u64,
+    pub device_vram_total_bytes: Option<u64>,
+    pub device_vram_free_bytes: Option<u64>,
+    pub model_weight_bytes: Option<u64>,
     pub kv_host_bytes: u64,
     pub kv_device_bytes: u64,
     /// Physical KV allocator observations reported by the inference backend.
@@ -42,7 +46,7 @@ pub struct BackendObservation {
     pub expert_cache_misses: u64,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
 pub struct TelemetrySnapshot {
     pub completed_requests: u64,
     pub failed_requests: u64,
@@ -163,6 +167,9 @@ impl RuntimeTelemetry {
         state.host_committed_bytes = observation.host_committed_bytes;
         state.pinned_host_bytes = observation.pinned_host_bytes;
         state.device_vram_used_bytes = observation.device_vram_used_bytes;
+        state.device_vram_total_bytes = observation.device_vram_total_bytes;
+        state.device_vram_free_bytes = observation.device_vram_free_bytes;
+        state.model_weight_bytes = observation.model_weight_bytes;
         state.kv_host_bytes = observation.kv_host_bytes;
         state.kv_device_bytes = observation.kv_device_bytes;
         state.kv_cache_capacity_bytes = observation.kv_cache_capacity_bytes;
