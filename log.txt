@@ -1967,3 +1967,12 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Backend Windows CI run 51215409499 failed while compiling the new model-weight extraction test. Two JSON fixture integer literals exceeded the default `i32` range; the production telemetry parser and RuntimeCore code were not the cause.
 - Added explicit `u64` suffixes to the 4 GiB test fixture values so serde_json receives the intended unsigned byte counts.
 - Runtime Core formatting, unit tests, and Clippy passed in run 51215439180; Backend tests must be rerun after this correction.
+
+
+## GPU Telemetry CI passed (2026-12-23)
+
+- Runtime Core Windows CI run 51216012404 completed successfully on `09fb3041ad9365fc564fd5aa01bc3fcb2c3726d9`.
+- Passed: llama.cpp patch syntax validation, KV PowerShell script parsing, RuntimeCore formatting, Backend formatting verification, RuntimeCore unit tests, RuntimeCore Clippy, Backend compile with RuntimeCore adapter, and Backend tests.
+- Backend + Elasticsearch CI run 51216000696 completed successfully on `bcedf6309f41a455ff0fd593fdfb43f58e4545fd`.
+- Passed: Backend Rustfmt, Backend tests, Backend Clippy, Elasticsearch claim cleanup E2E, unresolved conflict retention E2E, and Maker-Checker Elasticsearch E2E.
+- The telemetry implementation is CI-green. Live device readings still depend on the runtime host's `nvidia-smi` availability and the deployed llama.cpp server exposing CRAI-patched `/props` plus `/slots`; model-weight bytes remain null unless the model endpoint supplies an explicitly byte-denominated field.
