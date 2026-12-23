@@ -13156,7 +13156,31 @@ mod execution_trace_http_contract_tests {
         drop(state);
         pools.user.close().await;
         pools.agent.close().await;
-        std::fs::remove_dir_all(root).unwrap();
+        let mut cleanup_result = None;
+        for attempt in 0..20 {
+            match std::fs::remove_dir_all(root) {
+                Ok(()) => {
+                    cleanup_result = Some(Ok(()));
+                    break;
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    cleanup_result = Some(Ok(()));
+                    break;
+                }
+                Err(error) if attempt < 19 => {
+                    // Windows may release SQLite file handles just after pool.close().
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    cleanup_result = Some(Err(error));
+                }
+                Err(error) => {
+                    cleanup_result = Some(Err(error));
+                    break;
+                }
+            }
+        }
+        cleanup_result
+            .expect("temporary directory cleanup was not attempted")
+            .expect("failed to remove temporary SQLite test directory after retries");
     }
 }
 
