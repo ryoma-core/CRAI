@@ -1991,3 +1991,12 @@ No Knowledge Sync was started and no canonical Knowledge data was modified.
 - Runtime Core CI run 51217444264 stopped at Backend formatting verification. Rustfmt requested a one-line `assert_eq!` for the multi-device model-weight byte test; no compilation or test execution occurred.
 - The Backend workflow applied that exact formatting correction and advanced the branch to the formatted source. The parser logic and expected 5,368,709,120-byte aggregate are unchanged.
 - A fresh Runtime Core and Backend/Elasticsearch CI run is required for the final parser revision.
+
+
+## Final GPU Telemetry CI passed (2026-12-23)
+
+- Final Runtime Core Windows CI run 51217723470 completed successfully on `55936e95996db31584c022b7f0772b0dad10cf98`.
+- Passed: RuntimeCore formatting, Backend formatting verification, RuntimeCore unit tests, RuntimeCore Clippy, Backend compile, and Backend tests.
+- Backend + Elasticsearch CI run 51217396008 completed successfully on `cb9c1b3626dccf15643f8eabcab9c3932996e762`.
+- Passed: Backend formatting, Backend tests, Backend Clippy, and all three Elasticsearch lifecycle E2E checks.
+- The final model-weight parser uses the documented `GET /models` `memory.effective.devices[].model` byte measurements and aggregates only GPU devices. No estimated weight bytes are substituted when the loaded-model measurement is absent.
