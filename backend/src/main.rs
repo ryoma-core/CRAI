@@ -8025,6 +8025,12 @@ async fn chat(
     // Never trust a caller-supplied parent ID. Internal DAG dispatches restore
     // their correlation identity only after the persisted lease is validated.
     strip_untrusted_parent_execution_id(&mut payload);
+    let chat_trace_started = std::time::Instant::now();
+    let mut chat_trace_pre_generation_ms = 0.0_f64;
+    let mut chat_trace_runtime_admission_ms = 0.0_f64;
+    let mut chat_trace_generation_ms = 0.0_f64;
+    let mut chat_trace_verification_ms = 0.0_f64;
+    let mut chat_trace_intent_analysis_ms = 0.0_f64;
 
     // Extract the latest user message before modifying the payload.
     let user_query = payload
@@ -8638,6 +8644,7 @@ async fn chat(
             .as_ref()
             .is_some_and(|plan| plan.reasoning.complexity >= 2)
             || query_plan.decomposed;
+        let intent_analysis_started = std::time::Instant::now();
         let llm_intent_analysis = if needs_llm_intent_analysis {
             match state
                 .runtime_manager
@@ -8690,6 +8697,8 @@ async fn chat(
                 fallback_reason: None,
             }
         };
+        chat_trace_intent_analysis_ms +=
+            intent_analysis_started.elapsed().as_secs_f64() * 1000.0;
         llm_intent_analysis_metadata = Some(llm_intent_analysis.as_json());
         let mut queries = query_plan.queries.clone();
         let mut seen_queries = queries
@@ -10428,6 +10437,8 @@ async fn chat(
         cognitive_plan.retrieval_top_k
     );
 
+    chat_trace_pre_generation_ms = chat_trace_started.elapsed().as_secs_f64() * 1000.0;
+
     // Do not impose a fixed application-level completion ceiling. The
     // context-budget stage computes the maximum safe output allowance from
     // the active runtime's n_ctx and the fully assembled prompt.
@@ -10464,6 +10475,7 @@ async fn chat(
             payload["model"] = json!(architect_model);
         }
     }
+    let runtime_admission_started = std::time::Instant::now();
     let runtime_lease =
         if chat_runtime_url.trim_end_matches('/') == state.runtime_url.trim_end_matches('/') {
             Some(state.runtime_manager.lease_for_request(
@@ -10480,6 +10492,8 @@ async fn chat(
         } else {
             None
         };
+    chat_trace_runtime_admission_ms =
+        runtime_admission_started.elapsed().as_secs_f64() * 1000.0;
     if let Some(lease) = runtime_lease.as_ref() {
         lease.ensure_admission_valid().map_err(|error| (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -11063,6 +11077,7 @@ async fn chat(
         }
     }
     let llm_request_latency_ms = llm_request_started.elapsed().as_secs_f64() * 1000.0;
+    chat_trace_generation_ms = llm_request_latency_ms;
     let timings = body.get("timings");
     let prompt_ms = timings
         .and_then(|value| value.get("prompt_ms"))
@@ -11271,6 +11286,7 @@ async fn chat(
         }
     }
 
+    let verification_started = std::time::Instant::now();
     let semantic_future = verify_knowledge_answer_semantics(
         state.clone(),
         &mut body,
@@ -11296,6 +11312,7 @@ async fn chat(
     );
     assert_send_future(&answer_gate_future);
     answer_gate_future.await;
+    chat_trace_verification_ms = verification_started.elapsed().as_secs_f64() * 1000.0;
 
     // Keep the final synthesis and its validated provenance links in the
     // execution-scoped workspace. SQLite conversation/message records remain
@@ -11368,6 +11385,25 @@ async fn chat(
             );
         }
     }
+
+    let chat_trace_total_ms = chat_trace_started.elapsed().as_secs_f64() * 1000.0;
+    let prompt_tokens = body.pointer("/usage/prompt_tokens").and_then(Value::as_i64);
+    let completion_tokens = body.pointer("/usage/completion_tokens").and_then(Value::as_i64);
+    eprintln!(
+        "CRAI_CHAT_PERF request_id={} total_ms={:.2} pre_generation_ms={:.2} intent_analysis_ms={:.2} runtime_admission_ms={:.2} generation_ms={:.2} verification_ms={:.2} generation_requests={} continuation_rounds={} prompt_tokens={} completion_tokens={} decode_tps={}",
+        parent_execution_id,
+        chat_trace_total_ms,
+        chat_trace_pre_generation_ms,
+        chat_trace_intent_analysis_ms,
+        chat_trace_runtime_admission_ms,
+        chat_trace_generation_ms,
+        chat_trace_verification_ms,
+        1_u32.saturating_add(continuation_rounds),
+        continuation_rounds,
+        prompt_tokens.map(|value| value.to_string()).unwrap_or_else(|| "unknown".into()),
+        completion_tokens.map(|value| value.to_string()).unwrap_or_else(|| "unknown".into()),
+        llm_tokens_per_second.map(|value| format!("{value:.2}")).unwrap_or_else(|| "unknown".into())
+    );
 
     if let (Some(query_execution_id), Some(retrieval_run_id)) =
         (query_execution_id, retrieval_run_id)
