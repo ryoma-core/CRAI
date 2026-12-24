@@ -1918,3 +1918,16 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Restored the immediately-invoked closure in the Knowledge build lock write path and restored the closure wrapper in the invalid-UTF8 pipeline test. This preserves the existing early-return/error propagation behavior and test cleanup semantics.
 - Fix committed as 046ffd4378941f64b1a1f8a9106df0dbc71beaf6. The failed #1177 run also confirmed Frontend, Asset Agent, and Game E2E SDK jobs passed; Backend stopped at formatting/parsing.
 - Strict Clippy acceptance is still pending. Do not treat the earlier warning-tolerant CI Clippy step as strict validation.
+
+
+## Backend Clippy remediation batch 3 (2026-12-24)
+
+- Reworked test-only database persistence adapters to use native async fn signatures instead of manually returning boxed/opaque futures, addressing manual_async_fn diagnostics while preserving their argument-level test schema.
+- Removed the unused Elasticsearch response reader helper after confirming it had no call sites; the active bounded-response path remains in use elsewhere in Cognitive Workspace.
+- Removed unused ProjectListQuery/pagination and should_dispatch_next_dag_wave helpers from workspace.rs; current project/task handlers do not call these legacy helpers.
+- Removed the unused build_generation_embeddings wrapper; the pause-aware implementation remains the active embedding pipeline entry point.
+- Removed unused RuntimeBudget environment convenience wrappers; the explicit from_environment_with_live_vram_and_weights constructor remains.
+- Replaced the pipeline invalid-UTF8 test's immediately-invoked closure with direct fallible setup and assertions, keeping cleanup after the successful build and eliminating the try-not-to-call-closure lint.
+- Added narrowly scoped too_many_arguments explanations to three test-only Agent execution adapters whose arguments intentionally mirror persisted test records.
+- Corrected remaining obvious auto-deref, redundant error-mapping closure, boolean assertion, and SQL bind borrow diagnostics in the files touched by this batch.
+- Validation is pending. The previous CI #1177 failed at parsing pipeline.rs before compile; its two malformed closure boundaries were repaired in 046ffd4378941f64b1a1f8a9106df0dbc71beaf6. The next CI run must confirm formatting, compilation, tests, and release build before further changes are accepted.
