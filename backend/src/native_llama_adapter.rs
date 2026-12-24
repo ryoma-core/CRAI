@@ -112,14 +112,25 @@ impl NativeApi {
 }
 
 struct LoadedModel {
+    // Keep the DLL loaded for at least as long as its opaque handles.
+    api: Arc<NativeApi>,
     model: *mut c_void,
     context: *mut c_void,
 }
 unsafe impl Send for LoadedModel {}
 impl Drop for LoadedModel {
     fn drop(&mut self) {
-        // Context must be destroyed before its owning model.
-        // The API Arc is retained by NativeLlamaCppAdapter for the full lifetime.
+        // Destroy context before model, and model before releasing the DLL.
+        unsafe {
+            if !self.context.is_null() {
+                (self.api.context_free)(self.context);
+                self.context = ptr::null_mut();
+            }
+            if !self.model.is_null() {
+                (self.api.model_free)(self.model);
+                self.model = ptr::null_mut();
+            }
+        }
     }
 }
 
@@ -269,21 +280,6 @@ impl NativeLlamaCppAdapter {
     }
 }
 
-impl Drop for NativeLlamaCppAdapter {
-    fn drop(&mut self) {
-        if let Ok(models) = self.models.get_mut() {
-            for (_, mut loaded) in models.drain() {
-                unsafe {
-                    (self.api.context_free)(loaded.context);
-                    (self.api.model_free)(loaded.model);
-                }
-                loaded.context = ptr::null_mut();
-                loaded.model = ptr::null_mut();
-            }
-        }
-    }
-}
-
 impl InferenceBackend for NativeLlamaCppAdapter {
     fn kind(&self) -> BackendKind {
         BackendKind::Native
@@ -317,27 +313,25 @@ impl InferenceBackend for NativeLlamaCppAdapter {
                     "llama.cpp failed to create native context",
                 ));
             }
+            // Construct the RAII owner before taking the registry lock. If the
+            // lock is poisoned or the ID already exists, both native handles are
+            // still released in the correct order.
+            let loaded = LoadedModel {
+                api: Arc::clone(&self.api),
+                model: native_model,
+                context,
+            };
             let mut models = self
                 .models
                 .lock()
                 .map_err(|_| BackendError::new("native model registry lock poisoned"))?;
             if models.contains_key(&model.model_id) {
-                unsafe {
-                    (self.api.context_free)(context);
-                    (self.api.model_free)(native_model);
-                }
                 return Err(BackendError::new(format!(
                     "native model is already loaded: {}",
                     model.model_id
                 )));
             }
-            models.insert(
-                model.model_id.clone(),
-                LoadedModel {
-                    model: native_model,
-                    context,
-                },
-            );
+            models.insert(model.model_id.clone(), loaded);
             Ok(())
         })
     }
@@ -347,14 +341,9 @@ impl InferenceBackend for NativeLlamaCppAdapter {
                 .models
                 .lock()
                 .map_err(|_| BackendError::new("native model registry lock poisoned"))?;
-            if let Some(mut loaded) = models.remove(model_id) {
-                unsafe {
-                    (self.api.context_free)(loaded.context);
-                    (self.api.model_free)(loaded.model);
-                }
-                loaded.context = ptr::null_mut();
-                loaded.model = ptr::null_mut();
-            }
+            // Removing the entry drops its RAII owner, which frees context
+            // before model and retains the bridge DLL until both are released.
+            models.remove(model_id);
             Ok(())
         })
     }
