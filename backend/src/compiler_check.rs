@@ -1487,7 +1487,7 @@ async fn persist_check_result(
     duration_ms: i64,
 ) -> Result<(), sqlx::Error> {
     let mut tx_connection = pool.acquire().await?;
-    let mut tx = (&mut *tx_connection).begin().await?;
+    let mut tx = (*tx_connection).begin().await?;
 
     sqlx::query(
         "INSERT INTO compiler_checks
