@@ -3300,7 +3300,7 @@ pub async fn evaluate_memory_lifecycle_in_transaction(
     let id = Uuid::new_v4().to_string();
     let now = now_unix();
     sqlx::query("INSERT INTO cognitive_experience_lifecycle_events(id,experience_id,state,reason,evidence_json,evaluated_by,created_at_unix) VALUES(?,?,?,?,?,'crai-memory-lifecycle-policy/1',?)")
-        .bind(&id).bind(&experience_id).bind(next_state).bind(reason).bind(evidence.to_string()).bind(now)
+         .bind(&id).bind(experience_id).bind(next_state).bind(reason).bind(evidence.to_string()).bind(now)
         .execute(&mut *connection).await.map_err(|error| format!("Memory lifecycle evaluation failed: {error}"))?;
 
     Ok(json!({
@@ -3716,7 +3716,7 @@ async fn execute_fault_scenario(scenario: &str) -> Result<Value, String> {
                 .await
                 .map_err(|e| e.to_string())?;
             let mut tx_connection = pool.acquire().await.map_err(|e| e.to_string())?;
-            let mut tx = (&mut *tx_connection)
+            let mut tx = (*tx_connection)
                 .begin()
                 .await
                 .map_err(|e| e.to_string())?;
@@ -3866,7 +3866,7 @@ async fn execute_fault_scenario(scenario: &str) -> Result<Value, String> {
                 .execute(&pool).await.map_err(|e|e.to_string())?;
             let claim = json!({"status":"succeeded","passed":true,"exit_code":0,"timed_out":false,"output_limited":false,"check_id":"c1"});
             let mut tx_connection = pool.acquire().await.map_err(|e| e.to_string())?;
-            let mut tx = (&mut *tx_connection)
+            let mut tx = (*tx_connection)
                 .begin()
                 .await
                 .map_err(|e| e.to_string())?;
