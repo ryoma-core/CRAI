@@ -10753,10 +10753,8 @@ async fn chat(
             }
         };
         if !continuation_response.status().is_success() {
-            continuation_stop_reason = format!(
-                "runtime_http_{}",
-                continuation_response.status().as_u16()
-            );
+            continuation_stop_reason =
+                format!("runtime_http_{}", continuation_response.status().as_u16());
             break;
         }
         let continuation_body = match continuation_response.json::<Value>().await {
