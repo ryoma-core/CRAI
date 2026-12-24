@@ -10757,6 +10757,30 @@ async fn chat(
         });
     }
 
+    if body
+        .pointer("/choices/0/finish_reason")
+        .and_then(Value::as_str)
+        == Some("length")
+    {
+        let lifecycle_event = hook_system::dispatch_engine_event(
+            &parent_execution_id,
+            "generation_failed",
+            cognitive_plan.intent.as_str(),
+            json!({
+                "failure_stage": "continuation_limit",
+                "continuation_rounds": continuation_rounds
+            }),
+        );
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "error": "Generation remained truncated after automatic continuation",
+                "continuation_rounds": continuation_rounds,
+                "crai_hook_lifecycle": lifecycle_event
+            })),
+        ));
+    }
+
     let final_content = body
         .pointer("/choices/0/message/content")
         .and_then(Value::as_str)
