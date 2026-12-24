@@ -243,6 +243,7 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
             .timeout(Duration::from_secs(30))
             .build()
             .unwrap(),
+        chat_client: Client::new(),
         runtime_url,
         system_prompt: String::new(),
         knowledge_status: Arc::new(tokio::sync::RwLock::new("ready".to_string())),
