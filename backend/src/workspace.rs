@@ -2827,7 +2827,8 @@ pub async fn delete_archive(
     })))
 }
 
-fn should_dispatch_next_dag_wave(status: &str) -> bool {
+#[cfg(test)]
+fn should_dispatch_next_dag_wave(status: &str) {
     matches!(status, "verified" | "completed")
 }
 
