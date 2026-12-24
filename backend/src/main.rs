@@ -8030,6 +8030,8 @@ async fn chat(
     let mut chat_trace_runtime_admission_ms = 0.0_f64;
     let mut chat_trace_generation_ms = 0.0_f64;
     let mut chat_trace_verification_ms = 0.0_f64;
+    let mut chat_trace_semantic_verification_ms = 0.0_f64;
+    let mut chat_trace_answer_gate_ms = 0.0_f64;
     let mut chat_trace_intent_analysis_ms = 0.0_f64;
     let mut chat_trace_retrieval_ms = 0.0_f64;
     let mut chat_trace_context_budget_ms = 0.0_f64;
@@ -11297,6 +11299,7 @@ async fn chat(
     }
 
     let verification_started = std::time::Instant::now();
+    let semantic_verification_started = std::time::Instant::now();
     let semantic_future = verify_knowledge_answer_semantics(
         state.clone(),
         &mut body,
@@ -11307,6 +11310,9 @@ async fn chat(
     );
     assert_send_future(&semantic_future);
     semantic_future.await;
+    chat_trace_semantic_verification_ms =
+        semantic_verification_started.elapsed().as_secs_f64() * 1000.0;
+    let answer_gate_started = std::time::Instant::now();
     let answer_gate_future = enforce_answer_gate(
         state.clone(),
         &mut body,
@@ -11322,6 +11328,7 @@ async fn chat(
     );
     assert_send_future(&answer_gate_future);
     answer_gate_future.await;
+    chat_trace_answer_gate_ms = answer_gate_started.elapsed().as_secs_f64() * 1000.0;
     chat_trace_verification_ms = verification_started.elapsed().as_secs_f64() * 1000.0;
 
     // Keep the final synthesis and its validated provenance links in the
@@ -11400,7 +11407,7 @@ async fn chat(
     let prompt_tokens = body.pointer("/usage/prompt_tokens").and_then(Value::as_i64);
     let chat_trace_completion_tokens = body.pointer("/usage/completion_tokens").and_then(Value::as_i64);
     eprintln!(
-        "CRAI_CHAT_PERF request_id={} total_ms={:.2} pre_generation_ms={:.2} retrieval_ms={:.2} intent_analysis_ms={:.2} context_budget_ms={:.2} runtime_admission_ms={:.2} generation_ms={:.2} agent_ms={:.2} verification_ms={:.2} generation_requests={} continuation_rounds={} prompt_tokens={} completion_tokens={} decode_tps={}",
+        "CRAI_CHAT_PERF request_id={} total_ms={:.2} pre_generation_ms={:.2} retrieval_ms={:.2} intent_analysis_ms={:.2} context_budget_ms={:.2} runtime_admission_ms={:.2} generation_ms={:.2} agent_ms={:.2} verification_ms={:.2} semantic_verification_ms={:.2} answer_gate_ms={:.2} generation_requests={} continuation_rounds={} prompt_tokens={} completion_tokens={} decode_tps={}",
         parent_execution_id,
         chat_trace_total_ms,
         chat_trace_pre_generation_ms,
@@ -11411,6 +11418,8 @@ async fn chat(
         chat_trace_generation_ms,
         chat_trace_agent_ms,
         chat_trace_verification_ms,
+        chat_trace_semantic_verification_ms,
+        chat_trace_answer_gate_ms,
         1_u32.saturating_add(continuation_rounds),
         continuation_rounds,
         prompt_tokens.map(|value| value.to_string()).unwrap_or_else(|| "unknown".into()),
