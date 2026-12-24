@@ -47,7 +47,9 @@ async fn read_json_response_limited(
         .content_length()
         .is_some_and(|length| length > max_bytes as u64)
     {
-        return Err(format!("{context} response exceeds the {max_bytes}-byte limit"));
+        return Err(format!(
+            "{context} response exceeds the {max_bytes}-byte limit"
+        ));
     }
 
     let mut body = BytesMut::new();
@@ -57,7 +59,9 @@ async fn read_json_response_limited(
         .map_err(|error| format!("{context} response read failed: {error}"))?
     {
         if body.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(format!("{context} response exceeds the {max_bytes}-byte limit"));
+            return Err(format!(
+                "{context} response exceeds the {max_bytes}-byte limit"
+            ));
         }
         body.extend_from_slice(&chunk);
     }
