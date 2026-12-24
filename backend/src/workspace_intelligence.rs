@@ -455,145 +455,6 @@ pub async fn analyze_impact(
     })))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dependency_file_resolution_handles_cpp_import_and_rust_module_paths() {
-        let paths = BTreeSet::from([
-            "src/lib.rs".to_string(),
-            "src/engine.rs".to_string(),
-            "src/engine/audio.rs".to_string(),
-            "include/engine/audio.hpp".to_string(),
-            "src/app.ts".to_string(),
-            "src/components/button.ts".to_string(),
-        ]);
-        assert_eq!(
-            resolve_dependency_file("use", "crate::engine::audio::Mixer", &paths).as_deref(),
-            Some("src/engine/audio.rs")
-        );
-        assert_eq!(
-            resolve_dependency_file("mod", "engine", &paths).as_deref(),
-            Some("src/engine.rs")
-        );
-        assert_eq!(
-            resolve_dependency_file("include", "engine/audio.hpp", &paths).as_deref(),
-            Some("include/engine/audio.hpp")
-        );
-        assert_eq!(
-            resolve_dependency_file("import", "./components/button.ts", &paths).as_deref(),
-            Some("src/components/button.ts")
-        );
-        assert_eq!(
-            resolve_dependency_file("import", "./components/button", &paths).as_deref(),
-            Some("src/components/button.ts")
-        );
-        assert_eq!(
-            resolve_dependency_file("use", "std::sync::Arc", &paths),
-            None
-        );
-    }
-
-    #[test]
-    fn transitive_impact_follows_reverse_file_dependencies_without_cycles() {
-        let seeds = BTreeSet::from(["definition.rs".to_string(), "direct.rs".to_string()]);
-        let reverse = BTreeMap::from([
-            (
-                "definition.rs".to_string(),
-                BTreeSet::from(["direct.rs".to_string()]),
-            ),
-            (
-                "direct.rs".to_string(),
-                BTreeSet::from(["consumer.rs".to_string()]),
-            ),
-            (
-                "consumer.rs".to_string(),
-                BTreeSet::from(["app.rs".to_string()]),
-            ),
-            (
-                "app.rs".to_string(),
-                BTreeSet::from(["consumer.rs".to_string()]),
-            ),
-        ]);
-        let definitions = BTreeSet::from(["definition.rs".to_string()]);
-        let impacted = transitive_file_dependents(&seeds, &reverse, &definitions);
-        assert_eq!(
-            impacted,
-            BTreeSet::from(["app.rs".to_string(), "consumer.rs".to_string()])
-        );
-    }
-
-    #[test]
-    fn impact_risk_tier_uses_bounded_fanout_thresholds() {
-        assert_eq!(impact_risk_tier(0, 0), "low");
-        assert_eq!(impact_risk_tier(5, 2), "medium");
-        assert_eq!(impact_risk_tier(20, 1), "high");
-        assert_eq!(impact_risk_tier(2, 20), "critical");
-    }
-
-    #[test]
-    fn matches_qualified_and_short_names() {
-        assert!(symbol_matches("crate::audio::Mixer", "Mixer"));
-        assert!(symbol_matches("Mixer", "Mixer"));
-        assert!(!symbol_matches("MixerFactory", "Mixer"));
-    }
-
-    #[test]
-    fn dependency_matching_avoids_prefix_collisions() {
-        assert!(dependency_matches("crate::audio::Mixer", "Mixer"));
-        assert!(!dependency_matches("MixerFactory", "Mixer"));
-    }
-
-    #[test]
-    fn detects_direct_and_indirect_dependency_cycles() {
-        let graph = BTreeMap::from([
-            ("a.rs".to_string(), BTreeSet::from(["b.rs".to_string()])),
-            ("b.rs".to_string(), BTreeSet::from(["c.rs".to_string()])),
-            ("c.rs".to_string(), BTreeSet::from(["a.rs".to_string()])),
-            ("isolated.rs".to_string(), BTreeSet::new()),
-        ]);
-        let cycles = find_dependency_cycles(&graph, 10);
-        assert_eq!(cycles.len(), 1);
-        assert_eq!(cycles[0].first(), cycles[0].last());
-        assert_eq!(cycles[0].len(), 4);
-    }
-
-    #[test]
-    fn acyclic_graph_has_no_dependency_cycles() {
-        let graph = BTreeMap::from([
-            ("a.rs".to_string(), BTreeSet::from(["b.rs".to_string()])),
-            ("b.rs".to_string(), BTreeSet::new()),
-        ]);
-        assert!(find_dependency_cycles(&graph, 10).is_empty());
-    }
-
-    #[test]
-    fn handles_deep_dependency_chains_without_recursive_stack_growth() {
-        let mut graph = BTreeMap::new();
-        for index in 0..4000 {
-            graph.insert(
-                format!("file-{index}"),
-                if index < 3999 {
-                    BTreeSet::from([format!("file-{}", index + 1)])
-                } else {
-                    BTreeSet::new()
-                },
-            );
-        }
-        assert!(find_dependency_cycles(&graph, 10).is_empty());
-    }
-
-    #[test]
-    fn cycle_reporting_respects_result_limit() {
-        let graph = BTreeMap::from([
-            ("a".to_string(), BTreeSet::from(["a".to_string()])),
-            ("b".to_string(), BTreeSet::from(["b".to_string()])),
-        ]);
-        assert_eq!(find_dependency_cycles(&graph, 1).len(), 1);
-    }
-}
-
 /// Computes a bounded reverse-dependency blast radius for a proposed Patch Batch.
 /// Missing scans and incomplete static extraction are reported as uncertainty,
 /// never interpreted as an empty impact set.
@@ -736,4 +597,143 @@ pub(crate) async fn analyze_patch_batch_impact(
         "truncated":impacted.len()>500,
         "basis":"reverse static file dependencies from the latest semantic scan; not compiler-grade proof"
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dependency_file_resolution_handles_cpp_import_and_rust_module_paths() {
+        let paths = BTreeSet::from([
+            "src/lib.rs".to_string(),
+            "src/engine.rs".to_string(),
+            "src/engine/audio.rs".to_string(),
+            "include/engine/audio.hpp".to_string(),
+            "src/app.ts".to_string(),
+            "src/components/button.ts".to_string(),
+        ]);
+        assert_eq!(
+            resolve_dependency_file("use", "crate::engine::audio::Mixer", &paths).as_deref(),
+            Some("src/engine/audio.rs")
+        );
+        assert_eq!(
+            resolve_dependency_file("mod", "engine", &paths).as_deref(),
+            Some("src/engine.rs")
+        );
+        assert_eq!(
+            resolve_dependency_file("include", "engine/audio.hpp", &paths).as_deref(),
+            Some("include/engine/audio.hpp")
+        );
+        assert_eq!(
+            resolve_dependency_file("import", "./components/button.ts", &paths).as_deref(),
+            Some("src/components/button.ts")
+        );
+        assert_eq!(
+            resolve_dependency_file("import", "./components/button", &paths).as_deref(),
+            Some("src/components/button.ts")
+        );
+        assert_eq!(
+            resolve_dependency_file("use", "std::sync::Arc", &paths),
+            None
+        );
+    }
+
+    #[test]
+    fn transitive_impact_follows_reverse_file_dependencies_without_cycles() {
+        let seeds = BTreeSet::from(["definition.rs".to_string(), "direct.rs".to_string()]);
+        let reverse = BTreeMap::from([
+            (
+                "definition.rs".to_string(),
+                BTreeSet::from(["direct.rs".to_string()]),
+            ),
+            (
+                "direct.rs".to_string(),
+                BTreeSet::from(["consumer.rs".to_string()]),
+            ),
+            (
+                "consumer.rs".to_string(),
+                BTreeSet::from(["app.rs".to_string()]),
+            ),
+            (
+                "app.rs".to_string(),
+                BTreeSet::from(["consumer.rs".to_string()]),
+            ),
+        ]);
+        let definitions = BTreeSet::from(["definition.rs".to_string()]);
+        let impacted = transitive_file_dependents(&seeds, &reverse, &definitions);
+        assert_eq!(
+            impacted,
+            BTreeSet::from(["app.rs".to_string(), "consumer.rs".to_string()])
+        );
+    }
+
+    #[test]
+    fn impact_risk_tier_uses_bounded_fanout_thresholds() {
+        assert_eq!(impact_risk_tier(0, 0), "low");
+        assert_eq!(impact_risk_tier(5, 2), "medium");
+        assert_eq!(impact_risk_tier(20, 1), "high");
+        assert_eq!(impact_risk_tier(2, 20), "critical");
+    }
+
+    #[test]
+    fn matches_qualified_and_short_names() {
+        assert!(symbol_matches("crate::audio::Mixer", "Mixer"));
+        assert!(symbol_matches("Mixer", "Mixer"));
+        assert!(!symbol_matches("MixerFactory", "Mixer"));
+    }
+
+    #[test]
+    fn dependency_matching_avoids_prefix_collisions() {
+        assert!(dependency_matches("crate::audio::Mixer", "Mixer"));
+        assert!(!dependency_matches("MixerFactory", "Mixer"));
+    }
+
+    #[test]
+    fn detects_direct_and_indirect_dependency_cycles() {
+        let graph = BTreeMap::from([
+            ("a.rs".to_string(), BTreeSet::from(["b.rs".to_string()])),
+            ("b.rs".to_string(), BTreeSet::from(["c.rs".to_string()])),
+            ("c.rs".to_string(), BTreeSet::from(["a.rs".to_string()])),
+            ("isolated.rs".to_string(), BTreeSet::new()),
+        ]);
+        let cycles = find_dependency_cycles(&graph, 10);
+        assert_eq!(cycles.len(), 1);
+        assert_eq!(cycles[0].first(), cycles[0].last());
+        assert_eq!(cycles[0].len(), 4);
+    }
+
+    #[test]
+    fn acyclic_graph_has_no_dependency_cycles() {
+        let graph = BTreeMap::from([
+            ("a.rs".to_string(), BTreeSet::from(["b.rs".to_string()])),
+            ("b.rs".to_string(), BTreeSet::new()),
+        ]);
+        assert!(find_dependency_cycles(&graph, 10).is_empty());
+    }
+
+    #[test]
+    fn handles_deep_dependency_chains_without_recursive_stack_growth() {
+        let mut graph = BTreeMap::new();
+        for index in 0..4000 {
+            graph.insert(
+                format!("file-{index}"),
+                if index < 3999 {
+                    BTreeSet::from([format!("file-{}", index + 1)])
+                } else {
+                    BTreeSet::new()
+                },
+            );
+        }
+        assert!(find_dependency_cycles(&graph, 10).is_empty());
+    }
+
+    #[test]
+    fn cycle_reporting_respects_result_limit() {
+        let graph = BTreeMap::from([
+            ("a".to_string(), BTreeSet::from(["a".to_string()])),
+            ("b".to_string(), BTreeSet::from(["b".to_string()])),
+        ]);
+        assert_eq!(find_dependency_cycles(&graph, 1).len(), 1);
+    }
 }
