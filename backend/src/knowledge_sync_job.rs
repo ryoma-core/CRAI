@@ -461,6 +461,33 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_worker_failure_is_durable_and_resumes_same_job() {
+        let temp = TestDirectory::new();
+        let manager = SyncJobManager::open(temp.path()).unwrap();
+        let started = manager.begin().unwrap();
+        manager.set_stage("embedding").unwrap();
+
+        manager
+            .fail("Knowledge Sync worker was cancelled")
+            .unwrap();
+        let failed = manager.snapshot().unwrap().unwrap();
+        assert_eq!(failed.status, "failed");
+        assert!(failed.resumable);
+        assert_eq!(
+            failed.last_error.as_deref(),
+            Some("Knowledge Sync worker was cancelled")
+        );
+
+        drop(manager);
+        let recovered = SyncJobManager::open(temp.path()).unwrap();
+        let resumed = recovered.begin().unwrap();
+        assert_eq!(resumed.job_id, started.job_id);
+        assert_eq!(resumed.stage, "embedding");
+        assert_eq!(resumed.status, "running");
+        assert_eq!(resumed.last_error, None);
+    }
+
+    #[test]
     fn pause_request_is_durable_and_can_be_resumed() {
         let temp = TestDirectory::new();
         let manager = SyncJobManager::open(temp.path()).unwrap();
