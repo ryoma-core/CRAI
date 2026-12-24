@@ -1941,3 +1941,10 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Converted the test-only QueryExecution and RetrievalRun adapters to native async fn signatures. Their existing test-only scope and explicit schema-mirroring too_many_arguments rationale are preserved.
 - Removed unused legacy wrappers/helpers where no call sites existed: the bounded Elasticsearch response reader, project pagination/DAG-wave helpers, the non-pause-aware embedding wrapper, and redundant RuntimeBudget constructors.
 - Additional CI verification is pending. The prior #1177 run failed because of malformed pipeline closure boundaries; those were repaired, and the invalid-UTF8 test no longer uses an immediately invoked closure.
+
+
+## Backend Clippy remediation batch 4 (2026-12-24)
+
+- Applied Clippy's explicit auto-deref recommendations to the remaining transaction-reference call sites in agent_execution.rs and database.rs. Other files were checked; the targeted patterns were already corrected or were not present.
+- Preserved SQLx transaction ownership and commit/rollback boundaries; only redundant explicit dereferences were removed.
+- Strict local Clippy and the new CI run are still pending. The latest code changes must be validated before the remaining warning inventory can be considered closed.
