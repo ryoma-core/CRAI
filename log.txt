@@ -1931,3 +1931,13 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Added narrowly scoped too_many_arguments explanations to three test-only Agent execution adapters whose arguments intentionally mirror persisted test records.
 - Corrected remaining obvious auto-deref, redundant error-mapping closure, boolean assertion, and SQL bind borrow diagnostics in the files touched by this batch.
 - Validation is pending. The previous CI #1177 failed at parsing pipeline.rs before compile; its two malformed closure boundaries were repaired in 046ffd4378941f64b1a1f8a9106df0dbc71beaf6. The next CI run must confirm formatting, compilation, tests, and release build before further changes are accepted.
+
+
+## Backend API/dead-code follow-up (2026-12-24)
+
+- Exposed the retained Agent IPC, Cognitive Workspace, BM25, disk-pressure, embedding, embedding-pipeline, retriever, SQLite writer, and task-protocol subsystem modules from the backend crate root. These are intentional reusable subsystem APIs (including offline evaluation and peer IPC contracts), not abandoned private helpers; exposing the modules makes their public methods and types reachable rather than suppressing dead_code globally or deleting supported functionality.
+- The Retriever already provides a sample_missing_chunk_ids accessor; making the module reachable also makes that diagnostic part of the intended retrieval API.
+- Task protocol lifecycle methods remain available as contract/state-machine helpers. Runtime persistence continues to enforce the durable lifecycle in the dispatcher; no task state transitions were removed.
+- Converted the test-only QueryExecution and RetrievalRun adapters to native async fn signatures. Their existing test-only scope and explicit schema-mirroring too_many_arguments rationale are preserved.
+- Removed unused legacy wrappers/helpers where no call sites existed: the bounded Elasticsearch response reader, project pagination/DAG-wave helpers, the non-pause-aware embedding wrapper, and redundant RuntimeBudget constructors.
+- Additional CI verification is pending. The prior #1177 run failed because of malformed pipeline closure boundaries; those were repaired, and the invalid-UTF8 test no longer uses an immediately invoked closure.
