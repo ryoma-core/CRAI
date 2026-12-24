@@ -8703,8 +8703,7 @@ async fn chat(
                 fallback_reason: None,
             }
         };
-        chat_trace_intent_analysis_ms +=
-            intent_analysis_started.elapsed().as_secs_f64() * 1000.0;
+        chat_trace_intent_analysis_ms += intent_analysis_started.elapsed().as_secs_f64() * 1000.0;
         llm_intent_analysis_metadata = Some(llm_intent_analysis.as_json());
         let mut queries = query_plan.queries.clone();
         let mut seen_queries = queries
@@ -10499,8 +10498,7 @@ async fn chat(
         } else {
             None
         };
-    chat_trace_runtime_admission_ms =
-        runtime_admission_started.elapsed().as_secs_f64() * 1000.0;
+    chat_trace_runtime_admission_ms = runtime_admission_started.elapsed().as_secs_f64() * 1000.0;
     if let Some(lease) = runtime_lease.as_ref() {
         lease.ensure_admission_valid().map_err(|error| (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -10593,8 +10591,7 @@ async fn chat(
         effective_tokens,
     )
     .await;
-    chat_trace_context_budget_ms =
-        context_budget_started.elapsed().as_secs_f64() * 1000.0;
+    chat_trace_context_budget_ms = context_budget_started.elapsed().as_secs_f64() * 1000.0;
     context_budget["prompt_policy"] = prompt_policy_metadata.clone();
     context_budget["prompt_policy_comparison"] = prompt_policy_comparison;
     let trimmed_blocks = context_budget
@@ -11405,7 +11402,9 @@ async fn chat(
 
     let chat_trace_total_ms = chat_trace_started.elapsed().as_secs_f64() * 1000.0;
     let prompt_tokens = body.pointer("/usage/prompt_tokens").and_then(Value::as_i64);
-    let chat_trace_completion_tokens = body.pointer("/usage/completion_tokens").and_then(Value::as_i64);
+    let chat_trace_completion_tokens = body
+        .pointer("/usage/completion_tokens")
+        .and_then(Value::as_i64);
     eprintln!(
         "CRAI_CHAT_PERF request_id={} total_ms={:.2} pre_generation_ms={:.2} retrieval_ms={:.2} intent_analysis_ms={:.2} context_budget_ms={:.2} runtime_admission_ms={:.2} generation_ms={:.2} agent_ms={:.2} verification_ms={:.2} semantic_verification_ms={:.2} answer_gate_ms={:.2} generation_requests={} continuation_rounds={} prompt_tokens={} completion_tokens={} decode_tps={}",
         parent_execution_id,
