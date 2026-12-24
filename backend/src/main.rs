@@ -8574,7 +8574,9 @@ async fn chat(
                 translated
             }.await;
             match translation_result {
-                Ok(translated) => translated,
+                Ok(translated) => {
+                    evidence_reasoning::combine_retrieval_queries(&translated, &query)
+                }
                 Err(error) => {
                     eprintln!("Korean query translation unavailable; continuing retrieval with original query: {error}");
                     query.clone()
