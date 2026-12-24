@@ -357,7 +357,7 @@ mod tests {
         assert_eq!(payload["max_tokens"], 2_936);
         assert!(metadata["trimmed_blocks"].as_array().unwrap().is_empty());
         assert!(metadata["within_budget"].as_bool().unwrap());
-        assert!(!payload["messages"][0]["content"]
+        assert!(payload["messages"][0]["content"]
             .as_str()
             .unwrap()
             .contains("large-project-evidence"));
