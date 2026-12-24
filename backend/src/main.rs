@@ -277,6 +277,9 @@ pub struct AppState {
     pub(crate) archive_root: PathBuf,
     pub(crate) runtime_manager: Arc<runtime_manager::RuntimeManager>,
     pub(crate) client: Client,
+    // Dedicated Reqwest client for local model generation. Reqwest's async
+    // ClientBuilder has no total request timeout unless one is configured.
+    pub(crate) chat_client: Client,
     pub(crate) runtime_url: String,
     system_prompt: String,
     knowledge_status: Arc<tokio::sync::RwLock<String>>,
@@ -721,6 +724,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         client: Client::builder()
             .timeout(Duration::from_secs(300))
             .build()?,
+        chat_client: Client::builder().build()?,
         runtime_url,
         system_prompt,
         knowledge_root: knowledge_root_dir(),
@@ -10549,14 +10553,13 @@ async fn chat(
     let url = format!("{chat_runtime_url}/v1/chat/completions");
     let llm_request_started = std::time::Instant::now();
 
-    // Large local models can take several minutes for long, non-streaming
-    // engineering answers. Override the general API client timeout for model
-    // generation so the HTTP client does not abort a healthy inference request.
+    // Local inference duration is model- and prompt-dependent. Use the dedicated
+    // no-total-timeout client so healthy long generations are never cut off by
+    // the Backend's general-purpose HTTP client deadline.
     let response = state
-        .client
+        .chat_client
         .post(&url)
         .json(&payload)
-        .timeout(Duration::from_secs(1800))
         .send()
         .await
         .map_err(|error| {
@@ -10829,10 +10832,9 @@ async fn chat(
             break;
         }
         let continuation_response = match state
-            .client
+            .chat_client
             .post(&url)
             .json(&continuation_payload)
-            .timeout(Duration::from_secs(1800))
             .send()
             .await
         {
@@ -12511,6 +12513,7 @@ mod workspace_patch_batch_http_tests {
                 String::new(),
             )),
             client: Client::new(),
+            chat_client: Client::new(),
             runtime_url: "http://127.0.0.1:1".to_string(),
             system_prompt: String::new(),
             knowledge_status: Arc::new(tokio::sync::RwLock::new("ready".to_string())),
