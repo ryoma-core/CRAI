@@ -7950,12 +7950,19 @@ async fn acknowledge_cognitive_workspace_delivery(
 
 fn append_continuation_segment(accumulated: &mut String, next: &str) {
     const MAX_OVERLAP_CHARS: usize = 2_048;
-    let max = accumulated.chars().count().min(next.chars().count()).min(MAX_OVERLAP_CHARS);
-    let overlap = (1..=max).rev().find(|count| {
-        let suffix = accumulated.chars().rev().take(*count).collect::<Vec<_>>();
-        let prefix = next.chars().take(*count).collect::<Vec<_>>();
-        suffix.iter().rev().copied().eq(prefix)
-    }).unwrap_or(0);
+    let max = accumulated
+        .chars()
+        .count()
+        .min(next.chars().count())
+        .min(MAX_OVERLAP_CHARS);
+    let overlap = (1..=max)
+        .rev()
+        .find(|count| {
+            let suffix = accumulated.chars().rev().take(*count).collect::<Vec<_>>();
+            let prefix = next.chars().take(*count).collect::<Vec<_>>();
+            suffix.iter().rev().copied().eq(prefix)
+        })
+        .unwrap_or(0);
     accumulated.extend(next.chars().skip(overlap));
 }
 
@@ -13422,7 +13429,6 @@ mod workspace_evidence_conversion_tests {
         .is_none());
     }
 }
-
 
 #[cfg(test)]
 mod generation_continuation_tests {
