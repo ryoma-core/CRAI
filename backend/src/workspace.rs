@@ -1324,19 +1324,6 @@ const RESTORE_ARCHIVE_SQL: &str = "UPDATE conversations
      SET is_archived = 0, updated_at = CURRENT_TIMESTAMP
      WHERE id = ? AND is_archived = 1 AND project_id IS NULL";
 
-#[derive(Deserialize)]
-pub struct ProjectListQuery {
-    limit: Option<i64>,
-    offset: Option<i64>,
-}
-
-fn pagination(query: &ProjectListQuery) -> (i64, i64) {
-    (
-        query.limit.unwrap_or(50).clamp(1, 100),
-        query.offset.unwrap_or(0).max(0),
-    )
-}
-
 fn valid_task_title(title: &str) -> bool {
     let character_count = title.trim().chars().count();
     (1..=200).contains(&character_count)
@@ -1448,10 +1435,6 @@ pub(crate) fn allowed_task_transitions(current: &str) -> &'static [&'static str]
 
 fn valid_task_transition(current: &str, next: &str) -> bool {
     current == next || allowed_task_transitions(current).contains(&next)
-}
-
-fn should_dispatch_next_dag_wave(status: &str) -> bool {
-    matches!(status, "verified" | "completed")
 }
 
 fn valid_verification_evidence(evidence: &str) -> bool {
