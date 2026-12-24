@@ -2975,7 +2975,7 @@ mod tests {
         .execute(&mut *tx)
         .await
         .unwrap();
-        let linked = link_execution_records_to_message(&mut *tx, "message-1", "qe-1", "rr-1")
+        let linked = link_execution_records_to_message(&mut tx, "message-1", "qe-1", "rr-1")
             .await
             .unwrap();
         assert!(
@@ -2998,7 +2998,7 @@ mod tests {
 
         sqlx::query("INSERT INTO messages(id,conversation_id,role,content) VALUES('message-2','conversation-1','assistant','duplicate link')")
             .execute(&mut *tx).await.unwrap();
-        let relinked = link_execution_records_to_message(&mut *tx, "message-2", "qe-1", "rr-1")
+        let relinked = link_execution_records_to_message(&mut tx, "message-2", "qe-1", "rr-1")
             .await
             .unwrap();
         assert!(
