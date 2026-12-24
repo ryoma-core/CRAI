@@ -296,6 +296,21 @@ fn protect_query_identifiers(query: &str) -> (String, Vec<(String, String)>) {
     (output, protected)
 }
 
+/// Keep both translated and source-language terms in the retrieval query.
+/// English documentation benefits from the translation while Korean notes and
+/// exact user phrasing remain searchable through lexical and multilingual paths.
+pub fn combine_retrieval_queries(translated: &str, original: &str) -> String {
+    let translated = translated.trim();
+    let original = original.trim();
+    if translated.is_empty() {
+        return original.to_string();
+    }
+    if original.is_empty() || translated.eq_ignore_ascii_case(original) {
+        return translated.to_string();
+    }
+    format!("{translated} {original}")
+}
+
 pub async fn translate_korean_retrieval_query(
     client: &reqwest::Client,
     runtime_url: &str,
@@ -549,6 +564,21 @@ pub async fn select_evidence(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combined_retrieval_query_keeps_translation_and_original_language() {
+        assert_eq!(
+            combine_retrieval_queries(
+                "Find Kerberos authentication failures",
+                "Kerberos 인증 실패 원인을 찾아줘"
+            ),
+            "Find Kerberos authentication failures Kerberos 인증 실패 원인을 찾아줘"
+        );
+        assert_eq!(
+            combine_retrieval_queries("same query", "SAME QUERY"),
+            "same query"
+        );
+    }
 
     #[test]
     fn detects_hangul_for_query_translation() {
