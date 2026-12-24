@@ -2050,3 +2050,13 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Commit: `628c27f175426a2ae9d66b7477427f27d15c65e4`.
 - This avoids unnecessary dynamic load calls for the currently loaded static server model. It does not make a static single-model server capable of switching to a different model; actual multi-model switching still requires a Router/dynamic model configuration or a managed server restart strategy.
 - CI has not yet validated this commit.
+
+
+## Long local inference timeout and continuation transport diagnostics (2026-12-25)
+
+- Browser Network evidence for `POST /api/chat`: HTTP 502 after 9.5 minutes. Backend response was `Generation remained truncated after automatic continuation`, with `continuation_rounds: 1` and `continuation_stop_reason: transport_error: error sending request for url (http://127.0.0.1:8081/v1/chat/completions)`.
+- The request payload used `stream: false` and `max_tokens: 24576`. The initial model response therefore reached a length stop, and the subsequent automatic continuation request failed at the transport layer. This is not evidence of a failure on the initial chat request or a model-load 404.
+- The general Backend reqwest client has a 300-second timeout. Long local inference plus an automatic continuation can exceed that per-request limit. The continuation branch also previously discarded reqwest's structured error classification and only preserved its Display string, unlike the initial send branch.
+- Updated both initial and continuation chat-completion sends to use a 1,800-second per-request timeout. Added timeout/connection/request/body/decode classification, attempted endpoint, and stderr logging to continuation transport failures.
+- Code commit: `10d3e5b4a9daf66d2ba01cbaa1e3b28a46f03c99`.
+- This is a timeout/diagnostic mitigation based on the observed 9.5-minute request and continuation failure. It does not yet prove whether the previous transport error was specifically the 300-second reqwest timeout, a server-side connection reset, or another transport failure. A fresh CI run and reproduction are required. Streaming responses remain the better long-term UX for multi-minute local inference.
