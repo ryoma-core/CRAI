@@ -1888,3 +1888,14 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - CI run #1154 failed in Backend cargo check. The previous Row import correction accidentally left `SqlitePool` behind `#[cfg(test)]` in studio_workflow.rs even though production functions use it in their signatures and database helpers.
 - Restored `SqlitePool` to the unconditional SQLx import alongside `Connection` and `Row`. The reported `! is not an iterator` and unsized `str` diagnostics are downstream type-inference fallout from the missing pool type and must be reassessed after compilation.
 - Other three CI jobs passed. Backend Clippy/tests/release were skipped because cargo check failed.
+
+
+## Backend Clippy remediation batch 1 (2026-12-24)
+
+- Compared the Windows local Clippy invocation with CI #1156. CI used `-W clippy::all`, while the local strict check used `-D warnings`; CI therefore reported warnings without failing. The 72 local diagnostics are real and remain the strict acceptance target.
+- Removed unused SQLx Connection imports from studio_workflow.rs and workspace.rs.
+- Applied narrowly scoped Clippy fixes for unnecessary borrows in asset.rs, cognitive_memory.rs, engineering_intelligence.rs, runtime_manager.rs, memory_lifecycle.rs, cross_system_ledger.rs, and agent_execution.rs.
+- Simplified nested Option matching and match-scrutinee blocks in agent_execution.rs; simplified collapsible return/break expression matching in structured_cfg.rs.
+- Replaced recursive-only language parameter naming in semantic_analysis.rs, used str::is_ascii in project_evidence.rs, simplified VectorDocument ID comparison, and changed a boolean assert to assert! where applicable.
+- Simplified the local pipeline test closure and main.rs single-reference slice construction.
+- This is a partial remediation batch. Dead-code diagnostics and several API-shape diagnostics (too_many_arguments, async_fn_in_trait-style suggestions, remaining transaction dereferences, manual_ok_err, redundant closures) still require review. No Clippy or test pass is claimed until CI and strict local checks are rerun.
