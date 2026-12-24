@@ -2128,3 +2128,18 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Fix: updated the E2E contract to assert that the initial persisted retrieval plan contains the original Korean query, while retaining the existing assertion that the translation fallback is called exactly once for the sparse fixture. This tests the new lazy-translation behavior rather than the removed eager-translation behavior.
 - Commit: `ad3aa1e5` (`test(retrieval): assert lazy Korean translation plan`).
 - Validation: CI rerun is pending. No green status is claimed until the new run completes.
+
+
+## CRAI v1 Phase 1 performance audit (2026-12-25)
+
+- Started Phase 1 from the Korean performance plan on master.
+- Audited the live Chat handler in backend/src/main.rs and distinguished production Chat retrieval from offline Retriever evaluation.
+- Confirmed the live Knowledge path uses SQLite Navigation Catalog/FTS5 candidate lookup; the legacy Retriever BM25 artifact/ANN implementation is not the normal Chat retrieval path. Do not describe ANN as active in Chat until the actual call path is changed and tested.
+- Confirmed Korean-to-English translation is a conditional fallback after sparse original-query retrieval. When invoked, it acquires a General Runtime lease and performs an additional LLM generation.
+- Confirmed the Chat flow stages planning/retrieval data in the execution-scoped Elasticsearch Cognitive Workspace and persists QueryExecution/RetrievalRun lifecycle data through SQLite Writer.
+- Confirmed Chunk body loading is deferred until after candidate ID selection; the bounded local Chunk read is used when Workspace Evidence is not ready.
+- Confirmed Answer Gate may issue one regeneration request after a rejected initial answer, followed by semantic verification. This is a likely high-cost branch but no latency attribution is claimed until per-stage timing is added.
+- Existing native runtime telemetry is not equivalent to request-correlated Chat stage telemetry.
+- Unknown: actual production p50/p95 per stage, Runtime admission wait, per-request LLM call/token totals, and SQLite/Elasticsearch wait breakdown. Existing direct llama.cpp decode timing is not sufficient to attribute end-to-end CRAI latency.
+- No production behavior, prompt, retrieval ranking, evidence policy, or persistent Knowledge/Generation/Chunk/Embedding/Elasticsearch data was changed in this audit checkpoint.
+- Phase 1 status: static call-path audit complete; request-correlated stage instrumentation and baseline benchmark remain open. Do not mark Phase 1 complete.
