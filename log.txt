@@ -1986,3 +1986,13 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Narrowed SQLite writer agent-command submission methods and their command types to pub(crate), matching their actual in-crate call boundary and eliminating private-interface warnings without exposing internal command payloads publicly.
 - Code commits: ad75dd8739fac66f7deb2a79607e26fa1e37e358, 18d9310428ad4235158881fff153152d56d71873, 78a03068644a7dda546c178347d19d94cbb623fe, ed666f7bfca9b5b65ae3612f9818111ca5fc5f60, 89312f596fbd0828cd5e357846a0dd49e8869782, eed06589f57dfb0e7d035f11a7f9a5346c81ffe4.
 - Validation pending. CI #1205 had cargo check pass and Clippy test compilation fail; the next CI run must confirm these fixes and expose any remaining Clippy diagnostics.
+
+
+## CI #1212 formatting failure and consolidated correction (2026-12-24)
+
+- CI #1212 failed at the very first Backend Rust formatting step. Cargo check, Clippy, tests, and release build were skipped. Frontend, Asset Agent, and Game E2E SDK jobs passed.
+- Exact parser error: backend/src/agent_execution.rs had ten duplicated visibility tokens (pub(crate) pub(crate) struct) introduced by applying a visibility change to command structs that already had crate visibility. Removed the duplicate token from all ten declarations.
+- This was a regression introduced by the previous cleanup, not an upstream dependency issue. The fix is committed as a74a4233a431841c96f13ec82a473aedf1643141.
+- During a follow-up audit of the ownership fixes from CI #1205, found that runtime_manager.rs still had three SQLx binds moving waiter_id/lease_id in the admission retry loop/cleanup path. Changed those bind calls to borrow the IDs so they remain available across slot attempts and cleanup. Commit fb6133c248936c34669d9c5701a6e99e40dcdbbd.
+- The earlier CI #1205 ownership and visibility changes were pushed as a sequence of commits, causing intermediate Actions runs #1210 and #1211 to be cancelled by subsequent pushes. This made the validation signal noisy. The current batch should be allowed to complete as one stable head before further edits.
+- Validation remains pending. The next complete run must pass format, cargo check, Clippy all-targets, tests, and release build; no success is claimed yet.
