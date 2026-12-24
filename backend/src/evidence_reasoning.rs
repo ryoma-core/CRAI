@@ -107,7 +107,8 @@ async fn complete_json(
             ],
             "temperature": 0.0,
             "max_tokens": max_tokens,
-            "stream": false
+            "stream": false,
+            "chat_template_kwargs": {"enable_thinking": false}
         }))
         .send()
         .await
@@ -588,6 +589,7 @@ mod tests {
         assert_eq!(request["temperature"], 0.0);
         assert_eq!(request["max_tokens"], 256);
         assert_eq!(request["stream"], false);
+        assert_eq!(request["chat_template_kwargs"]["enable_thinking"], false);
         let translation_payload: Value =
             serde_json::from_str(request["messages"][1]["content"].as_str().unwrap()).unwrap();
         assert_eq!(translation_payload["source_language"], "ko");
