@@ -374,23 +374,20 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
         .and_then(Value::as_str)
         .unwrap();
     assert_eq!(
-        retrieval_query,
-        format!("Kerberos configuration troubleshooting {original_query}"),
-        "retrieval must retain both the English translation and the original Korean query"
+        retrieval_query, original_query,
+        "the persisted initial retrieval plan must retain the original Korean query; translation is now a conditional fallback"
     );
-    assert!(retrieval_query.contains("Kerberos configuration troubleshooting"));
-    assert!(retrieval_query.contains(original_query));
     let planned_queries = metadata.get("queries").and_then(Value::as_array).unwrap();
     assert_eq!(
         planned_queries.len(),
         1,
-        "the fixture must exercise one English retrieval query"
+        "the fixture must exercise one deterministic initial retrieval query"
     );
-    assert!(planned_queries
-        .iter()
-        .all(|query| query.as_str().is_some_and(|value| value
-            .contains("Kerberos configuration troubleshooting")
-            && value.contains(original_query))));
+    assert_eq!(
+        planned_queries[0].as_str(),
+        Some(original_query),
+        "the initial retrieval plan must not require an eager translation"
+    );
     assert_eq!(
         response
             .pointer("/crai_evidence_flow/user_query")
