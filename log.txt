@@ -1996,3 +1996,11 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - During a follow-up audit of the ownership fixes from CI #1205, found that runtime_manager.rs still had three SQLx binds moving waiter_id/lease_id in the admission retry loop/cleanup path. Changed those bind calls to borrow the IDs so they remain available across slot attempts and cleanup. Commit fb6133c248936c34669d9c5701a6e99e40dcdbbd.
 - The earlier CI #1205 ownership and visibility changes were pushed as a sequence of commits, causing intermediate Actions runs #1210 and #1211 to be cancelled by subsequent pushes. This made the validation signal noisy. The current batch should be allowed to complete as one stable head before further edits.
 - Validation remains pending. The next complete run must pass format, cargo check, Clippy all-targets, tests, and release build; no success is claimed yet.
+
+
+## CI #1215 parameter type mismatch correction (2026-12-24)
+
+- CI #1215 passed Backend Rust formatting, then failed Backend cargo check with one E0308 at backend/src/agent_execution.rs:4797. `agent_control::require_permission` expects `project_id: &str`, while this call passed an owned `String`.
+- The local value is still needed by subsequent Toolchain Job creation, so the correct fix is to borrow it at the call site: `require_permission(&state, &project_id, ...)`. No conversion or clone is needed.
+- Committed as 6067081fdb2cd4319aaa069d4804e37125d8ba52.
+- The prior CI run had all non-Backend jobs passing. Backend Clippy/tests/release build were skipped because cargo check failed. The next run must validate the full Backend pipeline and inspect any further diagnostics before declaring completion.
