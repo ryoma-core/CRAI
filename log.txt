@@ -1956,3 +1956,12 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Root cause: backend/src/structured_cfg.rs had unclosed delimiters in FunctionCfg::expression for Expr::Return and Expr::Break. The Return branch's if-let body was missing its closing brace before else. The Break branch had the same malformed nesting around the optional value entry.
 - Fixed both branches by matching Some((Some(entry), exits)) directly, preserving the intended behavior: connect value exits to the terminal node, connect the terminal to the function/loop exit when available, and return the value entry as the expression entry. Empty/no-entry values retain the existing terminal-only path.
 - Fix committed as 5656c6df0fe3075b360210bf559aa24d8bd0d5d1. CI rerun/formatting validation is pending; no compilation or test success is claimed yet.
+
+
+## CI #1197 compile failure diagnosis and correction (2026-12-24)
+
+- CI #1197 passed Rust formatting after GitHub Actions committed canonical rustfmt output as fe2b975 ([skip ci]), then failed at Backend cargo check. Frontend, Asset Agent, and Game E2E SDK jobs passed.
+- Compiler diagnostics identified four regression groups: (1) agent_execution.rs passed owned String where require_permission expects &str; (2) cognitive_memory.rs and database.rs passed &mut Transaction to SQLx Executor, but SQLx 0.8 requires the underlying connection via &mut *transaction; (3) cognitive_workspace.rs still called read_json_response_limited after the helper had been removed as supposedly unused; (4) vector_search.rs removed a required borrow from String::cmp.
+- Restored the required borrow for project_id and document_id, restored SQLx executor dereferences at the failing transaction call sites, and reinstated read_json_response_limited as a bounded streaming JSON reader. The reader checks Content-Length when present, enforces the byte cap while reading chunks, and reports invalid JSON with contextual errors.
+- Fix commits: agent_execution.rs 4d528d336d2608b6e912bf967e1de4cbe5735614; cognitive_memory.rs 290e2e09f0501ebb28365cd316a1d57a58ded020; database.rs 468ced8531124d37fc2329adbb497c324f4c35ee; vector_search.rs f7631275cffdf6dde29060dc91af0bad3f3bd709; cognitive_workspace.rs 3d0b7cfe1617470de8232a8675e5c3dc270a00f1.
+- Validation pending. CI #1197 reported 22 compiler errors; the listed fixes address all distinct diagnostics visible in the job log, but cargo check/Clippy/tests/release build must rerun before declaring success.
