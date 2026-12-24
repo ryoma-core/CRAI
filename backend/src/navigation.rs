@@ -761,16 +761,25 @@ fn like_pattern(query: &str) -> String {
 }
 
 fn navigation_query_terms(query: &str) -> Vec<String> {
+    // Preserve insertion priority: complete tokens are more discriminative than
+    // character n-grams, and earlier query tokens carry the user's first intent.
+    // Sorting before truncation silently discarded later full tokens for long
+    // Korean queries, so deduplicate without changing this priority.
     let mut terms = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut push_term = |term: String| {
+        if term.chars().count() > 1 && seen.insert(term.clone()) && terms.len() < 32 {
+            terms.push(term);
+        }
+    };
+
     for token in query.split_whitespace() {
         let normalized = token
             .chars()
             .filter(|character| character.is_alphanumeric())
             .collect::<String>()
             .to_lowercase();
-        if normalized.chars().count() > 1 {
-            terms.push(normalized.clone());
-        }
+        push_term(normalized.clone());
 
         // Korean technical queries are often written without whitespace between
         // morphemes (for example, "인증실패원인"). Add bounded character n-grams
@@ -782,14 +791,17 @@ fn navigation_query_terms(query: &str) -> Vec<String> {
         }) {
             for width in 2..=4.min(characters.len()) {
                 for start in 0..=characters.len() - width {
-                    terms.push(characters[start..start + width].iter().collect());
+                    if terms.len() >= 32 {
+                        break;
+                    }
+                    push_term(characters[start..start + width].iter().collect());
                 }
             }
         }
+        if terms.len() >= 32 {
+            break;
+        }
     }
-    terms.sort();
-    terms.dedup();
-    terms.truncate(32);
     terms
 }
 
@@ -2961,6 +2973,15 @@ mod tests {
     fn latin_navigation_terms_remain_whole_and_deduplicated() {
         let terms = navigation_query_terms("Kerberos Kerberos LDAP");
         assert_eq!(terms, vec!["kerberos".to_string(), "ldap".to_string()]);
+    }
+
+    #[test]
+    fn navigation_term_limit_preserves_later_complete_query_tokens() {
+        let query = format!("{} LDAP", "인증실패원인".repeat(8));
+        let terms = navigation_query_terms(&query);
+        assert!(terms.len() <= 32);
+        assert!(terms.contains(&"ldap".to_string()));
+        assert_eq!(terms.first().map(String::as_str), Some("인증실패원인인증실패원인인증실패원인인증실패원인인증실패원인인증실패원인인증실패원인인증실패원인"));
     }
 
     #[test]
