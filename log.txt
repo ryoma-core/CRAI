@@ -2071,3 +2071,13 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Updated AppState test fixtures to initialize the dedicated client.
 - Code commits: `351c8e610a4ac64d8151235d700c1e5847eb4dc6` and `f29f60dc03c9d5ad16dd31042d36147460831a2e`.
 - No CI result is claimed yet. Verify with CI and a local long-generation test.
+
+
+## CI #1240 failure fix: missing chat_client in HTTP E2E fixture (2026-12-25)
+
+- Inspected GitHub Actions run #1240 (run ID 51626743688). Backend Windows job failed during Clippy's all-targets compilation; Game E2E SDK, Frontend build, and Asset Agent jobs passed.
+- Exact compiler diagnostic: `backend/src/chat_http_e2e.rs:232:26`, E0063, missing field `chat_client` in initializer of `AppState`.
+- Root cause: adding the dedicated no-total-timeout chat client to `AppState` updated production initialization and the main.rs-local fixtures, but omitted the separate HTTP E2E test fixture.
+- Added `chat_client: Client::new()` to that fixture. The dedicated chat client remains without a total request timeout, while the test's general-purpose client retains its 30-second timeout.
+- Fix commit: `c725516a139a982f7a6ce19d61357fcf17d1bf4e`.
+- CI validation for this fix is pending; no success is claimed.
