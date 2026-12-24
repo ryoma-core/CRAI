@@ -2115,3 +2115,16 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - SSE is already implemented in the backend as an opt-in upstream passthrough, but Frontend currently sends `stream:false`. Enabling it without moving the post-generation verification, metadata, workspace acknowledgement, and persistence contract into the streaming lifecycle would regress correctness. That integration remains outstanding and must be completed with end-to-end tests before changing the Frontend default.
 - Commits: `8be0c138` (conditional fallback), `2297b081` (ownership-safe Result handling).
 - CI and performance results are pending; no measured speedup is claimed.
+
+
+## CI #1249 failure analysis and correction (2026-12-25)
+
+- Run: https://github.com/ryoma-core/CRAI/actions/runs/51635111888
+- Result: Backend Windows job failed in the Elasticsearch-backed `cargo test --all-targets --locked` step. Rust formatting, cargo check, Clippy, Frontend production build, Asset Agent checks/tests/build, and Game E2E SDK checks/tests/build all passed.
+- Backend test summary: 1170 passed, 1 failed, 4 ignored.
+- Failing test: `chat_http_e2e::full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_workspace`.
+- Exact assertion failure: the test expected the persisted query plan to already contain `Kerberos configuration troubleshooting {original Korean query}`, but the new latency optimization intentionally persists the original Korean query first and translates only after the initial retrieval returns fewer than 5 hits.
+- Elasticsearch itself became healthy, created the Cognitive Workspace indices, and remained running. This was not an Elasticsearch startup failure.
+- Fix: updated the E2E contract to assert that the initial persisted retrieval plan contains the original Korean query, while retaining the existing assertion that the translation fallback is called exactly once for the sparse fixture. This tests the new lazy-translation behavior rather than the removed eager-translation behavior.
+- Commit: `ad3aa1e5` (`test(retrieval): assert lazy Korean translation plan`).
+- Validation: CI rerun is pending. No green status is claimed until the new run completes.
