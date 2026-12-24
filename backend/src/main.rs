@@ -10695,7 +10695,7 @@ async fn chat(
         .pointer("/choices/0/finish_reason")
         .and_then(Value::as_str)
         == Some("length")
-        && continuation_rounds < 64
+        && continuation_rounds < 256
     {
         continuation_rounds += 1;
         let mut continuation_payload = payload.clone();
@@ -10704,7 +10704,19 @@ async fn chat(
             .get_mut("messages")
             .and_then(Value::as_array_mut)
         {
-            messages.push(json!({"role":"assistant","content":accumulated_content}));
+            // Keep the full answer in memory for the final response, but only
+            // feed a bounded tail back to the model. Re-sending the entire
+            // accumulated answer makes every continuation prompt grow until it
+            // consumes the context window and defeats effectively-unbounded output.
+            let continuation_context = accumulated_content
+                .chars()
+                .rev()
+                .take(16_000)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect::<String>();
+            messages.push(json!({"role":"assistant","content":continuation_context}));
             messages.push(json!({
                 "role":"user",
                 "content":"Continue the previous answer from exactly where it ended. Do not repeat completed content. Finish the entire response."
@@ -10753,7 +10765,9 @@ async fn chat(
         body["choices"][0]["message"]["content"] = json!(accumulated_content);
         body["crai_generation_continuation"] = json!({
             "rounds": continuation_rounds,
-            "automatic": true
+            "automatic": true,
+            "context_policy": "bounded_recent_answer_tail",
+            "context_tail_chars": 16_000
         });
     }
 
