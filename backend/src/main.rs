@@ -10682,6 +10682,81 @@ async fn chat(
         ));
     }
 
+    // A runtime length stop is not a completed answer. Continue internally
+    // with the accumulated assistant text and a fresh context-aware allowance;
+    // never ask the user to approve or tune a token count.
+    let mut continuation_rounds = 0_u32;
+    let mut accumulated_content = body
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_owned();
+    while body
+        .pointer("/choices/0/finish_reason")
+        .and_then(Value::as_str)
+        == Some("length")
+        && continuation_rounds < 64
+    {
+        continuation_rounds += 1;
+        let mut continuation_payload = payload.clone();
+        continuation_payload["stream"] = json!(false);
+        if let Some(messages) = continuation_payload
+            .get_mut("messages")
+            .and_then(Value::as_array_mut)
+        {
+            messages.push(json!({"role":"assistant","content":accumulated_content}));
+            messages.push(json!({
+                "role":"user",
+                "content":"Continue the previous answer from exactly where it ended. Do not repeat completed content. Finish the entire response."
+            }));
+        } else {
+            break;
+        }
+        let continuation_budget = context_budget::apply_owned(
+            state.client.clone(),
+            chat_runtime_url.clone(),
+            &mut continuation_payload,
+            u64::MAX,
+        )
+        .await;
+        if continuation_budget
+            .get("within_budget")
+            .and_then(Value::as_bool)
+            != Some(true)
+        {
+            break;
+        }
+        let continuation_response = state
+            .client
+            .post(&url)
+            .json(&continuation_payload)
+            .send()
+            .await;
+        let Ok(continuation_response) = continuation_response else {
+            break;
+        };
+        if !continuation_response.status().is_success() {
+            break;
+        }
+        let Ok(continuation_body) = continuation_response.json::<Value>().await else {
+            break;
+        };
+        let next_content = continuation_body
+            .pointer("/choices/0/message/content")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if next_content.trim().is_empty() {
+            break;
+        }
+        accumulated_content.push_str(next_content);
+        body = continuation_body;
+        body["choices"][0]["message"]["content"] = json!(accumulated_content);
+        body["crai_generation_continuation"] = json!({
+            "rounds": continuation_rounds,
+            "automatic": true
+        });
+    }
+
     let final_content = body
         .pointer("/choices/0/message/content")
         .and_then(Value::as_str)
