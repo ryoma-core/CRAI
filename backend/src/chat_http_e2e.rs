@@ -372,19 +372,23 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
         .get("retrieval_query")
         .and_then(Value::as_str)
         .unwrap();
-    assert_eq!(retrieval_query, "Kerberos configuration troubleshooting");
-    assert!(!retrieval_query.chars().any(|character| {
-        matches!(character as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF)
-    }));
+    assert_eq!(
+        retrieval_query,
+        format!("Kerberos configuration troubleshooting {original_query}"),
+        "retrieval must retain both the English translation and the original Korean query"
+    );
+    assert!(retrieval_query.contains("Kerberos configuration troubleshooting"));
+    assert!(retrieval_query.contains(original_query));
     let planned_queries = metadata.get("queries").and_then(Value::as_array).unwrap();
     assert_eq!(
         planned_queries.len(),
         1,
         "the fixture must exercise one English retrieval query"
     );
-    assert!(planned_queries.iter().all(|query| query.as_str().is_some_and(|value| {
-        !value.chars().any(|character| matches!(character as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF))
-    })));
+    assert!(planned_queries.iter().all(|query| query
+        .as_str()
+        .is_some_and(|value| value.contains("Kerberos configuration troubleshooting")
+            && value.contains(original_query))));
     assert_eq!(
         response
             .pointer("/crai_evidence_flow/user_query")
