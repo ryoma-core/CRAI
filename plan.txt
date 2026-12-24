@@ -1,0 +1,168 @@
+CRAI v1 성능 최적화 계획
+==========================
+
+목적
+----
+CRAI의 기존 아키텍처와 Evidence 품질을 유지하면서 검색, 지식 처리, 추론,
+Runtime, Backend 및 사용자 응답의 실제 병목을 계측하고 제거한다.
+
+작업 원칙
+--------
+1. 성능 개선 전후를 동일한 질문과 동일한 환경에서 측정한다.
+2. 확인된 사실, 추론, 미확인 가설을 구분하고 근거 없이 병목을 단정하지 않는다.
+3. 성능 개선을 이유로 검색 Recall, Evidence Provenance, Verification 품질을 낮추지 않는다.
+4. 기존 Generation, Chunk, Embedding 데이터와 Elasticsearch 인덱스를 보존한다.
+5. 데이터 재생성이나 파괴적 마이그레이션은 별도 백업·검증·롤백 계획 없이는 수행하지 않는다.
+6. 변경마다 회귀 테스트를 추가하고 log.txt에 변경 및 검증 결과를 기록한다.
+7. master에 직접 반영하며 CI 실패 시 원인을 기록하고 수정 후 재실행한다.
+8. Windows 실행 환경을 기준으로 검증한다.
+
+변경 금지 아키텍처(Invariants)
+-----------------------------
+- Claim / Evidence / Checker 구조
+- Independent Reviewer
+- Insufficient 판정
+- Evidence 출처 및 Chunk 추적
+- Elasticsearch Cognitive Workspace
+- Search DB / Experience DB 분리 설계
+- 기존 Generation / Chunk / Embedding 데이터 보존
+- Windows 실행 환경 및 기존 기능/API 호환성
+
+전체 작업 영역
+--------------
+
+1. Query Planning 및 Retrieval
+- Intent Analysis 중복 실행 제거 및 기존 결과 재사용
+- Query/Subquestion 수를 질문 복잡도와 검색 예산에 맞게 제한
+- ANN이 실제 Chat 검색 경로에서 사용되는지 확인하고 연결
+- BM25와 ANN 병렬 실행 및 RRF Fusion
+- 후보 중복 제거, Top-K 및 Ranking 비용 최적화
+- Generation Embedding과 Qwen3-Embedding-0.6B의 모델 ID, Dimension,
+  정규화 및 인덱스 호환성 검증
+- 호환되지 않는 경우 ANN을 안전하게 비활성화하고 기존 검색 경로로 fallback
+- 한국어 질문과 영어 문서의 Cross-lingual 검색 품질 검증
+- 검색 결과가 부족할 때만 번역 fallback 실행
+- 원문/번역 검색 결과 통합 및 검색 품질 회귀 평가
+- Chunk ID 우선 검색, 필요한 Chunk 본문만 지연 로딩
+- 불필요한 Metadata, 본문 복사 및 중복 Chunk 로딩 제거
+
+2. Knowledge Pipeline 및 Elasticsearch
+- Scanner의 중복 파일 검사 및 불필요한 재처리 제거
+- 변경되지 않은 문서의 Extractor/Chunker/Embedding 재실행 방지
+- JSONL 및 파일 I/O, Incremental Sync 비용 측정
+- Embedding Batch 및 Index 초기화 최적화
+- Elasticsearch Bulk, Refresh, Search, Aggregation 최적화
+- Shard, Segment, Heap, GC, Page Cache, Disk I/O 분석
+- 필요한 필드만 반환하고 불필요한 Source/Metadata 전송 제거
+- Connection Pool, HTTP 재사용, Pagination 및 Top-K 최적화
+
+3. Evidence 및 Context
+- Evidence 중복 수집 및 중복 전달 방지
+- Claim별 관련 Evidence만 연결
+- Evidence 개수, 본문 크기 및 Token Budget 제한
+- 출처, doc_id, chunk_id 및 Claim 연결 정보 보존
+- Tokenizer 기반 실제 Token 수 계산
+- 중복 System Prompt, History 및 Metadata 제거
+- Context 우선순위와 압축 정책 최적화
+- Context Truncation으로 Evidence가 조용히 손실되지 않도록 검증
+
+4. LLM Orchestration 및 Agent
+- 질문 복잡도에 따라 단순/복잡 경로 분리
+- 단순 질문에서 불필요한 Agent 및 추론 호출 제거
+- 독립 Subtask 병렬 실행 가능성 검증
+- 순차 Await, 중복 Task 및 동일 작업 재실행 제거
+- Agent 간 중복 Context 전달 방지
+- Agent 실행 횟수, Retry 및 대기 예산 관리
+- Runtime Admission/Queue 대기 분석
+- Reviewer 중복 검증 제거 및 Claim 단위 검증 최적화
+- Independent Reviewer와 Verification 강도 유지
+- Continuation 종료 조건 및 Truncation 처리 검증
+
+5. Runtime 및 Model Inference
+- TTFT, Prefill, Decode, TPS 계측
+- Runtime Admission 및 Queue Wait 측정
+- CPU MoE와 GPU Offload 성능 비교
+- KV Cache, Context Size, Batch/Micro Batch 분석
+- Active Sequences 및 동시성 분석
+- 모델 로딩/전환 비용 측정
+- CPU, RAM, VRAM 및 Embedding/Generation Runtime 자원 경쟁 분석
+- Runtime Profile별 성능 비교
+
+6. Backend 시스템
+- Tokio Worker Scheduling, Starvation 및 Blocking 작업 분석
+- 불필요한 Task 생성 및 순차 Await 제거
+- Mutex/RwLock Contention과 Lock Holding Time 분석
+- SQLite Pool 대기, SQL Query Plan 및 Index 분석
+- 중복 Query와 불필요한 Transaction 제거
+- Clone, Vec/String 복사, JSON 직렬화 및 재할당 최적화
+- 파일 I/O와 Directory Scan 최적화
+- Query, Embedding, Metadata 및 Chunk Reference Cache 적용성 검토
+- Cache Invalidation, Generation 변경 및 Index 변경 안전성 보장
+
+7. Streaming 및 Frontend
+- SSE Token Streaming
+- Frontend 실시간 Token 렌더링
+- AbortController 기반 취소
+- 취소 신호를 Backend, Agent, Reviewer 및 llama.cpp 추론까지 전파
+- 취소된 요청의 Task, Runtime 및 자원 정리
+- React Re-render 및 긴 응답 렌더링 최적화
+- 중복 API 요청/Polling 제거
+- Streaming Buffer, Flush, HTTP Connection 및 Proxy 지연 분석
+
+8. Telemetry 및 Performance Evaluation
+- Request ID로 요청 전체 단계 추적
+- 단계별 Latency 및 LLM 호출 횟수 기록
+- Input/Output Token 및 실제 Runtime 사용량 기록
+- ANN/BM25 개별 검색 시간과 후보 수 기록
+- Evidence/Reviewer/Agent 실행 시간 기록
+- Runtime Queue, Cache Hit Rate, CPU/RAM/VRAM 기록
+- p50/p95/p99 Latency 측정
+- 동일 질문 Before/After 벤치마크
+- Retrieval Recall/Ranking, Evidence Coverage, Verification 정확도 평가
+- 동시 요청 부하 및 장시간 실행/메모리 누수 테스트
+
+9. 추가 숨은 병목 조사
+- Cold Start 및 Warm-up
+- CPU/GPU/RAM/Disk 자원 경쟁
+- Queue Amplification 및 Concurrency Collapse
+- Prompt/Serialization Amplification
+- Search Fan-out
+- Retry Amplification
+- Streaming Backpressure
+- Connection Pool 고갈 및 Lock 경합
+
+실행 순서 및 완료 기준
+----------------------
+
+Phase 1. 병목 계측 및 실행 경로 조사 (현재 진행)
+- Chat 요청의 실제 실행 경로와 호출 그래프 확인
+- Request ID 기반 단계별 Telemetry 확인/보강
+- LLM 호출 횟수, Token, Retrieval, Evidence, Reviewer, Agent 시간 계측
+- Runtime Queue/Admission 및 DB/Lock/I/O 대기 계측 가능성 확인
+- 기존 성능 기준선과 재현 가능한 벤치마크 정의
+완료: 요청 하나의 전체 시간과 각 단계 소요 시간, LLM 호출 횟수 및 Token을
+수치로 설명할 수 있어야 한다.
+
+Phase 2. Retrieval 및 Knowledge 최적화
+완료: ANN/BM25 병렬 검색과 RRF가 실제 Chat 경로에서 검증되고,
+Embedding 호환성과 검색 품질 회귀 테스트가 통과해야 한다.
+
+Phase 3. Orchestration 및 Context 최적화
+완료: 중복 추론/Agent/Context가 줄고 Claim/Evidence/Reviewer 품질이 유지되어야 한다.
+
+Phase 4. Runtime 및 Backend 최적화
+완료: Runtime 및 Backend 대기/실행 비용이 계측되고 병목별 개선 효과가 확인되어야 한다.
+
+Phase 5. Streaming 및 사용자 경험
+완료: Token Streaming과 취소 전파가 정상 동작하고 취소 후 자원이 정리되어야 한다.
+
+Phase 6. 전체 회귀 및 성능 검증
+완료: 전체 CI 통과, 기존 기능 회귀 없음, 동일 조건 Before/After 성능 결과와
+검색/Evidence/Verification 품질 결과가 기록되어야 한다.
+
+검증 원칙
+--------
+- 성능만 좋아지고 Evidence 품질이 떨어지는 변경은 실패로 판정한다.
+- 테스트/벤치마크 수치와 환경을 함께 기록한다.
+- 측정하지 못한 항목은 완료로 표시하지 않는다.
+- CI PASS와 실제 로컬 Runtime 성능 개선은 별개의 검증 결과로 기록한다.
