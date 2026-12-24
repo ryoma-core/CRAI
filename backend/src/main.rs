@@ -8630,7 +8630,8 @@ async fn chat(
         let retrieval_query = if contains_korean && korean_translation_enabled {
             let translation_started = std::time::Instant::now();
             let translation_result = async {
-                let translation_lease = state.runtime_manager
+                let translation_lease = state
+                    .runtime_manager
                     .lease_for_request(
                         runtime_manager::RuntimeProfile::General,
                         runtime_manager::RuntimeRequestClass::KnowledgeProcessing,
@@ -8638,7 +8639,8 @@ async fn chat(
                     .await?;
                 translation_lease.ensure_admission_valid()?;
                 let translation_runtime_url = translation_lease.base_url().to_string();
-                let translation_model = translation_lease.model_id()
+                let translation_model = translation_lease
+                    .model_id()
                     .unwrap_or("default")
                     .to_string();
                 let translated = evidence_reasoning::translate_korean_retrieval_query(
@@ -8646,10 +8648,12 @@ async fn chat(
                     &translation_runtime_url,
                     &translation_model,
                     &query,
-                ).await;
+                )
+                .await;
                 drop(translation_lease);
                 translated
-            }.await;
+            }
+            .await;
             eprintln!(
                 "CRAI chat stage: korean_query_translation_ms={}",
                 translation_started.elapsed().as_millis()
