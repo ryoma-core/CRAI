@@ -8616,6 +8616,11 @@ async fn chat(
         // before retrieval. Keep the latency-sensitive default deterministic and
         // opt in only when bilingual retrieval materially improves a workload.
         // The original Korean query remains the default retrieval input.
+        // Navigation's active Knowledge path is currently lexical Item/Chunk
+        // search; the ANN channel is explicitly disabled. Keep translation enabled
+        // by default so Korean queries can reach English-only documentation.
+        // Operators may disable the extra generation only after validating a
+        // multilingual vector retrieval path for their active index.
         let korean_translation_enabled = std::env::var("CRAI_KOREAN_QUERY_TRANSLATION")
             .map(|value| {
                 matches!(
@@ -8623,7 +8628,7 @@ async fn chat(
                     "1" | "true" | "yes" | "on"
                 )
             })
-            .unwrap_or(false);
+            .unwrap_or(true);
         let contains_korean = query.chars().any(|character| {
             matches!(character as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF)
         });
