@@ -289,19 +289,31 @@ fn now_unix() -> u64 {
 }
 
 fn write_record(path: &Path, record: &SyncJobRecord) -> Result<(), String> {
-    let temporary = path.with_extension("json.tmp");
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| "Sync job state path has no valid file name".to_string())?;
+    let temporary = path.with_file_name(format!(".{file_name}.{}.tmp", Uuid::new_v4()));
     let bytes = serde_json::to_vec_pretty(record)
         .map_err(|error| format!("Sync job state serialization failed: {error}"))?;
-    {
-        let mut file = File::create(&temporary)
+    let write_result = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
             .map_err(|error| format!("Sync job temporary state creation failed: {error}"))?;
         file.write_all(&bytes)
-            .and_then(|_| file.write_all(b"\n"))
+            .and_then(|_| file.write_all(b"\\n"))
             .and_then(|_| file.sync_all())
             .map_err(|error| format!("Sync job state durability write failed: {error}"))?;
+        drop(file);
+        fs::rename(&temporary, path)
+            .map_err(|error| format!("Sync job state publication failed: {error}"))
+    })();
+    if write_result.is_err() {
+        let _ = fs::remove_file(&temporary);
     }
-    fs::rename(&temporary, path)
-        .map_err(|error| format!("Sync job state publication failed: {error}"))
+    write_result
 }
 
 fn append_event(root: &Path, event: &serde_json::Value) -> Result<(), String> {
