@@ -224,14 +224,10 @@ pub async fn apply(
         eprintln!("WARNING: llama.cpp /props n_ctx unavailable; using fallback n_ctx={FALLBACK_CONTEXT_TOKENS}");
         FALLBACK_CONTEXT_TOKENS
     });
-    // The runtime receives payload.max_tokens, not this estimator's local
-    // reserve. Cap the actual request to the same reserve so prompt + requested
-    // completion cannot exceed the discovered context window by construction.
-    let response_reserve = max_tokens.min((n_ctx / 2).max(512));
-    payload["max_tokens"] = json!(response_reserve);
-    let prompt_budget = n_ctx
-        .saturating_sub(response_reserve)
-        .saturating_sub(SAFETY_MARGIN_TOKENS);
+    // First make as much of the context window available to the prompt as
+    // necessary. The final completion allowance is calculated from the actual
+    // prompt size below, rather than an arbitrary fraction of n_ctx.
+    let prompt_budget = n_ctx.saturating_sub(SAFETY_MARGIN_TOKENS);
     let (mut prompt_tokens, estimate_method) =
         estimate_prompt_tokens(client, runtime_url, payload).await;
     let mut trims = Vec::new();
@@ -254,17 +250,23 @@ pub async fn apply(
         eprintln!("WARNING: prompt remains above budget: estimated={prompt_tokens}, budget={prompt_budget}, n_ctx={n_ctx}");
     }
 
+    let available_completion_tokens = n_ctx
+        .saturating_sub(prompt_tokens)
+        .saturating_sub(SAFETY_MARGIN_TOKENS)
+        .min(max_tokens);
+    payload["max_tokens"] = json!(available_completion_tokens);
+
     json!({
         "n_ctx": n_ctx,
         "n_ctx_source": if runtime_n_ctx.is_some() { "llama.cpp /props" } else { "fallback" },
         "prompt_tokens_estimated": prompt_tokens,
         "prompt_token_estimator": estimate_method,
         "section_char_counts": prompt_section_char_counts(payload),
-        "response_reserve_tokens": response_reserve,
+        "response_reserve_tokens": available_completion_tokens,
         "max_tokens_policy": max_tokens,
-        "effective_max_tokens": response_reserve,
+        "effective_max_tokens": available_completion_tokens,
         "prompt_budget_tokens": prompt_budget,
-        "within_budget": prompt_tokens <= prompt_budget,
+        "within_budget": prompt_tokens <= prompt_budget && available_completion_tokens > 0,
         "trimmed_blocks": trims.iter().map(|record| json!({"block":record.block,"removed_chars":record.removed_chars})).collect::<Vec<_>>(),
         "trimmed_block_count": trims.len()
     })
