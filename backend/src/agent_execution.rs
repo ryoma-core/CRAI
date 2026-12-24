@@ -10670,7 +10670,7 @@ async fn record_repair_strategy_outcomes(
     .to_owned();
 
     let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let mut tx = (&mut tx_connection)
+    let mut tx = tx_connection
         .begin()
         .await
         .map_err(|error| error.to_string())?;
@@ -11059,7 +11059,7 @@ async fn claim_repair_attempt(
         return Err("Repair failure fingerprint must be a SHA-256 hex digest".into());
     }
     let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let mut tx = (&mut tx_connection)
+    let mut tx = tx_connection
         .begin()
         .await
         .map_err(|error| error.to_string())?;
@@ -12006,7 +12006,7 @@ pub async fn recover_stale_runs(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> ApiResult {
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    agent_control::require_permission(&state, project_id, "workspace.write", "project").await?;
     let recovered = recover_stale_agent_runs_queued(&state.agent_writer, project_id.clone())
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -13572,7 +13572,7 @@ pub async fn attach_verification(
     Path((project_id, run_id)): Path<(String, String)>,
     Json(payload): Json<AttachVerificationRequest>,
 ) -> ApiResult {
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    agent_control::require_permission(&state, project_id, "workspace.write", "project").await?;
     if payload.check_id.trim().is_empty() || payload.check_id.len() > 128 {
         return Err(api_error(StatusCode::BAD_REQUEST, "check_id is invalid"));
     }
@@ -14120,7 +14120,7 @@ async fn claim_agent_run_resume(
     // Serialize competing resume claims before reading/updating related repair
     // state and writing the audit event. A deferred transaction can let two
     // callers both begin optimistically and surface SQLITE_BUSY during upgrade.
-    let mut tx = (&mut tx_connection)
+    let mut tx = tx_connection
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| error.to_string())?;
@@ -14240,7 +14240,7 @@ fn request_agent_run_cancel(
     let run_id = run_id.to_owned();
     async move {
         let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
-        let mut tx = (&mut tx_connection)
+        let mut tx = tx_connection
             .begin()
             .await
             .map_err(|error| error.to_string())?;
@@ -14532,7 +14532,7 @@ pub async fn cancel_run(
     State(state): State<Arc<AppState>>,
     Path((project_id, run_id)): Path<(String, String)>,
 ) -> ApiResult {
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    agent_control::require_permission(&state, project_id, "workspace.write", "project").await?;
     let now = now_unix();
     let updated = request_agent_run_cancel_queued(&state.agent_writer, &project_id, &run_id, now)
         .await
@@ -21917,7 +21917,7 @@ pub async fn submit_arbitration_label(
             "Arbitration label fields are invalid or exceed their bounds",
         ));
     }
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    agent_control::require_permission(&state, project_id, "workspace.write", "project").await?;
 
     let output: Option<String> = sqlx::query_scalar(
         "SELECT output_json FROM agent_run_role_states
