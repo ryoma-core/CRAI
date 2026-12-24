@@ -1948,3 +1948,11 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Applied Clippy's explicit auto-deref recommendations to the remaining transaction-reference call sites in agent_execution.rs and database.rs. Other files were checked; the targeted patterns were already corrected or were not present.
 - Preserved SQLx transaction ownership and commit/rollback boundaries; only redundant explicit dereferences were removed.
 - Strict local Clippy and the new CI run are still pending. The latest code changes must be validated before the remaining warning inventory can be considered closed.
+
+
+## CI #1195 failure diagnosis and structured CFG fix (2026-12-24)
+
+- CI #1195 failed in the Backend Windows Rust formatting step before cargo check, Clippy, tests, or release build could run. Frontend, Asset Agent, and Game E2E SDK jobs passed.
+- Root cause: backend/src/structured_cfg.rs had unclosed delimiters in FunctionCfg::expression for Expr::Return and Expr::Break. The Return branch's if-let body was missing its closing brace before else. The Break branch had the same malformed nesting around the optional value entry.
+- Fixed both branches by matching Some((Some(entry), exits)) directly, preserving the intended behavior: connect value exits to the terminal node, connect the terminal to the function/loop exit when available, and return the value entry as the expression entry. Empty/no-entry values retain the existing terminal-only path.
+- Fix committed as 5656c6df0fe3075b360210bf559aa24d8bd0d5d1. CI rerun/formatting validation is pending; no compilation or test success is claimed yet.
