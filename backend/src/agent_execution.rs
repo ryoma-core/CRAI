@@ -6995,7 +6995,7 @@ async fn claim_agent_runtime_pool_lease_with_capacity_and_ttl(
         .acquire()
         .await
         .map_err(|error| format!("Acquire Agent runtime capacity lease: {error}"))?;
-    let mut tx = (&mut tx_connection)
+    let mut tx = tx_connection
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| format!("Begin Agent runtime capacity lease: {error}"))?;
@@ -12011,7 +12011,7 @@ async fn recover_stale_agent_runs(
     let shutdown = writer
         .shutdown()
         .await
-        .map_err(|error| sqlx::Error::Protocol(error));
+        .map_err(sqlx::Error::Protocol);
     match (result, shutdown) {
         (Ok(count), Ok(_)) => Ok(count),
         (Err(error), _) => Err(error),
@@ -12023,7 +12023,7 @@ pub async fn recover_stale_runs(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> ApiResult {
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    agent_control::require_permission(&state, project_id, "workspace.write", "project").await?;
     let recovered = recover_stale_agent_runs_queued(&state.agent_writer, project_id.clone())
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -13899,7 +13899,7 @@ async fn fail_dispatch_after_resume_claim_miss(
         .acquire()
         .await
         .map_err(|error| format!("Could not acquire Agent DB connection: {error}"))?;
-    let mut tx = (&mut *connection)
+    let mut tx = (*connection)
         .begin()
         .await
         .map_err(|error| format!("Could not begin resume-failure transaction: {error}"))?;
