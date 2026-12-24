@@ -1762,7 +1762,23 @@ impl RuntimeManager {
         let exact_name = models.iter().find(|item| {
             item.get("name").and_then(Value::as_str).is_some_and(|name| normalize(name) == wanted)
         });
-        let entry = exact_id.or(exact_path).or(exact_name).ok_or_else(|| {
+        // Some llama.cpp Router versions expose only a directory-based model ID
+        // (for example "Qwen4-35B-A3B") and omit the absolute GGUF path. In that
+        // case resolve the configured first-shard path by its parent directory.
+        let requested_file = wanted.rsplit('/').next().unwrap_or(wanted.as_str());
+        let requested_directory = wanted
+            .rsplit_once('/')
+            .map(|(parent, _)| parent.rsplit('/').next().unwrap_or(parent))
+            .unwrap_or("");
+        let directory_id = models.iter().find(|item| {
+            item.get("id").and_then(Value::as_str)
+                .is_some_and(|id| !requested_directory.is_empty() && normalize(id) == requested_directory)
+        });
+        let file_name = models.iter().find(|item| {
+            item.get("name").and_then(Value::as_str)
+                .is_some_and(|name| normalize(name) == requested_file)
+        });
+        let entry = exact_id.or(exact_path).or(exact_name).or(directory_id).or(file_name).ok_or_else(|| {
             let available = models.iter().filter_map(|item| {
                 item.get("id").and_then(Value::as_str)
             }).collect::<Vec<_>>().join(", ");
