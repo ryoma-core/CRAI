@@ -1262,9 +1262,17 @@ fn save_checkpoint_batch(
         return Ok(());
     }
 
+    // A checkpoint shard is identified by its chunk set, not by provider
+    // response order. Canonicalize IDs so replaying the same batch in a
+    // different order replaces the same durable shard instead of duplicating it.
+    let mut chunk_ids = records
+        .iter()
+        .map(|record| record.chunk_id.as_str())
+        .collect::<Vec<_>>();
+    chunk_ids.sort_unstable();
     let mut hasher = Sha256::new();
-    for record in records {
-        hasher.update(record.chunk_id.as_bytes());
+    for chunk_id in chunk_ids {
+        hasher.update(chunk_id.as_bytes());
         hasher.update([0]);
     }
     let checkpoint_path = checkpoint_dir.join(format!("{}.jsonl", hex::encode(hasher.finalize())));
@@ -1476,6 +1484,42 @@ mod tests {
         assert_eq!(resumed.get("chunk-c").unwrap().embedding, vec![0.5, 0.6]);
 
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn replaying_checkpoint_batch_in_different_order_is_idempotent() {
+        let root = std::env::temp_dir().join(format!(
+            "crai-embedding-checkpoint-idempotent-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let checkpoint_dir = checkpoint_directory(&root, "test-model");
+        let first = vec![
+            EmbeddingRecord {
+                chunk_id: "chunk-a".into(),
+                model_id: "test-model".into(),
+                dimensions: 2,
+                embedding: vec![0.1, 0.2],
+            },
+            EmbeddingRecord {
+                chunk_id: "chunk-b".into(),
+                model_id: "test-model".into(),
+                dimensions: 2,
+                embedding: vec![0.3, 0.4],
+            },
+        ];
+        let reordered = vec![first[1].clone(), first[0].clone()];
+        save_checkpoint_batch(&checkpoint_dir, "test-model", &first, None).unwrap();
+        let original_files = fs::read_dir(&checkpoint_dir).unwrap().count();
+        save_checkpoint_batch(&checkpoint_dir, "test-model", &reordered, None).unwrap();
+        assert_eq!(fs::read_dir(&checkpoint_dir).unwrap().count(), original_files);
+        let mut restored = EmbeddingStore::new("test-model").unwrap();
+        assert_eq!(
+            load_checkpoint_store(&root, "test-model", &mut restored).unwrap(),
+            2
+        );
+        assert_eq!(restored.get("chunk-a").unwrap().embedding, vec![0.1, 0.2]);
+        assert_eq!(restored.get("chunk-b").unwrap().embedding, vec![0.3, 0.4]);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
