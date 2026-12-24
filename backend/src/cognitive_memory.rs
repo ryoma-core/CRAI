@@ -3802,7 +3802,7 @@ mod projection_pruning_tests {
         .unwrap();
 
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
-        let counts = prune_inactive_memory_projection(&mut *tx).await.unwrap();
+        let counts = prune_inactive_memory_projection(&mut tx).await.unwrap();
         tx.commit().await.unwrap();
 
         assert_eq!(counts, (1, 1, 1));
