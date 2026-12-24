@@ -6719,20 +6719,6 @@ struct AgentRuntimePoolPermit {
 
 impl AgentRuntimePoolPermit {
     #[cfg(test)]
-    fn new(
-        pool: sqlx::SqlitePool,
-        lease_id: String,
-        local_permit: tokio::sync::OwnedSemaphorePermit,
-    ) -> Self {
-        Self::new_with_renewal_interval(
-            pool,
-            lease_id,
-            local_permit,
-            Duration::from_secs(AGENT_RUNTIME_POOL_LEASE_RENEW_SECS),
-        )
-    }
-
-    #[cfg(test)]
     fn new_with_renewal_interval(
         pool: sqlx::SqlitePool,
         lease_id: String,
