@@ -10549,10 +10549,14 @@ async fn chat(
     let url = format!("{chat_runtime_url}/v1/chat/completions");
     let llm_request_started = std::time::Instant::now();
 
+    // Large local models can take several minutes for long, non-streaming
+    // engineering answers. Override the general API client timeout for model
+    // generation so the HTTP client does not abort a healthy inference request.
     let response = state
         .client
         .post(&url)
         .json(&payload)
+        .timeout(Duration::from_secs(1800))
         .send()
         .await
         .map_err(|error| {
@@ -10828,12 +10832,36 @@ async fn chat(
             .client
             .post(&url)
             .json(&continuation_payload)
+            .timeout(Duration::from_secs(1800))
             .send()
             .await
         {
             Ok(response) => response,
             Err(error) => {
-                continuation_stop_reason = format!("transport_error: {error}");
+                let transport_kind = if error.is_timeout() {
+                    "timeout"
+                } else if error.is_connect() {
+                    "connection"
+                } else if error.is_request() {
+                    "request"
+                } else if error.is_body() {
+                    "request_body"
+                } else if error.is_decode() {
+                    "response_decode"
+                } else {
+                    "other"
+                };
+                let endpoint = error
+                    .url()
+                    .map(|url| url.as_str().to_string())
+                    .unwrap_or_else(|| url.clone());
+                continuation_stop_reason = format!(
+                    "transport_error: kind={transport_kind}; endpoint={endpoint}; source={error}"
+                );
+                eprintln!(
+                    "CRAI Runtime continuation transport failure: {}",
+                    continuation_stop_reason
+                );
                 break;
             }
         };
