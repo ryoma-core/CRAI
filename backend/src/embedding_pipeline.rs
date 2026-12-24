@@ -284,13 +284,6 @@ pub struct EmbeddingPipelineStats {
     pub paused: bool,
 }
 
-pub async fn build_generation_embeddings(
-    generation_dir: &Path,
-    knowledge_root: &Path,
-) -> Result<EmbeddingPipelineStats, String> {
-    build_generation_embeddings_with_pause(generation_dir, knowledge_root, None).await
-}
-
 pub async fn build_generation_embeddings_with_pause(
     generation_dir: &Path,
     knowledge_root: &Path,
