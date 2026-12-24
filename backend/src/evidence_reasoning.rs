@@ -289,8 +289,7 @@ fn protect_query_identifiers(query: &str) -> (String, Vec<(String, String)>) {
                     .next()
                     .is_some_and(|character| character.is_ascii_alphanumeric() || character == '_');
             if before_ok && after_ok {
-                let placeholder = format!("QZPH{:03}", code_index);
-                code_index += 1;
+                let placeholder = next_protected_placeholder(query, &mut code_index);
                 let original = output[start..end].to_string();
                 output.replace_range(start..end, &placeholder);
                 protected.push((placeholder.clone(), original));
