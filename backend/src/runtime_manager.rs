@@ -1741,26 +1741,36 @@ impl RuntimeManager {
                 requested
             ));
         }
-        let body = response
-            .json::<Value>()
-            .await
-            .map_err(|error| format!("Invalid llama.cpp /models response while resolving '{requested}': {error}"))?;
+        let body = response.json::<Value>().await.map_err(|error| {
+            format!("Invalid llama.cpp /models response while resolving '{requested}': {error}")
+        })?;
         let models = body
             .get("data")
             .and_then(Value::as_array)
             .ok_or_else(|| "llama.cpp /models response has no data array".to_string())?;
         let normalize = |value: &str| {
-            value.trim().trim_matches('"').replace('\\', "/").trim_end_matches('/').to_ascii_lowercase()
+            value
+                .trim()
+                .trim_matches('"')
+                .replace('\\', "/")
+                .trim_end_matches('/')
+                .to_ascii_lowercase()
         };
         let wanted = normalize(requested);
         let exact_id = models.iter().find(|item| {
-            item.get("id").and_then(Value::as_str).is_some_and(|id| normalize(id) == wanted)
+            item.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| normalize(id) == wanted)
         });
         let exact_path = models.iter().find(|item| {
-            item.get("path").and_then(Value::as_str).is_some_and(|path| normalize(path) == wanted)
+            item.get("path")
+                .and_then(Value::as_str)
+                .is_some_and(|path| normalize(path) == wanted)
         });
         let exact_name = models.iter().find(|item| {
-            item.get("name").and_then(Value::as_str).is_some_and(|name| normalize(name) == wanted)
+            item.get("name")
+                .and_then(Value::as_str)
+                .is_some_and(|name| normalize(name) == wanted)
         });
         // Some llama.cpp Router versions expose only a directory-based model ID
         // (for example "Qwen4-35B-A3B") and omit the absolute GGUF path. In that
@@ -1771,22 +1781,41 @@ impl RuntimeManager {
             .map(|(parent, _)| parent.rsplit('/').next().unwrap_or(parent))
             .unwrap_or("");
         let directory_id = models.iter().find(|item| {
-            item.get("id").and_then(Value::as_str)
-                .is_some_and(|id| !requested_directory.is_empty() && normalize(id) == requested_directory)
+            item.get("id").and_then(Value::as_str).is_some_and(|id| {
+                !requested_directory.is_empty() && normalize(id) == requested_directory
+            })
         });
         let file_name = models.iter().find(|item| {
-            item.get("name").and_then(Value::as_str)
+            item.get("name")
+                .and_then(Value::as_str)
                 .is_some_and(|name| normalize(name) == requested_file)
         });
-        let entry = exact_id.or(exact_path).or(exact_name).or(directory_id).or(file_name).ok_or_else(|| {
-            let available = models.iter().filter_map(|item| {
-                item.get("id").and_then(Value::as_str)
-            }).collect::<Vec<_>>().join(", ");
-            format!("Model '{}' was not discovered by llama.cpp router. Discovered model IDs: [{}]", requested, available)
-        })?;
-        entry.get("id").and_then(Value::as_str).map(str::to_string).ok_or_else(|| {
-            format!("llama.cpp /models entry matching '{}' has no string id", requested)
-        })
+        let entry = exact_id
+            .or(exact_path)
+            .or(exact_name)
+            .or(directory_id)
+            .or(file_name)
+            .ok_or_else(|| {
+                let available = models
+                    .iter()
+                    .filter_map(|item| item.get("id").and_then(Value::as_str))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    "Model '{}' was not discovered by llama.cpp router. Discovered model IDs: [{}]",
+                    requested, available
+                )
+            })?;
+        entry
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| {
+                format!(
+                    "llama.cpp /models entry matching '{}' has no string id",
+                    requested
+                )
+            })
     }
 
     async fn fetch_model_status_at(
