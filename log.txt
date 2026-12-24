@@ -2092,3 +2092,13 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - This is a targeted latency optimization; retrieval recall for English-only indexed content may differ for Korean queries. Validate representative Korean Knowledge queries before treating the default as final.
 - Commit: `0f4a67f9f06a59a94d508cac677506be4ea26100`.
 - CI and end-to-end latency measurements are pending. No performance gain or CI success is claimed yet.
+
+
+## Retrieval design correction: retain Korean-to-English translation until multilingual ANN is active (2026-12-25)
+
+- Re-audited the live chat retrieval path after discussing multilingual embedding. The active primary Knowledge retrieval calls `navigation::search_knowledge_chunk_refs` against the SQLite Navigation catalog. Retrieval metadata explicitly reports ANN disabled (`index_state: disabled_navigation_catalog`) and BM25 artifact search disabled/offline-only. This path is not currently performing cross-lingual vector retrieval.
+- Therefore disabling Korean-to-English translation by default would send Korean lexical terms against predominantly English document/chunk text and risks a substantial recall regression. The previous opt-in default was premature.
+- Restored translation as the default. `CRAI_KOREAN_QUERY_TRANSLATION=0/false/no/off` can explicitly disable it; true values keep it enabled.
+- The better long-term low-latency design is to activate and validate a multilingual query/document embedding retrieval channel, fuse it with lexical retrieval, and retain translation as a fallback for low-confidence/low-recall queries. Do not claim Qwen3-Embedding cross-lingual quality without measuring Recall@K on CRAI's actual corpus.
+- Current code correction commit: `302b01f62dad47a8d913b886407cc49e782f1221`.
+- No CI result or performance gain is claimed yet.
