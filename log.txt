@@ -2004,3 +2004,13 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - The local value is still needed by subsequent Toolchain Job creation, so the correct fix is to borrow it at the call site: `require_permission(&state, &project_id, ...)`. No conversion or clone is needed.
 - Committed as 6067081fdb2cd4319aaa069d4804e37125d8ba52.
 - The prior CI run had all non-Backend jobs passing. Backend Clippy/tests/release build were skipped because cargo check failed. The next run must validate the full Backend pipeline and inspect any further diagnostics before declaring completion.
+
+
+## Local Windows Clippy audit after CI #1216 success (2026-12-24)
+
+- The user pulled master at 7206f250390bed8661152e09db5a9064cb1e9758. Local `cargo fmt --all -- --check` passed and `cargo check --all-targets` completed, but emitted 24 warnings. Local `cargo clippy --all-targets -- -D warnings` failed: 27 diagnostics for the normal binary and 36 for the test target.
+- The principal issue was an API visibility mismatch: SqliteWriteQueue exposed 24 `pub async fn submit_*` methods whose command argument types are intentionally `pub(crate)`. Changed those queue submission methods to `pub(crate)`; these are internal backend dispatch methods and their command types are not public API.
+- Corrected Clippy findings: redundant borrow in arbitration permission check where project_id is already `&str`; redundant borrows in runtime admission SQLx binds where lease_id/waiter_id are already references; needless mutable-connection borrows at transaction begin sites; redundant Protocol error closure; explicit auto-deref in cognitive memory transaction; and redundant immediately-invoked closure in the pipeline test.
+- Marked the DAG helper as `#[cfg(test)]` because its only use is from the workspace test module. Removed the unused test-only AgentRuntimePoolPermit::new constructor; new_with_renewal_interval remains available to the tests that need configurable renewal timing.
+- Important distinction: cargo check completed but with private-interface/dead-code warnings; Clippy promotes warnings to errors under `-D warnings`. The local failure therefore was not a parameter type mismatch or formatting problem. The CI green result did not catch this exact local lint/toolchain diagnostic set.
+- Changes were applied directly to master in commits 8249d933, ad42fd01, a76612d9, 76aab302, 2bfd77ab, b2364d82, 514cdc38, and 980a4be2. These changes require a fresh CI run and local revalidation. No Clippy/test/release success is claimed yet.
