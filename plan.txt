@@ -214,3 +214,24 @@ Phase 1 조사 상태
 - 운영 요청별 단계 계측: 미완료
 - 기준선 벤치마크 및 p50/p95: 미완료
 - Phase 1 완료 판정: 보류
+
+Phase 1 계측 구현 (2026-12-25)
+-----------------------------
+
+- backend/src/main.rs의 실제 chat handler에 Request ID(parent_execution_id) 기반
+  구조화된 단일 성능 로그를 추가했다.
+- 로그 접두사는 CRAI_CHAT_PERF이며 질문 원문, Prompt, Evidence 본문은 기록하지 않는다.
+- 측정 항목:
+  total_ms, pre_generation_ms, retrieval_ms, intent_analysis_ms,
+  context_budget_ms, runtime_admission_ms, generation_ms, agent_ms,
+  verification_ms, generation_requests, continuation_rounds,
+  prompt_tokens, completion_tokens, decode_tps.
+- Runtime Admission 대기와 llama.cpp Generation 시간을 분리했다.
+- Continuation 요청은 generation_requests/continuation_rounds에 반영한다.
+- Retrieval 시간에는 현재 Chat의 Navigation 검색, 번역 fallback, Workspace staging,
+  Evidence 선택 및 후속 Evidence 검색/로딩을 포함한다. 세부 하위 단계는 다음 계측 보완 대상으로 남긴다.
+- Agent orchestration 및 semantic/Answer Gate 검증 시간을 별도 측정한다.
+- Non-streaming 응답의 TTFT는 실제 첫 Token timestamp가 없으므로 추정하지 않는다.
+- 계측은 로그 전용이며 API 응답 스키마, 검색 순위, Evidence 정책, Reviewer 정책을 변경하지 않는다.
+- Phase 1은 아직 미완료: Backend format/check/Clippy/tests/Release 및 CI 검증,
+  실제 Windows 요청 로그 수집, 기준선/percentile 산출이 남아 있다.
