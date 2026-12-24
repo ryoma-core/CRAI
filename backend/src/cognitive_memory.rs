@@ -158,7 +158,7 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
             );
             "#,
         )
-        .execute(&mut tx)
+        .execute(&mut *tx)
         .await?;
         sqlx::query(
             "INSERT INTO cognitive_memory_relations_v2(
@@ -167,21 +167,21 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
              SELECT id,source_node_id,target_node_id,relation_kind,similarity,algorithm_version,created_at_unix
              FROM cognitive_memory_relations",
         )
-        .execute(&mut tx)
+        .execute(&mut *tx)
         .await?;
         sqlx::query("DROP TABLE cognitive_memory_relations")
-            .execute(&mut tx)
+            .execute(&mut *tx)
             .await?;
         sqlx::query(
             "ALTER TABLE cognitive_memory_relations_v2 RENAME TO cognitive_memory_relations",
         )
-        .execute(&mut tx)
+        .execute(&mut *tx)
         .await?;
         sqlx::query(
             "CREATE INDEX IF NOT EXISTS idx_cognitive_memory_relations_source
              ON cognitive_memory_relations(source_node_id,similarity DESC)",
         )
-        .execute(&mut tx)
+        .execute(&mut *tx)
         .await?;
         tx.commit().await?;
     }
