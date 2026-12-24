@@ -2040,3 +2040,13 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Updated the chat transport error mapping in `backend/src/main.rs` to classify reqwest failures as timeout, connection, request, request-body, response-decode, or other; include the attempted endpoint; write the diagnostic to Backend stderr; and return structured `transport_kind`, `endpoint`, and `details` fields to the client. This makes the next failure actionable instead of returning only a generic communication message.
 - Committed as `4482f4fbf6b3a08153f4860d2644a4559431a87f`.
 - This is diagnostic hardening, not a claim that the underlying transport failure is already fixed. The exact failing transport category cannot be established from the supplied environment and `/v1/models` output alone. Fresh CI and a reproduction with the returned `details` are required before a root-cause fix can be claimed.
+
+
+## Static llama-server model status compatibility (2026-12-25)
+
+- User confirmed the configured Qwen4 GGUF file exists at the configured D: path, and the active llama-server process is launched with a single `--model <absolute GGUF path>` argument, not a Router `--models-dir` configuration.
+- The server's `GET /models` response lists that exact absolute path in `data[].id`, but the entry has no `status` field. The previous RuntimeManager treated missing status as an error; the lease path then converted that error to `false` via `unwrap_or(false)`, and attempted the Router-only dynamic `POST /models/load`. The static server answered 404 File Not Found despite the model already being loaded. This explains the observed failure.
+- Updated `backend/src/runtime_manager.rs`: when an exact model entry is present in `/models` but has no Router status object, treat it as already loaded. Explicit Router status values continue to be parsed normally. Added a unit test covering the static-server missing-status case and preserving explicit unloaded status handling.
+- Commit: `628c27f175426a2ae9d66b7477427f27d15c65e4`.
+- This avoids unnecessary dynamic load calls for the currently loaded static server model. It does not make a static single-model server capable of switching to a different model; actual multi-model switching still requires a Router/dynamic model configuration or a managed server restart strategy.
+- CI has not yet validated this commit.
