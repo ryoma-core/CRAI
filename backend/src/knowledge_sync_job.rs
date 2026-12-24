@@ -303,7 +303,7 @@ fn write_record(path: &Path, record: &SyncJobRecord) -> Result<(), String> {
             .open(&temporary)
             .map_err(|error| format!("Sync job temporary state creation failed: {error}"))?;
         file.write_all(&bytes)
-            .and_then(|_| file.write_all(b"\\n"))
+            .and_then(|_| file.write_all(b"\n"))
             .and_then(|_| file.sync_all())
             .map_err(|error| format!("Sync job state durability write failed: {error}"))?;
         drop(file);
