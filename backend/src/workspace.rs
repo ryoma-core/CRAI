@@ -1,5 +1,4 @@
 use crate::patch_engine::{self, PatchProposal};
-use sqlx::Connection;
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
@@ -7,6 +6,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sqlx::Connection;
 #[cfg(test)]
 use sqlx::Row;
 use std::{collections::HashSet, sync::Arc};
