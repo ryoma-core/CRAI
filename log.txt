@@ -1862,3 +1862,9 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Extended canonical ID resolution for Router responses that omit absolute GGUF paths and expose the model directory as the ID.
 - A configured first-shard path can now resolve through its parent model directory ID; exact ID/path/name matches retain precedence.
 - CI and local Windows build/runtime verification are pending.
+
+
+## Backend Clippy cleanup (2026-12-24)
+
+- Removed a stale blank documentation separator before the per-device NVIDIA telemetry API and unused imports in Knowledge Sync, Workspace, and Studio Workflow.
+- This is the first narrow cleanup pass from the user's Windows Clippy report. The remaining Clippy diagnostics require follow-up source-level fixes; no full Clippy pass is claimed yet.
