@@ -1974,3 +1974,15 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Corrected the comparator to left.document_id.cmp(&right.document_id), preserving deterministic document_id tie-breaking after score ordering.
 - Fix committed as ffff51ebef585e2b561e59b4c6a037c6bc4e73c4.
 - CI rerun is pending. Do not claim cargo check, Clippy, tests, or release build success until the next run completes.
+
+
+## CI #1205 failure diagnosis and correction (2026-12-24)
+
+- CI #1205 passed Backend cargo check but failed in Backend Clippy's all-targets/test compilation. Frontend, Asset Agent, and Game E2E SDK jobs passed.
+- Five compiler errors were identified: workspace.rs tests still imported should_dispatch_next_dag_wave after its removal; runtime_manager.rs moved waiter_id in the test-only SQLx registration path and later reused waiter_id/lease_id in the polling loop; the previous comparator borrow cleanup had changed the wrong occurrence in vector_search.rs (the line 237 comparator still needs &right.document_id, while the line 153 comparator's right.document_id is already a reference); agent_execution.rs had an unnecessary borrow warning after rustfmt; sqlite_writer.rs exposed public methods whose command argument types were private.
+- Restored should_dispatch_next_dag_wave as a small test-visible predicate because the existing DAG wave unit test explicitly imports and exercises it.
+- Borrowed waiter_id and lease_id in SQLx bind calls so their owned String values remain available across retries, cleanup, and subsequent loop iterations.
+- Restored the correct comparator borrow at the line 237 String comparison and removed the redundant borrow at the line 153 reference comparison. Corrected the agent permission call to pass project_id without an extra reference.
+- Narrowed SQLite writer agent-command submission methods and their command types to pub(crate), matching their actual in-crate call boundary and eliminating private-interface warnings without exposing internal command payloads publicly.
+- Code commits: ad75dd8739fac66f7deb2a79607e26fa1e37e358, 18d9310428ad4235158881fff153152d56d71873, 78a03068644a7dda546c178347d19d94cbb623fe, ed666f7bfca9b5b65ae3612f9818111ca5fc5f60, 89312f596fbd0828cd5e357846a0dd49e8869782, eed06589f57dfb0e7d035f11a7f9a5346c81ffe4.
+- Validation pending. CI #1205 had cargo check pass and Clippy test compilation fail; the next CI run must confirm these fixes and expose any remaining Clippy diagnostics.
