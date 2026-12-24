@@ -8612,12 +8612,23 @@ async fn chat(
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
-        // Translate Korean once with the already-loaded General model before
-        // planning/retrieval. Keep the original query untouched for conversation
-        // history and final response language.
-        let retrieval_query = if query.chars().any(|character| {
+        // Korean query translation requires an additional full LLM generation
+        // before retrieval. Keep the latency-sensitive default deterministic and
+        // opt in only when bilingual retrieval materially improves a workload.
+        // The original Korean query remains the default retrieval input.
+        let korean_translation_enabled = std::env::var("CRAI_KOREAN_QUERY_TRANSLATION")
+            .map(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
+            .unwrap_or(false);
+        let contains_korean = query.chars().any(|character| {
             matches!(character as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF)
-        }) {
+        });
+        let retrieval_query = if contains_korean && korean_translation_enabled {
+            let translation_started = std::time::Instant::now();
             let translation_result = async {
                 let translation_lease = state.runtime_manager
                     .lease_for_request(
@@ -8639,6 +8650,10 @@ async fn chat(
                 drop(translation_lease);
                 translated
             }.await;
+            eprintln!(
+                "CRAI chat stage: korean_query_translation_ms={}",
+                translation_started.elapsed().as_millis()
+            );
             match translation_result {
                 Ok(translated) => {
                     evidence_reasoning::combine_retrieval_queries(&translated, &query)
