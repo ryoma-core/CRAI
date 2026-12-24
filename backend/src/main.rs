@@ -10689,6 +10689,45 @@ async fn chat(
         ));
     }
 
+    let final_content = body
+        .pointer("/choices/0/message/content")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim();
+    let finish_reason = body
+        .pointer("/choices/0/finish_reason")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    if final_content.is_empty() {
+        let reasoning_present = body
+            .pointer("/choices/0/message/reasoning_content")
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty());
+        let lifecycle_event = hook_system::dispatch_engine_event(
+            &parent_execution_id,
+            "generation_failed",
+            cognitive_plan.intent.as_str(),
+            json!({
+                "failure_stage": "empty_final_answer",
+                "finish_reason": finish_reason,
+                "reasoning_only": reasoning_present
+            }),
+        );
+        return Err((
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "error": if reasoning_present {
+                    "llama.cpp completed reasoning without producing a final answer"
+                } else {
+                    "llama.cpp returned an empty assistant response"
+                },
+                "finish_reason": finish_reason,
+                "reasoning_only": reasoning_present,
+                "crai_hook_lifecycle": lifecycle_event
+            })),
+        ));
+    }
+
     if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = execution_span_binding.as_ref()
     {
         let finalized = engineering_intelligence::finish_agent_execution_span_queued(
