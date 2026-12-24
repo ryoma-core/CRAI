@@ -12006,7 +12006,7 @@ pub async fn recover_stale_runs(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> ApiResult {
-    agent_control::require_permission(&state, project_id, "workspace.write", "project").await?;
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let recovered = recover_stale_agent_runs_queued(&state.agent_writer, project_id.clone())
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
