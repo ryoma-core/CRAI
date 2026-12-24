@@ -394,7 +394,7 @@ mod tests {
     #[test]
     fn preserves_existing_response_planning() {
         let plan = CognitivePlan::from_question("Rust Ownership을 설명해 줘.");
-        assert_eq!(plan.response.max_tokens, 24_576);
+        assert_eq!(plan.response.max_tokens, u64::MAX);
         assert_eq!(plan.retrieval_top_k, 16);
     }
 }
