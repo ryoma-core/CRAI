@@ -11,6 +11,11 @@ export default defineConfig({
     allowedHosts: ['cr', 'sb-5pmkyf4bui1h.vercel.run'],
     strictPort: true,
     proxy: {
+      // The frontend probes the backend root health endpoint before enabling API polling.
+      '/health': {
+        target: 'http://127.0.0.1:8080',
+        changeOrigin: true,
+      },
       '/api': {
         target: 'http://127.0.0.1:8080',
         changeOrigin: true,
