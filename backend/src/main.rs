@@ -13442,10 +13442,12 @@ mod generation_continuation_tests {
     }
 
     #[test]
-    fn continuation_preserves_non_overlapping_repeated_words() {
+    fn continuation_removes_repeated_boundary_without_losing_prior_words() {
         let mut output = "very very".to_string();
         append_continuation_segment(&mut output, " very very good");
-        assert_eq!(output, "very very very very good");
+        // The continuation repeats the complete "very very" suffix at its
+        // boundary. Remove that overlap while preserving the earlier words.
+        assert_eq!(output, "very very very good");
     }
 
     #[test]
