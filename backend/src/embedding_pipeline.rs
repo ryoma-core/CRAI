@@ -170,9 +170,6 @@ fn vram_batch_ceiling(headroom_mib: u64) -> usize {
     }
 }
 
-/// Reads the minimum free memory across visible NVIDIA GPUs. nvidia-smi is
-/// bounded to two seconds so a broken driver cannot stall Knowledge Sync.
-
 /// Per-device NVIDIA telemetry. Returns None when nvidia-smi is unavailable.
 pub(crate) fn query_gpu_telemetry() -> Option<Vec<serde_json::Value>> {
     let mut child = Command::new("nvidia-smi")
