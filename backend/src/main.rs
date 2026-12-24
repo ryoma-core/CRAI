@@ -10573,9 +10573,7 @@ async fn chat(
                 .url()
                 .map(|url| url.as_str().to_string())
                 .unwrap_or_else(|| url.clone());
-            let details = format!(
-                "kind={transport_kind}; endpoint={endpoint}; source={error}"
-            );
+            let details = format!("kind={transport_kind}; endpoint={endpoint}; source={error}");
             eprintln!("CRAI Runtime transport failure: {details}");
             let lifecycle_event = hook_system::dispatch_engine_event(
                 &parent_execution_id,
