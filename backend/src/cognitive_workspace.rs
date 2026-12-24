@@ -80,37 +80,6 @@ pub struct WorkspaceManager {
     bulk_slots: Arc<Semaphore>,
 }
 
-async fn read_json_response_limited(
-    mut response: reqwest::Response,
-    max_bytes: usize,
-    context: &str,
-) -> Result<Value, String> {
-    if response
-        .content_length()
-        .is_some_and(|length| length > max_bytes as u64)
-    {
-        return Err(format!(
-            "Elasticsearch {context} response exceeds {max_bytes} bytes"
-        ));
-    }
-
-    let mut bytes =
-        Vec::with_capacity(response.content_length().unwrap_or(0).min(max_bytes as u64) as usize);
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| format!("Elasticsearch {context} response read failed: {error}"))?
-    {
-        if !append_bounded_response_chunk(&mut bytes, &chunk, max_bytes) {
-            return Err(format!(
-                "Elasticsearch {context} response exceeds {max_bytes} bytes"
-            ));
-        }
-    }
-
-    serde_json::from_slice(&bytes)
-        .map_err(|error| format!("Elasticsearch {context} response was invalid: {error}"))
-}
 
 impl WorkspaceManager {
     pub fn from_env() -> Result<Self, String> {
