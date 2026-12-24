@@ -1934,7 +1934,7 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             .bind(&previous_hash)
             .bind(&event_hash)
             .bind(&id)
-            .execute(&mut tx)
+            .execute(&mut *tx)
             .await?;
             previous_hash = Some(event_hash);
         }
