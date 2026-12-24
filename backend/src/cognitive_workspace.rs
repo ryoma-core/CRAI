@@ -38,6 +38,34 @@ const MAX_SEARCH_SIZE: usize = 50;
 const MAX_WORKSPACE_RESPONSE_BYTES: usize = 3 * 1024 * 1024;
 const MAX_ERROR_RESPONSE_BYTES: usize = 64 * 1024;
 
+async fn read_json_response_limited(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+    context: &str,
+) -> Result<Value, String> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > max_bytes as u64)
+    {
+        return Err(format!("{context} response exceeds the {max_bytes}-byte limit"));
+    }
+
+    let mut body = BytesMut::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|error| format!("{context} response read failed: {error}"))?
+    {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(format!("{context} response exceeds the {max_bytes}-byte limit"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+
+    serde_json::from_slice::<Value>(&body)
+        .map_err(|error| format!("{context} returned invalid JSON: {error}"))
+}
+
 struct BulkItem {
     action: Vec<u8>,
     source: Vec<u8>,
