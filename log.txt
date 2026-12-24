@@ -1881,3 +1881,10 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - CI run 1151 still failed at Backend cargo check with 222 errors. Root cause confirmed: `sqlx::Row` was accidentally gated behind `#[cfg(test)]` in workspace.rs and studio_workflow.rs, while production code calls `SqliteRow::get()` extensively.
 - Restored unconditional `sqlx::Row` imports in both modules. Kept `SqlitePool` test-only in studio_workflow.rs.
 - Next CI must verify compilation before further lint work.
+
+
+## Backend CI follow-up 3 (2026-12-24)
+
+- CI run #1154 failed in Backend cargo check. The previous Row import correction accidentally left `SqlitePool` behind `#[cfg(test)]` in studio_workflow.rs even though production functions use it in their signatures and database helpers.
+- Restored `SqlitePool` to the unconditional SQLx import alongside `Connection` and `Row`. The reported `! is not an iterator` and unsized `str` diagnostics are downstream type-inference fallout from the missing pool type and must be reassessed after compilation.
+- Other three CI jobs passed. Backend Clippy/tests/release were skipped because cargo check failed.
