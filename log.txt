@@ -2060,3 +2060,14 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Updated both initial and continuation chat-completion sends to use a 1,800-second per-request timeout. Added timeout/connection/request/body/decode classification, attempted endpoint, and stderr logging to continuation transport failures.
 - Code commit: `10d3e5b4a9daf66d2ba01cbaa1e3b28a46f03c99`.
 - This is a timeout/diagnostic mitigation based on the observed 9.5-minute request and continuation failure. It does not yet prove whether the previous transport error was specifically the 300-second reqwest timeout, a server-side connection reset, or another transport failure. A fresh CI run and reproduction are required. Streaming responses remain the better long-term UX for multi-minute local inference.
+
+
+## Remove total HTTP timeout from local chat generation (2026-12-25)
+
+- User explicitly requested removal of the chat-generation timeout after the 9.5-minute request failed during automatic continuation.
+- Added a dedicated `chat_client: reqwest::Client` to `AppState`, constructed with `Client::builder().build()` and no `.timeout(...)` configuration. Reqwest async ClientBuilder's default is no total request timeout unless configured.
+- Routed both the initial `/v1/chat/completions` request and automatic continuation requests through `chat_client`, removing the per-request 1,800-second limits.
+- Kept the general-purpose Backend client timeout (300 seconds) unchanged for unrelated API calls, and kept RuntimeManager operation timeout behavior unchanged. This avoids globally disabling safeguards for database/control-plane and other HTTP operations.
+- Updated AppState test fixtures to initialize the dedicated client.
+- Code commits: `351c8e610a4ac64d8151235d700c1e5847eb4dc6` and `f29f60dc03c9d5ad16dd31042d36147460831a2e`.
+- No CI result is claimed yet. Verify with CI and a local long-generation test.
