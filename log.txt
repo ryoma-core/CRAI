@@ -1910,3 +1910,11 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Added narrow, reasoned too_many_arguments allowances only to test helpers whose argument lists intentionally mirror persisted record fields; no crate-wide lint suppression was added.
 - CI Clippy remains intentionally non-strict at this point. The backend workflow still uses -W clippy::all; changing it to -D warnings is deferred until remaining dead-code and test-helper diagnostics are resolved, to avoid knowingly breaking master.
 - Strict Clippy has not yet been rerun in this remote-edit environment. This batch is not claimed complete; the remaining diagnostic classes are dead code, remaining test-helper API-shape lints, and any diagnostics revealed by the next strict run.
+
+
+## Backend Clippy remediation follow-up (2026-12-24)
+
+- CI run #1177 on e606ccc failed before compilation: pipeline.rs contained two malformed closure boundaries introduced by the previous broad closure simplification. The failure was a parser error, not a new Clippy diagnostic.
+- Restored the immediately-invoked closure in the Knowledge build lock write path and restored the closure wrapper in the invalid-UTF8 pipeline test. This preserves the existing early-return/error propagation behavior and test cleanup semantics.
+- Fix committed as 046ffd4378941f64b1a1f8a9106df0dbc71beaf6. The failed #1177 run also confirmed Frontend, Asset Agent, and Game E2E SDK jobs passed; Backend stopped at formatting/parsing.
+- Strict Clippy acceptance is still pending. Do not treat the earlier warning-tolerant CI Clippy step as strict validation.
