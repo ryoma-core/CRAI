@@ -376,13 +376,13 @@ impl FunctionCfg {
                     .map(|expression| self.expression(expression));
                 let id = self.node("terminal", "return");
                 if let Some((Some(entry), exits)) = value {
-                        for exit in exits {
-                            self.edge(exit, id, "return_value");
-                        }
-                        if let Some(function_exit) = self.function_exit {
-                            self.edge(id, function_exit, "return_exit");
-                        }
-                        (Some(entry), Vec::new())
+                    for exit in exits {
+                        self.edge(exit, id, "return_value");
+                    }
+                    if let Some(function_exit) = self.function_exit {
+                        self.edge(id, function_exit, "return_exit");
+                    }
+                    (Some(entry), Vec::new())
                 } else {
                     if let Some(function_exit) = self.function_exit {
                         self.edge(id, function_exit, "return_exit");
@@ -402,15 +402,14 @@ impl FunctionCfg {
                         .as_ref()
                         .map(|label| label.ident.to_string()),
                 );
-                if let Some((entry, exits)) = value {
-                    if let Some(entry) = entry {
-                        for exit in exits {
-                            self.edge(exit, id, "break_value");
-                        }
-                        if let Some(loop_exit) = target {
-                            self.edge(id, loop_exit, "break");
-                        }
-                        (Some(entry), Vec::new())
+                if let Some((Some(entry), exits)) = value {
+                    for exit in exits {
+                        self.edge(exit, id, "break_value");
+                    }
+                    if let Some(loop_exit) = target {
+                        self.edge(id, loop_exit, "break");
+                    }
+                    (Some(entry), Vec::new())
                 } else {
                     if let Some(loop_exit) = target {
                         self.edge(id, loop_exit, "break");
