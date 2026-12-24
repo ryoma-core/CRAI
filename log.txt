@@ -2022,3 +2022,12 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - This is a second independent call site from the earlier line 4797 fix. The earlier correction did not cover the stale-run recovery handler. The correct fix is to borrow `&project_id`; the owned String remains available for `recover_stale_agent_runs_queued` and the JSON response.
 - Fixed exactly one matching call site and committed as d43e546f03dbab2e168c37b55fac12471ec3ef87.
 - CI #1226 had Frontend, Asset Agent, and Game E2E SDK successful; Backend failed at cargo check, so Backend Clippy/tests/release build did not run. This follow-up needs full CI validation. The repeated mismatch shows the previous audit did not enumerate all `require_permission` call sites; a repository-wide signature/call-site audit is still required before claiming the type mismatch class is closed.
+
+
+## Local Windows Clippy follow-up after CI #1228 (2026-12-25)
+
+- The user pulled CI #1228's green master and ran `cargo clippy --all-targets -- -D warnings` locally. The local Clippy 1.100 diagnostics identified five needless-borrow errors in backend/src/agent_execution.rs: one permission check at line 21920 and four SQLx transaction begin sites at lines 10673, 11062, 14123, and 14243.
+- Removed the four redundant `&mut tx_connection` expressions, allowing the method receiver to borrow the pooled connection directly.
+- The permission-check fix required call-site-specific handling. The line 21920 caller already holds `project_id: &str`, so it must pass `project_id` directly. Three other calls in the same file receive `Path<String>` and must retain `&project_id`. A first broad replacement temporarily changed those three too; immediately audited all resulting occurrences and restored the required borrows in recover_stale_runs, attach_verification, and cancel_run. Final intended state: only the &str caller at the arbitration endpoint passes project_id without an extra borrow.
+- Code commits: 4b47a58ef91ea14f0fa3acd759c8991527b497d0 (transaction and initial permission edits), 368e48f63d16cf56a274fda8096d72583adc410a (restore owned Path<String> permission borrows).
+- This fix is based on the user's exact local Clippy output. It has not yet been validated by a fresh CI run or by rerunning local Clippy. The previous CI #1228 success does not establish success for this post-CI change.
