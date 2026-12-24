@@ -691,7 +691,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("CRAI Backend Instance: {backend_instance_id}");
     // Application state
     let disk_io = disk_io_pressure::DiskIoPressure::start();
-    let primary_model_id = env::var("CRAI_TEXT_MODEL_ID").unwrap_or_default();
+    let configured_model_id = env::var("CRAI_TEXT_MODEL_ID").unwrap_or_default();
+    let primary_model_id = if configured_model_id.trim().is_empty() {
+        match discover_runtime_model_id(&Client::new(), &runtime_url).await {
+            Some(model_id) => {
+                println!("CRAI_TEXT_MODEL_ID was not configured; discovered loaded Runtime model: {model_id}");
+                model_id
+            }
+            None => {
+                eprintln!("CRAI_TEXT_MODEL_ID is not configured and llama.cpp model discovery failed at {runtime_url}/v1/models");
+                String::new()
+            }
+        }
+    } else {
+        configured_model_id.trim().to_string()
+    };
     let state = Arc::new(AppState {
         backend_instance_id: backend_instance_id.clone(),
         runtime_manager: Arc::new(runtime_manager::RuntimeManager::new_with_admission_store(
@@ -5306,6 +5320,36 @@ async fn runtime_model_memory_telemetry(
         Err(_) => return json!({ "status": "invalid_response" }),
     };
     runtime_model_memory_from_response(&body, model_id)
+}
+
+// Resolve the default llama.cpp model when CRAI_TEXT_MODEL_ID is not configured.
+// llama-server exposes the loaded model identifier through the OpenAI-compatible /v1/models endpoint.
+async fn discover_runtime_model_id(client: &reqwest::Client, runtime_url: &str) -> Option<String> {
+    let url = format!("{}/v1/models", runtime_url.trim_end_matches('/'));
+    let response = client
+        .get(url)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .ok()?;
+    if !response.status().is_success() {
+        return None;
+    }
+    let body = response.json::<Value>().await.ok()?;
+    body.get("data")
+        .and_then(Value::as_array)
+        .or_else(|| body.get("models").and_then(Value::as_array))?
+        .iter()
+        .find_map(|model| {
+            model
+                .get("id")
+                .or_else(|| model.get("name"))
+                .or_else(|| model.get("model"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|id| !id.is_empty())
+                .map(str::to_string)
+        })
 }
 
 // Runtime Status

@@ -1825,3 +1825,11 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - The sole failure was generation_continuation_tests::continuation_preserves_non_overlapping_repeated_words. The test input ended with "very very" and the continuation began with " very very good", which is an actual repeated suffix/prefix boundary overlap. append_continuation_segment correctly removed the duplicated boundary, producing "very very very good".
 - Corrected the regression test name and expected result to assert boundary-overlap removal while preserving prior repeated words. No production algorithm change was needed.
 - Follow-up: rerun full CI on the correction commit and verify all jobs, including Backend release build.
+
+
+## Runtime model auto-discovery correction (2026-12-24)
+
+- Local diagnostics showed Backend health and llama.cpp health both returned HTTP 200, and /api/runtime/status reported status=connected with the correct loaded Qwen4-35B-A3B model metadata.
+- The concrete configuration defect was CRAI_TEXT_MODEL_ID being unset: runtime_profile reported text_model_configured=false and model_not_configured for model memory. RuntimeManager therefore did not attach an explicit model ID to requests, despite llama-server exposing its loaded model ID from /v1/models.
+- Added startup-time model discovery from the configured Runtime's OpenAI-compatible /v1/models endpoint when CRAI_TEXT_MODEL_ID is blank. Explicitly configured IDs remain authoritative and are not overwritten. Discovery failure is logged and leaves the ID unset rather than fabricating a model identity.
+- This addresses the observed model identity/configuration gap without hardcoding a workstation-specific GGUF path. Backend CI is required to validate compilation and regression behavior; local service restart is required for the new startup discovery to take effect.
