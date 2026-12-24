@@ -11398,7 +11398,7 @@ async fn chat(
 
     let chat_trace_total_ms = chat_trace_started.elapsed().as_secs_f64() * 1000.0;
     let prompt_tokens = body.pointer("/usage/prompt_tokens").and_then(Value::as_i64);
-    let completion_tokens = body.pointer("/usage/completion_tokens").and_then(Value::as_i64);
+    let chat_trace_completion_tokens = body.pointer("/usage/completion_tokens").and_then(Value::as_i64);
     eprintln!(
         "CRAI_CHAT_PERF request_id={} total_ms={:.2} pre_generation_ms={:.2} retrieval_ms={:.2} intent_analysis_ms={:.2} context_budget_ms={:.2} runtime_admission_ms={:.2} generation_ms={:.2} agent_ms={:.2} verification_ms={:.2} generation_requests={} continuation_rounds={} prompt_tokens={} completion_tokens={} decode_tps={}",
         parent_execution_id,
@@ -11414,7 +11414,7 @@ async fn chat(
         1_u32.saturating_add(continuation_rounds),
         continuation_rounds,
         prompt_tokens.map(|value| value.to_string()).unwrap_or_else(|| "unknown".into()),
-        completion_tokens.map(|value| value.to_string()).unwrap_or_else(|| "unknown".into()),
+        chat_trace_completion_tokens.map(|value| value.to_string()).unwrap_or_else(|| "unknown".into()),
         llm_tokens_per_second.map(|value| format!("{value:.2}")).unwrap_or_else(|| "unknown".into())
     );
 
