@@ -79,11 +79,20 @@ impl SyncJobManager {
             None
         };
 
-        // A backend process cannot still own a job after this process starts.
-        // Preserve its ID/stage and rely on the existing document/embedding
-        // checkpoints to resume only verified work.
+        // A second Backend may start while another process still owns the
+        // Knowledge build lock. Do not misclassify that live job as interrupted.
+        // A missing/stale lock means the previous owner is gone and checkpoints
+        // can be used to resume the persisted job.
+        let active_build_owner = if current
+            .as_ref()
+            .is_some_and(|record| record.status == "running")
+        {
+            crate::pipeline::knowledge_build_lock_is_active(knowledge_root)?
+        } else {
+            false
+        };
         if let Some(record) = current.as_mut() {
-            if record.status == "running" {
+            if record.status == "running" && !active_build_owner {
                 record.status = "interrupted".into();
                 record.pause_requested = false;
                 record.resumable = true;
@@ -405,6 +414,35 @@ mod tests {
         let snapshot = manager.snapshot().unwrap().unwrap();
         assert_eq!(snapshot.status, "running");
         assert!(snapshot.resumable);
+    }
+
+    #[test]
+    fn second_backend_start_does_not_interrupt_job_with_live_build_lock() {
+        let temp = TestDirectory::new();
+        let manager = SyncJobManager::open(temp.path()).unwrap();
+        let started = manager.begin().unwrap();
+        manager.set_stage("embedding").unwrap();
+        drop(manager);
+
+        let state_dir = temp.path().join("State");
+        fs::create_dir_all(&state_dir).unwrap();
+        let lock = serde_json::json!({
+            "pid": std::process::id(),
+            "created_at_unix": now_unix(),
+            "token": Uuid::new_v4().to_string()
+        });
+        fs::write(
+            state_dir.join("knowledge-build.lock"),
+            serde_json::to_vec(&lock).unwrap(),
+        )
+        .unwrap();
+
+        let second_backend = SyncJobManager::open(temp.path()).unwrap();
+        let snapshot = second_backend.snapshot().unwrap().unwrap();
+        assert_eq!(snapshot.job_id, started.job_id);
+        assert_eq!(snapshot.status, "running");
+        assert_eq!(snapshot.stage, "embedding");
+        assert!(second_backend.begin().is_err());
     }
 
     #[test]

@@ -758,6 +758,24 @@ pub fn acquire_knowledge_build_lock(knowledge_root: &Path) -> Result<KnowledgeBu
     Err("Knowledge build lock changed repeatedly while acquiring it; retry the operation".into())
 }
 
+/// Returns whether a persisted Knowledge build lock is owned by a live process.
+/// A malformed lock is treated as an error (fail closed), never as permission to
+/// mark a potentially active Sync job interrupted.
+pub(crate) fn knowledge_build_lock_is_active(knowledge_root: &Path) -> Result<bool, String> {
+    let lock_path = knowledge_root.join("State").join("knowledge-build.lock");
+    if !lock_path.exists() {
+        return Ok(false);
+    }
+    let bytes = fs::read(&lock_path)
+        .map_err(|error| format!("Knowledge build lock read failed: {error}"))?;
+    let owner = serde_json::from_slice::<KnowledgeBuildLockRecord>(&bytes)
+        .map_err(|error| format!("Knowledge build lock metadata is invalid: {error}"))?;
+    if owner.pid == 0 || owner.token.trim().is_empty() {
+        return Err("Knowledge build lock contains invalid owner metadata".into());
+    }
+    knowledge_build_process_is_running(owner.pid)
+}
+
 fn knowledge_build_process_is_running(_pid: u32) -> Result<bool, String> {
     #[cfg(windows)]
     {

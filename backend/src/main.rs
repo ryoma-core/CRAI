@@ -10688,6 +10688,7 @@ async fn chat(
     // with the accumulated assistant text and a fresh context-aware allowance;
     // never ask the user to approve or tune a token count.
     let mut continuation_rounds = 0_u32;
+    let mut continuation_stop_reason = "not_required".to_string();
     let mut accumulated_content = body
         .pointer("/choices/0/message/content")
         .and_then(Value::as_str)
@@ -10706,10 +10707,6 @@ async fn chat(
             .get_mut("messages")
             .and_then(Value::as_array_mut)
         {
-            // Keep the full answer in memory for the final response, but only
-            // feed a bounded tail back to the model. Re-sending the entire
-            // accumulated answer makes every continuation prompt grow until it
-            // consumes the context window and defeats effectively-unbounded output.
             let continuation_context = accumulated_content
                 .chars()
                 .rev()
@@ -10724,6 +10721,7 @@ async fn chat(
                 "content":"Continue the previous answer from exactly where it ended. Do not repeat completed content. Finish the entire response."
             }));
         } else {
+            continuation_stop_reason = "invalid_continuation_messages".into();
             break;
         }
         let continuation_budget = context_budget::apply_owned(
@@ -10738,38 +10736,54 @@ async fn chat(
             .and_then(Value::as_bool)
             != Some(true)
         {
+            continuation_stop_reason = "context_budget_exceeded".into();
             break;
         }
-        let continuation_response = state
+        let continuation_response = match state
             .client
             .post(&url)
             .json(&continuation_payload)
             .send()
-            .await;
-        let Ok(continuation_response) = continuation_response else {
-            break;
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                continuation_stop_reason = format!("transport_error: {error}");
+                break;
+            }
         };
         if !continuation_response.status().is_success() {
+            continuation_stop_reason = format!(
+                "runtime_http_{}",
+                continuation_response.status().as_u16()
+            );
             break;
         }
-        let Ok(continuation_body) = continuation_response.json::<Value>().await else {
-            break;
+        let continuation_body = match continuation_response.json::<Value>().await {
+            Ok(body) => body,
+            Err(error) => {
+                continuation_stop_reason = format!("invalid_runtime_json: {error}");
+                break;
+            }
         };
         let next_content = continuation_body
             .pointer("/choices/0/message/content")
             .and_then(Value::as_str)
             .unwrap_or_default();
         if next_content.trim().is_empty() {
+            continuation_stop_reason = "empty_continuation".into();
             break;
         }
         accumulated_content.push_str(next_content);
         body = continuation_body;
         body["choices"][0]["message"]["content"] = json!(accumulated_content);
+        continuation_stop_reason = "continued".into();
         body["crai_generation_continuation"] = json!({
             "rounds": continuation_rounds,
             "automatic": true,
             "context_policy": "bounded_recent_answer_tail",
-            "context_tail_chars": 16_000
+            "context_tail_chars": 16_000,
+            "stop_reason": continuation_stop_reason
         });
     }
 
@@ -10784,7 +10798,8 @@ async fn chat(
             cognitive_plan.intent.as_str(),
             json!({
                 "failure_stage": "continuation_limit",
-                "continuation_rounds": continuation_rounds
+                "continuation_rounds": continuation_rounds,
+                "continuation_stop_reason": continuation_stop_reason
             }),
         );
         return Err((

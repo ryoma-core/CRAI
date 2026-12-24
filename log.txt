@@ -1789,3 +1789,12 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - The supplied diagnostic showed the embedding checkpoint scan completed (100,366 files) and embedding resumed with 3,528,633 cached vectors; SQLite writer error counters were zero in the captured interval. Those observations do not establish the cause of the reported sudden exit. No OOM, GPU fault, or Windows process-termination event has been confirmed.
 - No local CRAI service, Sync job, model, or persistent Knowledge data was started, stopped, or modified.
 - Validation pending: Rust formatting, Backend tests, Windows CI, and exact-HEAD workflow result.
+
+
+## Generation and Knowledge Sync hardening (2026-12-24)
+
+- Generation continuation now records why continuation stopped: context budget exhaustion, invalid continuation message state, runtime transport/HTTP/JSON failure, empty continuation, or successful continuation. A final truncated-generation error includes the stop reason instead of reporting only the round count.
+- Knowledge Sync startup recovery now checks the existing Knowledge build lock before converting a persisted `running` job to `interrupted`. A second Backend process therefore does not incorrectly mark a live process's job interrupted. Invalid lock metadata fails closed.
+- Added a regression test that simulates a second Backend startup while the current process owns the Knowledge build lock and verifies the job remains running and cannot be started twice.
+- Validation status: source changes are staged for the next master commit. Streaming continuation, cross-process Sync state mutation serialization, Korean Runtime evaluation, and full CI remain pending; no completion claim is made for those items.
+- No CRAI services, active Knowledge Sync jobs, model processes, or persistent Knowledge artifacts were modified.
