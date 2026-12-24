@@ -8552,44 +8552,34 @@ async fn chat(
         let retrieval_query = if query.chars().any(|character| {
             matches!(character as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF)
         }) {
-            let translation_lease = state.runtime_manager
-                .lease_for_request(
-                    runtime_manager::RuntimeProfile::General,
-                    runtime_manager::RuntimeRequestClass::KnowledgeProcessing,
-                )
-                .await
-                .map_err(|error| (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({
-                        "error": "Korean query translation could not acquire the primary runtime",
-                        "details": error
-                    })),
-                ))?;
-            translation_lease.ensure_admission_valid().map_err(|error| (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({
-                    "error": "Korean query translation runtime admission was lost",
-                    "details": error
-                })),
-            ))?;
-            let translation_runtime_url = translation_lease.base_url().to_string();
-            let translation_model = translation_lease.model_id()
-                .unwrap_or("default")
-                .to_string();
-            let translated = evidence_reasoning::translate_korean_retrieval_query(
-                &state.client,
-                &translation_runtime_url,
-                &translation_model,
-                &query,
-            ).await;
-            drop(translation_lease);
-            translated.map_err(|error| (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({
-                    "error": "Korean query translation failed; English Knowledge retrieval was not attempted with the untranslated query",
-                    "details": error
-                })),
-            ))?
+            let translation_result = async {
+                let translation_lease = state.runtime_manager
+                    .lease_for_request(
+                        runtime_manager::RuntimeProfile::General,
+                        runtime_manager::RuntimeRequestClass::KnowledgeProcessing,
+                    )
+                    .await?;
+                translation_lease.ensure_admission_valid()?;
+                let translation_runtime_url = translation_lease.base_url().to_string();
+                let translation_model = translation_lease.model_id()
+                    .unwrap_or("default")
+                    .to_string();
+                let translated = evidence_reasoning::translate_korean_retrieval_query(
+                    &state.client,
+                    &translation_runtime_url,
+                    &translation_model,
+                    &query,
+                ).await;
+                drop(translation_lease);
+                translated
+            }.await;
+            match translation_result {
+                Ok(translated) => translated,
+                Err(error) => {
+                    eprintln!("Korean query translation unavailable; continuing retrieval with original query: {error}");
+                    query.clone()
+                }
+            }
         } else {
             query.clone()
         };
