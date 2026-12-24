@@ -166,3 +166,51 @@ Phase 6. 전체 회귀 및 성능 검증
 - 테스트/벤치마크 수치와 환경을 함께 기록한다.
 - 측정하지 못한 항목은 완료로 표시하지 않는다.
 - CI PASS와 실제 로컬 Runtime 성능 개선은 별개의 검증 결과로 기록한다.
+
+Phase 1 조사 결과 및 계측 구현 체크포인트 (2026-12-25)
+----------------------------------------------------
+
+현재 Master 코드에서 확인한 사실
+1. 실제 Chat 진입점은 backend/src/main.rs의 chat handler이며, 사용자 메시지 추출부터
+   Project context, Cognitive planning, Knowledge retrieval, Evidence selection,
+   Generation, Answer Gate 및 Reviewer 검증까지 하나의 요청 흐름에서 처리한다.
+2. Chat의 Knowledge 후보 검색은 SQLite Navigation Catalog/FTS5 경로다.
+   기존 Retriever의 BM25 artifact 및 ANN 경로는 일반 Chat 경로에서 실행되지 않는다.
+   오프라인 평가/진단 경로와 실제 Chat 경로를 구분해야 한다.
+3. 한국어 번역은 원문 검색 후보가 부족한 경우 실행하는 fallback으로 변경되어 있다.
+   번역이 발생하면 General Runtime lease와 별도 LLM generation이 추가된다.
+4. Query Plan과 Cognitive Intent 결과는 실행별 Elasticsearch Workspace에 staging되며,
+   RetrievalRun/QueryExecution 상태는 SQLite Writer를 통해 기록된다.
+5. Evidence 후보는 상위 ID를 먼저 선택한 후 Workspace가 준비되지 않은 경우에만
+   SQLite Navigation에서 제한된 Chunk 본문을 읽는다.
+6. Answer Gate는 최초 답변이 거부되면 별도 Generation을 한 번 재시도할 수 있고,
+   이후 Knowledge semantic verification 및 Project semantic verification을 수행할 수 있다.
+   이 경로는 요청에 따라 추가 추론을 발생시키는 주요 후보이므로 별도 계측해야 한다.
+7. 기존 native runtime telemetry는 프로젝트/Runtime 관측 데이터이며,
+   Chat 요청의 전체 단계별 latency trace를 대체하지 않는다.
+
+중요한 미확인 사항
+- 현재 운영 환경에서 각 단계가 차지하는 p50/p95 시간은 아직 측정되지 않았다.
+- Runtime Admission wait, HTTP generation duration, 실제 prompt/completion token,
+  Evidence/Reviewer 횟수의 단일 요청 상관관계는 아직 충분히 노출되지 않았다.
+- SQLite/Elasticsearch의 개별 대기 및 실행 시간이 전체 Chat 지연의 어느 정도인지
+  아직 수치로 확인되지 않았다.
+- 직접 llama.cpp 테스트에서 decode가 지배적이었다는 기존 로그는 확인되지만,
+  이것만으로 CRAI의 전체 요청 병목을 추론할 수는 없다.
+
+Phase 1 구현 우선순위
+1. Chat request_id를 기준으로 단계별 trace를 일관되게 연결한다.
+2. Intent/Planning, Retrieval, Chunk materialization, Workspace/Evidence,
+   Primary Generation, Reviewer, Answer Gate retry, Finalization 시간을 기록한다.
+3. 각 요청의 LLM call count, input/output token, finish_reason 및 runtime URL/model
+   식별 정보를 민감정보 없이 기록한다.
+4. Runtime lease wait와 upstream generation elapsed를 분리한다.
+5. 정상 경로와 retry/fallback 경로를 구분하고, 로그에 질문 원문/문서 본문을 남기지 않는다.
+6. 계측 오버헤드와 로그 폭증을 제한하고 기존 API 응답 계약은 유지한다.
+
+Phase 1 조사 상태
+- 실행 경로 정적 조사: 완료
+- 병목 가설과 미확인 사항 분리: 완료
+- 운영 요청별 단계 계측: 미완료
+- 기준선 벤치마크 및 p50/p95: 미완료
+- Phase 1 완료 판정: 보류
