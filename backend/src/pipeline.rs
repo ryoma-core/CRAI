@@ -3143,7 +3143,7 @@ mod content_tests {
         fs::create_dir_all(&source).unwrap();
         fs::create_dir_all(&knowledge).unwrap();
 
-        let result = (|| {
+        let result = {
             fs::write(
                 source.join("rust.md"),
                 "Rust ownership controls memory safety. Borrowing enables safe references.",
@@ -3181,7 +3181,7 @@ mod content_tests {
             activate_generation(&knowledge, &stats.generation_id).unwrap();
 
             Ok::<(), String>(())
-        })();
+        };
 
         let _ = fs::remove_dir_all(&root);
 
