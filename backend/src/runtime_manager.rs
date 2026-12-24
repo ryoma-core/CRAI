@@ -582,7 +582,7 @@ pub async fn runtime_admission_attempt_in_transaction(
             )
             .bind(endpoint_key)
             .bind(slot_index as i64)
-            .bind(&lease_id)
+            .bind(lease_id)
             .bind(now.saturating_add(RUNTIME_ADMISSION_LEASE_TTL_SECS))
             .bind(now)
             .execute(&mut *connection)
@@ -595,7 +595,7 @@ pub async fn runtime_admission_attempt_in_transaction(
         }
         if acquired {
             sqlx::query("DELETE FROM runtime_admission_waiters WHERE waiter_id = ?")
-                .bind(&waiter_id)
+                .bind(waiter_id)
                 .execute(&mut *connection)
                 .await
                 .map_err(|error| format!("Remove admitted runtime waiter: {error}"))?;
