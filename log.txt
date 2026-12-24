@@ -1868,3 +1868,9 @@ All ceilings above are implementation bounds, not measured performance claims. F
 
 - Removed a stale blank documentation separator before the per-device NVIDIA telemetry API and unused imports in Knowledge Sync, Workspace, and Studio Workflow.
 - This is the first narrow cleanup pass from the user's Windows Clippy report. The remaining Clippy diagnostics require follow-up source-level fixes; no full Clippy pass is claimed yet.
+
+
+## Backend CI follow-up (2026-12-24)
+
+- CI run 1148 exposed a compile regression after removing `sqlx::Connection` imports from Workspace and Studio Workflow. The trait is required by existing connection APIs and was restored in both modules.
+- Backend cargo check failed with 222 diagnostics, including missing `sqlx::Row` methods and downstream type errors. The initial Clippy-only cleanup is not considered complete; compile must be rerun before further lint cleanup.
