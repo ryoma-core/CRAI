@@ -467,9 +467,7 @@ mod tests {
         let started = manager.begin().unwrap();
         manager.set_stage("embedding").unwrap();
 
-        manager
-            .fail("Knowledge Sync worker was cancelled")
-            .unwrap();
+        manager.fail("Knowledge Sync worker was cancelled").unwrap();
         let failed = manager.snapshot().unwrap().unwrap();
         assert_eq!(failed.status, "failed");
         assert!(failed.resumable);
