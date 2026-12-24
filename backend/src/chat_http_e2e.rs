@@ -385,9 +385,10 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
         1,
         "the fixture must exercise one English retrieval query"
     );
-    assert!(planned_queries.iter().all(|query| query
-        .as_str()
-        .is_some_and(|value| value.contains("Kerberos configuration troubleshooting")
+    assert!(planned_queries
+        .iter()
+        .all(|query| query.as_str().is_some_and(|value| value
+            .contains("Kerberos configuration troubleshooting")
             && value.contains(original_query))));
     assert_eq!(
         response
