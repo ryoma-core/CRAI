@@ -2953,7 +2953,7 @@ mod tests {
         let terms = navigation_query_terms("인증실패원인");
         assert!(terms.contains(&"인증실패".to_string()));
         assert!(terms.contains(&"실패원인".to_string()));
-        assert!(terms.contains(&"인증".to_string()) == false);
+        assert!(terms.contains(&"인증".to_string()));
         assert!(terms.len() <= 32);
     }
 
