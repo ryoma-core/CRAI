@@ -4794,7 +4794,7 @@ async fn dispatch_action(request: DispatchActionRequest) -> Result<Value, String
                         .into(),
                 );
             }
-            agent_control::require_permission(&state, &project_id, "workspace.write", "project")
+            agent_control::require_permission(&state, project_id, "workspace.write", "project")
                 .await
                 .map_err(|(_, Json(error))| {
                     error
