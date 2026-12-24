@@ -181,6 +181,16 @@ fn contains_hangul(value: &str) -> bool {
     )
 }
 
+fn next_protected_placeholder(query: &str, code_index: &mut usize) -> String {
+    loop {
+        let placeholder = format!("QZPH{:03}", *code_index);
+        *code_index += 1;
+        if !query.contains(&placeholder) {
+            return placeholder;
+        }
+    }
+}
+
 fn protect_query_identifiers(query: &str) -> (String, Vec<(String, String)>) {
     let mut protected = Vec::<(String, String)>::new();
     let mut output = String::with_capacity(query.len());
@@ -196,8 +206,7 @@ fn protect_query_identifiers(query: &str) -> (String, Vec<(String, String)>) {
             {
                 let absolute_end = start + 1 + end + 1;
                 let literal = query[start..absolute_end].to_string();
-                let placeholder = format!("QZPH{:03}", code_index);
-                code_index += 1;
+                let placeholder = next_protected_placeholder(query, &mut code_index);
                 protected.push((placeholder.clone(), literal));
                 output.push_str(&placeholder);
                 while chars.peek().is_some_and(|(index, _)| *index < absolute_end) {
@@ -708,6 +717,20 @@ mod tests {
             translated,
             "Kerberos authentication failure in Active Directory"
         );
+    }
+
+    #[test]
+    fn protected_placeholders_do_not_collide_with_user_query_text() {
+        let query = "QZPH000 is literal text; translate Active Directory 인증 오류";
+        let (protected, identifiers) = protect_query_identifiers(query);
+
+        assert!(protected.contains("QZPH000 is literal text"));
+        assert_eq!(identifiers.len(), 1);
+        assert_eq!(identifiers[0].0, "QZPH001");
+        assert_eq!(identifiers[0].1, "Active Directory");
+
+        let restored = protected.replace(&identifiers[0].0, &identifiers[0].1);
+        assert_eq!(restored, query);
     }
 
     #[test]
