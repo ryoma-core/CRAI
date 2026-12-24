@@ -118,21 +118,21 @@ mod tests {
     fn simple_question() {
         let plan = ResponsePlan::from_question("오늘 날씨가 어때?");
         assert_eq!(plan.mode, ResponseMode::Simple);
-        assert_eq!(plan.max_tokens, 24576);
+        assert_eq!(plan.max_tokens, u64::MAX);
     }
 
     #[test]
     fn technical_question() {
         let plan = ResponsePlan::from_question("Rust Ownership을 설명해 줘.");
         assert_eq!(plan.mode, ResponseMode::Technical);
-        assert_eq!(plan.max_tokens, 24576);
+        assert_eq!(plan.max_tokens, u64::MAX);
     }
 
     #[test]
     fn deep_analysis_question() {
         let plan = ResponsePlan::from_question("Borrow Checker를 심층 분석해 줘.");
         assert_eq!(plan.mode, ResponseMode::DeepAnalysis);
-        assert_eq!(plan.max_tokens, 24576);
+        assert_eq!(plan.max_tokens, u64::MAX);
     }
 
     #[test]
@@ -149,7 +149,7 @@ mod tests {
             "내 코드가 시니어 시스템 소프트웨어 엔지니어 수준인지 객관적인 근거로 평가하고 부족한 점을 구체적으로 지적해 줘.",
         );
         assert_eq!(plan.mode, ResponseMode::DeepAnalysis);
-        assert_eq!(plan.max_tokens, 24576);
+        assert_eq!(plan.max_tokens, u64::MAX);
         assert!(plan.require_completeness_check);
     }
 
@@ -159,7 +159,7 @@ mod tests {
             "현재 연결된 프로젝트의 실제 디렉터리 구조를 분석해줘. 파일 트리를 실제 코드에 근거해 설명해줘.",
         );
         assert_eq!(plan.mode, ResponseMode::DeepAnalysis);
-        assert_eq!(plan.max_tokens, 24576);
+        assert_eq!(plan.max_tokens, u64::MAX);
     }
 
     #[test]
@@ -168,7 +168,7 @@ mod tests {
             "현재 프로젝트에 구현된 HTTP API 전체 목록을 조사해줘. 라우트 정의를 직접 확인해줘.",
         );
         assert_eq!(plan.mode, ResponseMode::DeepAnalysis);
-        assert_eq!(plan.max_tokens, 24576);
+        assert_eq!(plan.max_tokens, u64::MAX);
     }
 
     #[test]
@@ -177,7 +177,7 @@ mod tests {
             "Tokio Runtime, Task 생성, Channel, 공유 상태 관리가 실제 코드에서 어떻게 구현되어 있는지 확인해줘.",
         );
         assert_eq!(plan.mode, ResponseMode::DeepAnalysis);
-        assert_eq!(plan.max_tokens, 24576);
+        assert_eq!(plan.max_tokens, u64::MAX);
     }
 
     #[test]
@@ -186,13 +186,13 @@ mod tests {
             "이 프로젝트에서 WebSocket을 이용한 실시간 통신 구조를 설명해줘. 실제 구현이 없다면 없다고 답변해.",
         );
         assert_eq!(plan.mode, ResponseMode::DeepAnalysis);
-        assert_eq!(plan.max_tokens, 24576);
+        assert_eq!(plan.max_tokens, u64::MAX);
     }
 
     #[test]
     fn long_document_question() {
         let plan = ResponsePlan::from_question("전체 아키텍처 기술 문서를 작성해 줘.");
         assert_eq!(plan.mode, ResponseMode::LongDocument);
-        assert_eq!(plan.max_tokens, 24576);
+        assert_eq!(plan.max_tokens, u64::MAX);
     }
 }
