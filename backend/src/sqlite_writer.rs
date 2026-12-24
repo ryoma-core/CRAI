@@ -1744,7 +1744,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_persist_agent_run_feedback_task(
+    pub(crate) async fn submit_persist_agent_run_feedback_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::PersistAgentRunFeedbackCommand,
@@ -1760,7 +1760,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_finalize_agent_run_task(
+    pub(crate) async fn submit_finalize_agent_run_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::FinalizeAgentRunCommand,
@@ -1776,7 +1776,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_attach_agent_run_verification_task(
+    pub(crate) async fn submit_attach_agent_run_verification_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::AttachAgentRunVerificationCommand,
@@ -1792,7 +1792,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_update_agent_round_progress_task(
+    pub(crate) async fn submit_update_agent_round_progress_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::UpdateAgentRoundProgressCommand,
@@ -1808,7 +1808,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_reacquire_agent_dispatch_for_resume_task(
+    pub(crate) async fn submit_reacquire_agent_dispatch_for_resume_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::ReacquireAgentDispatchForResumeCommand,
@@ -1824,7 +1824,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_recover_stale_agent_runs_task(
+    pub(crate) async fn submit_recover_stale_agent_runs_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::RecoverStaleAgentRunsCommand,
@@ -1840,7 +1840,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_create_agent_run_asset_job_task(
+    pub(crate) async fn submit_create_agent_run_asset_job_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::CreateAgentRunAssetJobCommand,
@@ -1856,7 +1856,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_create_agent_run_task(
+    pub(crate) async fn submit_create_agent_run_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::CreateAgentRunCommand,
@@ -1872,7 +1872,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_link_agent_run_span_task(
+    pub(crate) async fn submit_link_agent_run_span_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::LinkAgentRunSpanCommand,
@@ -1888,7 +1888,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_record_runtime_probe_health_task(
+    pub(crate) async fn submit_record_runtime_probe_health_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::RecordRuntimeProbeHealthCommand,
