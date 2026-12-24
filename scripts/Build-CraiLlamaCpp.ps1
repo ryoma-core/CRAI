@@ -61,10 +61,10 @@ if (-not $serverPath) { throw "llama-server.exe was not found under $buildDirect
 Write-Host "CRAI-instrumented llama.cpp build ready: $serverPath"
 if ($BuildNativeSharedLibraries) {
     $nativeCandidates = @(
-        (Join-Path $buildDirectory "bin\\$Configuration\\llama.dll"),
-        (Join-Path $buildDirectory "bin\\llama.dll"),
-        (Join-Path $buildDirectory "bin\\$Configuration\\ggml.dll"),
-        (Join-Path $buildDirectory "bin\\ggml.dll")
+        (Join-Path $buildDirectory "bin\$Configuration\llama.dll"),
+        (Join-Path $buildDirectory "bin\llama.dll"),
+        (Join-Path $buildDirectory "bin\$Configuration\ggml.dll"),
+        (Join-Path $buildDirectory "bin\ggml.dll")
     )
     $nativeLibraries = @($nativeCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -Unique)
     if (-not ($nativeLibraries | Where-Object { [IO.Path]::GetFileName($_) -eq "llama.dll" })) {
