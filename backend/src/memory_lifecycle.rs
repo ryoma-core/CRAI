@@ -211,7 +211,7 @@ pub async fn store_retrieval_items(
     }
 
     let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let mut tx = (&mut *tx_connection)
+    let mut tx = (*tx_connection)
         .begin()
         .await
         .map_err(|error| error.to_string())?;
