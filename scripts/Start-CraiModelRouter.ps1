@@ -28,6 +28,21 @@ param(
 $ErrorActionPreference = "Stop"
 
 $resolvedServer = (Get-Command $LlamaServerPath -ErrorAction Stop).Source
+
+# Qwen4 GGUFs declare tokenizer.ggml.pre=qwen4. Upstream llama.cpp added
+# this tokenizer in PR #33626; b12969 is the first release build containing it.
+# Reject older/unknown engines before starting a router that would later report a
+# misleading /models/load 404 for a model it cannot actually parse.
+$versionOutput = (& $resolvedServer --version 2>&1 | Out-String)
+$versionMatch = [regex]::Match($versionOutput, '(?i)\\bb(?<build>\\d{5})\\b')
+if (-not $versionMatch.Success) {
+    throw "Unable to determine the llama.cpp release build from '$resolvedServer --version'. Qwen4 requires llama.cpp b12969 or newer. Detected output: $($versionOutput.Trim())"
+}
+$llamaBuild = [int]$versionMatch.Groups['build'].Value
+if ($llamaBuild -lt 12969) {
+    throw "The selected llama.cpp engine is b$llamaBuild, which predates Qwen4 tokenizer support (b12969). Update the exact executable '$resolvedServer' to b12969 or newer, then rerun this script. No process was started."
+}
+Write-Host "Verified llama.cpp Qwen4 tokenizer support: b$llamaBuild ($resolvedServer)" -ForegroundColor Green
 if (-not (Test-Path -LiteralPath $ModelsDirectory -PathType Container)) {
     throw "Models directory does not exist: $ModelsDirectory"
 }
