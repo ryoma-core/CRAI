@@ -3012,27 +3012,22 @@ mod content_tests {
         fs::create_dir_all(&source).unwrap();
         fs::create_dir_all(&knowledge).unwrap();
 
-        let result = (|| {
-            fs::write(source.join("legacy.asm"), [b'a', 0xFF, b'b']).unwrap();
+        fs::write(source.join("legacy.asm"), [b'a', 0xFF, b'b']).unwrap();
 
-            let stats = build_generation(&source, &knowledge, BuildMode::FullRebuild)?;
+        let stats = build_generation(&source, &knowledge, BuildMode::FullRebuild).unwrap();
 
-            assert_eq!(stats.scanned, 1);
-            assert_eq!(stats.added, 1);
-            assert_eq!(stats.lossy_decoded_files, 1);
-            assert_eq!(stats.decode_warnings.len(), 1);
-            assert!(stats.decode_warnings[0].contains("legacy.asm"));
-            assert!(knowledge
-                .join("Generations")
-                .join(&stats.generation_id)
-                .join("chunks.jsonl")
-                .is_file());
-
-            Ok::<(), String>(())
-        })();
+        assert_eq!(stats.scanned, 1);
+        assert_eq!(stats.added, 1);
+        assert_eq!(stats.lossy_decoded_files, 1);
+        assert_eq!(stats.decode_warnings.len(), 1);
+        assert!(stats.decode_warnings[0].contains("legacy.asm"));
+        assert!(knowledge
+            .join("Generations")
+            .join(&stats.generation_id)
+            .join("chunks.jsonl")
+            .is_file());
 
         let _ = fs::remove_dir_all(&root);
-        result.unwrap();
     }
 
     #[test]
