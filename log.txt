@@ -2176,3 +2176,13 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Correction commit: fb4f479c0797e707abd2eb0907ae74f742e64d0b.
 - The earlier CI #1256 run was cancelled during setup after subsequent master updates; it did not compile or validate the instrumentation. A fresh CI run for the corrected master source is still required.
 - Phase 1 remains open pending Windows Rust formatting, cargo check, Clippy, tests, Release build, and real-request traces.
+
+
+### Phase 1 계측 보완 (2026-12-25)
+
+- Verification 구간을 Semantic Verification과 Answer Gate로 분리해 각각 latency를 기록한다.
+- 기존 verification_ms는 두 구간을 합산한 값으로 유지해 전체 검증 비용을 비교할 수 있다.
+- 추가 필드: semantic_verification_ms, answer_gate_ms.
+- 이번 변경 역시 로그 계측만 수행하며 검증 경로, Claim 판정, Reviewer 정책 및 재시도 조건은 변경하지 않는다.
+- 코드 commit: 7b0ba75ef0575cf57243aab5e46bc77be2e0b4ea.
+- CI 및 Windows 실요청 로그 검증은 아직 대기 상태다.
