@@ -96,25 +96,62 @@ async fn complete_json(
     timeout: Duration,
 ) -> Result<Value, String> {
     let url = format!("{}/v1/chat/completions", runtime_url.trim_end_matches('/'));
-    let response = client
-        .post(url)
-        .timeout(timeout)
-        .json(&json!({
-            "model": model,
-            "messages": [
-                {"role":"system","content":system_prompt},
-                {"role":"user","content":user_prompt.to_string()}
-            ],
-            "temperature": 0.0,
-            "max_tokens": max_tokens,
-            "stream": false,
-            "chat_template_kwargs": {"enable_thinking": false}
-        }))
-        .send()
-        .await
-        .map_err(|error| format!("reasoning runtime request failed: {error}"))?
-        .error_for_status()
-        .map_err(|error| format!("reasoning runtime returned an unsuccessful status: {error}"))?;
+    let request_body = json!({
+        "model": model,
+        "messages": [
+            {"role":"system","content":system_prompt},
+            {"role":"user","content":user_prompt.to_string()}
+        ],
+        "temperature": 0.0,
+        "max_tokens": max_tokens,
+        "stream": false,
+        "chat_template_kwargs": {"enable_thinking": false}
+    });
+
+    // Runtime admission, model loading, and transient HTTP failures must not
+    // immediately disable intent/evidence/translation assistance for a query.
+    // Retry only transport failures and explicitly transient HTTP statuses.
+    const MAX_ATTEMPTS: usize = 3;
+    let mut last_error = None;
+    let mut response = None;
+    for attempt in 0..MAX_ATTEMPTS {
+        match client
+            .post(&url)
+            .timeout(timeout)
+            .json(&request_body)
+            .send()
+            .await
+        {
+            Ok(candidate) if candidate.status().is_success() => {
+                response = Some(candidate);
+                break;
+            }
+            Ok(candidate) => {
+                let status = candidate.status();
+                let retryable = status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                    || status.is_server_error();
+                last_error = Some(format!(
+                    "reasoning runtime returned HTTP {status}"
+                ));
+                if !retryable || attempt + 1 == MAX_ATTEMPTS {
+                    break;
+                }
+            }
+            Err(error) => {
+                let retryable = error.is_timeout() || error.is_connect() || error.is_request();
+                last_error = Some(format!("reasoning runtime request failed: {error}"));
+                if !retryable || attempt + 1 == MAX_ATTEMPTS {
+                    break;
+                }
+            }
+        }
+
+        let delay_ms = 250_u64.saturating_mul(1_u64 << attempt);
+        tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+    }
+    let response = response.ok_or_else(|| {
+        last_error.unwrap_or_else(|| "reasoning runtime request failed without a response".into())
+    })?;
     let response: Value = response
         .json()
         .await
