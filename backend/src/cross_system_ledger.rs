@@ -947,7 +947,7 @@ async fn rebuild_project_projection(pool: &SqlitePool, project_id: &str) -> Resu
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| format!("Projection test transaction begin failed: {error}"))?;
-    let report = rebuild_project_projection_in_transaction(&mut *transaction, project_id).await?;
+    let report = rebuild_project_projection_in_transaction(&mut transaction, project_id).await?;
     transaction
         .commit()
         .await
