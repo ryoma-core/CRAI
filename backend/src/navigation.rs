@@ -805,6 +805,26 @@ fn navigation_query_terms(query: &str) -> Vec<String> {
     terms
 }
 
+fn ordered_navigation_terms(queries: &[&str]) -> Vec<String> {
+    // Preserve query order across translated/original query variants. Sorting
+    // before truncation can evict later complete tokens and makes candidate
+    // discovery depend on lexical order rather than user intent.
+    let mut terms = Vec::new();
+    let mut seen_terms = std::collections::HashSet::new();
+    for term in queries
+        .iter()
+        .flat_map(|query| navigation_query_terms(query))
+    {
+        if seen_terms.insert(term.clone()) {
+            terms.push(term);
+            if terms.len() >= 64 {
+                break;
+            }
+        }
+    }
+    terms
+}
+
 fn rank_hit(query: &str, hit: &Value) -> f64 {
     let query = query.to_lowercase();
     let title = hit
@@ -882,13 +902,7 @@ pub async fn search_knowledge_chunk_refs(
     queries: Vec<String>,
     limit: usize,
 ) -> Result<Vec<crate::retriever::RankedChunkRef>, String> {
-    let mut terms = queries
-        .iter()
-        .flat_map(|query| navigation_query_terms(query))
-        .collect::<Vec<_>>();
-    terms.sort();
-    terms.dedup();
-    terms.truncate(64);
+    let terms = ordered_navigation_terms(&queries.iter().map(String::as_str).collect::<Vec<_>>());
     if terms.is_empty() {
         return Ok(Vec::new());
     }
@@ -2973,6 +2987,15 @@ mod tests {
     fn latin_navigation_terms_remain_whole_and_deduplicated() {
         let terms = navigation_query_terms("Kerberos Kerberos LDAP");
         assert_eq!(terms, vec!["kerberos".to_string(), "ldap".to_string()]);
+    }
+
+    #[test]
+    fn multi_query_term_limit_preserves_query_priority() {
+        let first = "인증실패원인".repeat(8);
+        let terms = ordered_navigation_terms(&[first.as_str(), "LDAP Kerberos"]);
+        assert!(terms.len() <= 64);
+        assert!(terms.contains(&"ldap".to_string()));
+        assert!(terms.contains(&"kerberos".to_string()));
     }
 
     #[test]
