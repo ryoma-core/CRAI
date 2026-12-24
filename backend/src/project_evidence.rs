@@ -1098,7 +1098,7 @@ mod tests {
         assert!(!terms.is_empty());
         assert!(terms
             .iter()
-            .any(|term| term.chars().any(|character| !character.is_ascii())));
+            .any(|term| !term.is_ascii()));
     }
 
     #[test]
