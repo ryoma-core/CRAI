@@ -10556,12 +10556,35 @@ async fn chat(
         .send()
         .await
         .map_err(|error| {
+            let transport_kind = if error.is_timeout() {
+                "timeout"
+            } else if error.is_connect() {
+                "connection"
+            } else if error.is_request() {
+                "request"
+            } else if error.is_body() {
+                "request_body"
+            } else if error.is_decode() {
+                "response_decode"
+            } else {
+                "other"
+            };
+            let endpoint = error
+                .url()
+                .map(|url| url.as_str().to_string())
+                .unwrap_or_else(|| url.clone());
+            let details = format!(
+                "kind={transport_kind}; endpoint={endpoint}; source={error}"
+            );
+            eprintln!("CRAI Runtime transport failure: {details}");
             let lifecycle_event = hook_system::dispatch_engine_event(
                 &parent_execution_id,
                 "generation_failed",
                 cognitive_plan.intent.as_str(),
                 json!({
                     "failure_stage": "runtime_transport",
+                    "transport_kind": transport_kind,
+                    "endpoint": endpoint,
                     "error": error.to_string()
                 }),
             );
@@ -10569,7 +10592,9 @@ async fn chat(
                 StatusCode::BAD_GATEWAY,
                 Json(json!({
                     "error": "Failed to communicate with llama.cpp",
-                    "details": error.to_string(),
+                    "transport_kind": transport_kind,
+                    "endpoint": endpoint,
+                    "details": details,
                     "crai_hook_lifecycle": lifecycle_event
                 })),
             )
