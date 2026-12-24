@@ -12006,7 +12006,7 @@ pub async fn recover_stale_runs(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> ApiResult {
-    agent_control::require_permission(&state, project_id, "workspace.write", "project").await?;
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let recovered = recover_stale_agent_runs_queued(&state.agent_writer, project_id.clone())
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
@@ -13572,7 +13572,7 @@ pub async fn attach_verification(
     Path((project_id, run_id)): Path<(String, String)>,
     Json(payload): Json<AttachVerificationRequest>,
 ) -> ApiResult {
-    agent_control::require_permission(&state, project_id, "workspace.write", "project").await?;
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     if payload.check_id.trim().is_empty() || payload.check_id.len() > 128 {
         return Err(api_error(StatusCode::BAD_REQUEST, "check_id is invalid"));
     }
@@ -14532,7 +14532,7 @@ pub async fn cancel_run(
     State(state): State<Arc<AppState>>,
     Path((project_id, run_id)): Path<(String, String)>,
 ) -> ApiResult {
-    agent_control::require_permission(&state, project_id, "workspace.write", "project").await?;
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let now = now_unix();
     let updated = request_agent_run_cancel_queued(&state.agent_writer, &project_id, &run_id, now)
         .await
