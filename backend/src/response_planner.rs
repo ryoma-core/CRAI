@@ -89,13 +89,13 @@ impl ResponsePlan {
             .count();
 
         let (mode, max_tokens) = if long_keywords.iter().any(|k| q.contains(k)) {
-            (ResponseMode::LongDocument, 24_576)
+            (ResponseMode::LongDocument, u64::MAX)
         } else if deep_keywords.iter().any(|k| q.contains(k)) || numbered_sections >= 4 {
-            (ResponseMode::DeepAnalysis, 24_576)
+            (ResponseMode::DeepAnalysis, u64::MAX)
         } else if technical_keywords.iter().any(|k| q.contains(k)) {
-            (ResponseMode::Technical, 24_576)
+            (ResponseMode::Technical, u64::MAX)
         } else {
-            (ResponseMode::Simple, 24_576)
+            (ResponseMode::Simple, u64::MAX)
         };
 
         Self {
