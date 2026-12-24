@@ -128,11 +128,9 @@ async fn complete_json(
             }
             Ok(candidate) => {
                 let status = candidate.status();
-                let retryable = status == reqwest::StatusCode::TOO_MANY_REQUESTS
-                    || status.is_server_error();
-                last_error = Some(format!(
-                    "reasoning runtime returned HTTP {status}"
-                ));
+                let retryable =
+                    status == reqwest::StatusCode::TOO_MANY_REQUESTS || status.is_server_error();
+                last_error = Some(format!("reasoning runtime returned HTTP {status}"));
                 if !retryable || attempt + 1 == MAX_ATTEMPTS {
                     break;
                 }
