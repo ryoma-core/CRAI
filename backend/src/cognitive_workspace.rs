@@ -80,7 +80,6 @@ pub struct WorkspaceManager {
     bulk_slots: Arc<Semaphore>,
 }
 
-
 impl WorkspaceManager {
     pub fn from_env() -> Result<Self, String> {
         let endpoint = env::var("CRAI_ELASTICSEARCH_URL")

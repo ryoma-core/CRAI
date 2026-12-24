@@ -1096,9 +1096,7 @@ mod tests {
     fn extracts_korean_only_query_terms() {
         let terms = query_terms("프로젝트에서 함수 위치 찾아줘");
         assert!(!terms.is_empty());
-        assert!(terms
-            .iter()
-            .any(|term| !term.is_ascii()));
+        assert!(terms.iter().any(|term| !term.is_ascii()));
     }
 
     #[test]

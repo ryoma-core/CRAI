@@ -417,16 +417,16 @@ async fn build_agent_role_state_context(
         .await
         {
             if let Ok(details) = serde_json::from_str::<Value>(&encoded) {
-                    if let Some(workspace) = details.get("_agent_workspace") {
-                        let compact_workspace = compact_agent_workspace_context(workspace);
-                        entries.push(
-                            json!({
-                                "scope": "shared_workspace",
-                                "document": compact_workspace
-                            })
-                            .to_string(),
-                        );
-                    }
+                if let Some(workspace) = details.get("_agent_workspace") {
+                    let compact_workspace = compact_agent_workspace_context(workspace);
+                    entries.push(
+                        json!({
+                            "scope": "shared_workspace",
+                            "document": compact_workspace
+                        })
+                        .to_string(),
+                    );
+                }
             }
         }
     }
