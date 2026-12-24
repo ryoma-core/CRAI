@@ -1850,3 +1850,10 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - The earlier CRAI profile-switch `/models/load` HTTP 404 was a misleading downstream symptom: the selected server binary is not compatible with the Qwen4 GGUF and/or is running in single-model rather than Router mode. Do not treat the 404 as proof that the shard path is missing; all three shards were present in the supplied directory listing.
 - Fix: `scripts/Start-CraiModelRouter.ps1` now inspects the exact resolved executable's `--version` output and refuses to start when it is older than b12969 or the build cannot be identified. This prevents launching an incompatible engine and gives an actionable error before runtime profile changes.
 - Verification required on the workstation: run the selected executable with `--version`, install a Qwen4-capable build (b12969 or newer; repository pin b13046), then start the Router using the repository script and verify `GET /models` returns the canonical model ID before restarting Backend. No local executable was replaced by this repository change.
+
+[2026-12-24] Runtime model ID canonicalization fix
+- Symptom: Runtime profile switch sent an absolute GGUF path to llama.cpp /models/load and received HTTP 404 File Not Found, while direct llama-server loading of the same shard succeeded.
+- Root cause addressed: Backend runtime management assumed configured model identifiers exactly matched llama.cpp Router /models entry IDs. Router model IDs can differ from configured GGUF path/name aliases.
+- Change: Resolve configured model identifiers against Router /models entries (id, path, name) and use the returned canonical id for status, load, and unload operations. Preserve explicit errors when no unique supported alias is found.
+- Safety: No model files or runtime configuration are modified by this code path; existing profile rollback remains in place.
+- Validation: GitHub source change committed; CI result pending. Local Windows build and runtime verification remain required.
