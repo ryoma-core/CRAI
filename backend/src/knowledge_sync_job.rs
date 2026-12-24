@@ -386,7 +386,8 @@ mod tests {
             .collect::<Vec<_>>();
         let successful_begins = workers
             .into_iter()
-            .filter(|worker| worker.join().unwrap())
+            .map(|worker| worker.join().unwrap())
+            .filter(|started| *started)
             .count();
         assert_eq!(successful_begins, 1);
         let snapshot = manager.snapshot().unwrap().unwrap();
