@@ -10265,8 +10265,6 @@ async fn chat(
             acquisition_citations.len()
         );
     }
-    const MAX_COMPLETION_TOKENS: u64 = 24576;
-
     let question = payload
         .get("messages")
         .and_then(Value::as_array)
@@ -10290,15 +10288,10 @@ async fn chat(
         cognitive_plan.retrieval_top_k
     );
 
-    let requested_tokens = payload
-        .get("max_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(plan.max_tokens);
-
-    let effective_tokens = requested_tokens
-        .min(plan.max_tokens)
-        .min(MAX_COMPLETION_TOKENS);
-
+    // Do not impose a fixed application-level completion ceiling. The
+    // context-budget stage computes the maximum safe output allowance from
+    // the active runtime's n_ctx and the fully assembled prompt.
+    let effective_tokens = u64::MAX;
     payload["max_tokens"] = json!(effective_tokens);
 
     println!(
