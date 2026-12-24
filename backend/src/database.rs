@@ -2249,6 +2249,7 @@ pub async fn initialize_split(
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_arguments)] // Test helper mirrors the query-execution persistence schema.
 pub fn create_query_execution(
     pool: SqlitePool,
     id: String,
@@ -2359,6 +2360,7 @@ pub async fn create_query_execution_queued(
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_arguments)] // Test helper mirrors the retrieval-run persistence schema.
 pub fn persist_retrieval_run(
     pool: SqlitePool,
     id: String,
@@ -2374,7 +2376,7 @@ pub fn persist_retrieval_run(
 ) -> impl std::future::Future<Output = Result<(), sqlx::Error>> + Send + 'static {
     async move {
         let mut connection = pool.acquire().await?;
-        let mut tx = (&mut *connection).begin().await?;
+        let mut tx = (*connection).begin().await?;
         sqlx::query(
             r#"INSERT INTO retrieval_runs
                (id, parent_execution_id, query_execution_id, schema_version, generation_id, strategy,
