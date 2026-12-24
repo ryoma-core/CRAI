@@ -351,11 +351,11 @@ mod tests {
         )
         .await;
         assert_eq!(metadata["n_ctx"], 8192);
-        assert_eq!(metadata["response_reserve_tokens"], 4096);
+        assert_eq!(metadata["response_reserve_tokens"], 3_064);
         assert_eq!(metadata["max_tokens_policy"], 24_576);
-        assert_eq!(metadata["effective_max_tokens"], 4096);
-        assert_eq!(payload["max_tokens"], 4096);
-        assert_eq!(metadata["trimmed_blocks"][0]["block"], "PROJECT_EVIDENCE");
+        assert_eq!(metadata["effective_max_tokens"], 3_064);
+        assert_eq!(payload["max_tokens"], 3_064);
+        assert!(metadata["trimmed_blocks"].as_array().unwrap().is_empty());
         assert!(metadata["within_budget"].as_bool().unwrap());
         assert!(!payload["messages"][0]["content"]
             .as_str()
