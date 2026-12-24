@@ -1965,3 +1965,12 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Restored the required borrow for project_id and document_id, restored SQLx executor dereferences at the failing transaction call sites, and reinstated read_json_response_limited as a bounded streaming JSON reader. The reader checks Content-Length when present, enforces the byte cap while reading chunks, and reports invalid JSON with contextual errors.
 - Fix commits: agent_execution.rs 4d528d336d2608b6e912bf967e1de4cbe5735614; cognitive_memory.rs 290e2e09f0501ebb28365cd316a1d57a58ded020; database.rs 468ced8531124d37fc2329adbb497c324f4c35ee; vector_search.rs f7631275cffdf6dde29060dc91af0bad3f3bd709; cognitive_workspace.rs 3d0b7cfe1617470de8232a8675e5c3dc270a00f1.
 - Validation pending. CI #1197 reported 22 compiler errors; the listed fixes address all distinct diagnostics visible in the job log, but cargo check/Clippy/tests/release build must rerun before declaring success.
+
+
+## CI #1203 follow-up: isolated vector comparator compile failure (2026-12-24)
+
+- CI #1203 reached Backend cargo check; formatting passed. Frontend, Asset Agent, and Game E2E SDK jobs passed.
+- The previous batch's other compile errors were no longer reported. One remaining E0308 was isolated to backend/src/vector_search.rs:237: String::cmp expected a borrowed String argument, but the call passed right.document_id by value.
+- Corrected the comparator to left.document_id.cmp(&right.document_id), preserving deterministic document_id tie-breaking after score ordering.
+- Fix committed as ffff51ebef585e2b561e59b4c6a037c6bc4e73c4.
+- CI rerun is pending. Do not claim cargo check, Clippy, tests, or release build success until the next run completes.
