@@ -2014,3 +2014,11 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Marked the DAG helper as `#[cfg(test)]` because its only use is from the workspace test module. Removed the unused test-only AgentRuntimePoolPermit::new constructor; new_with_renewal_interval remains available to the tests that need configurable renewal timing.
 - Important distinction: cargo check completed but with private-interface/dead-code warnings; Clippy promotes warnings to errors under `-D warnings`. The local failure therefore was not a parameter type mismatch or formatting problem. The CI green result did not catch this exact local lint/toolchain diagnostic set.
 - Changes were applied directly to master in commits 8249d933, ad42fd01, a76612d9, 76aab302, 2bfd77ab, b2364d82, 514cdc38, and 980a4be2. These changes require a fresh CI run and local revalidation. No Clippy/test/release success is claimed yet.
+
+
+## CI #1226 follow-up: second project_id type mismatch (2026-12-25)
+
+- CI #1226 failed in Backend cargo check at backend/src/agent_execution.rs:12009. `recover_stale_runs` passed the owned `String` path parameter `project_id` to `agent_control::require_permission`, which requires `&str`.
+- This is a second independent call site from the earlier line 4797 fix. The earlier correction did not cover the stale-run recovery handler. The correct fix is to borrow `&project_id`; the owned String remains available for `recover_stale_agent_runs_queued` and the JSON response.
+- Fixed exactly one matching call site and committed as d43e546f03dbab2e168c37b55fac12471ec3ef87.
+- CI #1226 had Frontend, Asset Agent, and Game E2E SDK successful; Backend failed at cargo check, so Backend Clippy/tests/release build did not run. This follow-up needs full CI validation. The repeated mismatch shows the previous audit did not enumerate all `require_permission` call sites; a repository-wide signature/call-site audit is still required before claiming the type mismatch class is closed.
