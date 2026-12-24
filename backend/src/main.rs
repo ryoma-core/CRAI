@@ -12924,7 +12924,7 @@ mod evidence_contract_atomic_claim_tests {
             "evidence_ids":[],
             "verdict":"insufficient_evidence"
         }]});
-        let (_, valid) = validate_atomic_claims(&insufficient, &[parent.clone()]);
+        let (_, valid) = validate_atomic_claims(&insufficient, std::slice::from_ref(&parent));
         assert!(valid);
 
         let unsupported = json!({"atomic_claims":[{
