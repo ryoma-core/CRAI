@@ -2143,3 +2143,28 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Unknown: actual production p50/p95 per stage, Runtime admission wait, per-request LLM call/token totals, and SQLite/Elasticsearch wait breakdown. Existing direct llama.cpp decode timing is not sufficient to attribute end-to-end CRAI latency.
 - No production behavior, prompt, retrieval ranking, evidence policy, or persistent Knowledge/Generation/Chunk/Embedding/Elasticsearch data was changed in this audit checkpoint.
 - Phase 1 status: static call-path audit complete; request-correlated stage instrumentation and baseline benchmark remain open. Do not mark Phase 1 complete.
+
+
+## CRAI v1 Phase 1 request-correlated latency instrumentation (2026-12-25)
+
+- Added request-correlated CRAI_CHAT_PERF instrumentation to the live Axum Chat handler.
+- Correlation uses the existing trusted parent_execution_id; no caller-provided untrusted ID is accepted.
+- Logs contain timing/counter fields only and do not emit user query text, prompt text, or Evidence bodies.
+- Recorded fields: end-to-end handler time, pre-generation pipeline time, Retrieval pipeline time,
+  Intent Analysis time, context-budget time, Runtime Admission time, llama.cpp request time,
+  Agent orchestration time, semantic/Answer Gate verification time, generation request count,
+  continuation rounds, prompt/completion token counts, and llama.cpp decode TPS when available.
+- Runtime Admission wait is separated from model generation duration. Automatic continuation requests
+  are included in the generation request/round counters and elapsed generation time.
+- Retrieval timing currently aggregates Navigation retrieval, optional Korean translation fallback,
+  Cognitive Workspace Evidence staging/selection/follow-up, and bounded Chunk materialization.
+  Fine-grained per-search/per-ES substage timings remain a follow-up within Phase 1.
+- TTFT is deliberately not fabricated for non-streaming responses because the upstream response
+  does not expose a first-token timestamp.
+- Changes are telemetry-only; no retrieval strategy, Evidence selection, Claim/Checker, Reviewer,
+  Insufficient, provenance, or persistent Knowledge data behavior was changed.
+- Code commits: 8c1bd4ac1c15ec112d2ab28b33c634ced6c4c0b0,
+  a27e2d9763b78b00fc3e34b349e1ab26f0198dac.
+- CI #1256 (run 51644079449) is pending for the instrumentation code. Local Windows format/check/Clippy/tests/Release
+  and real-request latency baselines are not yet verified. Phase 1 remains open until these checks and
+  representative request traces are collected.
