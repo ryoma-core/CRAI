@@ -11994,10 +11994,7 @@ async fn recover_stale_agent_runs(
     let result = recover_stale_agent_runs_queued(&writer, project_id)
         .await
         .map_err(sqlx::Error::Protocol);
-    let shutdown = writer
-        .shutdown()
-        .await
-        .map_err(sqlx::Error::Protocol);
+    let shutdown = writer.shutdown().await.map_err(sqlx::Error::Protocol);
     match (result, shutdown) {
         (Ok(count), Ok(_)) => Ok(count),
         (Err(error), _) => Err(error),
