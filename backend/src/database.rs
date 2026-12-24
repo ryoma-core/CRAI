@@ -2250,7 +2250,7 @@ pub async fn initialize_split(
 
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)] // Test helper mirrors the query-execution persistence schema.
-pub fn create_query_execution(
+pub async fn create_query_execution(
     pool: SqlitePool,
     id: String,
     parent_execution_id: String,
@@ -2261,8 +2261,7 @@ pub fn create_query_execution(
     project_id: Option<String>,
     backend_instance_id: String,
     owner_instance_id: String,
-) -> impl std::future::Future<Output = Result<i64, sqlx::Error>> + Send + 'static {
-    async move {
+) -> Result<i64, sqlx::Error> {
         let normalized_query = query_text.split_whitespace().collect::<Vec<_>>().join(" ");
         let mut connection = pool.acquire().await?;
         let result = sqlx::query(
@@ -2292,8 +2291,7 @@ pub fn create_query_execution(
                 .bind(id.clone())
                 .fetch_one(&mut *connection)
                 .await?;
-        Ok(token)
-    }
+    Ok(token)
 }
 
 /// Create a QueryExecution through the User DB single-writer. The
@@ -2361,7 +2359,7 @@ pub async fn create_query_execution_queued(
 
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)] // Test helper mirrors the retrieval-run persistence schema.
-pub fn persist_retrieval_run(
+pub async fn persist_retrieval_run(
     pool: SqlitePool,
     id: String,
     parent_execution_id: String,
@@ -2373,8 +2371,7 @@ pub fn persist_retrieval_run(
     backend_instance_id: String,
     owner_instance_id: String,
     fencing_token: i64,
-) -> impl std::future::Future<Output = Result<(), sqlx::Error>> + Send + 'static {
-    async move {
+) -> Result<(), sqlx::Error> {
         let mut connection = pool.acquire().await?;
         let mut tx = (*connection).begin().await?;
         sqlx::query(
@@ -2445,9 +2442,8 @@ pub fn persist_retrieval_run(
         if transitioned.rows_affected() != 1 {
             return Err(sqlx::Error::RowNotFound);
         }
-        tx.commit().await?;
-        Ok(())
-    }
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Persist a retrieval run, its channel/fallback diagnostics, and the
