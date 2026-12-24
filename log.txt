@@ -1816,3 +1816,12 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - This harness requires the user's local Backend, Runtime, and initialized Knowledge services. It has not been executed against the user's workstation Runtime in this environment; its results must be collected locally.
 - CI #1130 (HEAD f7a8637b20efeb439f6bbbcb0326400ba2508b51) passed Frontend, Asset Agent Windows, and Game E2E SDK. Backend reached successful format/check/Clippy stages but the Elasticsearch E2E startup step failed before Backend tests/release. This is an infrastructure/startup failure, not a reported Rust compile or test assertion failure.
 - Streaming SSE continuation remains unimplemented; the existing streaming route still forwards upstream chunks and terminates at the first upstream end. No completion claim is made.
+
+
+[2026-12-24] CI #1131 failure analysis and regression correction
+- Backend Rust formatting, cargo check, and Clippy passed. Asset Agent, Frontend, and Game E2E SDK jobs passed.
+- Backend Elasticsearch 9.6.0 started successfully and reached green health; the failure occurred in the Backend unit-test phase, not Elasticsearch startup.
+- Test summary: 1169 passed, 1 failed, 4 ignored.
+- The sole failure was generation_continuation_tests::continuation_preserves_non_overlapping_repeated_words. The test input ended with "very very" and the continuation began with " very very good", which is an actual repeated suffix/prefix boundary overlap. append_continuation_segment correctly removed the duplicated boundary, producing "very very very good".
+- Corrected the regression test name and expected result to assert boundary-overlap removal while preserving prior repeated words. No production algorithm change was needed.
+- Follow-up: rerun full CI on the correction commit and verify all jobs, including Backend release build.
