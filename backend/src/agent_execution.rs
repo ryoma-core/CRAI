@@ -6995,7 +6995,7 @@ async fn claim_agent_runtime_pool_lease_with_capacity_and_ttl(
         .acquire()
         .await
         .map_err(|error| format!("Acquire Agent runtime capacity lease: {error}"))?;
-    let mut tx = (&mut *tx_connection)
+    let mut tx = (&mut tx_connection)
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| format!("Begin Agent runtime capacity lease: {error}"))?;
@@ -10684,7 +10684,7 @@ async fn record_repair_strategy_outcomes(
     .to_owned();
 
     let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let mut tx = (&mut *tx_connection)
+    let mut tx = (&mut tx_connection)
         .begin()
         .await
         .map_err(|error| error.to_string())?;
@@ -11073,7 +11073,7 @@ async fn claim_repair_attempt(
         return Err("Repair failure fingerprint must be a SHA-256 hex digest".into());
     }
     let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let mut tx = (&mut *tx_connection)
+    let mut tx = (&mut tx_connection)
         .begin()
         .await
         .map_err(|error| error.to_string())?;
@@ -14137,7 +14137,7 @@ async fn claim_agent_run_resume(
     // Serialize competing resume claims before reading/updating related repair
     // state and writing the audit event. A deferred transaction can let two
     // callers both begin optimistically and surface SQLITE_BUSY during upgrade.
-    let mut tx = (&mut *tx_connection)
+    let mut tx = (&mut tx_connection)
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|error| error.to_string())?;
@@ -14257,7 +14257,7 @@ fn request_agent_run_cancel(
     let run_id = run_id.to_owned();
     async move {
         let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
-        let mut tx = (&mut *tx_connection)
+        let mut tx = (&mut tx_connection)
             .begin()
             .await
             .map_err(|error| error.to_string())?;
