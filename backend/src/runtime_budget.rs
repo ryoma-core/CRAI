@@ -21,14 +21,6 @@ pub struct RuntimeBudget {
 }
 
 impl RuntimeBudget {
-    pub fn from_environment() -> Self {
-        Self::from_environment_with_live_vram(None)
-    }
-
-    pub fn from_environment_with_live_vram(live_free_vram_mib: Option<u64>) -> Self {
-        Self::from_environment_with_live_vram_and_weights(live_free_vram_mib, None, None)
-    }
-
     pub fn from_environment_with_live_vram_and_weights(
         live_free_vram_mib: Option<u64>,
         model_weights_override_mib: Option<u64>,
