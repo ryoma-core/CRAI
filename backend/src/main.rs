@@ -8031,6 +8031,9 @@ async fn chat(
     let mut chat_trace_generation_ms = 0.0_f64;
     let mut chat_trace_verification_ms = 0.0_f64;
     let mut chat_trace_intent_analysis_ms = 0.0_f64;
+    let mut chat_trace_retrieval_ms = 0.0_f64;
+    let mut chat_trace_context_budget_ms = 0.0_f64;
+    let mut chat_trace_agent_ms = 0.0_f64;
 
     // Extract the latest user message before modifying the payload.
     let user_query = payload
@@ -8590,6 +8593,7 @@ async fn chat(
         }
     }
 
+    let retrieval_started = std::time::Instant::now();
     // Retrieve local Knowledge and build a citation registry.
     let mut citation_sources: Vec<context_builder::CitationSource> = Vec::new();
     let mut acquisition_citations: Vec<Value> = Vec::new();
@@ -10427,6 +10431,7 @@ async fn chat(
         .map(str::to_owned)
         .unwrap_or_default();
 
+    chat_trace_retrieval_ms = retrieval_started.elapsed().as_secs_f64() * 1000.0;
     let cognitive_plan =
         cognitive_plan.unwrap_or_else(|| cognitive_core::CognitivePlan::from_question(&question));
     let plan = cognitive_plan.response.clone();
@@ -10578,6 +10583,7 @@ async fn chat(
     } else {
         json!({"enabled":false,"reason":"Set CRAI_PROMPT_POLICY_COMPARE=1 to compare both prompts with the active runtime tokenizer."})
     };
+    let context_budget_started = std::time::Instant::now();
     let mut context_budget = context_budget::apply_owned(
         state.client.clone(),
         chat_runtime_url.clone(),
@@ -10585,6 +10591,8 @@ async fn chat(
         effective_tokens,
     )
     .await;
+    chat_trace_context_budget_ms =
+        context_budget_started.elapsed().as_secs_f64() * 1000.0;
     context_budget["prompt_policy"] = prompt_policy_metadata.clone();
     context_budget["prompt_policy_comparison"] = prompt_policy_comparison;
     let trimmed_blocks = context_budget
@@ -11231,6 +11239,7 @@ async fn chat(
         // subsequent roles retrieve only the evidence they request from Elasticsearch.
         let mut agent_payload = payload.clone();
         context_builder::strip_retrieved_knowledge_context(&mut agent_payload);
+        let agent_processing_started = std::time::Instant::now();
         body = agent_execution::process_chat_response_owned(
             state.clone(),
             project_id.clone(),
@@ -11240,6 +11249,7 @@ async fn chat(
             body,
         )
         .await?;
+        chat_trace_agent_ms = agent_processing_started.elapsed().as_secs_f64() * 1000.0;
         // Tool-feedback completions replace the first model answer. Re-run all
         // response validators so follow-up text cannot bypass citation checks.
         context_builder::validate_response(&mut body, &citation_sources);
@@ -11390,13 +11400,16 @@ async fn chat(
     let prompt_tokens = body.pointer("/usage/prompt_tokens").and_then(Value::as_i64);
     let completion_tokens = body.pointer("/usage/completion_tokens").and_then(Value::as_i64);
     eprintln!(
-        "CRAI_CHAT_PERF request_id={} total_ms={:.2} pre_generation_ms={:.2} intent_analysis_ms={:.2} runtime_admission_ms={:.2} generation_ms={:.2} verification_ms={:.2} generation_requests={} continuation_rounds={} prompt_tokens={} completion_tokens={} decode_tps={}",
+        "CRAI_CHAT_PERF request_id={} total_ms={:.2} pre_generation_ms={:.2} retrieval_ms={:.2} intent_analysis_ms={:.2} context_budget_ms={:.2} runtime_admission_ms={:.2} generation_ms={:.2} agent_ms={:.2} verification_ms={:.2} generation_requests={} continuation_rounds={} prompt_tokens={} completion_tokens={} decode_tps={}",
         parent_execution_id,
         chat_trace_total_ms,
         chat_trace_pre_generation_ms,
+        chat_trace_retrieval_ms,
         chat_trace_intent_analysis_ms,
+        chat_trace_context_budget_ms,
         chat_trace_runtime_admission_ms,
         chat_trace_generation_ms,
+        chat_trace_agent_ms,
         chat_trace_verification_ms,
         1_u32.saturating_add(continuation_rounds),
         continuation_rounds,
