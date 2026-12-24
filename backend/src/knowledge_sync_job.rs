@@ -375,6 +375,26 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_begin_calls_on_shared_manager_create_exactly_one_running_job() {
+        let temp = TestDirectory::new();
+        let manager = SyncJobManager::open(temp.path()).unwrap();
+        let workers = (0..16)
+            .map(|_| {
+                let manager = manager.clone();
+                std::thread::spawn(move || manager.begin().is_ok())
+            })
+            .collect::<Vec<_>>();
+        let successful_begins = workers
+            .into_iter()
+            .filter(|worker| worker.join().unwrap())
+            .count();
+        assert_eq!(successful_begins, 1);
+        let snapshot = manager.snapshot().unwrap().unwrap();
+        assert_eq!(snapshot.status, "running");
+        assert!(snapshot.resumable);
+    }
+
+    #[test]
     fn running_job_becomes_resumable_after_restart() {
         let temp = TestDirectory::new();
         let manager = SyncJobManager::open(temp.path()).unwrap();

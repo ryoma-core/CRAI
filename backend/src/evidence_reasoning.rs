@@ -702,6 +702,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn korean_translation_rejects_malformed_or_missing_json_fields() {
+        for response in [
+            "not-json",
+            r#"{"other":"value"}"#,
+            r#"{"retrieval_query":""}"#,
+        ] {
+            let (runtime_url, server, _) = start_mock_translation_runtime(response).await;
+            let result = translate_korean_retrieval_query(
+                &reqwest::Client::new(),
+                &runtime_url,
+                "mock-qwen4",
+                "Kerberos 인증 실패 원인을 분석해 줘",
+            )
+            .await;
+            assert!(result.is_err(), "unexpectedly accepted response: {response}");
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn korean_translation_rejects_unrestored_or_duplicate_placeholders() {
+        for response in [
+            r#"{"retrieval_query":"Find QZPH000 and QZPH000"}"#,
+            r#"{"retrieval_query":"Find authentication failures QZPH999"}"#,
+        ] {
+            let (runtime_url, server, _) = start_mock_translation_runtime(response).await;
+            let result = translate_korean_retrieval_query(
+                &reqwest::Client::new(),
+                &runtime_url,
+                "mock-qwen4",
+                "Active Directory Kerberos 인증 실패를 분석해 줘",
+            )
+            .await;
+            assert!(result.is_err(), "unexpectedly accepted response: {response}");
+            server.abort();
+        }
+    }
+
+    #[tokio::test]
     async fn english_query_bypasses_translation_runtime() {
         let client = reqwest::Client::new();
         let translated = translate_korean_retrieval_query(
