@@ -34,7 +34,7 @@ $resolvedServer = (Get-Command $LlamaServerPath -ErrorAction Stop).Source
 # Reject older/unknown engines before starting a router that would later report a
 # misleading /models/load 404 for a model it cannot actually parse.
 $versionOutput = (& $resolvedServer --version 2>&1 | Out-String)
-$versionMatch = [regex]::Match($versionOutput, '(?i)\\bb(?<build>\\d{5})\\b')
+$versionMatch = [regex]::Match($versionOutput, '(?i)\bb(?<build>\d{5})\b')
 if (-not $versionMatch.Success) {
     throw "Unable to determine the llama.cpp release build from '$resolvedServer --version'. Qwen4 requires llama.cpp b12969 or newer. Detected output: $($versionOutput.Trim())"
 }
