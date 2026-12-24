@@ -4954,7 +4954,7 @@ mod resource_intelligence_tests {
             .collect::<Vec<_>>();
         assert!(components.contains(&"disk_io_contention"));
         assert!(components.contains(&"network_or_remote_runtime_path_pressure_suspected"));
-        assert!(components.contains(&"llm_queue_congestion") == false);
+        assert!(!components.contains(&"llm_queue_congestion"));
     }
 
     #[test]
