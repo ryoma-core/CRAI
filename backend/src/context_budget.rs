@@ -258,12 +258,16 @@ pub async fn apply(
 
     json!({
         "n_ctx": n_ctx,
+        "context_window_tokens": n_ctx,
+        "context_window_safety_margin_tokens": SAFETY_MARGIN_TOKENS,
         "n_ctx_source": if runtime_n_ctx.is_some() { "llama.cpp /props" } else { "fallback" },
         "prompt_tokens_estimated": prompt_tokens,
         "prompt_token_estimator": estimate_method,
         "section_char_counts": prompt_section_char_counts(payload),
         "response_reserve_tokens": available_completion_tokens,
         "max_tokens_policy": max_tokens,
+        "completion_token_limit": max_tokens,
+        "completion_tokens_available_after_prompt": available_completion_tokens,
         "effective_max_tokens": available_completion_tokens,
         "prompt_budget_tokens": prompt_budget,
         "within_budget": prompt_tokens <= prompt_budget && available_completion_tokens > 0,

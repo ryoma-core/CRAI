@@ -7948,6 +7948,17 @@ async fn acknowledge_cognitive_workspace_delivery(
     }
 }
 
+fn append_continuation_segment(accumulated: &mut String, next: &str) {
+    const MAX_OVERLAP_CHARS: usize = 2_048;
+    let max = accumulated.chars().count().min(next.chars().count()).min(MAX_OVERLAP_CHARS);
+    let overlap = (1..=max).rev().find(|count| {
+        let suffix = accumulated.chars().rev().take(*count).collect::<Vec<_>>();
+        let prefix = next.chars().take(*count).collect::<Vec<_>>();
+        suffix.iter().rev().copied().eq(prefix)
+    }).unwrap_or(0);
+    accumulated.extend(next.chars().skip(overlap));
+}
+
 async fn chat(
     State(state): State<Arc<AppState>>,
     Json(mut payload): Json<Value>,
@@ -10772,7 +10783,7 @@ async fn chat(
             continuation_stop_reason = "empty_continuation".into();
             break;
         }
-        accumulated_content.push_str(next_content);
+        append_continuation_segment(&mut accumulated_content, next_content);
         body = continuation_body;
         body["choices"][0]["message"]["content"] = json!(accumulated_content);
         continuation_stop_reason = "continued".into();
@@ -10790,6 +10801,9 @@ async fn chat(
         .and_then(Value::as_str)
         == Some("length")
     {
+        if continuation_rounds >= 256 && continuation_stop_reason == "continued" {
+            continuation_stop_reason = "max_rounds_reached".into();
+        }
         let lifecycle_event = hook_system::dispatch_engine_event(
             &parent_execution_id,
             "generation_failed",
@@ -10805,6 +10819,7 @@ async fn chat(
             Json(json!({
                 "error": "Generation remained truncated after automatic continuation",
                 "continuation_rounds": continuation_rounds,
+                "continuation_stop_reason": continuation_stop_reason,
                 "crai_hook_lifecycle": lifecycle_event
             })),
         ));
@@ -13405,5 +13420,32 @@ mod workspace_evidence_conversion_tests {
             "source_id": "chunk-1"
         }))
         .is_none());
+    }
+}
+
+
+#[cfg(test)]
+mod generation_continuation_tests {
+    use super::append_continuation_segment;
+
+    #[test]
+    fn continuation_removes_exact_boundary_overlap() {
+        let mut output = "The answer ends here.".to_string();
+        append_continuation_segment(&mut output, "here. And continues.");
+        assert_eq!(output, "The answer ends here. And continues.");
+    }
+
+    #[test]
+    fn continuation_preserves_non_overlapping_repeated_words() {
+        let mut output = "very very".to_string();
+        append_continuation_segment(&mut output, " very very good");
+        assert_eq!(output, "very very very very good");
+    }
+
+    #[test]
+    fn continuation_does_not_remove_case_changed_text() {
+        let mut output = "Configuration".to_string();
+        append_continuation_segment(&mut output, "configuration is valid");
+        assert_eq!(output, "Configurationconfiguration is valid");
     }
 }

@@ -1798,3 +1798,12 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Added a regression test that simulates a second Backend startup while the current process owns the Knowledge build lock and verifies the job remains running and cannot be started twice.
 - Validation status: source changes are staged for the next master commit. Streaming continuation, cross-process Sync state mutation serialization, Korean Runtime evaluation, and full CI remain pending; no completion claim is made for those items.
 - No CRAI services, active Knowledge Sync jobs, model processes, or persistent Knowledge artifacts were modified.
+
+
+## Generation continuation boundary and budget diagnostics (2026-12-24)
+
+- Added bounded exact suffix/prefix overlap removal when appending non-streaming continuation segments. Matching is case-sensitive and capped at 2,048 characters; fuzzy matching is intentionally avoided so legitimate repeated text is preserved.
+- Added unit coverage for exact boundary overlap, repeated non-overlapping text, and case-changed boundaries.
+- Added an explicit max_rounds_reached diagnostic when the 256-round continuation guard is exhausted, and included the continuation stop reason in the truncation error response.
+- Context-budget metadata now exposes the context-window capacity/safety margin separately from the configured completion-token limit and the completion tokens actually available after prompt accounting.
+- Streaming SSE continuation, cross-process Sync ownership/state locking, real local Runtime Korean retrieval evaluation, and complete CI remain unverified and are not claimed as complete by this entry.
