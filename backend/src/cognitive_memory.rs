@@ -158,7 +158,7 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
             );
             "#,
         )
-        .execute(&mut *tx)
+        .execute(&mut tx)
         .await?;
         sqlx::query(
             "INSERT INTO cognitive_memory_relations_v2(
@@ -167,21 +167,21 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
              SELECT id,source_node_id,target_node_id,relation_kind,similarity,algorithm_version,created_at_unix
              FROM cognitive_memory_relations",
         )
-        .execute(&mut *tx)
+        .execute(&mut tx)
         .await?;
         sqlx::query("DROP TABLE cognitive_memory_relations")
-            .execute(&mut *tx)
+            .execute(&mut tx)
             .await?;
         sqlx::query(
             "ALTER TABLE cognitive_memory_relations_v2 RENAME TO cognitive_memory_relations",
         )
-        .execute(&mut *tx)
+        .execute(&mut tx)
         .await?;
         sqlx::query(
             "CREATE INDEX IF NOT EXISTS idx_cognitive_memory_relations_source
              ON cognitive_memory_relations(source_node_id,similarity DESC)",
         )
-        .execute(&mut *tx)
+        .execute(&mut tx)
         .await?;
         tx.commit().await?;
     }
@@ -582,7 +582,7 @@ pub async fn consolidate_memories_in_transaction(
             );
             let sibling_outcome: String = sibling.get("outcome_class");
             let sibling_tier: String = sibling.get("tier");
-            let contradictory = memory_outcomes_conflict(&outcome_class, &sibling_outcome)
+            let contradictory = memory_outcomes_conflict(outcome_class, &sibling_outcome)
                 && context_similarity >= 0.75
                 && action_similarity >= 0.75;
             if similarity < 0.82 && !contradictory {
