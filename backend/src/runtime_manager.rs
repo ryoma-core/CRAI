@@ -1726,6 +1726,53 @@ impl RuntimeManager {
         result
     }
 
+    async fn resolve_model_id_at(&self, base_url: &str, requested: &str) -> Result<String, String> {
+        let response = self
+            .client
+            .get(format!("{base_url}/models"))
+            .timeout(Duration::from_secs(10))
+            .send()
+            .await
+            .map_err(|error| format!("llama.cpp router /models request failed while resolving '{requested}': {error}"))?;
+        if !response.status().is_success() {
+            return Err(format!(
+                "llama.cpp router /models returned HTTP {} while resolving model '{}'",
+                response.status(),
+                requested
+            ));
+        }
+        let body = response
+            .json::<Value>()
+            .await
+            .map_err(|error| format!("Invalid llama.cpp /models response while resolving '{requested}': {error}"))?;
+        let models = body
+            .get("data")
+            .and_then(Value::as_array)
+            .ok_or_else(|| "llama.cpp /models response has no data array".to_string())?;
+        let normalize = |value: &str| {
+            value.trim().trim_matches('"').replace('\\', "/").trim_end_matches('/').to_ascii_lowercase()
+        };
+        let wanted = normalize(requested);
+        let exact_id = models.iter().find(|item| {
+            item.get("id").and_then(Value::as_str).is_some_and(|id| normalize(id) == wanted)
+        });
+        let exact_path = models.iter().find(|item| {
+            item.get("path").and_then(Value::as_str).is_some_and(|path| normalize(path) == wanted)
+        });
+        let exact_name = models.iter().find(|item| {
+            item.get("name").and_then(Value::as_str).is_some_and(|name| normalize(name) == wanted)
+        });
+        let entry = exact_id.or(exact_path).or(exact_name).ok_or_else(|| {
+            let available = models.iter().filter_map(|item| {
+                item.get("id").and_then(Value::as_str)
+            }).collect::<Vec<_>>().join(", ");
+            format!("Model '{}' was not discovered by llama.cpp router. Discovered model IDs: [{}]", requested, available)
+        })?;
+        entry.get("id").and_then(Value::as_str).map(str::to_string).ok_or_else(|| {
+            format!("llama.cpp /models entry matching '{}' has no string id", requested)
+        })
+    }
+
     async fn fetch_model_status_at(
         &self,
         base_url: &str,
@@ -1750,18 +1797,19 @@ impl RuntimeManager {
             .json::<Value>()
             .await
             .map_err(|error| format!("Invalid llama.cpp /models response: {error}"))?;
+        let canonical_id = self.resolve_model_id_at(base_url, model_id).await?;
         let entry = body
             .get("data")
             .and_then(Value::as_array)
             .and_then(|models| {
-                models
-                    .iter()
-                    .find(|item| item.get("id").and_then(Value::as_str) == Some(model_id))
+                models.iter().find(|item| {
+                    item.get("id").and_then(Value::as_str) == Some(canonical_id.as_str())
+                })
             });
         let Some(entry) = entry else {
             return Err(format!(
-                "Model ID '{}' was not discovered by the llama.cpp router",
-                model_id
+                "Canonical model ID '{}' resolved from '{}' was not present in the llama.cpp /models response",
+                canonical_id, model_id
             ));
         };
         let status = entry.get("status").ok_or_else(|| {
@@ -1844,10 +1892,11 @@ impl RuntimeManager {
         // A failed/partial load request can still change router state; invalidate
         // before the side effect so no cached status can mask that transition.
         self.invalidate_model_status_at(base_url, model_id);
+        let canonical_id = self.resolve_model_id_at(base_url, model_id).await?;
         let response = self
             .client
             .post(format!("{base_url}/models/load"))
-            .json(&json!({ "model": model_id }))
+            .json(&json!({ "model": canonical_id }))
             .timeout(self.operation_timeout)
             .send()
             .await
@@ -1866,10 +1915,11 @@ impl RuntimeManager {
 
     async fn unload_model(&self, model_id: &str) -> Result<(), String> {
         self.invalidate_model_status_at(&self.base_url, model_id);
+        let canonical_id = self.resolve_model_id_at(&self.base_url, model_id).await?;
         let response = self
             .client
             .post(format!("{}/models/unload", self.base_url))
-            .json(&json!({ "model": model_id }))
+            .json(&json!({ "model": canonical_id }))
             .timeout(self.operation_timeout)
             .send()
             .await
