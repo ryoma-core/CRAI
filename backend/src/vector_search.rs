@@ -150,7 +150,7 @@ impl VectorIndex {
             right
                 .score
                 .total_cmp(&left.score)
-                .then_with(|| left.document_id.cmp(&right.document_id))
+                .then_with(|| left.document_id.cmp(right.document_id))
         });
 
         results
