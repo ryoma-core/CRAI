@@ -1035,7 +1035,7 @@ impl SqliteWriteQueue {
 
     /// Submit with a caller-owned ID so cancellation cannot make an admitted
     /// request untraceable. Reuse the same ID only when retrying the same intent.
-    pub async fn submit_with_request_id(
+    pub(crate) async fn submit_with_request_id(
         &self,
         request_id: impl Into<String>,
         requester: impl Into<String>,
@@ -1107,7 +1107,7 @@ impl SqliteWriteQueue {
     /// The task ID is the durable writer request ID, so callers can correlate
     /// admission, completion, and recovery using one identity. SQL statements
     /// remain compile-time trusted values and are never accepted from payload.
-    pub async fn submit_task(
+    pub(crate) async fn submit_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         statements: Vec<WriteStatement>,
@@ -1139,7 +1139,7 @@ impl SqliteWriteQueue {
 
     /// Submit an authenticated external ledger ingest. The event and its
     /// execution-audit record are committed atomically by the Writer.
-    pub async fn submit_ledger_ingest_task(
+    pub(crate) async fn submit_ledger_ingest_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         project_id: impl Into<String>,
@@ -1186,7 +1186,7 @@ impl SqliteWriteQueue {
     /// Submit the trusted cross-system ledger append as a typed durable
     /// Writer operation. Validation, previous-hash lookup, idempotency check,
     /// insert and journal completion execute inside the Writer transaction.
-    pub async fn submit_ledger_event_task(
+    pub(crate) async fn submit_ledger_event_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         project_id: impl Into<String>,
@@ -1230,7 +1230,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_agent_control_grant_create_task(
+    pub(crate) async fn submit_agent_control_grant_create_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_control::GrantCreateCommand,
@@ -1246,7 +1246,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_agent_control_grant_revoke_task(
+    pub(crate) async fn submit_agent_control_grant_revoke_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_control::GrantRevokeCommand,
@@ -1262,7 +1262,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_agent_control_permission_consume_task(
+    pub(crate) async fn submit_agent_control_permission_consume_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_control::PermissionConsumeCommand,
@@ -1278,7 +1278,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_agent_control_system_grant_create_task(
+    pub(crate) async fn submit_agent_control_system_grant_create_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_control::SystemGrantCreateCommand,
@@ -1294,7 +1294,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_agent_control_system_grant_revoke_task(
+    pub(crate) async fn submit_agent_control_system_grant_revoke_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_control::SystemGrantRevokeCommand,
@@ -1310,7 +1310,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_agent_control_system_permission_consume_task(
+    pub(crate) async fn submit_agent_control_system_permission_consume_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_control::SystemPermissionConsumeCommand,
@@ -1326,7 +1326,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_cognitive_memory_evaluate_task(
+    pub(crate) async fn submit_cognitive_memory_evaluate_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         limit: i64,
@@ -1345,7 +1345,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_cognitive_memory_consolidate_task(
+    pub(crate) async fn submit_cognitive_memory_consolidate_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::cognitive_memory::MemoryConsolidationCommand,
@@ -1364,7 +1364,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_cognitive_memory_evaluate_one_task(
+    pub(crate) async fn submit_cognitive_memory_evaluate_one_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         experience_id: impl Into<String>,
@@ -1384,7 +1384,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_resource_sample_record_task(
+    pub(crate) async fn submit_resource_sample_record_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::engineering_intelligence::ResourceSampleRecordCommand,
@@ -1400,7 +1400,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_manual_acceptance_evidence_task(
+    pub(crate) async fn submit_manual_acceptance_evidence_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::engineering_intelligence::ManualAcceptanceEvidenceCommand,
@@ -1416,7 +1416,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_acceptance_evidence_task(
+    pub(crate) async fn submit_acceptance_evidence_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::engineering_intelligence::AcceptanceEvidenceCommand,
@@ -1432,7 +1432,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_completion_judge_task(
+    pub(crate) async fn submit_completion_judge_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::engineering_intelligence::CompletionJudgeCommand,
@@ -1448,7 +1448,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_studio_dispatch_failure_task(
+    pub(crate) async fn submit_studio_dispatch_failure_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::studio_workflow::DispatchFailureCommand,
@@ -1464,7 +1464,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_studio_recovery_failure_task(
+    pub(crate) async fn submit_studio_recovery_failure_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::studio_workflow::RecoveryFailureCommand,
@@ -1480,7 +1480,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_studio_dag_claim_task(
+    pub(crate) async fn submit_studio_dag_claim_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::studio_workflow::DagClaimCommand,
@@ -1499,7 +1499,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_projection_rebuild_task(
+    pub(crate) async fn submit_projection_rebuild_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         project_id: impl Into<String>,
@@ -1519,7 +1519,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_agent_message_publish_task(
+    pub(crate) async fn submit_agent_message_publish_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_message_bus::MessagePublishCommand,
@@ -1535,7 +1535,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_runtime_admission_attempt_task(
+    pub(crate) async fn submit_runtime_admission_attempt_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::runtime_manager::RuntimeAdmissionAttemptCommand,
@@ -1559,7 +1559,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_patch_proposal_create_task(
+    pub(crate) async fn submit_patch_proposal_create_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::workspace::PatchProposalCreateCommand,
@@ -1575,7 +1575,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_patch_proposal_approve_task(
+    pub(crate) async fn submit_patch_proposal_approve_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::workspace::PatchProposalApproveCommand,
@@ -1591,7 +1591,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_patch_proposal_reject_task(
+    pub(crate) async fn submit_patch_proposal_reject_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::workspace::PatchProposalRejectCommand,
@@ -1607,7 +1607,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_save_conversation_task(
+    pub(crate) async fn submit_save_conversation_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::workspace::SaveConversationCommand,
@@ -1623,7 +1623,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_schedule_project_task(
+    pub(crate) async fn submit_schedule_project_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::workspace::ScheduleProjectTaskCommand,
@@ -1642,7 +1642,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_recover_patch_lock_task(
+    pub(crate) async fn submit_recover_patch_lock_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::workspace::RecoverPatchLockCommand,
@@ -1664,7 +1664,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_patch_proposal_apply_task(
+    pub(crate) async fn submit_patch_proposal_apply_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::workspace::PatchProposalApplyCommand,
@@ -1680,7 +1680,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_patch_proposal_rollback_task(
+    pub(crate) async fn submit_patch_proposal_rollback_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::workspace::PatchProposalRollbackCommand,
@@ -1696,7 +1696,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_patch_batch_approve_task(
+    pub(crate) async fn submit_patch_batch_approve_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::workspace::PatchBatchApproveCommand,
@@ -1712,7 +1712,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_patch_batch_apply_task(
+    pub(crate) async fn submit_patch_batch_apply_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::workspace::PatchBatchApplyCommand,
@@ -1728,7 +1728,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_patch_batch_rollback_task(
+    pub(crate) async fn submit_patch_batch_rollback_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::workspace::PatchBatchRollbackCommand,
@@ -1904,7 +1904,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_claim_runtime_recovery_probe_task(
+    pub(crate) async fn submit_claim_runtime_recovery_probe_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::ClaimRuntimeRecoveryProbeCommand,
@@ -1920,7 +1920,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_refresh_project_experience_consolidation_task(
+    pub(crate) async fn submit_refresh_project_experience_consolidation_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::RefreshProjectExperienceConsolidationCommand,
@@ -1936,7 +1936,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_persist_experience_embedding_consolidation_task(
+    pub(crate) async fn submit_persist_experience_embedding_consolidation_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::PersistExperienceEmbeddingConsolidationCommand,
@@ -1953,7 +1953,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_agent_arbitration_label_task(
+    pub(crate) async fn submit_agent_arbitration_label_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::SubmitAgentArbitrationLabelCommand,
@@ -1969,7 +1969,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_persist_agent_action_experiences_task(
+    pub(crate) async fn submit_persist_agent_action_experiences_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::PersistAgentActionExperiencesCommand,
@@ -1985,7 +1985,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_synchronize_navigation_catalog_task(
+    pub(crate) async fn submit_synchronize_navigation_catalog_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::navigation::SynchronizeNavigationCatalogCommand,
@@ -2001,7 +2001,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_delete_project_task(
+    pub(crate) async fn submit_delete_project_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::workspace::DeleteProjectCommand,
@@ -2017,7 +2017,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_persist_compiler_check_result_task(
+    pub(crate) async fn submit_persist_compiler_check_result_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::compiler_check::PersistCompilerCheckResultCommand,
@@ -2033,7 +2033,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_append_compiler_check_audit_task(
+    pub(crate) async fn submit_append_compiler_check_audit_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::compiler_check::AppendCompilerCheckAuditCommand,
@@ -2049,7 +2049,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_authorize_compiler_check_start_task(
+    pub(crate) async fn submit_authorize_compiler_check_start_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::compiler_check::AuthorizeCompilerCheckStartCommand,
@@ -2065,7 +2065,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_ingest_knowledge_graph_task(
+    pub(crate) async fn submit_ingest_knowledge_graph_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::knowledge_graph::IngestKnowledgeGraphCommand,
@@ -2081,7 +2081,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_replan_project_task(
+    pub(crate) async fn submit_replan_project_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::adaptive_replanning::ReplanProjectCommand,
@@ -2097,7 +2097,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_fail_dispatch_after_resume_claim_miss_task(
+    pub(crate) async fn submit_fail_dispatch_after_resume_claim_miss_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::FailDispatchAfterResumeClaimMissCommand,
@@ -2113,7 +2113,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_claim_agent_run_resume_task(
+    pub(crate) async fn submit_claim_agent_run_resume_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::ClaimAgentRunResumeCommand,
@@ -2129,7 +2129,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_request_agent_run_cancel_task(
+    pub(crate) async fn submit_request_agent_run_cancel_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::RequestAgentRunCancelCommand,
@@ -2145,7 +2145,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_assert_agent_dispatch_lease_task(
+    pub(crate) async fn submit_assert_agent_dispatch_lease_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::AssertAgentDispatchLeaseCommand,
@@ -2161,7 +2161,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_claim_agent_repair_attempt_task(
+    pub(crate) async fn submit_claim_agent_repair_attempt_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::ClaimAgentRepairAttemptCommand,
@@ -2177,7 +2177,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_record_repair_strategy_outcomes_task(
+    pub(crate) async fn submit_record_repair_strategy_outcomes_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::RecordRepairStrategyOutcomesCommand,
@@ -2193,7 +2193,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_persist_agent_action_checkpoint_task(
+    pub(crate) async fn submit_persist_agent_action_checkpoint_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::PersistAgentActionCheckpointCommand,
@@ -2209,7 +2209,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_persist_agent_round_plan_task(
+    pub(crate) async fn submit_persist_agent_round_plan_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::PersistAgentRoundPlanCommand,
@@ -2225,7 +2225,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_append_agent_round_two_actions_task(
+    pub(crate) async fn submit_append_agent_round_two_actions_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::AppendAgentRoundTwoActionsCommand,
@@ -2241,7 +2241,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_set_agent_execution_stage_task(
+    pub(crate) async fn submit_set_agent_execution_stage_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::SetAgentExecutionStageCommand,
@@ -2257,7 +2257,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_persist_agent_role_state_task(
+    pub(crate) async fn submit_persist_agent_role_state_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::agent_execution::PersistAgentRoleStateCommand,
@@ -2273,7 +2273,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_report_asset_job_result_task(
+    pub(crate) async fn submit_report_asset_job_result_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::asset::ReportAssetJobResultCommand,
@@ -2289,7 +2289,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_create_or_retry_asset_promotion_task(
+    pub(crate) async fn submit_create_or_retry_asset_promotion_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::asset::CreateOrRetryAssetPromotionCommand,
@@ -2305,7 +2305,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_upload_asset_artifact_task(
+    pub(crate) async fn submit_upload_asset_artifact_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::asset::UploadAssetArtifactCommand,
@@ -2321,7 +2321,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_create_asset_job_task(
+    pub(crate) async fn submit_create_asset_job_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::asset::CreateAssetJobCommand,
@@ -2337,7 +2337,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_create_asset_revision_task(
+    pub(crate) async fn submit_create_asset_revision_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::asset::CreateAssetRevisionCommand,
@@ -2353,7 +2353,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_complete_asset_agent_command_task(
+    pub(crate) async fn submit_complete_asset_agent_command_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::asset::CompleteAssetAgentCommand,
@@ -2369,7 +2369,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_enroll_asset_agent_task(
+    pub(crate) async fn submit_enroll_asset_agent_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::asset::EnrollAssetAgentCommand,
@@ -2385,7 +2385,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_revoke_asset_agent_task(
+    pub(crate) async fn submit_revoke_asset_agent_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::asset::RevokeAssetAgentCommand,
@@ -2401,7 +2401,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_claim_asset_job_task(
+    pub(crate) async fn submit_claim_asset_job_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::asset::ClaimAssetJobCommand,
@@ -2417,7 +2417,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_claim_asset_agent_command_task(
+    pub(crate) async fn submit_claim_asset_agent_command_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::asset::ClaimAssetAgentCommand,
@@ -2433,7 +2433,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_approve_asset_job_task(
+    pub(crate) async fn submit_approve_asset_job_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::asset::ApproveAssetJobCommand,
@@ -2449,7 +2449,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_update_asset_job_priority_task(
+    pub(crate) async fn submit_update_asset_job_priority_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::asset::UpdateAssetJobPriorityCommand,
@@ -2465,7 +2465,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_cancel_asset_job_task(
+    pub(crate) async fn submit_cancel_asset_job_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::asset::CancelAssetJobCommand,
@@ -2481,7 +2481,7 @@ impl SqliteWriteQueue {
             .await
     }
 
-    pub async fn submit_patch_batch_create_task(
+    pub(crate) async fn submit_patch_batch_create_task(
         &self,
         task: &crate::task_protocol::TaskEnvelope,
         command: crate::workspace::PatchBatchCreateCommand,
