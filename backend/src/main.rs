@@ -13358,6 +13358,7 @@ mod execution_trace_http_contract_tests {
                 String::new(),
             )),
             client: Client::new(),
+            chat_client: Client::new(),
             runtime_url: "http://127.0.0.1:1".to_string(),
             system_prompt: String::new(),
             knowledge_status: Arc::new(tokio::sync::RwLock::new("ready".to_string())),
