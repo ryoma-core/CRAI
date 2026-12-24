@@ -1899,3 +1899,14 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Replaced recursive-only language parameter naming in semantic_analysis.rs, used str::is_ascii in project_evidence.rs, simplified VectorDocument ID comparison, and changed a boolean assert to assert! where applicable.
 - Simplified the local pipeline test closure and main.rs single-reference slice construction.
 - This is a partial remediation batch. Dead-code diagnostics and several API-shape diagnostics (too_many_arguments, async_fn_in_trait-style suggestions, remaining transaction dereferences, manual_ok_err, redundant closures) still require review. No Clippy or test pass is claimed until CI and strict local checks are rerun.
+
+
+## Backend Clippy remediation batch 2 (2026-12-24)
+
+- Simplified nested Option handling and block-in-match expressions in agent_execution.rs.
+- Applied Clippy's auto-deref guidance to transaction access in agent_execution.rs, asset.rs, cognitive_memory.rs, compiler_check.rs, database.rs, engineering_intelligence.rs, memory_lifecycle.rs, and cross_system_ledger.rs where the concrete types preserve the same transaction semantics.
+- Replaced the manual Result-to-Option conversion in compiler_check.rs with map_err(...).ok(), preserving the non-Windows child-resume side effect on Job Object attach failure.
+- Converted the boolean assert to assert! and simplified the test-only string/ID comparison and query binding borrows.
+- Added narrow, reasoned too_many_arguments allowances only to test helpers whose argument lists intentionally mirror persisted record fields; no crate-wide lint suppression was added.
+- CI Clippy remains intentionally non-strict at this point. The backend workflow still uses -W clippy::all; changing it to -D warnings is deferred until remaining dead-code and test-helper diagnostics are resolved, to avoid knowingly breaking master.
+- Strict Clippy has not yet been rerun in this remote-edit environment. This batch is not claimed complete; the remaining diagnostic classes are dead code, remaining test-helper API-shape lints, and any diagnostics revealed by the next strict run.
