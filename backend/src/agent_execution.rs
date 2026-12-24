@@ -408,7 +408,7 @@ async fn build_agent_role_state_context(
         }
     }
     if let Some(task_id) = task_id {
-        if let Ok(Some(encoded)) = sqlx::query_scalar::<_, Option<String>>(
+        if let Ok(Some(Some(encoded))) = sqlx::query_scalar::<_, Option<String>>(
             "SELECT details_json FROM project_tasks WHERE id=? AND project_id=?",
         )
         .bind(task_id.to_owned())
@@ -416,8 +416,7 @@ async fn build_agent_role_state_context(
         .fetch_optional(&mut *connection)
         .await
         {
-            if let Some(encoded) = encoded {
-                if let Ok(details) = serde_json::from_str::<Value>(&encoded) {
+            if let Ok(details) = serde_json::from_str::<Value>(&encoded) {
                     if let Some(workspace) = details.get("_agent_workspace") {
                         let compact_workspace = compact_agent_workspace_context(workspace);
                         entries.push(
@@ -428,7 +427,6 @@ async fn build_agent_role_state_context(
                             .to_string(),
                         );
                     }
-                }
             }
         }
     }
@@ -2607,7 +2605,7 @@ async fn persist_agent_role_state_fenced(
         .filter(|epoch| *epoch >= 1)
         .ok_or_else(|| "Role checkpoint has no positive lease epoch".to_string())?;
     let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let mut tx = (&mut *tx_connection)
+    let mut tx = (*tx_connection)
         .begin()
         .await
         .map_err(|error| error.to_string())?;
@@ -4794,7 +4792,7 @@ async fn dispatch_action(request: DispatchActionRequest) -> Result<Value, String
                         .into(),
                 );
             }
-            agent_control::require_permission(&state, &project_id, "workspace.write", "project")
+            agent_control::require_permission(&state, project_id, "workspace.write", "project")
                 .await
                 .map_err(|(_, Json(error))| {
                     error
@@ -5407,7 +5405,7 @@ pub async fn build_project_code_context(
         return String::new();
     }
 
-    let scan = match {
+    let scan_result = {
         let mut connection = match pool.acquire().await {
             Ok(connection) => connection,
             Err(_) => return String::new(),
@@ -5416,7 +5414,8 @@ pub async fn build_project_code_context(
         "SELECT id,root_path,truncated,scan_errors,total_files FROM workspace_scan_runs WHERE project_id=?
          ORDER BY scanned_at_unix DESC,rowid DESC LIMIT 1"
     ).bind(project_id.clone()).fetch_optional(&mut *connection).await
-    } {
+    };
+    let scan = match scan_result {
         Ok(value) => value,
         Err(_) => return String::new(),
     };
@@ -5435,7 +5434,7 @@ pub async fn build_project_code_context(
         return String::new();
     }
 
-    let rows = match {
+    let rows_result = {
         let mut connection = match pool.acquire().await {
             Ok(connection) => connection,
             Err(_) => return String::new(),
@@ -5447,7 +5446,8 @@ pub async fn build_project_code_context(
          WHERE s.scan_id=? AND s.analysis_json IS NOT NULL AND length(CAST(s.analysis_json AS BLOB)) <= 32768
          ORDER BY s.path LIMIT 2048"
     ).bind(scan_id.clone()).fetch_all(&mut *connection).await
-    } {
+    };
+    let rows = match rows_result {
         Ok(rows) => rows,
         Err(_) => return String::new(),
     };
