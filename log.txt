@@ -2102,3 +2102,16 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - The better long-term low-latency design is to activate and validate a multilingual query/document embedding retrieval channel, fuse it with lexical retrieval, and retain translation as a fallback for low-confidence/low-recall queries. Do not claim Qwen3-Embedding cross-lingual quality without measuring Recall@K on CRAI's actual corpus.
 - Current code correction commit: `302b01f62dad47a8d913b886407cc49e782f1221`.
 - No CI result or performance gain is claimed yet.
+
+
+## Chat retrieval latency: conditional Korean translation fallback (2026-12-25)
+
+- Changed the active chat Knowledge path to run the original Korean query through Navigation lexical retrieval first. The previous implementation leased the General runtime and generated an English translation before every Korean Knowledge lookup, adding a full model-generation round trip to every such request.
+- Translation is now attempted only when the original-language retrieval returns fewer than 5 candidates. The threshold is a conservative recall fallback, not a claim of measured confidence; it can be tuned after corpus evaluation.
+- When fallback runs, translated+original query results are merged with Reciprocal Rank Fusion (RRF, k=60). This avoids comparing Navigation's native scores across separate query runs and keeps original results if translation or the second retrieval fails.
+- Added stage logging for fallback duration, initial candidate count, and whether fallback was used.
+- Explicit `CRAI_KOREAN_QUERY_TRANSLATION=0/false/no/off` still disables translation. Default remains enabled, but it is no longer paid on every Korean request.
+- This is a concrete latency improvement to the currently active Navigation lexical path. It does NOT activate ANN or BM25; the active chat path still does not use the offline Retriever/ANN implementation. ANN activation requires proving that the current generation's persisted embedding model ID, dimensions, and Chunk IDs match the configured Qwen3-Embedding provider before loading it.
+- SSE is already implemented in the backend as an opt-in upstream passthrough, but Frontend currently sends `stream:false`. Enabling it without moving the post-generation verification, metadata, workspace acknowledgement, and persistence contract into the streaming lifecycle would regress correctness. That integration remains outstanding and must be completed with end-to-end tests before changing the Frontend default.
+- Commits: `8be0c138` (conditional fallback), `2297b081` (ownership-safe Result handling).
+- CI and performance results are pending; no measured speedup is claimed.
