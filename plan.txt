@@ -235,3 +235,11 @@ Phase 1 계측 구현 (2026-12-25)
 - 계측은 로그 전용이며 API 응답 스키마, 검색 순위, Evidence 정책, Reviewer 정책을 변경하지 않는다.
 - Phase 1은 아직 미완료: Backend format/check/Clippy/tests/Release 및 CI 검증,
   실제 Windows 요청 로그 수집, 기준선/percentile 산출이 남아 있다.
+
+
+Phase 1 계측 보완
+- Semantic Verification과 Answer Gate latency를 별도 측정하도록 추가했다.
+- verification_ms는 두 구간을 합산한 값이며, semantic_verification_ms와 answer_gate_ms로
+  내부 비용을 분리해서 확인할 수 있다.
+- Claim/Evidence/Checker, Independent Reviewer, Insufficient 및 Provenance 동작은 변경하지 않았다.
+- 완료 조건 중 코드 계측은 보강되었으나 CI와 실제 요청 기준선 검증은 아직 남아 있다.
