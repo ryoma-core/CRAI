@@ -1833,3 +1833,11 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - The concrete configuration defect was CRAI_TEXT_MODEL_ID being unset: runtime_profile reported text_model_configured=false and model_not_configured for model memory. RuntimeManager therefore did not attach an explicit model ID to requests, despite llama-server exposing its loaded model ID from /v1/models.
 - Added startup-time model discovery from the configured Runtime's OpenAI-compatible /v1/models endpoint when CRAI_TEXT_MODEL_ID is blank. Explicitly configured IDs remain authoritative and are not overwritten. Discovery failure is logged and leaves the ID unset rather than fabricating a model identity.
 - This addresses the observed model identity/configuration gap without hardcoding a workstation-specific GGUF path. Backend CI is required to validate compilation and regression behavior; local service restart is required for the new startup discovery to take effect.
+
+
+## Frontend backend health-check proxy correction (2026-12-24)
+
+- Symptom: the local CRAI UI displayed Runtime as OFFLINE and hid runtime endpoint/model telemetry even while the Backend and llama.cpp Runtime endpoints were healthy.
+- Root cause: `frontend/src/App.tsx` probes `GET /health` to establish `backendStatus`, but the Vite dev-server proxy only forwarded `/api` to `127.0.0.1:8080`. The `/health` request therefore hit Vite instead of CRAI Backend, leaving the UI in the disconnected state and preventing `/api/runtime/status` polling.
+- Fix: added an explicit Vite `/health` proxy to `http://127.0.0.1:8080`, preserving the existing `/api` proxy.
+- Verification required: restart the Vite frontend dev server (proxy configuration is loaded at startup), then confirm `http://127.0.0.1:5173/health` returns the Backend health JSON and the UI reports Backend/Runtime connected. Runtime telemetry fields remain source-dependent and must not be displayed as measured when the Backend reports them as unavailable.
