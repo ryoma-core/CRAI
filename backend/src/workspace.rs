@@ -1,4 +1,5 @@
 use crate::patch_engine::{self, PatchProposal};
+use sqlx::Connection;
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
