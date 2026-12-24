@@ -760,6 +760,39 @@ fn like_pattern(query: &str) -> String {
     format!("%{}%", query.to_lowercase())
 }
 
+fn navigation_query_terms(query: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    for token in query.split_whitespace() {
+        let normalized = token
+            .chars()
+            .filter(|character| character.is_alphanumeric())
+            .collect::<String>()
+            .to_lowercase();
+        if normalized.chars().count() > 1 {
+            terms.push(normalized.clone());
+        }
+
+        // Korean technical queries are often written without whitespace between
+        // morphemes (for example, "인증실패원인"). Add bounded character n-grams
+        // so retrieval can still match chunks containing the same concepts with
+        // different spacing or suffixes when the translation model is unavailable.
+        let characters = normalized.chars().collect::<Vec<_>>();
+        if characters.iter().any(|character| {
+            matches!(*character as u32, 0xAC00..=0xD7AF | 0x1100..=0x11FF | 0x3130..=0x318F)
+        }) {
+            for width in 2..=4.min(characters.len()) {
+                for start in 0..=characters.len() - width {
+                    terms.push(characters[start..start + width].iter().collect());
+                }
+            }
+        }
+    }
+    terms.sort();
+    terms.dedup();
+    terms.truncate(32);
+    terms
+}
+
 fn rank_hit(query: &str, hit: &Value) -> f64 {
     let query = query.to_lowercase();
     let title = hit
@@ -839,23 +872,11 @@ pub async fn search_knowledge_chunk_refs(
 ) -> Result<Vec<crate::retriever::RankedChunkRef>, String> {
     let mut terms = queries
         .iter()
-        .flat_map(|query| {
-            query
-                .split_whitespace()
-                .map(|token| {
-                    token
-                        .chars()
-                        .filter(|character| character.is_alphanumeric())
-                        .collect::<String>()
-                        .to_lowercase()
-                })
-                .filter(|token| token.chars().count() > 1)
-                .take(16)
-                .collect::<Vec<_>>()
-        })
+        .flat_map(|query| navigation_query_terms(query))
         .collect::<Vec<_>>();
     terms.sort();
     terms.dedup();
+    terms.truncate(64);
     if terms.is_empty() {
         return Ok(Vec::new());
     }
@@ -2925,6 +2946,21 @@ mod tests {
         });
         assert!(rank_hit("Rust Internals", &exact) > rank_hit("Rust Internals", &partial));
         assert!(rank_hit("Rust Internals", &memory) > 0.0);
+    }
+
+    #[test]
+    fn korean_navigation_terms_match_compounds_without_whitespace() {
+        let terms = navigation_query_terms("인증실패원인");
+        assert!(terms.contains(&"인증실패".to_string()));
+        assert!(terms.contains(&"실패원인".to_string()));
+        assert!(terms.contains(&"인증".to_string()) == false);
+        assert!(terms.len() <= 32);
+    }
+
+    #[test]
+    fn latin_navigation_terms_remain_whole_and_deduplicated() {
+        let terms = navigation_query_terms("Kerberos Kerberos LDAP");
+        assert_eq!(terms, vec!["kerberos".to_string(), "ldap".to_string()]);
     }
 
     #[test]
