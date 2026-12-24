@@ -1807,3 +1807,12 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Added an explicit max_rounds_reached diagnostic when the 256-round continuation guard is exhausted, and included the continuation stop reason in the truncation error response.
 - Context-budget metadata now exposes the context-window capacity/safety margin separately from the configured completion-token limit and the completion tokens actually available after prompt accounting.
 - Streaming SSE continuation, cross-process Sync ownership/state locking, real local Runtime Korean retrieval evaluation, and complete CI remain unverified and are not claimed as complete by this entry.
+
+
+## Korean Runtime retrieval evaluation harness (2026-12-24)
+
+- Added backend/evaluation/Invoke-KoreanRuntimeRetrievalEvaluation.ps1 to exercise Korean user queries through the live CRAI Backend chat route and configured llama.cpp Runtime rather than a mocked translation endpoint.
+- The harness validates Backend health, Runtime model availability, executes each Korean query with non-streaming chat, records response/evidence-flow metadata and latency, and writes per-case JSON plus a summary report. It supports a caller-provided labeled JSON dataset and does not mutate Knowledge source artifacts.
+- This harness requires the user's local Backend, Runtime, and initialized Knowledge services. It has not been executed against the user's workstation Runtime in this environment; its results must be collected locally.
+- CI #1130 (HEAD f7a8637b20efeb439f6bbbcb0326400ba2508b51) passed Frontend, Asset Agent Windows, and Game E2E SDK. Backend reached successful format/check/Clippy stages but the Elasticsearch E2E startup step failed before Backend tests/release. This is an infrastructure/startup failure, not a reported Rust compile or test assertion failure.
+- Streaming SSE continuation remains unimplemented; the existing streaming route still forwards upstream chunks and terminates at the first upstream end. No completion claim is made.
