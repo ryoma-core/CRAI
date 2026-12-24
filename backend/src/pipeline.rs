@@ -692,7 +692,7 @@ pub fn acquire_knowledge_build_lock(knowledge_root: &Path) -> Result<KnowledgeBu
                     file.sync_all()
                         .map_err(|error| format!("Knowledge build lock sync failed: {error}"))?;
                     Ok::<(), String>(())
-                };
+                })();
                 if let Err(error) = write_result {
                     drop(file);
                     let _ = fs::remove_file(&lock_path);
@@ -3012,7 +3012,7 @@ mod content_tests {
         fs::create_dir_all(&source).unwrap();
         fs::create_dir_all(&knowledge).unwrap();
 
-        let result = {
+        let result = (|| {
             fs::write(source.join("legacy.asm"), [b'a', 0xFF, b'b']).unwrap();
 
             let stats = build_generation(&source, &knowledge, BuildMode::FullRebuild)?;
