@@ -8960,21 +8960,16 @@ async fn chat(
                 translation_started.elapsed().as_millis(),
                 ranked_chunk_refs.len()
             );
-            if let Ok(translated) = translation_result {
-                let translated_queries = evidence_reasoning::combine_retrieval_queries(
-                    &translated,
-                    &query,
-                )
-                .split(" OR ")
-                .map(str::trim)
-                .filter(|value| !value.is_empty())
-                .map(str::to_owned)
-                .collect::<Vec<_>>();
-                if !translated_queries.is_empty() {
+            match translation_result {
+                Ok(translated) => {
+                    let translated_query = evidence_reasoning::combine_retrieval_queries(
+                        &translated,
+                        &query,
+                    );
                     match navigation::search_knowledge_chunk_refs(
                         &state.agent_db,
                         &state.knowledge_root,
-                        translated_queries,
+                        vec![translated_query],
                         retrieval_top_k,
                     )
                     .await
@@ -9010,10 +9005,9 @@ async fn chat(
                         ),
                     }
                 }
-            } else if let Err(error) = translation_result {
-                eprintln!(
+                Err(error) => eprintln!(
                     "Korean query translation unavailable; preserving original retrieval results: {error}"
-                );
+                ),
             }
         }
         eprintln!(
