@@ -3884,7 +3884,7 @@ pub async fn report_asset_job_result_in_transaction(
             &mut *connection,
             &target_project_id,
             lifecycle_event,
-            Some(&job_id),
+            Some(job_id),
             json!({
                 "asset_project_id": project_id,
                 "job_type": job_type,
@@ -5033,7 +5033,7 @@ mod pairing_code_lifecycle_tests {
 
         let mut first = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         assert_eq!(
-            consume_pairing_code(&mut *first, "code-hash", 100)
+            consume_pairing_code(&mut first, "code-hash", 100)
                 .await
                 .unwrap(),
             Some("project-1".to_string())
@@ -5042,7 +5042,7 @@ mod pairing_code_lifecycle_tests {
 
         let mut second = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         assert_eq!(
-            consume_pairing_code(&mut *second, "code-hash", 100)
+            consume_pairing_code(&mut second, "code-hash", 100)
                 .await
                 .unwrap(),
             None
@@ -5099,7 +5099,7 @@ mod pairing_code_lifecycle_tests {
                 .begin_with("BEGIN IMMEDIATE")
                 .await
                 .map_err(|error| error.to_string())?;
-            let result = super::consume_pairing_code(&mut *tx, "race-code-hash", 100)
+            let result = super::consume_pairing_code(&mut tx, "race-code-hash", 100)
                 .await
                 .map_err(|error| error.to_string())?;
             tx.commit().await.map_err(|error| error.to_string())?;
@@ -5136,20 +5136,20 @@ mod pairing_code_lifecycle_tests {
 
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await.unwrap();
         assert_eq!(
-            consume_pairing_code(&mut *tx, "expired-hash", 100)
+            consume_pairing_code(&mut tx, "expired-hash", 100)
                 .await
                 .unwrap(),
             None
         );
         assert_eq!(
-            consume_pairing_code(&mut *tx, "exact-expiry-hash", 100)
+            consume_pairing_code(&mut tx, "exact-expiry-hash", 100)
                 .await
                 .unwrap(),
             None,
             "a pairing code is expired at its exact deadline"
         );
         assert_eq!(
-            consume_pairing_code(&mut *tx, "unknown-hash", 100)
+            consume_pairing_code(&mut tx, "unknown-hash", 100)
                 .await
                 .unwrap(),
             None
