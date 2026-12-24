@@ -763,28 +763,28 @@ fn like_pattern(query: &str) -> String {
 fn navigation_query_terms(query: &str) -> Vec<String> {
     // Preserve insertion priority: complete tokens are more discriminative than
     // character n-grams, and earlier query tokens carry the user's first intent.
-    // Sorting before truncation silently discarded later full tokens for long
-    // Korean queries, so deduplicate without changing this priority.
-    let mut terms = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    let mut push_term = |term: String| {
-        if term.chars().count() > 1 && seen.insert(term.clone()) && terms.len() < 32 {
+    fn push_term(
+        terms: &mut Vec<String>,
+        seen: &mut std::collections::HashSet<String>,
+        term: String,
+    ) {
+        if term.chars().count() > 1 && terms.len() < 32 && seen.insert(term.clone()) {
             terms.push(term);
         }
-    };
+    }
 
+    let mut terms = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for token in query.split_whitespace() {
         let normalized = token
             .chars()
             .filter(|character| character.is_alphanumeric())
             .collect::<String>()
             .to_lowercase();
-        push_term(normalized.clone());
+        push_term(&mut terms, &mut seen, normalized.clone());
 
         // Korean technical queries are often written without whitespace between
-        // morphemes (for example, "인증실패원인"). Add bounded character n-grams
-        // so retrieval can still match chunks containing the same concepts with
-        // different spacing or suffixes when the translation model is unavailable.
+        // morphemes. Add bounded character n-grams without evicting full tokens.
         let characters = normalized.chars().collect::<Vec<_>>();
         if characters.iter().any(|character| {
             matches!(*character as u32, 0xAC00..=0xD7AF | 0x1100..=0x11FF | 0x3130..=0x318F)
@@ -794,7 +794,11 @@ fn navigation_query_terms(query: &str) -> Vec<String> {
                     if terms.len() >= 32 {
                         break;
                     }
-                    push_term(characters[start..start + width].iter().collect());
+                    push_term(
+                        &mut terms,
+                        &mut seen,
+                        characters[start..start + width].iter().collect(),
+                    );
                 }
             }
         }
