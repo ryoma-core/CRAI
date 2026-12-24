@@ -3472,7 +3472,7 @@ pub(crate) fn sensitive_project_path(value: &str) -> bool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) pub(crate) struct CreateAgentRunAssetJobCommand {
+pub(crate) struct CreateAgentRunAssetJobCommand {
     pub project_id: String,
     pub run_id: String,
     pub action_key: String,
@@ -6495,7 +6495,7 @@ fn unix_now_seconds() -> i64 {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) pub(crate) struct RecordRuntimeProbeHealthCommand {
+pub(crate) struct RecordRuntimeProbeHealthCommand {
     pub runtime_url: String,
     pub succeeded: bool,
     pub now_unix: i64,
@@ -11219,7 +11219,7 @@ fn completion_judge_required_for_run(
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) pub(crate) struct FinalizeAgentRunCommand {
+pub(crate) struct FinalizeAgentRunCommand {
     pub project_id: String,
     pub run_id: String,
     pub requested_status: String,
@@ -11583,7 +11583,7 @@ pub(crate) async fn finalize_agent_run_in_writer_transaction(
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) pub(crate) struct PersistAgentRunFeedbackCommand {
+pub(crate) struct PersistAgentRunFeedbackCommand {
     pub project_id: String,
     pub run_id: String,
     pub tool_feedback: String,
@@ -11886,7 +11886,7 @@ async fn persist_action_checkpoint_queued(
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) pub(crate) struct RecoverStaleAgentRunsCommand {
+pub(crate) struct RecoverStaleAgentRunsCommand {
     pub project_id: String,
     pub now_unix: i64,
 }
@@ -12102,7 +12102,7 @@ pub(crate) struct AgentRunDispatchBinding {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) pub(crate) struct CreateAgentRunCommand {
+pub(crate) struct CreateAgentRunCommand {
     pub run_id: String,
     pub project_id: String,
     pub parent_execution_id: Option<String>,
@@ -12230,7 +12230,7 @@ async fn create_agent_run_queued(
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) pub(crate) struct LinkAgentRunSpanCommand {
+pub(crate) struct LinkAgentRunSpanCommand {
     pub project_id: String,
     pub run_id: String,
     pub dispatch_id: String,
@@ -13355,7 +13355,7 @@ pub struct AttachVerificationRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) pub(crate) struct AttachAgentRunVerificationCommand {
+pub(crate) struct AttachAgentRunVerificationCommand {
     pub project_id: String,
     pub run_id: String,
     pub check_id: String,
@@ -14320,7 +14320,7 @@ fn agent_run_cancel_requested(
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) pub(crate) struct UpdateAgentRoundProgressCommand {
+pub(crate) struct UpdateAgentRoundProgressCommand {
     pub project_id: String,
     pub run_id: String,
     pub action_round: i64,
@@ -14582,7 +14582,7 @@ pub async fn cancel_run(
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) pub(crate) struct ReacquireAgentDispatchForResumeCommand {
+pub(crate) struct ReacquireAgentDispatchForResumeCommand {
     pub project_id: String,
     pub run_id: String,
     pub dispatch_id: String,
