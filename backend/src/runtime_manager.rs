@@ -203,6 +203,17 @@ fn parse_model_status(status: &Value, model_id: &str) -> Result<String, String> 
         })
 }
 
+fn parse_model_status_entry(status: Option<&Value>, model_id: &str) -> Result<String, String> {
+    match status {
+        Some(status) => parse_model_status(status, model_id),
+        // Static llama-server instances expose the currently loaded model in /models
+        // but do not include Router's nested status object. Presence in this list is
+        // sufficient evidence that this model is already loaded; attempting the
+        // Router-only /models/load operation would incorrectly return HTTP 404.
+        None => Ok("loaded".to_string()),
+    }
+}
+
 pub struct RuntimeManager {
     client: Client,
     base_url: String,
@@ -1857,13 +1868,7 @@ impl RuntimeManager {
                 canonical_id, model_id
             ));
         };
-        let status = entry.get("status").ok_or_else(|| {
-            format!(
-                "Model '{}' has no status in llama.cpp /models response",
-                model_id
-            )
-        })?;
-        parse_model_status(status, model_id)
+        parse_model_status_entry(entry.get("status"), model_id)
     }
 
     fn invalidate_model_status_at(&self, base_url: &str, model_id: &str) {
@@ -2947,6 +2952,19 @@ mod tests {
         assert_eq!(
             parse_model_status(&json!({ "value": "sleeping" }), "model-a").unwrap(),
             "sleeping"
+        );
+    }
+
+    #[test]
+    fn treats_listed_static_server_model_without_status_as_loaded() {
+        assert_eq!(
+            super::parse_model_status_entry(None, "model-a").unwrap(),
+            "loaded"
+        );
+        assert_eq!(
+            super::parse_model_status_entry(Some(&json!({ "value": "unloaded" })), "model-a")
+                .unwrap(),
+            "unloaded"
         );
     }
 
