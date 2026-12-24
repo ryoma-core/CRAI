@@ -716,7 +716,10 @@ mod tests {
                 "Kerberos 인증 실패 원인을 분석해 줘",
             )
             .await;
-            assert!(result.is_err(), "unexpectedly accepted response: {response}");
+            assert!(
+                result.is_err(),
+                "unexpectedly accepted response: {response}"
+            );
             server.abort();
         }
     }
@@ -735,7 +738,10 @@ mod tests {
                 "Active Directory Kerberos 인증 실패를 분석해 줘",
             )
             .await;
-            assert!(result.is_err(), "unexpectedly accepted response: {response}");
+            assert!(
+                result.is_err(),
+                "unexpectedly accepted response: {response}"
+            );
             server.abort();
         }
     }

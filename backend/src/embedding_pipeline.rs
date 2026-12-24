@@ -1511,7 +1511,10 @@ mod tests {
         save_checkpoint_batch(&checkpoint_dir, "test-model", &first, None).unwrap();
         let original_files = fs::read_dir(&checkpoint_dir).unwrap().count();
         save_checkpoint_batch(&checkpoint_dir, "test-model", &reordered, None).unwrap();
-        assert_eq!(fs::read_dir(&checkpoint_dir).unwrap().count(), original_files);
+        assert_eq!(
+            fs::read_dir(&checkpoint_dir).unwrap().count(),
+            original_files
+        );
         let mut restored = EmbeddingStore::new("test-model").unwrap();
         assert_eq!(
             load_checkpoint_store(&root, "test-model", &mut restored).unwrap(),
