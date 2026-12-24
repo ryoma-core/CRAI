@@ -488,6 +488,7 @@ pub async fn finish_agent_execution_span_queued(
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_arguments)] // Test helper mirrors the persisted agent-span fields.
 pub async fn start_agent_execution_span(
     pool: SqlitePool,
     project_id: String,
@@ -1955,6 +1956,7 @@ pub async fn record_llm_runtime_metrics_queued(
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_arguments)] // Test helper mirrors the LLM telemetry record fields.
 pub async fn record_llm_runtime_metrics(
     pool: SqlitePool,
     project_id: String,
