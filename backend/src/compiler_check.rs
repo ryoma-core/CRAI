@@ -329,8 +329,8 @@ async fn append_audit(
     details: Value,
 ) -> Result<(), sqlx::Error> {
     let mut tx_connection = pool.acquire().await?;
-    let mut tx = (&mut *tx_connection).begin().await?;
-    append_audit_in_transaction(&mut *tx, project_id, event_type, resource_id, details).await?;
+    let mut tx = (*tx_connection).begin().await?;
+    append_audit_in_transaction(&mut tx, project_id, event_type, resource_id, details).await?;
     tx.commit().await
 }
 
@@ -1085,17 +1085,15 @@ mod windows_job {
 type ProcessTreeGuard = windows_job::JobGuard;
 
 fn attach_process_tree(child: &Child) -> Option<ProcessTreeGuard> {
-    match windows_job::JobGuard::attach(child) {
-        Ok(guard) => Some(guard),
-        Err(_) => {
+    windows_job::JobGuard::attach(child)
+        .map_err(|_| {
             // On Windows the child was created suspended. Keep it suspended:
             // run_bounded_command must terminate it and fail closed if Job Object
             // assignment/configuration cannot be established.
             #[cfg(not(windows))]
             let _ = windows_job::resume_process(child);
-            None
-        }
-    }
+        })
+        .ok()
 }
 
 fn terminate_process_tree(child: &mut Child, guard: Option<&ProcessTreeGuard>) {
@@ -1475,6 +1473,7 @@ async fn persist_check_result_queued(
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_arguments)] // Mirrors the persisted compiler-check record fields in tests.
 async fn persist_check_result(
     pool: SqlitePool,
     project_id: String,
@@ -2033,10 +2032,7 @@ mod tests {
             ]
         );
         assert!(is_test);
-        assert_eq!(
-            requested_command_spec(Some(CARGO_TEST_DISPLAY)).unwrap().2,
-            true
-        );
+        assert!(requested_command_spec(Some(CARGO_TEST_DISPLAY)).unwrap().2);
     }
 
     #[test]
