@@ -7,7 +7,6 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 #[cfg(test)]
-use sqlx::Connection;
 use sqlx::Row;
 use std::{collections::HashSet, sync::Arc};
 use uuid::Uuid;
