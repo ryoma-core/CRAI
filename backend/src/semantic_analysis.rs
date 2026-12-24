@@ -668,7 +668,7 @@ fn analyze_wgsl_source(path: &str, source: &str) -> Result<SemanticAnalysis, Ana
 fn walk_markup_ast(
     node: tree_sitter::Node<'_>,
     source: &str,
-    language: SourceLanguage,
+    _language: SourceLanguage,
     symbols: &mut Vec<SemanticSymbol>,
 ) {
     if node.kind() == "block_mapping_pair" {
@@ -700,7 +700,7 @@ fn walk_markup_ast(
     }
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk_markup_ast(child, source, language, symbols);
+        walk_markup_ast(child, source, _language, symbols);
     }
 }
 fn analyze_markup_source(
