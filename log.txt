@@ -1874,3 +1874,10 @@ All ceilings above are implementation bounds, not measured performance claims. F
 
 - CI run 1148 exposed a compile regression after removing `sqlx::Connection` imports from Workspace and Studio Workflow. The trait is required by existing connection APIs and was restored in both modules.
 - Backend cargo check failed with 222 diagnostics, including missing `sqlx::Row` methods and downstream type errors. The initial Clippy-only cleanup is not considered complete; compile must be rerun before further lint cleanup.
+
+
+## Backend CI follow-up 2 (2026-12-24)
+
+- CI run 1151 still failed at Backend cargo check with 222 errors. Root cause confirmed: `sqlx::Row` was accidentally gated behind `#[cfg(test)]` in workspace.rs and studio_workflow.rs, while production code calls `SqliteRow::get()` extensively.
+- Restored unconditional `sqlx::Row` imports in both modules. Kept `SqlitePool` test-only in studio_workflow.rs.
+- Next CI must verify compilation before further lint work.
