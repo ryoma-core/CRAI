@@ -2168,3 +2168,11 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - CI #1256 (run 51644079449) is pending for the instrumentation code. Local Windows format/check/Clippy/tests/Release
   and real-request latency baselines are not yet verified. Phase 1 remains open until these checks and
   representative request traces are collected.
+
+
+### Phase 1 instrumentation follow-up correction (2026-12-25)
+
+- Corrected a duplicate local binding in the newly added performance log block by renaming the trace-only completion-token value. The existing LLM metrics calculation retains its original completion_tokens binding.
+- Correction commit: fb4f479c0797e707abd2eb0907ae74f742e64d0b.
+- The earlier CI #1256 run was cancelled during setup after subsequent master updates; it did not compile or validate the instrumentation. A fresh CI run for the corrected master source is still required.
+- Phase 1 remains open pending Windows Rust formatting, cargo check, Clippy, tests, Release build, and real-request traces.
