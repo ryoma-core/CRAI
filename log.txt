@@ -2081,3 +2081,14 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Added `chat_client: Client::new()` to that fixture. The dedicated chat client remains without a total request timeout, while the test's general-purpose client retains its 30-second timeout.
 - Fix commit: `c725516a139a982f7a6ce19d61357fcf17d1bf4e`.
 - CI validation for this fix is pending; no success is claimed.
+
+
+## Chat latency optimization: make Korean retrieval translation opt-in (2026-12-25)
+
+- Performance evidence: direct llama.cpp test generated 512 tokens in 64.61 s (7.91 tokens/s); prompt processing was 1.32 s (22.04 tokens/s). This indicates decode dominates model time for that test, while CRAI's orchestration may add further latency.
+- Code inspection found that every Korean chat query performed an additional sequential LLM call to translate the query before retrieval, even when deterministic retrieval planning was sufficient. That extra generation competed for the same General runtime before the actual answer generation.
+- Changed `CRAI_KOREAN_QUERY_TRANSLATION` to an explicit opt-in (true values: 1/true/yes/on). Default behavior now uses the original Korean query directly, avoiding the extra model generation. Set the environment variable to `1` to restore bilingual translated-query retrieval.
+- Added elapsed-time logging when translation is enabled.
+- This is a targeted latency optimization; retrieval recall for English-only indexed content may differ for Korean queries. Validate representative Korean Knowledge queries before treating the default as final.
+- Commit: `0f4a67f9f06a59a94d508cac677506be4ea26100`.
+- CI and end-to-end latency measurements are pending. No performance gain or CI success is claimed yet.
