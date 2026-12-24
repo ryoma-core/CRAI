@@ -4,6 +4,7 @@ use axum::{
     Json,
 };
 use serde::{Deserialize, Serialize};
+use sqlx::Connection;
 use serde_json::{json, Value};
 #[cfg(test)]
 use sqlx::{Row, SqlitePool};
