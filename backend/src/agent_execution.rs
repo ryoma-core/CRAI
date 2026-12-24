@@ -1139,6 +1139,7 @@ fn build_conflict_consensus(reviewer: &Value, tester: &Value) -> Value {
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_arguments)] // Test adapter mirrors the role-state persistence fields.
 async fn persist_agent_role_state(
     pool: &sqlx::SqlitePool,
     project_id: &str,
@@ -1163,7 +1164,7 @@ async fn persist_agent_role_state(
         return Err("Agent role state output exceeds the 64 KiB persistence limit".into());
     }
     let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let mut tx = (&mut *connection)
+    let mut tx = (*connection)
         .begin()
         .await
         .map_err(|error| error.to_string())?;
@@ -2543,6 +2544,7 @@ async fn build_agent_message_bus_context(
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_arguments)] // Test adapter mirrors the fenced role-state persistence fields.
 async fn persist_agent_role_state_fenced(
     pool: sqlx::SqlitePool,
     project_id: String,
@@ -3253,7 +3255,7 @@ async fn set_execution_stage_fenced(
         .filter(|epoch| *epoch >= 1)
         .ok_or_else(|| "Execution stage update has no lease epoch".to_string())?;
     let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let mut tx = (&mut *tx_connection)
+    let mut tx = (*tx_connection)
         .begin()
         .await
         .map_err(|error| error.to_string())?;
@@ -11052,6 +11054,7 @@ async fn claim_repair_attempt_queued(
 }
 
 #[cfg(test)]
+#[allow(clippy::too_many_arguments)] // Test helper mirrors the repair-attempt reservation record.
 async fn claim_repair_attempt(
     pool: sqlx::SqlitePool,
     project_id: String,
@@ -12004,7 +12007,7 @@ async fn recover_stale_agent_runs(
         .map_err(|error| sqlx::Error::Protocol(error.to_string()))?;
     let result = recover_stale_agent_runs_queued(&writer, project_id)
         .await
-        .map_err(|error| sqlx::Error::Protocol(error));
+        .map_err(sqlx::Error::Protocol);
     let shutdown = writer
         .shutdown()
         .await
