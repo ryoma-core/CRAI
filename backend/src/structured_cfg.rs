@@ -375,8 +375,7 @@ impl FunctionCfg {
                     .as_deref()
                     .map(|expression| self.expression(expression));
                 let id = self.node("terminal", "return");
-                if let Some((entry, exits)) = value {
-                    if let Some(entry) = entry {
+                if let Some((Some(entry), exits)) = value {
                         for exit in exits {
                             self.edge(exit, id, "return_value");
                         }
@@ -384,12 +383,6 @@ impl FunctionCfg {
                             self.edge(id, function_exit, "return_exit");
                         }
                         (Some(entry), Vec::new())
-                    } else {
-                        if let Some(function_exit) = self.function_exit {
-                            self.edge(id, function_exit, "return_exit");
-                        }
-                        (Some(id), Vec::new())
-                    }
                 } else {
                     if let Some(function_exit) = self.function_exit {
                         self.edge(id, function_exit, "return_exit");
@@ -418,12 +411,6 @@ impl FunctionCfg {
                             self.edge(id, loop_exit, "break");
                         }
                         (Some(entry), Vec::new())
-                    } else {
-                        if let Some(loop_exit) = target {
-                            self.edge(id, loop_exit, "break");
-                        }
-                        (Some(id), Vec::new())
-                    }
                 } else {
                     if let Some(loop_exit) = target {
                         self.edge(id, loop_exit, "break");
