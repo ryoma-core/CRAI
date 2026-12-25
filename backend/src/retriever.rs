@@ -974,10 +974,8 @@ impl Retriever {
         };
         let mut ranked_lists = Vec::with_capacity(queries.len());
         for (query_index, _query) in queries.iter().enumerate() {
-            let bm25_results: Vec<SearchResult> = bm25_batches
-                .get(query_index)
-                .cloned()
-                .unwrap_or_default();
+            let bm25_results: Vec<SearchResult> =
+                bm25_batches.get(query_index).cloned().unwrap_or_default();
             let bm25_ids = bm25_results
                 .iter()
                 .map(|result| result.document_id.clone())
