@@ -2354,3 +2354,16 @@ Phase 2 CI correction (2026-12-25)
 - Acceptance criteria require no evidence-quality regression, fail-closed ANN compatibility, safe fallback, measurable latency behavior and preserved Knowledge artifacts.
 - CI #1301 passed all four jobs: Backend Windows, Frontend, Asset Agent and Game E2E SDK.
 - These are explicitly marked as final real-use validation tasks, not falsely marked complete by CI.
+
+
+
+## Phase 3 initial audit and deterministic intent fast path (2026-12-25)
+
+- Audited the Chat request orchestration path, QueryPlan, CognitivePlan, Intent Analysis, Evidence Selection and context budget flow.
+- Found a redundant serial LLM call: when the deterministic QueryPlan already decomposed an explicit list/ordered question, the handler still ran LLM Intent Analysis because the previous condition used complexity >= 2 OR query_plan.decomposed.
+- Added query_planner::should_run_llm_intent_analysis(complexity, query_decomposed), which runs the LLM pass only when complexity >= 2 AND deterministic decomposition did not already produce subqueries.
+- Added unit coverage for the three decision combinations.
+- Chat handler now uses the gate. Complex questions that deterministic QueryPlan cannot decompose still retain the LLM intent path and its ability to propose up to four additional subquestions.
+- Evidence Selection, Independent Reviewer, Claim/Evidence/Checker, Insufficient and citation provenance behavior were not changed.
+- Follow-up context graph and safe independent context acquisition remain to be audited before parallelization.
+- CI pending for Phase 3 commits.
