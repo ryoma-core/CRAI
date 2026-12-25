@@ -295,3 +295,15 @@ Phase 1 Reviewer/Answer Gate 계측 추가 (2026-12-25)
 - CI #1272 (51716048671) 진행 중.
 - 실제 요청별 성능 로그, p50/p95 기준선은 Windows 실행 환경에서 수집해야 하므로
   CI 통과만으로 Phase 1 완료 처리하지 않는다.
+
+
+Phase 1 CI #1274 오류 및 수정
+----------------------------
+
+- CI #1274 Backend cargo check 실패 원인: Answer Gate retry 경로에서
+  verify_knowledge_answer_semantics 함수 시그니처 확장 후 신규 Reviewer 계측 인자
+  reviewer_calls/reviewer_http_ms 전달이 누락됨.
+- 해당 경로는 Answer Gate가 재생성 답변을 검증할 때 수행하는 추가 Knowledge Reviewer 호출이다.
+- 두 계측 참조자를 AnswerGateRequest에서 전달해 retry 내부 재검증 호출도 동일한 요청 카운터에 반영하도록 수정했다.
+- 수정 commit: d3217f69c83582f72883969067f71dc34db66d1a.
+- 새 CI 실행 결과 대기 중.
