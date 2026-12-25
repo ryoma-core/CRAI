@@ -2232,3 +2232,15 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - Commit: 6a8c66cbb5134da12ee4faf02827f7953e7a3c60.
 - CI #1272 (run 51716048671) is in progress. No CI pass claimed yet.
 - Real Windows request traces and p50/p95 baseline are still required to close Phase 1.
+
+
+### CI #1274 failure and correction (2026-12-25)
+
+- Backend cargo check failed with E0061 at the Answer Gate retry path: the expanded
+  verify_knowledge_answer_semantics signature required reviewer_calls and reviewer_http_ms,
+  but the retry-path invocation still supplied the old six arguments.
+- Fixed by forwarding the same request-scoped mutable counters from AnswerGateRequest into
+  the retry-path semantic re-verification. This ensures reviewer calls in the retry branch are
+  included without changing verification behavior.
+- Fix commit: d3217f69c83582f72883969067f71dc34db66d1a.
+- A fresh CI run is required; no pass is claimed for the fix yet.
