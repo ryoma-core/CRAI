@@ -467,3 +467,50 @@ Phase 2 remaining implementation update (2026-12-25)
 - [ ] Run actual Knowledge Generation recall/latency benchmark and compare baseline; requires target Windows runtime and Elasticsearch/Knowledge data.
 - [ ] Verify translation fallback policy against bilingual evaluation set; no unsupported translation fallback behavior is to be enabled.
 - [ ] Confirm evidence provenance and RRF quality regression suite in CI.
+
+
+실사용 검증 트랙 (Phase 1 + Phase 2)
+===================================
+
+목적
+----
+Phase 1/2의 CI 및 코드 구현과, 실제 Windows CRAI 실행 환경에서만 가능한
+성능/검색 품질 검증을 분리한다. 아래 항목은 실사용 검증 전까지 완료로 간주하지 않는다.
+
+Phase 1 실사용 검증
+-------------------
+- [ ] 동일한 고정 질문 세트로 요청별 TTFT, Prefill, Decode, TPS 수집
+- [ ] Retrieval, orchestration, reviewer, generation 단계별 p50/p95 latency 수집
+- [ ] Prompt / completion / continuation token 수 및 재시도 횟수 기록
+- [ ] Streaming 첫 토큰 시간, 전체 완료 시간, 사용자 취소 시 Backend 추론 정리 확인
+- [ ] CPU/GPU 사용률, VRAM, KV Cache, context usage와 llama-server 상태를 함께 기록
+- [ ] baseline 대비 최적화 후 성능 비교. 단일 요청 측정이 아닌 반복 측정 및 분산 포함
+
+Phase 2 실사용 검증
+-------------------
+- [ ] 실제 활성 Generation ID, chunks.jsonl, embeddings.jsonl, ANN manifest 일치 확인
+- [ ] Qwen3-Embedding-0.6B의 model ID, dimension, normalization, vector count 및 Chunk ID mapping 확인
+- [ ] Primary/Secondary ANN 채널별 활성화 여부 및 fallback reason 확인
+- [ ] BM25, Primary ANN, Secondary ANN의 채널별 latency/candidate 수/실행 overlap 확인
+- [ ] 한국어 질문 -> 영어 문서 검색 bilingual 고정 평가 세트 수행
+- [ ] BM25-only, ANN-only, hybrid RRF의 Recall@K, MRR, nDCG 비교
+- [ ] 번역 fallback 실행률, latency, recall uplift 측정. 검색 부족이 확인된 경우에만 실행되는지 검증
+- [ ] Evidence Coverage, Claim support, citation validity, Insufficient 판정 정확도 비교
+- [ ] RRF deterministic tie-break, Chunk dedup 및 query/source provenance 확인
+- [ ] 기존 Generation/Chunk/Embedding/ANN 데이터가 변경되지 않았는지 checksum/manifest 비교
+
+실사용 합격 기준
+----------------
+- 검색 품질: hybrid가 baseline 대비 Recall@K/MRR/nDCG에서 사전 합의한 허용 하한을 만족
+- Evidence: citation validity 및 claim support 비열화 없음
+- 안전성: model/dimension/generation mismatch 시 ANN fail-closed, Navigation/BM25 fallback 정상
+- 성능: 반복 측정 p50/p95에서 개선 또는 최소 비열화가 확인되고, 병목 단계가 telemetry로 설명 가능
+- 데이터: 기존 Knowledge artifacts 보존 및 checksum/manifest 일치
+- 검증 전에는 hybrid retrieval을 opt-in 상태로 유지한다.
+
+현재 상태
+----------
+- Phase 1: CI/코드 구현은 완료 단계. 위 실사용 성능 측정은 미실행.
+- Phase 2: CI/코드 구현은 진행 완료 단계. 위 검색 품질/실사용 성능 측정은 미실행.
+- CI #1301: 성공 (Backend Windows, Frontend, Asset Agent, Game E2E SDK).
+- 따라서 Phase 1/2의 실사용 검증은 마지막 통합 검증 트랙으로 남긴다.
