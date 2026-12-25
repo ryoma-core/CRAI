@@ -2217,3 +2217,18 @@ All ceilings above are implementation bounds, not measured performance claims. F
   those internal call sites still require dedicated instrumentation before claiming a global LLM total.
 - Commits: 98baca09d76debfc378a8257a7e0c0e11fcfb72d,
   88a74a4637b99566804ee938541fde9cd05ca5b5.
+
+
+### Phase 1 Reviewer and Answer Gate instrumentation (2026-12-25)
+
+- Added reviewer_calls and reviewer_http_ms around the independent Knowledge Reviewer HTTP request.
+- Added answer_gate_retry_calls and answer_gate_retry_ms around Answer Gate regeneration.
+- Reviewer invocations made during the Answer Gate retry's semantic re-verification are included in
+  the same request-scoped reviewer counters.
+- These are nested timings within semantic_verification_ms / answer_gate_ms and must not be summed
+  as independent additions to the total.
+- Observability-only change. Reviewer independence, Claim/Evidence decisions, Insufficient behavior,
+  and retry policy are unchanged.
+- Commit: 6a8c66cbb5134da12ee4faf02827f7953e7a3c60.
+- CI #1272 (run 51716048671) is in progress. No CI pass claimed yet.
+- Real Windows request traces and p50/p95 baseline are still required to close Phase 1.
