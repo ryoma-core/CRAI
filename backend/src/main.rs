@@ -7505,6 +7505,8 @@ async fn enforce_answer_gate(
                                     &verification_payload,
                                     chat_runtime_url,
                                     knowledge_retrieval_attempted,
+                                    reviewer_calls,
+                                    reviewer_http_ms,
                                 )
                                 .await;
                                 if let Some(evidence) = project_evidence {
