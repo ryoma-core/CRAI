@@ -8658,8 +8658,8 @@ async fn chat(
             .is_some_and(|plan| plan.reasoning.complexity >= 2)
             || query_plan.decomposed;
         let intent_analysis_started = std::time::Instant::now();
-        chat_trace_auxiliary_llm_calls = chat_trace_auxiliary_llm_calls
-            .saturating_add(u32::from(needs_llm_intent_analysis));
+        chat_trace_auxiliary_llm_calls =
+            chat_trace_auxiliary_llm_calls.saturating_add(u32::from(needs_llm_intent_analysis));
         let llm_intent_analysis = if needs_llm_intent_analysis {
             match state
                 .runtime_manager
@@ -9104,8 +9104,7 @@ async fn chat(
             }
         }
 
-        chat_trace_archive_search_ms =
-            archive_search_started.elapsed().as_secs_f64() * 1000.0;
+        chat_trace_archive_search_ms = archive_search_started.elapsed().as_secs_f64() * 1000.0;
 
         // Keep the source Chunk bodies bounded while Elasticsearch acknowledges
         // each batch. The ranked ID/score list is small metadata; body reads are
@@ -9680,8 +9679,7 @@ async fn chat(
             })?;
         }
 
-        chat_trace_workspace_ms +=
-            workspace_started.elapsed().as_secs_f64() * 1000.0;
+        chat_trace_workspace_ms += workspace_started.elapsed().as_secs_f64() * 1000.0;
 
         // Complex requests receive a bounded LLM evidence-selection pass.
         // The model can select only chunk IDs already returned by authoritative retrieval.
@@ -10322,8 +10320,7 @@ async fn chat(
                 })),
             )
         })?;
-        chat_trace_context_assembly_ms +=
-            context_assembly_started.elapsed().as_secs_f64() * 1000.0;
+        chat_trace_context_assembly_ms += context_assembly_started.elapsed().as_secs_f64() * 1000.0;
         let selected_chunk_count = chunks.len();
         // The bounded prompt and citation envelope now own only the evidence
         // needed by inference. Release both the local compatibility candidates
