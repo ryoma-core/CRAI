@@ -264,3 +264,15 @@ Phase 1 세부 Retrieval 계측 보완 (2026-12-25)
   7fc0ee64568408b9a808a9900be5d2cf60327a70.
 - CI run #1265 (51705779115)는 pending 상태이며 결과 확인 전이다.
 - 실제 Windows 요청 로그가 없으므로 p50/p95 및 성능 개선 수치는 아직 미확인이다.
+
+
+Phase 1 LLM 호출 카운터 보완
+---------------------------
+
+- CRAI_CHAT_PERF에 auxiliary_llm_calls를 추가했다.
+- Intent Analysis, Korean translation fallback, Evidence Selection에서 실행된 보조 LLM 호출을 집계한다.
+- generation_requests는 primary generation과 continuation 요청 수이며 auxiliary_llm_calls와 별도다.
+- Reviewer/Answer Gate 내부의 모든 개별 모델 호출을 포괄하는 전역 LLM 호출 총계라고 해석하지 않는다.
+  해당 함수 내부 호출별 계측은 아직 추가 작업이다.
+- 코드 commits: 98baca09d76debfc378a8257a7e0c0e11fcfb72d,
+  88a74a4637b99566804ee938541fde9cd05ca5b5.
