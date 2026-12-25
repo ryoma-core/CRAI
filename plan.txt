@@ -243,3 +243,24 @@ Phase 1 계측 보완
   내부 비용을 분리해서 확인할 수 있다.
 - Claim/Evidence/Checker, Independent Reviewer, Insufficient 및 Provenance 동작은 변경하지 않았다.
 - 완료 조건 중 코드 계측은 보강되었으나 CI와 실제 요청 기준선 검증은 아직 남아 있다.
+
+
+Phase 1 세부 Retrieval 계측 보완 (2026-12-25)
+--------------------------------------------
+
+- 기존 retrieval_ms 외에 실제 Chat retrieval 내부 시간을 분리했다.
+- 추가 측정 필드:
+  navigation_search_ms: SQLite Navigation Catalog 초기 검색
+  translation_fallback_ms: 한국어 번역 fallback LLM 처리 시간
+  archive_search_ms: Cold Archive fallback 검색 및 결과 변환
+  workspace_ms: Cognitive Workspace Chunk batch read/index/refresh/search 경로
+  evidence_selection_ms: 복잡 질문의 LLM Evidence selection 및 초기 선택 처리
+  context_assembly_ms: Evidence 재조회, 선택 결과 구성, citation/context injection
+- 모든 세부 시간은 retrieval_ms 내부의 구간으로 해석한다. 일부 구간은 포함 관계가 있으므로
+  합산하여 total_ms를 계산하지 않는다.
+- 번역 후 재검색, follow-up retrieval 및 Workspace 내부 ES 호출은 일부 상위 구간에 포함된다.
+  개별 호출별 ES/SQLite latency와 chunk bytes/record count는 별도 계측 과제로 남긴다.
+- 코드 변경: 9a7b4b85eed3719ec398eec99260510c8818f7f0,
+  7fc0ee64568408b9a808a9900be5d2cf60327a70.
+- CI run #1265 (51705779115)는 pending 상태이며 결과 확인 전이다.
+- 실제 Windows 요청 로그가 없으므로 p50/p95 및 성능 개선 수치는 아직 미확인이다.
