@@ -447,3 +447,12 @@ Phase 2 update: Secondary Embedding Chat wiring (2026-12-25)
 - Environment configuration is opt-in and uses CRAI_EMBEDDING_SECONDARY_URL, CRAI_EMBEDDING_SECONDARY_MODEL and optional CRAI_EMBEDDING_SECONDARY_API_KEY.
 - No existing Generation, Chunk, Embedding or ANN artifacts were rewritten.
 - Remaining: actual BM25/ANN parallel execution, verify provider calls are concurrent, translation fallback policy/quality tests, provenance and RRF tests, final CI.
+
+
+Phase 2 BM25 execution scheduling (2026-12-25)
+- [x] Move synchronous DiskBm25Index search batch onto Tokio blocking pool using spawn_blocking.
+- [x] Start BM25 batch before primary/secondary embedding and ANN work, allowing overlap.
+- [x] Share immutable Generation DiskBm25Index through Arc so the blocking task owns a safe lifetime across concurrent requests and Generation replacement.
+- [x] Preserve per-query BM25 ranking, channel metrics, RRF inputs and existing fallback semantics.
+- [ ] Verify CI #1296 and fix any regression before proceeding.
+- [ ] Run retrieval-quality and latency benchmarks against the baseline before enabling new retrieval path by default.
