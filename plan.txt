@@ -573,3 +573,28 @@ WP3-4 CI / quality gate
 - 복잡하지만 deterministic decomposition이 없는 질문은 기존 LLM Intent Analysis 유지.
 - Evidence selection, Reviewer, Claim verification 및 Insufficient 정책 변경 없음.
 - CI 결과 확인 전 Phase 3 구현 상태는 pending.
+
+
+
+WP3-2 Context acquisition / orchestration update
+-----------------------------------------------
+- [x] Agent follow-up의 Project Experience, Agent Role State, Agent Message Bus context 작업이 서로 독립적으로 생성 가능한지 조사.
+- [x] 세 경로가 동일한 Agent follow-up payload를 읽는 독립 context acquisition이며 결과를 합친 뒤 Prompt에 주입하는 구조임을 확인.
+- [x] 세 Future를 모두 시작한 뒤 tokio::join!으로 수집하도록 변경해 serial await 합산 지연을 제거.
+- [x] Context 내용, 삽입 순서(Experience -> Message Bus -> Role State), 기존 budget 및 role policy는 유지.
+- [ ] Backend CI 및 전체 CI 성공 확인.
+- [ ] 실제 Agent follow-up 요청에서 각 context latency와 전체 Agent latency를 측정해 overlap 확인.
+
+추가 조사에서 변경하지 않은 경로
+------------------------------
+- Project Experience Memory는 consolidation refresh와 선택적 embedding enrichment를 포함하므로 단순 read-only로 간주하지 않는다. 독립성/SQLite writer 영향 검증 없이 추가 병렬화를 확대하지 않는다.
+- Project Code Context와 Project Experience가 같은 embedding provider를 사용할 수 있으므로 provider 동시 호출이 latency를 악화시키지 않는다는 실측 없이 병렬화하지 않는다.
+- Evidence Selection 및 Independent Reviewer는 품질/독립성 보존을 위해 제거하거나 약화하지 않는다.
+- Context Budget의 /props와 /tokenize는 실제 n_ctx와 prompt size에 따른 completion reserve 계산에 필요하다. 현재 동작을 단순 생략하지 않는다.
+
+Phase 3 current status
+----------------------
+- WP3-1 deterministic intent fast path: implemented, awaiting CI for latest commits.
+- WP3-2 independent Agent context acquisition parallelization: implemented, awaiting CI and runtime telemetry.
+- WP3-3 verification-preserving fast paths: further call-graph audit required.
+- WP3-4 quality/performance regression: pending fixed-question runtime benchmark.
