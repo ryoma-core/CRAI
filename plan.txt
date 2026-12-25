@@ -456,3 +456,14 @@ Phase 2 BM25 execution scheduling (2026-12-25)
 - [x] Preserve per-query BM25 ranking, channel metrics, RRF inputs and existing fallback semantics.
 - [ ] Verify CI #1296 and fix any regression before proceeding.
 - [ ] Run retrieval-quality and latency benchmarks against the baseline before enabling new retrieval path by default.
+
+
+Phase 2 remaining implementation update (2026-12-25)
+- [x] CI #1298 passed all four jobs after BM25 blocking-pool concurrency change.
+- [x] Primary and Secondary query embedding provider requests now execute concurrently with tokio::join!.
+- [x] Each embedding channel retains independent batch-count and transport-error handling; one provider failure does not suppress the other channel.
+- [x] BM25 remains scheduled on spawn_blocking before embedding requests, so SQLite BM25 overlaps both provider requests.
+- [ ] Verify CI #1299 after concurrent provider change.
+- [ ] Run actual Knowledge Generation recall/latency benchmark and compare baseline; requires target Windows runtime and Elasticsearch/Knowledge data.
+- [ ] Verify translation fallback policy against bilingual evaluation set; no unsupported translation fallback behavior is to be enabled.
+- [ ] Confirm evidence provenance and RRF quality regression suite in CI.
