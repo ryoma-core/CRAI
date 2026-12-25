@@ -436,3 +436,14 @@ Remaining Phase 2 work:
 - [ ] Run CI after constructor correction and resolve any remaining failures.
 - [ ] Implement concurrent BM25 and ANN channel execution with bounded CPU scheduling.
 - [ ] Wire secondary embedding provider into production Chat configuration after model/dimension compatibility checks.
+
+
+Phase 2 update: Secondary Embedding Chat wiring (2026-12-25)
+- CI #1291 completed successfully across Backend Windows, Frontend, Asset Agent and Game E2E SDK.
+- Added configured_secondary_embedding_provider() to production AppState initialization.
+- Added secondary_embedding_provider to AppState and all in-file / Chat HTTP E2E test initializers.
+- Passed the configured secondary provider to GenerationRetrieverRegistry::get_or_load in the live Chat hybrid retrieval path.
+- Existing Retriever compatibility checks remain responsible for generation/model/dimension/artifact validation; secondary ANN remains unavailable when its compatibility contract fails.
+- Environment configuration is opt-in and uses CRAI_EMBEDDING_SECONDARY_URL, CRAI_EMBEDDING_SECONDARY_MODEL and optional CRAI_EMBEDDING_SECONDARY_API_KEY.
+- No existing Generation, Chunk, Embedding or ANN artifacts were rewritten.
+- Remaining: actual BM25/ANN parallel execution, verify provider calls are concurrent, translation fallback policy/quality tests, provenance and RRF tests, final CI.
