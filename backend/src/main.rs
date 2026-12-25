@@ -8688,10 +8688,13 @@ async fn chat(
         let reasoning_model_override = std::env::var("CRAI_REASONING_MODEL")
             .ok()
             .filter(|value| !value.trim().is_empty());
-        let needs_llm_intent_analysis = cognitive_plan
-            .as_ref()
-            .is_some_and(|plan| plan.reasoning.complexity >= 2)
-            || query_plan.decomposed;
+        let needs_llm_intent_analysis = query_planner::should_run_llm_intent_analysis(
+            cognitive_plan
+                .as_ref()
+                .map(|plan| plan.reasoning.complexity)
+                .unwrap_or_default(),
+            query_plan.decomposed,
+        );
         let intent_analysis_started = std::time::Instant::now();
         chat_trace_auxiliary_llm_calls =
             chat_trace_auxiliary_llm_calls.saturating_add(u32::from(needs_llm_intent_analysis));
