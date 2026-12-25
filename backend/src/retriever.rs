@@ -786,30 +786,55 @@ impl Retriever {
             None
         };
 
-        let query_vectors = if let Some(provider) = vector_provider {
-            match provider.embed(&queries).await {
-                Ok(vectors) if vectors.len() == queries.len() => Some(vectors),
-                Ok(vectors) => {
-                    if capture_trace {
-                        trace.fallback_reasons.push(format!(
-                            "Query embedding batch count mismatch: expected {}, received {}",
-                            queries.len(),
-                            vectors.len()
-                        ));
-                    }
-                    None
+        let secondary_provider = if self.secondary_vector_index_usable() {
+            self.secondary_embedding_provider.as_ref()
+        } else {
+            if capture_trace && self.secondary_embedding_provider.is_some() {
+                trace.fallback_reasons.push(format!(
+                    "Secondary ANN channel unavailable: {}",
+                    self.secondary_vector_index_error
+                        .as_deref()
+                        .unwrap_or(self.secondary_vector_index_state)
+                ));
+            }
+            None
+        };
+
+        // Independent embedding services are queried concurrently. Each channel
+        // is validated separately so one provider failure cannot suppress the other.
+        let (primary_embedding_result, secondary_embedding_result) = tokio::join!(
+            async {
+                match vector_provider {
+                    Some(provider) => Some(provider.embed(&queries).await),
+                    None => None,
                 }
-                Err(error) => {
-                    if capture_trace {
-                        trace
-                            .fallback_reasons
-                            .push(format!("Query embedding failed: {error}"));
-                    }
-                    None
+            },
+            async {
+                match secondary_provider {
+                    Some(provider) => Some(provider.embed(&queries).await),
+                    None => None,
                 }
             }
-        } else {
-            None
+        );
+
+        let query_vectors = match primary_embedding_result {
+            Some(Ok(vectors)) if vectors.len() == queries.len() => Some(vectors),
+            Some(Ok(vectors)) => {
+                if capture_trace {
+                    trace.fallback_reasons.push(format!(
+                        "Query embedding batch count mismatch: expected {}, received {}",
+                        queries.len(), vectors.len()
+                    ));
+                }
+                None
+            }
+            Some(Err(error)) => {
+                if capture_trace {
+                    trace.fallback_reasons.push(format!("Query embedding failed: {error}"));
+                }
+                None
+            }
+            None => None,
         };
 
         // Load the mmap-backed HNSW graph once for the entire planned-query batch.
@@ -868,43 +893,26 @@ impl Retriever {
             None
         };
 
-        let secondary_query_vectors = if self.secondary_vector_index_usable() {
-            match self
-                .secondary_embedding_provider
-                .as_ref()
-                .expect("usable secondary provider")
-                .embed(&queries)
-                .await
-            {
-                Ok(vectors) if vectors.len() == queries.len() => Some(vectors),
-                Ok(vectors) => {
-                    if capture_trace {
-                        trace.fallback_reasons.push(format!(
-                            "Secondary query embedding batch count mismatch: expected {}, received {}",
-                            queries.len(), vectors.len()
-                        ));
-                    }
-                    None
+        let secondary_query_vectors = match secondary_embedding_result {
+            Some(Ok(vectors)) if vectors.len() == queries.len() => Some(vectors),
+            Some(Ok(vectors)) => {
+                if capture_trace {
+                    trace.fallback_reasons.push(format!(
+                        "Secondary query embedding batch count mismatch: expected {}, received {}",
+                        queries.len(), vectors.len()
+                    ));
                 }
-                Err(error) => {
-                    if capture_trace {
-                        trace
-                            .fallback_reasons
-                            .push(format!("Secondary query embedding failed: {error}"));
-                    }
-                    None
+                None
+            }
+            Some(Err(error)) => {
+                if capture_trace {
+                    trace.fallback_reasons.push(format!(
+                        "Secondary query embedding failed: {error}"
+                    ));
                 }
+                None
             }
-        } else {
-            if capture_trace && self.secondary_embedding_provider.is_some() {
-                trace.fallback_reasons.push(format!(
-                    "Secondary ANN channel unavailable: {}",
-                    self.secondary_vector_index_error
-                        .as_deref()
-                        .unwrap_or(self.secondary_vector_index_state)
-                ));
-            }
-            None
+            None => None,
         };
 
         let secondary_ann_batches =
