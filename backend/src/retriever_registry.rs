@@ -1,5 +1,8 @@
 use crate::{embedding::EmbeddingProvider, retriever::Retriever};
-use std::{path::{Path, PathBuf}, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RetrieverCacheKey {
@@ -51,15 +54,22 @@ impl GenerationRetrieverRegistry {
             return Err("Knowledge Generation ID cannot be empty".into());
         }
         if !chunks_path.is_file() {
-            return Err(format!("Generation Chunk source is missing: {}", chunks_path.display()));
+            return Err(format!(
+                "Generation Chunk source is missing: {}",
+                chunks_path.display()
+            ));
         }
 
         let key = RetrieverCacheKey {
             generation_id: generation_id.to_owned(),
             chunks_path: chunks_path.to_path_buf(),
             embeddings_path: embeddings_path.to_path_buf(),
-            primary_model_id: primary_provider.as_ref().map(|provider| provider.model_id().to_owned()),
-            secondary_model_id: secondary_provider.as_ref().map(|provider| provider.model_id().to_owned()),
+            primary_model_id: primary_provider
+                .as_ref()
+                .map(|provider| provider.model_id().to_owned()),
+            secondary_model_id: secondary_provider
+                .as_ref()
+                .map(|provider| provider.model_id().to_owned()),
             ann_enabled,
         };
 
@@ -137,7 +147,8 @@ mod tests {
 
     #[tokio::test]
     async fn concurrent_requests_reuse_one_generation_snapshot() {
-        let root = std::env::temp_dir().join(format!("crai-retriever-registry-{}", uuid::Uuid::new_v4()));
+        let root =
+            std::env::temp_dir().join(format!("crai-retriever-registry-{}", uuid::Uuid::new_v4()));
         let generation_id = "generation-test";
         let (chunks, embeddings) = fixture(&root, generation_id);
         let registry = Arc::new(GenerationRetrieverRegistry::new());
@@ -149,7 +160,10 @@ mod tests {
         let second = second.unwrap();
 
         assert!(Arc::ptr_eq(&first, &second));
-        assert_eq!(registry.cached_generation_id().await.as_deref(), Some(generation_id));
+        assert_eq!(
+            registry.cached_generation_id().await.as_deref(),
+            Some(generation_id)
+        );
 
         registry.invalidate().await;
         assert_eq!(registry.cached_generation_id().await, None);
@@ -161,12 +175,22 @@ mod tests {
 
     #[tokio::test]
     async fn failed_generation_load_does_not_publish_a_snapshot() {
-        let root = std::env::temp_dir().join(format!("crai-retriever-registry-invalid-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "crai-retriever-registry-invalid-{}",
+            uuid::Uuid::new_v4()
+        ));
         let (chunks, embeddings) = fixture(&root, "actual-generation");
         let registry = GenerationRetrieverRegistry::new();
 
         let result = registry
-            .get_or_load("different-generation", &chunks, &embeddings, None, None, false)
+            .get_or_load(
+                "different-generation",
+                &chunks,
+                &embeddings,
+                None,
+                None,
+                false,
+            )
             .await;
 
         assert!(result.is_err());
