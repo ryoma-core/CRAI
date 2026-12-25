@@ -8040,7 +8040,6 @@ async fn chat(
     let mut chat_trace_translation_fallback_ms = 0.0_f64;
     let mut chat_trace_archive_search_ms = 0.0_f64;
     let mut chat_trace_workspace_ms = 0.0_f64;
-    let mut chat_trace_chunk_load_ms = 0.0_f64;
     let mut chat_trace_evidence_selection_ms = 0.0_f64;
     let mut chat_trace_context_assembly_ms = 0.0_f64;
 
@@ -11434,11 +11433,17 @@ async fn chat(
         .pointer("/usage/completion_tokens")
         .and_then(Value::as_i64);
     eprintln!(
-        "CRAI_CHAT_PERF request_id={} total_ms={:.2} pre_generation_ms={:.2} retrieval_ms={:.2} intent_analysis_ms={:.2} context_budget_ms={:.2} runtime_admission_ms={:.2} generation_ms={:.2} agent_ms={:.2} verification_ms={:.2} semantic_verification_ms={:.2} answer_gate_ms={:.2} generation_requests={} continuation_rounds={} prompt_tokens={} completion_tokens={} decode_tps={}",
+        "CRAI_CHAT_PERF request_id={} total_ms={:.2} pre_generation_ms={:.2} retrieval_ms={:.2} navigation_search_ms={:.2} translation_fallback_ms={:.2} archive_search_ms={:.2} workspace_ms={:.2} evidence_selection_ms={:.2} context_assembly_ms={:.2} intent_analysis_ms={:.2} context_budget_ms={:.2} runtime_admission_ms={:.2} generation_ms={:.2} agent_ms={:.2} verification_ms={:.2} semantic_verification_ms={:.2} answer_gate_ms={:.2} generation_requests={} continuation_rounds={} prompt_tokens={} completion_tokens={} decode_tps={}",
         parent_execution_id,
         chat_trace_total_ms,
         chat_trace_pre_generation_ms,
         chat_trace_retrieval_ms,
+        chat_trace_navigation_search_ms,
+        chat_trace_translation_fallback_ms,
+        chat_trace_archive_search_ms,
+        chat_trace_workspace_ms,
+        chat_trace_evidence_selection_ms,
+        chat_trace_context_assembly_ms,
         chat_trace_intent_analysis_ms,
         chat_trace_context_budget_ms,
         chat_trace_runtime_admission_ms,
