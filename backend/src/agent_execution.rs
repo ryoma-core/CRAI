@@ -7412,6 +7412,14 @@ async fn run_tool_followup_inner(
         .unwrap_or_default()
         .to_string();
     let experience_query = format!("{} {}", current_question, previous_answer);
+    let active_task_id = request_payload
+        .get("crai_active_task_id")
+        .or_else(|| request_payload.get("crai_task_id"))
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    // These three context sources are independent reads/enrichment operations.
+    // Start them together so Agent follow-up latency is bounded by the slowest
+    // source instead of the sum of three serial awaits.
     let experience_future = build_project_experience_context(
         state.agent_writer.clone(),
         state.agent_db.clone(),
@@ -7419,13 +7427,6 @@ async fn run_tool_followup_inner(
         experience_query,
         state.embedding_provider.clone(),
     );
-    assert_send_future(&experience_future);
-    let experience_context = experience_future.await;
-    let active_task_id = request_payload
-        .get("crai_active_task_id")
-        .or_else(|| request_payload.get("crai_task_id"))
-        .and_then(Value::as_str)
-        .map(str::to_owned);
     let role_state_future = build_agent_role_state_context(
         state.agent_db.clone(),
         project_id.to_owned(),
@@ -7435,8 +7436,18 @@ async fn run_tool_followup_inner(
         current_action_count,
         active_task_id.clone(),
     );
+    let bus_context_future = build_agent_message_bus_context(
+        state.agent_db.clone(),
+        project_id.to_owned(),
+        run_id.to_owned(),
+        active_task_id.clone(),
+        role,
+    );
+    assert_send_future(&experience_future);
     assert_send_future(&role_state_future);
-    let role_state_context = role_state_future.await;
+    assert_send_future(&bus_context_future);
+    let (experience_context, role_state_context, bus_context) =
+        tokio::join!(experience_future, role_state_future, bus_context_future);
     if !experience_context.is_empty() {
         if let Some(system) = messages
             .iter_mut()
@@ -7450,15 +7461,6 @@ async fn run_tool_followup_inner(
             messages.insert(0, json!({"role":"system","content":experience_context}));
         }
     }
-    let bus_context_future = build_agent_message_bus_context(
-        state.agent_db.clone(),
-        project_id.to_owned(),
-        run_id.to_owned(),
-        active_task_id,
-        role,
-    );
-    assert_send_future(&bus_context_future);
-    let bus_context = bus_context_future.await;
     if !bus_context.is_empty() {
         if let Some(system) = messages
             .iter_mut()
