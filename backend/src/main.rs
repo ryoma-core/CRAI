@@ -8946,32 +8946,50 @@ async fn chat(
         // SQLite selects Item metadata; only matching Item artifacts are inspected, then the chosen Chunk numbers are resolved on demand.
         let navigation_search_started = std::time::Instant::now();
         let hybrid_retrieval_enabled = std::env::var("CRAI_CHAT_HYBRID_RETRIEVAL_ENABLED")
-            .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
-        let ann_enabled = std::env::var("CRAI_KNOWLEDGE_ANN_ENABLED")
-            .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+            .is_ok_and(|value| {
+                matches!(
+                    value.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            });
+        let ann_enabled = std::env::var("CRAI_KNOWLEDGE_ANN_ENABLED").is_ok_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        });
         let mut hybrid_retrieval_trace = None;
         let hybrid_results = if hybrid_retrieval_enabled {
             if let Some(generation_id) = active_generation_id.as_deref() {
                 let generation_dir = state.knowledge_root.join("Generations").join(generation_id);
                 let chunks_path = generation_dir.join("chunks.jsonl");
                 let embeddings_path = generation_dir.join("embeddings.jsonl");
-                match state.retriever_registry.get_or_load(
-                    generation_id,
-                    &chunks_path,
-                    &embeddings_path,
-                    state.embedding_provider.clone(),
-                    None,
-                    ann_enabled,
-                ).await {
+                match state
+                    .retriever_registry
+                    .get_or_load(
+                        generation_id,
+                        &chunks_path,
+                        &embeddings_path,
+                        state.embedding_provider.clone(),
+                        None,
+                        ann_enabled,
+                    )
+                    .await
+                {
                     Ok(retriever) => {
                         let (ranked, trace) = retriever
                             .search_hybrid_chunk_refs_with_trace(queries.clone(), retrieval_top_k)
                             .await;
                         hybrid_retrieval_trace = Some(trace);
-                        Some(ranked.into_iter().map(|item| retriever::RankedChunkRef {
-                            chunk_id: item.chunk_id,
-                            score: item.score,
-                        }).collect::<Vec<_>>())
+                        Some(
+                            ranked
+                                .into_iter()
+                                .map(|item| retriever::RankedChunkRef {
+                                    chunk_id: item.chunk_id,
+                                    score: item.score,
+                                })
+                                .collect::<Vec<_>>(),
+                        )
                     }
                     Err(error) => {
                         eprintln!("CRAI hybrid retrieval unavailable; preserving Navigation fallback: {error}");
@@ -9113,11 +9131,12 @@ async fn chat(
             ranked_chunk_refs.len(),
             translation_fallback_used
         );
-        let retrieval_trace = hybrid_retrieval_trace.unwrap_or_else(|| retriever::RetrievalRunTrace {
-            channel_hits: Vec::new(),
-            channel_metrics: Vec::new(),
-            fallback_reasons: vec!["hybrid_chat_retrieval_disabled_or_unavailable".to_string()],
-        });
+        let retrieval_trace =
+            hybrid_retrieval_trace.unwrap_or_else(|| retriever::RetrievalRunTrace {
+                channel_hits: Vec::new(),
+                channel_metrics: Vec::new(),
+                fallback_reasons: vec!["hybrid_chat_retrieval_disabled_or_unavailable".to_string()],
+            });
         let knowledge_candidate_count = ranked_chunk_refs.len();
         let archive_fallback_attempted = knowledge_candidate_count < 2;
         let archive_search_started = std::time::Instant::now();
