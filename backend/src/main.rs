@@ -7316,6 +7316,8 @@ struct AnswerGateRequest<'a> {
     effective_tokens: u64,
     retry_generation_calls: &'a mut u32,
     retry_generation_ms: &'a mut f64,
+    reviewer_calls: &'a mut u32,
+    reviewer_http_ms: &'a mut f64,
 }
 
 async fn enforce_answer_gate(
@@ -7333,6 +7335,8 @@ async fn enforce_answer_gate(
         effective_tokens,
         retry_generation_calls,
         retry_generation_ms,
+        reviewer_calls,
+        reviewer_http_ms,
     } = request;
     let knowledge_gap_detected = response
         .pointer("/crai_knowledge_gap/detected")
@@ -11375,6 +11379,8 @@ async fn chat(
             effective_tokens,
             retry_generation_calls: &mut chat_trace_answer_gate_retry_calls,
             retry_generation_ms: &mut chat_trace_answer_gate_retry_ms,
+            reviewer_calls: &mut chat_trace_reviewer_calls,
+            reviewer_http_ms: &mut chat_trace_reviewer_http_ms,
         },
     );
     assert_send_future(&answer_gate_future);
