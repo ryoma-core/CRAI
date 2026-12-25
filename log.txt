@@ -2322,3 +2322,14 @@ Phase 2 CI correction (2026-12-25)
 - Config: CRAI_EMBEDDING_SECONDARY_URL, CRAI_EMBEDDING_SECONDARY_MODEL, optional CRAI_EMBEDDING_SECONDARY_API_KEY.
 - No persistent Knowledge artifacts or source documents were changed.
 - Do not claim BM25/ANN concurrency yet: Retriever currently awaits primary embedding/ANN, then secondary embedding/ANN, then executes BM25 in the same method.
+
+
+## Phase 2 BM25 blocking-pool concurrency (2026-12-25)
+
+- Refactored Retriever.index to Option<Arc<DiskBm25Index>>; Generation index is immutable after publication and Arc keeps it alive while concurrent search tasks finish.
+- Started the BM25 multi-query batch with tokio::task::spawn_blocking before embedding/ANN work. This allows SQLite-backed BM25 to execute concurrently with asynchronous embedding and HNSW retrieval and avoids doing synchronous SQLite work on a Tokio async worker.
+- Awaited BM25 batch after ANN work and preserved original per-query ordering, trace collection, RRF and Chunk ID validation.
+- No persistent Knowledge artifacts or Generation files were modified.
+- CI #1296 (run 51771747156) was in progress at the time of this log update. Previous CI #1295 had all four jobs successful.
+- Not yet implemented: concurrent primary and secondary embedding provider requests. Current provider embedding calls remain sequential. Do not describe all ANN channels as parallel until this is addressed.
+- No retrieval quality/latency benchmark has been run; keep the hybrid path opt-in until evidence parity is demonstrated.
