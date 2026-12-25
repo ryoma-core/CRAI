@@ -2304,3 +2304,9 @@ Known outstanding items (not marked complete):
 - Need explicit live-path tests for dimension/model/generation mismatch, RRF determinism, translation fallback and evidence provenance.
 - Need benchmark Recall@K, nDCG/MRR, evidence coverage and citation validity before enabling hybrid by default.
 - The previous Elasticsearch deferred workspace cleanup test failure remains separately tracked pending reproduction/repair.
+
+
+Phase 2 CI correction (2026-12-25)
+- CI #1288 failed at Rust compilation because `chat_http_e2e.rs` contained an AppState test fixture that was not updated when `retriever_registry` was added to AppState. This is a fixture initialization error, not a Retrieval algorithm failure.
+- Added GenerationRetrieverRegistry initialization to that E2E fixture. Existing production and other test constructors were already updated.
+- Re-run full CI after this correction. Do not mark Phase 2 complete until CI is green and retrieval quality is measured.
