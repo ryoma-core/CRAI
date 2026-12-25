@@ -2284,3 +2284,23 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - During CI inspection, the previous Reviewer telemetry patch had an incomplete AnswerGateRequest
   contract: the retry function referenced counters that were not in scope. Added both counters
   to AnswerGateRequest, its destructuring, and its construction. CI is required to confirm.
+
+
+## Phase 2 Chat retrieval integration (2026-12-25)
+
+- Added a shared GenerationRetrieverRegistry to AppState and initialized it in production and test AppState constructors.
+- Added opt-in live Chat hybrid retrieval behind CRAI_CHAT_HYBRID_RETRIEVAL_ENABLED.
+- The Chat path loads the active Generation's chunks.jsonl and embeddings.jsonl through the registry and invokes the existing hybrid multi-query RRF retrieval API.
+- Existing Navigation catalog retrieval remains a fail-safe fallback on missing generation, load/search error, or empty hybrid result.
+- ANN activation remains separately controlled by CRAI_KNOWLEDGE_ANN_ENABLED. Existing Retriever validation checks generation, model ID, embedding artifact, and Chunk ID mapping; invalid ANN stays unavailable while BM25 remains usable.
+- RetrievalRunTrace from the hybrid path is preserved in Chat retrieval metadata.
+- The path returns ranked Chunk references and does not eagerly load all Chunk bodies.
+- CI run #1286 was triggered for commit f8edb812bf11d0ae7a5450c4a4a0a04607de6d4b and was pending at log update time.
+- The integration remains opt-in until CI and actual recall/evidence quality benchmarks pass.
+
+Known outstanding items (not marked complete):
+- Retriever currently performs query embedding/ANN and BM25 work sequentially inside search_hybrid_chunk_refs_impl; true concurrent BM25/ANN execution is not implemented yet.
+- Secondary embedding channel is not yet wired into the production AppState/Chat path.
+- Need explicit live-path tests for dimension/model/generation mismatch, RRF determinism, translation fallback and evidence provenance.
+- Need benchmark Recall@K, nDCG/MRR, evidence coverage and citation validity before enabling hybrid by default.
+- The previous Elasticsearch deferred workspace cleanup test failure remains separately tracked pending reproduction/repair.
