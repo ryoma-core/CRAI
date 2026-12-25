@@ -408,3 +408,25 @@ Phase 2 WP1 구현 진행
 - 동시 요청 재사용, invalid Generation 미게시, invalidate 후 in-flight snapshot 유지 테스트 추가.
 - 아직 실제 Chat handler에는 연결하지 않았다. WP1은 lifecycle primitive와 tests 추가 단계이며,
   WP2에서 live Chat path와 generation activation lifecycle을 연결한다.
+
+
+Phase 2 implementation update (2026-12-25, Chat integration)
+
+WP2 partial implementation:
+- AppState now owns a GenerationRetrieverRegistry shared by live requests.
+- Chat path can use the active immutable Generation's chunks.jsonl and embeddings.jsonl.
+- Added opt-in CRAI_CHAT_HYBRID_RETRIEVAL_ENABLED switch. When enabled, Chat obtains the cached Retriever and calls search_hybrid_chunk_refs_with_trace with the planned query batch.
+- Existing Navigation catalog retrieval remains the fallback if the Generation cannot be loaded, hybrid retrieval errors, or hybrid returns no candidates.
+- ANN remains independently gated by CRAI_KNOWLEDGE_ANN_ENABLED and existing Retriever model/artifact/mapping validation. An incompatible or missing ANN artifact therefore does not disable BM25 or Navigation fallback.
+- Chat retains the hybrid RetrievalRunTrace when the hybrid path returns results.
+- Candidate identities/scores are returned as RankedChunkRef; full Chunk bodies are still resolved later by the existing bounded evidence-loading path.
+- This is an opt-in integration pending CI and quality benchmark. Do not enable it by default until recall/evidence parity is demonstrated.
+
+Remaining Phase 2 work:
+- Verify generation-specific embeddings path and ANN artifact activation in the actual deployment.
+- Refactor Retriever's internal channel execution so BM25 and ANN can run concurrently without blocking Tokio workers; current implementation performs query embedding/ANN and BM25 sequentially.
+- Add explicit ANN and embedding dimension/model compatibility tests for the live Chat route.
+- Implement cross-lingual recall evaluation and conditional translation policy based on hybrid candidate quality, not only hit count.
+- Add deterministic RRF and candidate provenance integration tests.
+- Resolve prior Elasticsearch deferred cleanup CI failure if it reproduces; it is independent of the Retrieval integration.
+- Run full CI and retain quality gates before declaring Phase 2 complete.
