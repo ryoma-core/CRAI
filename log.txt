@@ -2264,3 +2264,23 @@ All ceilings above are implementation bounds, not measured performance claims. F
   Recall has been measured. Do not disable translation based on assumption alone.
 - No persistent Knowledge data or existing Generation/Chunk/Embedding files were modified.
 - Phase 2 code changes are not yet complete; this entry records the baseline and implementation plan.
+
+
+## Phase 2 WP1: immutable Generation Retriever registry
+
+- Added backend/src/retriever_registry.rs.
+- Cache identity includes immutable Generation ID, Chunk and Embedding paths, primary and
+  secondary embedding model identities, and ANN enablement policy.
+- Expensive Retriever loading/index construction runs inside spawn_blocking.
+- An async mutex coalesces concurrent cache misses so one Generation snapshot is built once.
+- A new Arc<Retriever> is published only after the existing Retriever loader completes its
+  manifest, embedding model, artifact, and Chunk mapping validation.
+- Replacing/invalidating the registry reference does not invalidate Arc snapshots already held
+  by in-flight requests.
+- Added tests for concurrent reuse, rejection of a mismatched Generation without publication,
+  and in-flight snapshot survival after invalidation.
+- This is the lifecycle primitive only. The production Chat handler is not yet wired to it;
+  that integration belongs to WP2 and must preserve the existing Navigation fallback.
+- During CI inspection, the previous Reviewer telemetry patch had an incomplete AnswerGateRequest
+  contract: the retry function referenced counters that were not in scope. Added both counters
+  to AnswerGateRequest, its destructuring, and its construction. CI is required to confirm.
