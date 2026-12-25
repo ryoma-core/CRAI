@@ -9772,6 +9772,8 @@ async fn chat(
                         .clone()
                         .or_else(|| lease.model_id().map(str::to_owned))
                         .unwrap_or_else(|| "default".to_string());
+                    chat_trace_auxiliary_llm_calls =
+                        chat_trace_auxiliary_llm_calls.saturating_add(1);
                     let selection = evidence_reasoning::select_evidence(
                         &state.client,
                         &reasoning_runtime_url,
