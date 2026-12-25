@@ -430,3 +430,9 @@ Remaining Phase 2 work:
 - Add deterministic RRF and candidate provenance integration tests.
 - Resolve prior Elasticsearch deferred cleanup CI failure if it reproduces; it is independent of the Retrieval integration.
 - Run full CI and retain quality gates before declaring Phase 2 complete.
+
+
+- [x] Update all AppState constructors for Chat Retriever Registry, including chat_http_e2e fixture.
+- [ ] Run CI after constructor correction and resolve any remaining failures.
+- [ ] Implement concurrent BM25 and ANN channel execution with bounded CPU scheduling.
+- [ ] Wire secondary embedding provider into production Chat configuration after model/dimension compatibility checks.
