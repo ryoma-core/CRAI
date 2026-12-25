@@ -67,6 +67,7 @@ mod query_planner;
 mod response_planner;
 mod response_prompt;
 pub mod retriever;
+pub mod retriever_registry;
 mod runtime_manager;
 mod ryoma_decision;
 mod scanner;
