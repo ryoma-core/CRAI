@@ -2244,3 +2244,23 @@ All ceilings above are implementation bounds, not measured performance claims. F
   included without changing verification behavior.
 - Fix commit: d3217f69c83582f72883969067f71dc34db66d1a.
 - A fresh CI run is required; no pass is claimed for the fix yet.
+
+
+## Phase 2 Retrieval and Knowledge optimization started (2026-12-25)
+
+- Started Phase 2 after reviewing the Phase 1 telemetry implementation and CI status.
+- Static inspection confirms the live Chat path calls SQLite Navigation Item/catalog retrieval in main.rs.
+- The live Chat path currently hardcodes primary_vector_usable and secondary_vector_usable to false.
+  Retrieval metadata reports BM25 artifact and ANN as disabled; existing Retriever BM25/HNSW/RRF
+  code is used by offline evaluation paths and is not proof of production Chat ANN activation.
+- Navigation's current Chunk search uses Item catalog candidates and bounded on-demand artifact reads.
+  It does not rely on the removed legacy full-corpus FTS5 Chunk body index.
+- The Retriever module already contains BM25/HNSW hybrid retrieval, primary/secondary embedding
+  compatibility checks, per-channel trace metrics, and RRF fusion. Reuse these implementations
+  rather than creating a second ranking implementation.
+- Phase 2 starts with Generation/model/dimension/mapping validation and Retriever lifecycle design.
+  Avoid per-request full index reloads; use immutable Generation snapshots and safe atomic publication.
+- Preserve original Korean query search and conditional translation fallback until cross-lingual ANN
+  Recall has been measured. Do not disable translation based on assumption alone.
+- No persistent Knowledge data or existing Generation/Chunk/Embedding files were modified.
+- Phase 2 code changes are not yet complete; this entry records the baseline and implementation plan.
