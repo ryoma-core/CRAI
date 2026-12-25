@@ -285,6 +285,7 @@ pub struct AppState {
     system_prompt: String,
     knowledge_status: Arc<tokio::sync::RwLock<String>>,
     pub(crate) embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
+    pub(crate) retriever_registry: retriever_registry::GenerationRetrieverRegistry,
     pub user_db: sqlx::SqlitePool,
     pub agent_db: sqlx::SqlitePool,
     pub(crate) user_writer: sqlite_writer::SqliteWriteQueue,
@@ -732,6 +733,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         archive_root: cold_archive_root.clone(),
         knowledge_status: knowledge_status.clone(),
         embedding_provider,
+        retriever_registry: retriever_registry::GenerationRetrieverRegistry::new(),
         user_db: databases.user,
         agent_db: databases.agent,
         user_writer,
@@ -8943,19 +8945,61 @@ async fn chat(
 
         // SQLite selects Item metadata; only matching Item artifacts are inspected, then the chosen Chunk numbers are resolved on demand.
         let navigation_search_started = std::time::Instant::now();
-        let mut ranked_chunk_refs = navigation::search_knowledge_chunk_refs(
-            &state.agent_db,
-            &state.knowledge_root,
-            queries.clone(),
-            retrieval_top_k,
-        )
-        .await
-        .map_err(|error| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error":"Navigation catalog search failed","details":error})),
+        let hybrid_retrieval_enabled = std::env::var("CRAI_CHAT_HYBRID_RETRIEVAL_ENABLED")
+            .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+        let ann_enabled = std::env::var("CRAI_KNOWLEDGE_ANN_ENABLED")
+            .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+        let mut hybrid_retrieval_trace = None;
+        let hybrid_results = if hybrid_retrieval_enabled {
+            if let Some(generation_id) = active_generation_id.as_deref() {
+                let generation_dir = state.knowledge_root.join("Generations").join(generation_id);
+                let chunks_path = generation_dir.join("chunks.jsonl");
+                let embeddings_path = generation_dir.join("embeddings.jsonl");
+                match state.retriever_registry.get_or_load(
+                    generation_id,
+                    &chunks_path,
+                    &embeddings_path,
+                    state.embedding_provider.clone(),
+                    None,
+                    ann_enabled,
+                ).await {
+                    Ok(retriever) => {
+                        let (ranked, trace) = retriever
+                            .search_hybrid_chunk_refs_with_trace(queries.clone(), retrieval_top_k)
+                            .await;
+                        hybrid_retrieval_trace = Some(trace);
+                        Some(ranked.into_iter().map(|item| retriever::RankedChunkRef {
+                            chunk_id: item.chunk_id,
+                            score: item.score,
+                        }).collect::<Vec<_>>())
+                    }
+                    Err(error) => {
+                        eprintln!("CRAI hybrid retrieval unavailable; preserving Navigation fallback: {error}");
+                        None
+                    }
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let mut ranked_chunk_refs = match hybrid_results {
+            Some(results) if !results.is_empty() => results,
+            _ => navigation::search_knowledge_chunk_refs(
+                &state.agent_db,
+                &state.knowledge_root,
+                queries.clone(),
+                retrieval_top_k,
             )
-        })?;
+            .await
+            .map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error":"Navigation catalog search failed","details":error})),
+                )
+            })?,
+        };
 
         chat_trace_navigation_search_ms +=
             navigation_search_started.elapsed().as_secs_f64() * 1000.0;
@@ -12718,6 +12762,7 @@ mod workspace_patch_batch_http_tests {
             system_prompt: String::new(),
             knowledge_status: Arc::new(tokio::sync::RwLock::new("ready".to_string())),
             embedding_provider: None,
+            retriever_registry: retriever_registry::GenerationRetrieverRegistry::new(),
             user_db: pools.user.clone(),
             agent_db: pools.agent.clone(),
             user_writer: sqlite_writer::SqliteWriteQueue::start(pools.user.clone(), "test-user")
@@ -13563,6 +13608,7 @@ mod execution_trace_http_contract_tests {
             system_prompt: String::new(),
             knowledge_status: Arc::new(tokio::sync::RwLock::new("ready".to_string())),
             embedding_provider: None,
+            retriever_registry: retriever_registry::GenerationRetrieverRegistry::new(),
             user_db: pools.user.clone(),
             agent_db: pools.agent.clone(),
             user_writer: sqlite_writer::SqliteWriteQueue::start(pools.user.clone(), "test-user")
