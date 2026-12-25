@@ -2206,3 +2206,14 @@ All ceilings above are implementation bounds, not measured performance claims. F
   7fc0ee64568408b9a808a9900be5d2cf60327a70.
 - CI #1265 (run 51705779115) was pending when this entry was written. No Windows runtime trace or
   p50/p95 baseline has been collected yet.
+
+
+### Phase 1 auxiliary LLM call counter (2026-12-25)
+
+- Added auxiliary_llm_calls to CRAI_CHAT_PERF for LLM calls in Intent Analysis, Korean translation
+  fallback, and Evidence Selection.
+- generation_requests separately counts primary generation plus continuation requests.
+- The auxiliary counter is not a complete count of all internal Reviewer/Answer Gate model calls;
+  those internal call sites still require dedicated instrumentation before claiming a global LLM total.
+- Commits: 98baca09d76debfc378a8257a7e0c0e11fcfb72d,
+  88a74a4637b99566804ee938541fde9cd05ca5b5.
