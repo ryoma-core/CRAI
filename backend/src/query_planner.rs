@@ -493,6 +493,10 @@ fn extract_list_item(line: &str) -> Option<String> {
     (!item.is_empty()).then(|| item.to_string())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
     #[test]
     fn explicit_query_decomposition_skips_redundant_llm_intent_pass() {
         assert!(!should_run_llm_intent_analysis(3, true));
@@ -500,9 +504,6 @@ fn extract_list_item(line: &str) -> Option<String> {
         assert!(should_run_llm_intent_analysis(2, false));
     }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
 
     #[test]
     fn route_plan_keeps_bm25_and_marks_ann_unavailable() {
