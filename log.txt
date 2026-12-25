@@ -2310,3 +2310,15 @@ Phase 2 CI correction (2026-12-25)
 - CI #1288 failed at Rust compilation because `chat_http_e2e.rs` contained an AppState test fixture that was not updated when `retriever_registry` was added to AppState. This is a fixture initialization error, not a Retrieval algorithm failure.
 - Added GenerationRetrieverRegistry initialization to that E2E fixture. Existing production and other test constructors were already updated.
 - Re-run full CI after this correction. Do not mark Phase 2 complete until CI is green and retrieval quality is measured.
+
+
+## Phase 2 Secondary Embedding provider wiring (2026-12-25)
+
+- Confirmed CI #1291 passed all four jobs (Backend Windows, Frontend, Asset Agent, Game E2E SDK).
+- Wired configured_secondary_embedding_provider() into production AppState.
+- Added secondary_embedding_provider state field and initialized test AppState fixtures, including chat_http_e2e.
+- The live Chat retrieval call now passes both primary and secondary providers into the Generation Retriever registry.
+- Secondary ANN still relies on the existing model ID, dimension, Generation ID, artifact and Chunk mapping validation. It fails closed independently and does not disable BM25/Navigation.
+- Config: CRAI_EMBEDDING_SECONDARY_URL, CRAI_EMBEDDING_SECONDARY_MODEL, optional CRAI_EMBEDDING_SECONDARY_API_KEY.
+- No persistent Knowledge artifacts or source documents were changed.
+- Do not claim BM25/ANN concurrency yet: Retriever currently awaits primary embedding/ANN, then secondary embedding/ANN, then executes BM25 in the same method.
