@@ -285,6 +285,7 @@ pub struct AppState {
     system_prompt: String,
     knowledge_status: Arc<tokio::sync::RwLock<String>>,
     pub(crate) embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
+    pub(crate) secondary_embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     pub(crate) retriever_registry: retriever_registry::GenerationRetrieverRegistry,
     pub user_db: sqlx::SqlitePool,
     pub agent_db: sqlx::SqlitePool,
@@ -680,6 +681,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let knowledge_root = knowledge_root_dir();
 
     let embedding_provider = configured_embedding_provider();
+    let secondary_embedding_provider = configured_secondary_embedding_provider();
+    if let Some(provider) = secondary_embedding_provider.as_ref() {
+        println!("Secondary embedding provider configured: model={}", provider.model_id());
+    }
     if let Some(provider) = embedding_provider.as_ref() {
         println!(
             "Embedding provider configured: model={}",
@@ -733,6 +738,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         archive_root: cold_archive_root.clone(),
         knowledge_status: knowledge_status.clone(),
         embedding_provider,
+        secondary_embedding_provider,
         retriever_registry: retriever_registry::GenerationRetrieverRegistry::new(),
         user_db: databases.user,
         agent_db: databases.agent,
@@ -8971,7 +8977,7 @@ async fn chat(
                         &chunks_path,
                         &embeddings_path,
                         state.embedding_provider.clone(),
-                        None,
+                        state.secondary_embedding_provider.clone(),
                         ann_enabled,
                     )
                     .await
@@ -12781,6 +12787,7 @@ mod workspace_patch_batch_http_tests {
             system_prompt: String::new(),
             knowledge_status: Arc::new(tokio::sync::RwLock::new("ready".to_string())),
             embedding_provider: None,
+            secondary_embedding_provider: None,
             retriever_registry: retriever_registry::GenerationRetrieverRegistry::new(),
             user_db: pools.user.clone(),
             agent_db: pools.agent.clone(),
@@ -13627,6 +13634,7 @@ mod execution_trace_http_contract_tests {
             system_prompt: String::new(),
             knowledge_status: Arc::new(tokio::sync::RwLock::new("ready".to_string())),
             embedding_provider: None,
+            secondary_embedding_provider: None,
             retriever_registry: retriever_registry::GenerationRetrieverRegistry::new(),
             user_db: pools.user.clone(),
             agent_db: pools.agent.clone(),
