@@ -514,3 +514,62 @@ Phase 2 실사용 검증
 - Phase 2: CI/코드 구현은 진행 완료 단계. 위 검색 품질/실사용 성능 측정은 미실행.
 - CI #1301: 성공 (Backend Windows, Frontend, Asset Agent, Game E2E SDK).
 - 따라서 Phase 1/2의 실사용 검증은 마지막 통합 검증 트랙으로 남긴다.
+
+
+
+Phase 3. Orchestration 및 Context 최적화 (2026-12-25 시작)
+======================================================
+
+목표
+----
+중복된 LLM intent pass와 불필요한 context/agent 작업을 제거하고, 독립적인
+context acquisition을 병렬화한다. 단, Claim/Evidence/Checker, Independent Reviewer,
+Insufficient, citation provenance 및 검증 강도는 유지한다.
+
+초기 조사 결과
+--------------
+- Chat handler는 Cognitive Core deterministic plan을 먼저 만든다.
+- QueryPlan은 사용자가 명시한 번호/목록/순서 항목을 최대 12개 query로 결정적으로 분해한다.
+- 그런데 Cognitive complexity >= 2 또는 QueryPlan.decomposed인 경우 LLM Intent Analysis를 추가 호출한다.
+- 따라서 명시적 목록 질문은 deterministic QueryPlan이 이미 subquery를 만들었는데도
+  LLM Intent Analysis가 별도 Runtime lease + generation을 수행할 수 있어 중복 추론이 발생한다.
+- Evidence Selection은 별도 단계이며, 복수 후보가 있을 때 수행된다. 이는 Evidence 품질을 위한 경로이므로 이번 최적화에서 제거하지 않는다.
+- Context budget은 실제 Prompt 측정과 compact Prompt 측정을 수행하므로 tokenization 비용도 후보 병목이다. 다만 측정 정확도를 확인하기 전에는 단순 제거하지 않는다.
+- Project/Experience/Workspace context 경로는 각각 권한/DB/ES 의존성이 있어 무근거로 병렬화하지 않는다.
+
+WP3-1 Deterministic QueryPlan / Intent gate
+------------------------------------------
+- [x] 명시적 deterministic query decomposition이 존재하면 별도 LLM Intent Analysis를 생략한다.
+- [x] LLM Intent Analysis는 complexity >= 2 이면서 deterministic QueryPlan이 분해하지 못한 질문에만 실행한다.
+- [x] gate unit test 추가: (complexity 3, decomposed true) skip; (complexity 1, false) skip; (complexity 2, false) run.
+- [x] Intent Analysis가 추가 subquestions를 공급할 수 있는 비분해 복잡 질문의 LLM 경로는 유지한다.
+- [x] QueryPlan, CognitivePlan, Evidence Selection 및 Reviewer 정책은 변경하지 않는다.
+
+WP3-2 Context acquisition / orchestration
+-----------------------------------------
+- [ ] Context source별 dependency graph를 작성하고 read-only independent calls만 병렬화한다.
+- [ ] Duplicate context fetch/cache lookup을 제거하되 source freshness와 access control 유지.
+- [ ] Agent follow-up과 Evidence follow-up의 bounded budget 및 cancellation propagation 검증.
+- [ ] Context byte/token budget을 source별로 계측하고 중복/저가치 context를 제거한다.
+- [ ] Context trimming이 citation/evidence provenance를 보존하는 회귀 테스트 추가.
+
+WP3-3 Verification-preserving fast paths
+----------------------------------------
+- [ ] Simple factual/conversational query에서 불필요한 orchestration만 skip하며 Reviewer/Checker가 필요한 경우는 유지.
+- [ ] Retry/continuation 경로의 duplicated prompt assembly 및 repeated context serialization 조사.
+- [ ] Independent Reviewer 호출은 증거상 완전히 동일한 입력에 대한 중복이 입증되지 않는 한 제거하지 않는다.
+
+WP3-4 CI / quality gate
+-----------------------
+- [ ] QueryPlan/Intent gate unit tests 및 Backend full test/Clippy/format CI 통과.
+- [ ] 고정 질문 세트에서 LLM call count, context tokens, p50/p95 latency 비교.
+- [ ] Evidence coverage, citation validity, Claim support, Insufficient 정확도 비열화 없음 확인.
+
+현재 구현
+--------
+- query_planner::should_run_llm_intent_analysis(complexity, query_decomposed) 추가.
+- Chat handler에서 위 gate 사용.
+- 명시적 목록/순서형 질문에 대해 QueryPlan과 별도로 Intent LLM을 호출하던 경로를 제거.
+- 복잡하지만 deterministic decomposition이 없는 질문은 기존 LLM Intent Analysis 유지.
+- Evidence selection, Reviewer, Claim verification 및 Insufficient 정책 변경 없음.
+- CI 결과 확인 전 Phase 3 구현 상태는 pending.
