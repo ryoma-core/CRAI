@@ -8042,6 +8042,7 @@ async fn chat(
     let mut chat_trace_workspace_ms = 0.0_f64;
     let mut chat_trace_evidence_selection_ms = 0.0_f64;
     let mut chat_trace_context_assembly_ms = 0.0_f64;
+    let mut chat_trace_auxiliary_llm_calls = 0_u32;
 
     // Extract the latest user message before modifying the payload.
     let user_query = payload
@@ -8657,6 +8658,8 @@ async fn chat(
             .is_some_and(|plan| plan.reasoning.complexity >= 2)
             || query_plan.decomposed;
         let intent_analysis_started = std::time::Instant::now();
+        chat_trace_auxiliary_llm_calls = chat_trace_auxiliary_llm_calls
+            .saturating_add(u32::from(needs_llm_intent_analysis));
         let llm_intent_analysis = if needs_llm_intent_analysis {
             match state
                 .runtime_manager
@@ -8953,6 +8956,7 @@ async fn chat(
             && korean_translation_enabled
             && ranked_chunk_refs.len() < KOREAN_TRANSLATION_FALLBACK_MIN_HITS
         {
+            chat_trace_auxiliary_llm_calls = chat_trace_auxiliary_llm_calls.saturating_add(1);
             let translation_started = std::time::Instant::now();
             let translation_result = async {
                 let translation_lease = state
@@ -11433,7 +11437,7 @@ async fn chat(
         .pointer("/usage/completion_tokens")
         .and_then(Value::as_i64);
     eprintln!(
-        "CRAI_CHAT_PERF request_id={} total_ms={:.2} pre_generation_ms={:.2} retrieval_ms={:.2} navigation_search_ms={:.2} translation_fallback_ms={:.2} archive_search_ms={:.2} workspace_ms={:.2} evidence_selection_ms={:.2} context_assembly_ms={:.2} intent_analysis_ms={:.2} context_budget_ms={:.2} runtime_admission_ms={:.2} generation_ms={:.2} agent_ms={:.2} verification_ms={:.2} semantic_verification_ms={:.2} answer_gate_ms={:.2} generation_requests={} continuation_rounds={} prompt_tokens={} completion_tokens={} decode_tps={}",
+        "CRAI_CHAT_PERF request_id={} total_ms={:.2} pre_generation_ms={:.2} retrieval_ms={:.2} navigation_search_ms={:.2} translation_fallback_ms={:.2} archive_search_ms={:.2} workspace_ms={:.2} evidence_selection_ms={:.2} context_assembly_ms={:.2} intent_analysis_ms={:.2} context_budget_ms={:.2} runtime_admission_ms={:.2} generation_ms={:.2} agent_ms={:.2} verification_ms={:.2} semantic_verification_ms={:.2} answer_gate_ms={:.2} generation_requests={} auxiliary_llm_calls={} continuation_rounds={} prompt_tokens={} completion_tokens={} decode_tps={}",
         parent_execution_id,
         chat_trace_total_ms,
         chat_trace_pre_generation_ms,
@@ -11453,6 +11457,7 @@ async fn chat(
         chat_trace_semantic_verification_ms,
         chat_trace_answer_gate_ms,
         1_u32.saturating_add(continuation_rounds),
+        chat_trace_auxiliary_llm_calls,
         continuation_rounds,
         prompt_tokens.map(|value| value.to_string()).unwrap_or_else(|| "unknown".into()),
         chat_trace_completion_tokens.map(|value| value.to_string()).unwrap_or_else(|| "unknown".into()),
