@@ -823,14 +823,17 @@ impl Retriever {
                 if capture_trace {
                     trace.fallback_reasons.push(format!(
                         "Query embedding batch count mismatch: expected {}, received {}",
-                        queries.len(), vectors.len()
+                        queries.len(),
+                        vectors.len()
                     ));
                 }
                 None
             }
             Some(Err(error)) => {
                 if capture_trace {
-                    trace.fallback_reasons.push(format!("Query embedding failed: {error}"));
+                    trace
+                        .fallback_reasons
+                        .push(format!("Query embedding failed: {error}"));
                 }
                 None
             }
@@ -899,16 +902,17 @@ impl Retriever {
                 if capture_trace {
                     trace.fallback_reasons.push(format!(
                         "Secondary query embedding batch count mismatch: expected {}, received {}",
-                        queries.len(), vectors.len()
+                        queries.len(),
+                        vectors.len()
                     ));
                 }
                 None
             }
             Some(Err(error)) => {
                 if capture_trace {
-                    trace.fallback_reasons.push(format!(
-                        "Secondary query embedding failed: {error}"
-                    ));
+                    trace
+                        .fallback_reasons
+                        .push(format!("Secondary query embedding failed: {error}"));
                 }
                 None
             }
