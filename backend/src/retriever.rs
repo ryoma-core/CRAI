@@ -122,7 +122,7 @@ fn summarize_channel_hits(
 }
 
 pub struct Retriever {
-    index: Option<DiskBm25Index>,
+    index: Option<Arc<DiskBm25Index>>,
     ann_artifact_path: Option<PathBuf>,
     ann_generation_id: Option<String>,
     ann_model_id: Option<String>,
@@ -569,7 +569,7 @@ impl Retriever {
         let index = DiskBm25Index::build_for_chunks(path)?;
         let loaded_count = index.chunk_count();
         self.document_count = loaded_count;
-        self.index = Some(index);
+        self.index = Some(Arc::new(index));
         self.source_path = Some(path.to_path_buf());
         self.generation_id = None;
         let manifest_path = path.parent().map(|parent| parent.join("manifest.json"));
@@ -757,6 +757,21 @@ impl Retriever {
 
         let query_top_k = top_k.saturating_mul(4).max(top_k);
         let channel_top_k = query_top_k.saturating_mul(4).max(query_top_k);
+
+        // Run synchronous SQLite-backed BM25 work on the blocking pool while
+        // query embedding and HNSW retrieval proceed on the async executor.
+        // The immutable Generation index is shared through Arc and remains
+        // alive until this task has completed.
+        let bm25_task = self.index.as_ref().map(|index| {
+            let index = Arc::clone(index);
+            let bm25_queries = queries.clone();
+            tokio::task::spawn_blocking(move || {
+                bm25_queries
+                    .iter()
+                    .map(|query| index.search(query, channel_top_k))
+                    .collect::<Vec<_>>()
+            })
+        });
         let vector_usable = self.vector_index_usable();
         let vector_provider = if vector_usable {
             self.embedding_provider.as_ref()
@@ -953,12 +968,15 @@ impl Retriever {
             .map(|index| index.contains_chunk_ids(&ann_candidate_ids))
             .unwrap_or_default();
 
+        let bm25_batches = match bm25_task {
+            Some(task) => task.await.unwrap_or_default(),
+            None => Vec::new(),
+        };
         let mut ranked_lists = Vec::with_capacity(queries.len());
-        for (query_index, query) in queries.iter().enumerate() {
-            let bm25_results: Vec<SearchResult> = self
-                .index
-                .as_ref()
-                .map(|index| index.search(query, channel_top_k))
+        for (query_index, _query) in queries.iter().enumerate() {
+            let bm25_results: Vec<SearchResult> = bm25_batches
+                .get(query_index)
+                .cloned()
                 .unwrap_or_default();
             let bm25_ids = bm25_results
                 .iter()
