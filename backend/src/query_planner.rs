@@ -82,6 +82,12 @@ impl QueryPlan {
     }
 }
 
+/// Explicit deterministic decomposition already supplies bounded retrieval queries.
+/// In that case a second LLM intent pass is redundant and adds another serial model call.
+pub fn should_run_llm_intent_analysis(complexity: u8, query_decomposed: bool) -> bool {
+    complexity >= 2 && !query_decomposed
+}
+
 /// Query-aware retrieval policy. It adjusts candidate breadth without changing
 /// query text or weakening evidence verification.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -486,6 +492,13 @@ fn extract_list_item(line: &str) -> Option<String> {
     let item = without_marker.trim();
     (!item.is_empty()).then(|| item.to_string())
 }
+
+    #[test]
+    fn explicit_query_decomposition_skips_redundant_llm_intent_pass() {
+        assert!(!should_run_llm_intent_analysis(3, true));
+        assert!(!should_run_llm_intent_analysis(1, false));
+        assert!(should_run_llm_intent_analysis(2, false));
+    }
 
 #[cfg(test)]
 mod tests {
