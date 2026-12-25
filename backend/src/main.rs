@@ -8036,6 +8036,13 @@ async fn chat(
     let mut chat_trace_retrieval_ms = 0.0_f64;
     let mut chat_trace_context_budget_ms = 0.0_f64;
     let mut chat_trace_agent_ms = 0.0_f64;
+    let mut chat_trace_navigation_search_ms = 0.0_f64;
+    let mut chat_trace_translation_fallback_ms = 0.0_f64;
+    let mut chat_trace_archive_search_ms = 0.0_f64;
+    let mut chat_trace_workspace_ms = 0.0_f64;
+    let mut chat_trace_chunk_load_ms = 0.0_f64;
+    let mut chat_trace_evidence_selection_ms = 0.0_f64;
+    let mut chat_trace_context_assembly_ms = 0.0_f64;
 
     // Extract the latest user message before modifying the payload.
     let user_query = payload
@@ -8909,6 +8916,7 @@ async fn chat(
         }
 
         // SQLite selects Item metadata; only matching Item artifacts are inspected, then the chosen Chunk numbers are resolved on demand.
+        let navigation_search_started = std::time::Instant::now();
         let mut ranked_chunk_refs = navigation::search_knowledge_chunk_refs(
             &state.agent_db,
             &state.knowledge_root,
@@ -8922,6 +8930,9 @@ async fn chat(
                 Json(json!({"error":"Navigation catalog search failed","details":error})),
             )
         })?;
+
+        chat_trace_navigation_search_ms +=
+            navigation_search_started.elapsed().as_secs_f64() * 1000.0;
 
         // Translation is a recall fallback, not a mandatory pre-retrieval LLM call.
         // Keep the threshold conservative: a sparse result set triggers one
@@ -8969,6 +8980,8 @@ async fn chat(
                 translated
             }
             .await;
+            chat_trace_translation_fallback_ms +=
+                translation_started.elapsed().as_secs_f64() * 1000.0;
             eprintln!(
                 "CRAI chat stage: korean_query_translation_fallback_ms={} initial_hits={}",
                 translation_started.elapsed().as_millis(),
@@ -9036,6 +9049,7 @@ async fn chat(
         };
         let knowledge_candidate_count = ranked_chunk_refs.len();
         let archive_fallback_attempted = knowledge_candidate_count < 2;
+        let archive_search_started = std::time::Instant::now();
         let mut archive_chunks = Vec::<retriever::RetrievedChunk>::new();
         let mut archive_fallback_count = 0usize;
         if archive_fallback_attempted {
@@ -9087,11 +9101,15 @@ async fn chat(
             }
         }
 
+        chat_trace_archive_search_ms =
+            archive_search_started.elapsed().as_secs_f64() * 1000.0;
+
         // Keep the source Chunk bodies bounded while Elasticsearch acknowledges
         // each batch. The ranked ID/score list is small metadata; body reads are
         // deferred until each batch is ready to be indexed.
         let mut workspace_evidence_ready = false;
         let mut workspace_evidence_candidate_ids = Vec::<String>::new();
+        let workspace_started = std::time::Instant::now();
         let mut workspace_staging_succeeded = true;
         if let Some(workspace) = cognitive_workspace_lease.as_ref() {
             const WORKSPACE_CHUNK_BATCH_SIZE: usize = 16;
@@ -9659,6 +9677,9 @@ async fn chat(
             })?;
         }
 
+        chat_trace_workspace_ms +=
+            workspace_started.elapsed().as_secs_f64() * 1000.0;
+
         // Complex requests receive a bounded LLM evidence-selection pass.
         // The model can select only chunk IDs already returned by authoritative retrieval.
         // `chunks` already contains only the bounded Workspace candidate IDs
@@ -9729,6 +9750,7 @@ async fn chat(
             .as_ref()
             .is_some_and(|plan| plan.reasoning.complexity >= 2)
             || query_plan.decomposed;
+        let evidence_selection_started = std::time::Instant::now();
         let mut evidence_selection = if should_select_evidence && chunks.len() > 1 {
             match state
                 .runtime_manager
@@ -9787,6 +9809,9 @@ async fn chat(
                 fallback_reason: None,
             }
         };
+        chat_trace_evidence_selection_ms +=
+            evidence_selection_started.elapsed().as_secs_f64() * 1000.0;
+
         // Iterate bounded follow-up retrieval rounds until the selector is
         // satisfied or a hard round/chunk/query budget is exhausted. Model
         // proposals remain untrusted hints; retrieval and ES evidence remain
@@ -10214,6 +10239,7 @@ async fn chat(
         // Build the final Knowledge prompt from Evidence re-read from the
         // execution-scoped Elasticsearch workspace. Keep the existing bounded
         // context builder as the single citation/provenance policy owner.
+        let context_assembly_started = std::time::Instant::now();
         let mut workspace_evidence_chunks = Vec::<retriever::RetrievedChunk>::new();
         if workspace_evidence_ready {
             if let Some(workspace) = cognitive_workspace_lease.as_ref() {
@@ -10291,6 +10317,8 @@ async fn chat(
                 })),
             )
         })?;
+        chat_trace_context_assembly_ms +=
+            context_assembly_started.elapsed().as_secs_f64() * 1000.0;
         let selected_chunk_count = chunks.len();
         // The bounded prompt and citation envelope now own only the evidence
         // needed by inference. Release both the local compatibility candidates
