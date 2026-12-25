@@ -2333,3 +2333,14 @@ Phase 2 CI correction (2026-12-25)
 - CI #1296 (run 51771747156) was in progress at the time of this log update. Previous CI #1295 had all four jobs successful.
 - Not yet implemented: concurrent primary and secondary embedding provider requests. Current provider embedding calls remain sequential. Do not describe all ANN channels as parallel until this is addressed.
 - No retrieval quality/latency benchmark has been run; keep the hybrid path opt-in until evidence parity is demonstrated.
+
+
+## Phase 2 concurrent embedding providers (2026-12-25)
+
+- Confirmed CI #1298 passed all four jobs: Backend Windows, Frontend, Asset Agent and Game E2E SDK.
+- Updated Retriever so primary and secondary query embedding calls execute concurrently via tokio::join!.
+- Both providers are independently validated for returned batch count and transport errors. A failed or malformed secondary provider does not suppress valid primary ANN results, and vice versa.
+- BM25 query batch starts on Tokio blocking pool before the embedding futures, overlapping SQLite BM25 work with both embedding service requests.
+- Existing per-channel ANN artifact/model/Generation validation and RRF fusion remain unchanged.
+- CI #1299 was queued for commit 9c829983d483306006a478f0a22ee85de7fa2e06.
+- Target Windows Knowledge corpus benchmark is not available in CI: real corpus/Elasticsearch and local llama.cpp endpoints are not present. Do not claim measured speedup or retrieval quality parity without that run.
