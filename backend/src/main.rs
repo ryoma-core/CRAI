@@ -6667,6 +6667,8 @@ async fn verify_knowledge_answer_semantics(
     request_payload: &Value,
     primary_runtime_url: &str,
     knowledge_retrieval_attempted: bool,
+    reviewer_calls: &mut u32,
+    reviewer_http_ms: &mut f64,
 ) {
     if !knowledge_retrieval_attempted {
         return;
@@ -6891,6 +6893,8 @@ async fn verify_knowledge_answer_semantics(
         reviewer_request_sha256 = hex::encode(sha2::Sha256::digest(
             serde_json::to_vec(&request).unwrap_or_default(),
         ));
+        *reviewer_calls = reviewer_calls.saturating_add(1);
+        let reviewer_request_started = std::time::Instant::now();
         let review_response = state
             .client
             .post(format!(
@@ -6901,6 +6905,7 @@ async fn verify_knowledge_answer_semantics(
             .json(&request)
             .send()
             .await;
+        *reviewer_http_ms += reviewer_request_started.elapsed().as_secs_f64() * 1000.0;
         match review_response {
             Ok(http) if http.status().is_success() => match http.json::<Value>().await {
                 Ok(body) => {
@@ -7308,6 +7313,8 @@ struct AnswerGateRequest<'a> {
     project_evidence: Option<&'a Value>,
     question: &'a str,
     effective_tokens: u64,
+    retry_generation_calls: &'a mut u32,
+    retry_generation_ms: &'a mut f64,
 }
 
 async fn enforce_answer_gate(
@@ -7323,6 +7330,8 @@ async fn enforce_answer_gate(
         project_evidence,
         question,
         effective_tokens,
+        retry_generation_calls,
+        retry_generation_ms,
     } = request;
     let knowledge_gap_detected = response
         .pointer("/crai_knowledge_gap/detected")
@@ -7455,6 +7464,8 @@ async fn enforce_answer_gate(
                     "{}/v1/chat/completions",
                     chat_runtime_url.trim_end_matches('/')
                 );
+                let retry_generation_started = std::time::Instant::now();
+                *retry_generation_calls = retry_generation_calls.saturating_add(1);
                 if let Ok(http) = state
                     .client
                     .post(retry_url)
@@ -7463,6 +7474,8 @@ async fn enforce_answer_gate(
                     .send()
                     .await
                 {
+                    *retry_generation_ms +=
+                        retry_generation_started.elapsed().as_secs_f64() * 1000.0;
                     if http.status().is_success() {
                         if let Ok(mut revised) = http.json::<Value>().await {
                             if revised
@@ -8043,6 +8056,10 @@ async fn chat(
     let mut chat_trace_evidence_selection_ms = 0.0_f64;
     let mut chat_trace_context_assembly_ms = 0.0_f64;
     let mut chat_trace_auxiliary_llm_calls = 0_u32;
+    let mut chat_trace_reviewer_calls = 0_u32;
+    let mut chat_trace_reviewer_http_ms = 0.0_f64;
+    let mut chat_trace_answer_gate_retry_calls = 0_u32;
+    let mut chat_trace_answer_gate_retry_ms = 0.0_f64;
 
     // Extract the latest user message before modifying the payload.
     let user_query = payload
@@ -11334,6 +11351,8 @@ async fn chat(
         &payload,
         &chat_runtime_url,
         query_execution_id.is_some(),
+        &mut chat_trace_reviewer_calls,
+        &mut chat_trace_reviewer_http_ms,
     );
     assert_send_future(&semantic_future);
     semantic_future.await;
@@ -11351,6 +11370,8 @@ async fn chat(
             project_evidence: project_evidence_metadata.as_ref(),
             question: &question,
             effective_tokens,
+            retry_generation_calls: &mut chat_trace_answer_gate_retry_calls,
+            retry_generation_ms: &mut chat_trace_answer_gate_retry_ms,
         },
     );
     assert_send_future(&answer_gate_future);
@@ -11436,7 +11457,7 @@ async fn chat(
         .pointer("/usage/completion_tokens")
         .and_then(Value::as_i64);
     eprintln!(
-        "CRAI_CHAT_PERF request_id={} total_ms={:.2} pre_generation_ms={:.2} retrieval_ms={:.2} navigation_search_ms={:.2} translation_fallback_ms={:.2} archive_search_ms={:.2} workspace_ms={:.2} evidence_selection_ms={:.2} context_assembly_ms={:.2} intent_analysis_ms={:.2} context_budget_ms={:.2} runtime_admission_ms={:.2} generation_ms={:.2} agent_ms={:.2} verification_ms={:.2} semantic_verification_ms={:.2} answer_gate_ms={:.2} generation_requests={} auxiliary_llm_calls={} continuation_rounds={} prompt_tokens={} completion_tokens={} decode_tps={}",
+        "CRAI_CHAT_PERF request_id={} total_ms={:.2} pre_generation_ms={:.2} retrieval_ms={:.2} navigation_search_ms={:.2} translation_fallback_ms={:.2} archive_search_ms={:.2} workspace_ms={:.2} evidence_selection_ms={:.2} context_assembly_ms={:.2} intent_analysis_ms={:.2} context_budget_ms={:.2} runtime_admission_ms={:.2} generation_ms={:.2} agent_ms={:.2} verification_ms={:.2} semantic_verification_ms={:.2} reviewer_calls={} reviewer_http_ms={:.2} answer_gate_ms={:.2} answer_gate_retry_calls={} answer_gate_retry_ms={:.2} generation_requests={} auxiliary_llm_calls={} continuation_rounds={} prompt_tokens={} completion_tokens={} decode_tps={}",
         parent_execution_id,
         chat_trace_total_ms,
         chat_trace_pre_generation_ms,
@@ -11454,7 +11475,11 @@ async fn chat(
         chat_trace_agent_ms,
         chat_trace_verification_ms,
         chat_trace_semantic_verification_ms,
+        chat_trace_reviewer_calls,
+        chat_trace_reviewer_http_ms,
         chat_trace_answer_gate_ms,
+        chat_trace_answer_gate_retry_calls,
+        chat_trace_answer_gate_retry_ms,
         1_u32.saturating_add(continuation_rounds),
         chat_trace_auxiliary_llm_calls,
         continuation_rounds,
