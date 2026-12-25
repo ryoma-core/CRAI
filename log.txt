@@ -2367,3 +2367,15 @@ Phase 2 CI correction (2026-12-25)
 - Evidence Selection, Independent Reviewer, Claim/Evidence/Checker, Insufficient and citation provenance behavior were not changed.
 - Follow-up context graph and safe independent context acquisition remain to be audited before parallelization.
 - CI pending for Phase 3 commits.
+
+
+
+## Phase 3 Agent context parallelization (2026-12-25)
+
+- Inspected Agent follow-up context assembly in backend/src/agent_execution.rs.
+- Project Experience Memory, Agent Role State and Agent Message Bus context futures were awaited serially despite having independent inputs and being merged only after acquisition.
+- Changed the flow to construct all three futures before awaiting and collect them with tokio::join!.
+- Preserved context content, merge order (Experience, Message Bus, Role State), context budget, policy, permissions and persistence semantics.
+- Did not parallelize additional embedding-backed context providers because they may share one embedding runtime and could increase contention.
+- Did not remove Evidence Selection, Independent Reviewer, Claim/Evidence/Checker, Insufficient or provenance checks.
+- Latest code CI is pending; no runtime speedup claim until real Agent follow-up traces demonstrate overlap and lower latency.
