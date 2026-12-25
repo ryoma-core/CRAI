@@ -598,3 +598,20 @@ Phase 3 current status
 - WP3-2 independent Agent context acquisition parallelization: implemented, awaiting CI and runtime telemetry.
 - WP3-3 verification-preserving fast paths: further call-graph audit required.
 - WP3-4 quality/performance regression: pending fixed-question runtime benchmark.
+
+
+
+WP3-3 Verification-preserving fast-path audit (2026-12-25)
+---------------------------------------------------------
+- [x] Audited Answer Gate retry path: retry is conditional on the existing rejection predicate; it reuses already retrieved/cited evidence, strips the previous bulk Knowledge context, applies a fresh token budget, and re-runs Knowledge/Project semantic verification. It is not safe to remove or bypass.
+- [x] Audited independent citation Reviewer path: runtime identity, model identity, and model fingerprint checks guard reviewer independence. No duplicate invocation was removed because no identical-input duplicate was proven.
+- [x] Audited Agent Reviewer/Tester path: independent runtime/model/fingerprint gates and evidence arbitration are deliberate quality controls. They remain unchanged.
+- [x] Audited continuation path: continuation requests depend on actual finish/truncation state and updated accumulated output. No repeated call was proven redundant.
+- [x] Retained prompt-budget /props and /tokenize checks because they determine safe completion reserve and context truncation.
+- [x] Added Agent follow-up context concurrency: Project Experience, Role State, and Message Bus context futures now start before tokio::join!, preserving final injection order and all context content.
+- [ ] Verify latest full CI result.
+- [ ] Fixed-question latency/token and Evidence-quality benchmark remains part of final Windows real-use validation; CI cannot establish local model/runtime speedup.
+
+WP3 decision
+------------
+No Reviewer, Checker, Evidence Selection, Answer Gate retry, or continuation pass was removed. Static audit found no safely removable duplicate verification call. Further fast-path removal without measured identical-input duplication would violate the quality invariant.
