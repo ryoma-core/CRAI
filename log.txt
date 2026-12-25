@@ -2344,3 +2344,13 @@ Phase 2 CI correction (2026-12-25)
 - Existing per-channel ANN artifact/model/Generation validation and RRF fusion remain unchanged.
 - CI #1299 was queued for commit 9c829983d483306006a478f0a22ee85de7fa2e06.
 - Target Windows Knowledge corpus benchmark is not available in CI: real corpus/Elasticsearch and local llama.cpp endpoints are not present. Do not claim measured speedup or retrieval quality parity without that run.
+
+
+## Phase 1/2 real-world validation checklist (2026-12-25)
+
+- Added an explicit final validation track to plan.txt for both phases.
+- Phase 1 checklist covers TTFT/Prefill/Decode/TPS, per-stage p50/p95 latency, token and continuation accounting, SSE first-token/complete/cancel behavior, CPU/GPU/VRAM/KV telemetry and repeated baseline comparisons.
+- Phase 2 checklist covers active Generation and ANN manifest compatibility, embedding model/dimension/normalization/vector-count/Chunk mapping, per-channel execution/latency, bilingual Korean-to-English evaluation, BM25/ANN/RRF Recall@K/MRR/nDCG, translation fallback uplift, Evidence/Claim/citation/Insufficient quality, deterministic RRF/provenance and artifact checksum preservation.
+- Acceptance criteria require no evidence-quality regression, fail-closed ANN compatibility, safe fallback, measurable latency behavior and preserved Knowledge artifacts.
+- CI #1301 passed all four jobs: Backend Windows, Frontend, Asset Agent and Game E2E SDK.
+- These are explicitly marked as final real-use validation tasks, not falsely marked complete by CI.
