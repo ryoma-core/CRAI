@@ -9113,11 +9113,11 @@ async fn chat(
             ranked_chunk_refs.len(),
             translation_fallback_used
         );
-        let retrieval_trace = retriever::RetrievalRunTrace {
+        let retrieval_trace = hybrid_retrieval_trace.unwrap_or_else(|| retriever::RetrievalRunTrace {
             channel_hits: Vec::new(),
             channel_metrics: Vec::new(),
-            fallback_reasons: Vec::new(),
-        };
+            fallback_reasons: vec!["hybrid_chat_retrieval_disabled_or_unavailable".to_string()],
+        });
         let knowledge_candidate_count = ranked_chunk_refs.len();
         let archive_fallback_attempted = knowledge_candidate_count < 2;
         let archive_search_started = std::time::Instant::now();
