@@ -2186,3 +2186,23 @@ All ceilings above are implementation bounds, not measured performance claims. F
 - 이번 변경 역시 로그 계측만 수행하며 검증 경로, Claim 판정, Reviewer 정책 및 재시도 조건은 변경하지 않는다.
 - 코드 commit: 7b0ba75ef0575cf57243aab5e46bc77be2e0b4ea.
 - CI 및 Windows 실요청 로그 검증은 아직 대기 상태다.
+
+
+## Phase 1 detailed Retrieval telemetry (2026-12-25)
+
+- Split the live Chat retrieval timer into SQLite Navigation initial search, Korean translation fallback,
+  Cold Archive fallback, Cognitive Workspace staging/search, Evidence selection, and final context assembly.
+- Added fields to CRAI_CHAT_PERF:
+  navigation_search_ms, translation_fallback_ms, archive_search_ms, workspace_ms,
+  evidence_selection_ms, context_assembly_ms.
+- These are nested/subset timings under retrieval_ms. They must not be summed with retrieval_ms or
+  with one another to derive total request duration.
+- Workspace timing includes bounded Chunk body reads and Elasticsearch indexing/refresh/search work.
+  Context assembly includes Evidence re-read and citation/context injection.
+- Follow-up Navigation and individual Elasticsearch request timings are not yet isolated per call.
+- No search strategy, ranking, evidence quality, provenance, verification, reviewer, or persistent data
+  behavior was changed.
+- Commits: 9a7b4b85eed3719ec398eec99260510c8818f7f0,
+  7fc0ee64568408b9a808a9900be5d2cf60327a70.
+- CI #1265 (run 51705779115) was pending when this entry was written. No Windows runtime trace or
+  p50/p95 baseline has been collected yet.
