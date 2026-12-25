@@ -683,7 +683,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let embedding_provider = configured_embedding_provider();
     let secondary_embedding_provider = configured_secondary_embedding_provider();
     if let Some(provider) = secondary_embedding_provider.as_ref() {
-        println!("Secondary embedding provider configured: model={}", provider.model_id());
+        println!(
+            "Secondary embedding provider configured: model={}",
+            provider.model_id()
+        );
     }
     if let Some(provider) = embedding_provider.as_ref() {
         println!(
