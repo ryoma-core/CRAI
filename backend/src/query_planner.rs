@@ -504,7 +504,6 @@ mod tests {
         assert!(should_run_llm_intent_analysis(2, false));
     }
 
-
     #[test]
     fn route_plan_keeps_bm25_and_marks_ann_unavailable() {
         let plan = RetrievalRoutePlan::for_question("Rust ownership", false, false, false);
