@@ -11554,8 +11554,14 @@ async fn chat(
     let chat_trace_completion_tokens = body
         .pointer("/usage/completion_tokens")
         .and_then(Value::as_i64);
+    let runtime_queue_wait_ms = runtime_lease
+        .as_ref()
+        .map(|lease| lease.queue_wait_ms() as f64);
+    let prefill_ms = body.pointer("/timings/prompt_ms").and_then(Value::as_f64);
+    let decode_ms = body.pointer("/timings/predicted_ms").and_then(Value::as_f64);
+    let prefill_tps = body.pointer("/timings/prompt_per_second").and_then(Value::as_f64);
     eprintln!(
-        "CRAI_CHAT_PERF request_id={} total_ms={:.2} pre_generation_ms={:.2} retrieval_ms={:.2} navigation_search_ms={:.2} translation_fallback_ms={:.2} archive_search_ms={:.2} workspace_ms={:.2} evidence_selection_ms={:.2} context_assembly_ms={:.2} intent_analysis_ms={:.2} context_budget_ms={:.2} runtime_admission_ms={:.2} generation_ms={:.2} agent_ms={:.2} verification_ms={:.2} semantic_verification_ms={:.2} reviewer_calls={} reviewer_http_ms={:.2} answer_gate_ms={:.2} answer_gate_retry_calls={} answer_gate_retry_ms={:.2} generation_requests={} auxiliary_llm_calls={} continuation_rounds={} prompt_tokens={} completion_tokens={} decode_tps={}",
+        "CRAI_CHAT_PERF request_id={} total_ms={:.2} pre_generation_ms={:.2} retrieval_ms={:.2} navigation_search_ms={:.2} translation_fallback_ms={:.2} archive_search_ms={:.2} workspace_ms={:.2} evidence_selection_ms={:.2} context_assembly_ms={:.2} intent_analysis_ms={:.2} context_budget_ms={:.2} runtime_admission_ms={:.2} runtime_queue_wait_ms={} generation_ms={:.2} prefill_ms={} prefill_tps={} decode_ms={} agent_ms={:.2} verification_ms={:.2} semantic_verification_ms={:.2} reviewer_calls={} reviewer_http_ms={:.2} answer_gate_ms={:.2} answer_gate_retry_calls={} answer_gate_retry_ms={:.2} generation_requests={} auxiliary_llm_calls={} continuation_rounds={} prompt_tokens={} completion_tokens={} decode_tps={}",
         parent_execution_id,
         chat_trace_total_ms,
         chat_trace_pre_generation_ms,
@@ -11569,7 +11575,11 @@ async fn chat(
         chat_trace_intent_analysis_ms,
         chat_trace_context_budget_ms,
         chat_trace_runtime_admission_ms,
+        runtime_queue_wait_ms.map(|value| format!("{value:.2}")).unwrap_or_else(|| "unknown".into()),
         chat_trace_generation_ms,
+        prefill_ms.map(|value| format!("{value:.2}")).unwrap_or_else(|| "unknown".into()),
+        prefill_tps.map(|value| format!("{value:.2}")).unwrap_or_else(|| "unknown".into()),
+        decode_ms.map(|value| format!("{value:.2}")).unwrap_or_else(|| "unknown".into()),
         chat_trace_agent_ms,
         chat_trace_verification_ms,
         chat_trace_semantic_verification_ms,
