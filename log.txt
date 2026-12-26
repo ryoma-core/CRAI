@@ -2401,3 +2401,15 @@ Phase 2 CI correction (2026-12-25)
 - Error handling and Evidence metadata/provenance remain unchanged; ordinary queries still skip filesystem evidence collection.
 - CI #1313 passed all four jobs after the Agent follow-up context parallelization and verification-path audit.
 - CI #1314 was triggered for the additional project-context overlap change; result pending at log time.
+
+
+
+## Phase 4 Runtime and Backend optimization (2026-12-26)
+
+- Added RuntimeLease queue wait as a distinct field in CRAI_CHAT_PERF, separate from total Runtime admission time.
+- Added llama.cpp prompt_ms, prompt_per_second and predicted_ms to CRAI_CHAT_PERF as Prefill latency, Prefill TPS and Decode latency. Existing generation_ms remains end-to-end HTTP generation time.
+- Parallelized independent llama.cpp /props (context window) and /tokenize (prompt token count) probes in context_budget::apply using tokio::join!.
+- Preserved tokenizer accuracy, fallback estimator, safety margin, context trimming order, completion reserve and public API behavior.
+- Runtime admission scheduling, shared SQLite lease semantics, resource limits and failover were not changed without measured contention evidence.
+- CI for Phase 4 code changes is pending.
+- Real Windows runtime benchmark (p50/p95, CPU MoE/GPU offload, KV cache/VRAM, TTFT and Evidence quality) remains required; no speedup claim is made before measurements.
