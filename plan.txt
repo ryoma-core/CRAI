@@ -615,3 +615,13 @@ WP3-3 Verification-preserving fast-path audit (2026-12-25)
 WP3 decision
 ------------
 No Reviewer, Checker, Evidence Selection, Answer Gate retry, or continuation pass was removed. Static audit found no safely removable duplicate verification call. Further fast-path removal without measured identical-input duplication would violate the quality invariant.
+
+
+
+WP3-2 additional safe parallelization (2026-12-26)
+---------------------------------------------------
+- [x] Project Semantic Context lookup and Project Evidence filesystem collection are independent read-only operations once the canonical project root and query are established.
+- [x] Start semantic context lookup and bounded spawn_blocking evidence collection together with tokio::join!; preserve existing evidence-required gate, error propagation, evidence metadata, prompt content and insertion order.
+- [x] Evidence collection remains conditional on requires_project_evidence; ordinary questions do not pay the filesystem evidence scan cost.
+- [x] Keep Project Experience Memory and project task lifecycle reads serial where freshness, consolidation, dispatch lease validation or shared SQLite writer behavior has not been proven safe for overlap.
+- [ ] Verify CI #1314 and resolve failures.
