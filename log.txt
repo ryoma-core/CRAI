@@ -2413,3 +2413,30 @@ Phase 2 CI correction (2026-12-25)
 - Runtime admission scheduling, shared SQLite lease semantics, resource limits and failover were not changed without measured contention evidence.
 - CI for Phase 4 code changes is pending.
 - Real Windows runtime benchmark (p50/p95, CPU MoE/GPU offload, KV cache/VRAM, TTFT and Evidence quality) remains required; no speedup claim is made before measurements.
+
+
+
+## Phase 4 정적 병목 및 반복 작업 검토 (2026-12-26)
+
+범위 조정
+- 사용자 Windows Runtime에서만 가능한 실측 benchmark, TPS/TTFT percentile, VRAM/KV cache 실사용량 수집은 Phase 4 완료 조건에서 제외했다.
+- 실측하지 않은 성능 향상 수치는 주장하지 않는다.
+- 정적 코드 근거, 자동화 회귀 테스트, CI 결과로 검증 가능한 문제만 수정한다.
+
+정적 검토 결과
+- Runtime Admission은 priority queue 및 fencing된 SQLite lease를 사용한다. polling/lease TTL/renewal 간격을 임의 변경하면 fairness 및 cross-process safety가 바뀌므로 유지했다.
+- Context Budget의 /props 및 /tokenize는 독립 요청이므로 병렬화했다. tokenizer fallback, safety margin, trim 순서 및 completion reserve는 유지했다.
+- Chat performance trace에 admission queue wait, Prefill latency/TPS, Decode latency를 분리 기록하도록 보강했다.
+- Prompt/LLM continuation, Answer Gate, Reviewer 및 Evidence 경로는 무조건 반복하는 중복 호출 근거가 확인되지 않아 정책을 변경하지 않았다.
+- Runtime failover recovery probe는 기존 throttling이 있고, model status cache와 lease expiry/fencing을 유지했다.
+- 기존 polling loop는 admission deadline 및 lease lifecycle에 의해 bounded되어 있다. polling 주기만 임의로 늘리면 admission latency/fairness가 악화될 수 있어 변경하지 않았다.
+- Runtime resource pressure는 새 admission만 제한하며 진행 중 요청을 강제 종료하지 않는다. 해당 안전 정책을 유지했다.
+- SQLite Writer 경로의 재시도/정리 semantics는 중복 실행 및 fencing 위험이 있어 이번 정적 검토만으로 변경하지 않았다.
+
+CI
+- CI #1320: SUCCESS (Backend Windows, Asset Agent Windows, Game E2E SDK, Frontend production build 모두 성공).
+- CI #1320은 Phase 4의 telemetry/context probe 변경을 포함한 master commit에서 실행되었다.
+
+남은 실측 항목
+- 실제 사용자 환경의 GPU/CPU/MoE/KV cache 수치 및 Throughput은 환경 종속이므로 코드 완료 조건에서 제외하고 운영 관찰 항목으로만 남긴다.
+- CI 성공은 코드/테스트 회귀 검증이며 실제 Runtime 속도 향상을 증명하지 않는다.
