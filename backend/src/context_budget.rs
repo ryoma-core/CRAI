@@ -219,7 +219,12 @@ pub async fn apply(
     max_tokens: u64,
 ) -> Value {
     let model_id = payload.get("model").and_then(Value::as_str);
-    let runtime_n_ctx = runtime_context_size(client, runtime_url, model_id).await;
+    // Runtime context metadata and prompt tokenization are independent HTTP
+    // requests. Run them concurrently to avoid adding their network latencies.
+    let (runtime_n_ctx, (mut prompt_tokens, estimate_method)) = tokio::join!(
+        runtime_context_size(client, runtime_url, model_id),
+        estimate_prompt_tokens(client, runtime_url, payload)
+    );
     let n_ctx = runtime_n_ctx.unwrap_or_else(|| {
         eprintln!("WARNING: llama.cpp /props n_ctx unavailable; using fallback n_ctx={FALLBACK_CONTEXT_TOKENS}");
         FALLBACK_CONTEXT_TOKENS
@@ -228,8 +233,6 @@ pub async fn apply(
     // necessary. The final completion allowance is calculated from the actual
     // prompt size below, rather than an arbitrary fraction of n_ctx.
     let prompt_budget = n_ctx.saturating_sub(SAFETY_MARGIN_TOKENS);
-    let (mut prompt_tokens, estimate_method) =
-        estimate_prompt_tokens(client, runtime_url, payload).await;
     let mut trims = Vec::new();
 
     for block in ["KNOWLEDGE", "PROJECT_EVIDENCE", "DOMAIN", "PROFILE"] {
