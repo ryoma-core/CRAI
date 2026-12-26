@@ -11558,8 +11558,12 @@ async fn chat(
         .as_ref()
         .map(|lease| lease.queue_wait_ms() as f64);
     let prefill_ms = body.pointer("/timings/prompt_ms").and_then(Value::as_f64);
-    let decode_ms = body.pointer("/timings/predicted_ms").and_then(Value::as_f64);
-    let prefill_tps = body.pointer("/timings/prompt_per_second").and_then(Value::as_f64);
+    let decode_ms = body
+        .pointer("/timings/predicted_ms")
+        .and_then(Value::as_f64);
+    let prefill_tps = body
+        .pointer("/timings/prompt_per_second")
+        .and_then(Value::as_f64);
     eprintln!(
         "CRAI_CHAT_PERF request_id={} total_ms={:.2} pre_generation_ms={:.2} retrieval_ms={:.2} navigation_search_ms={:.2} translation_fallback_ms={:.2} archive_search_ms={:.2} workspace_ms={:.2} evidence_selection_ms={:.2} context_assembly_ms={:.2} intent_analysis_ms={:.2} context_budget_ms={:.2} runtime_admission_ms={:.2} runtime_queue_wait_ms={} generation_ms={:.2} prefill_ms={} prefill_tps={} decode_ms={} agent_ms={:.2} verification_ms={:.2} semantic_verification_ms={:.2} reviewer_calls={} reviewer_http_ms={:.2} answer_gate_ms={:.2} answer_gate_retry_calls={} answer_gate_retry_ms={:.2} generation_requests={} auxiliary_llm_calls={} continuation_rounds={} prompt_tokens={} completion_tokens={} decode_tps={}",
         parent_execution_id,
