@@ -8419,9 +8419,12 @@ async fn chat(
                     if requires_evidence {
                         let evidence_root = root.clone();
                         let evidence_query = query.clone();
-                        Some(tokio::task::spawn_blocking(move || {
-                            project_evidence::collect(&evidence_root, &evidence_query)
-                        }).await)
+                        Some(
+                            tokio::task::spawn_blocking(move || {
+                                project_evidence::collect(&evidence_root, &evidence_query)
+                            })
+                            .await,
+                        )
                     } else {
                         None
                     }
@@ -8431,23 +8434,25 @@ async fn chat(
                     tokio::join!(semantic_future, evidence_future);
                 project_context.push_str(&semantic_context);
                 if let Some(evidence_result) = evidence_result {
-                    let evidence = evidence_result.map_err(|error| {
-                        (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            Json(json!({
-                                "error": "Project evidence collection task failed",
-                                "details": error.to_string()
-                            })),
-                        )
-                    })?.map_err(|error| {
-                        (
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            Json(json!({
-                                "error": "Project evidence collection failed",
-                                "details": error
-                            })),
-                        )
-                    })?;
+                    let evidence = evidence_result
+                        .map_err(|error| {
+                            (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                Json(json!({
+                                    "error": "Project evidence collection task failed",
+                                    "details": error.to_string()
+                                })),
+                            )
+                        })?
+                        .map_err(|error| {
+                            (
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                Json(json!({
+                                    "error": "Project evidence collection failed",
+                                    "details": error
+                                })),
+                            )
+                        })?;
                     project_context.push_str(&evidence.to_prompt());
                     project_evidence_metadata = Some(evidence.to_metadata());
                     println!(
