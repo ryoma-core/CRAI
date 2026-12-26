@@ -625,3 +625,50 @@ WP3-2 additional safe parallelization (2026-12-26)
 - [x] Evidence collection remains conditional on requires_project_evidence; ordinary questions do not pay the filesystem evidence scan cost.
 - [x] Keep Project Experience Memory and project task lifecycle reads serial where freshness, consolidation, dispatch lease validation or shared SQLite writer behavior has not been proven safe for overlap.
 - [ ] Verify CI #1314 and resolve failures.
+
+
+
+Phase 4. Runtime 및 Backend 최적화 (2026-12-26 시작)
+=================================================
+
+목표
+----
+실제 Runtime Admission, Context Budget HTTP probe, llama.cpp Prefill/Decode를 분리 계측하고
+불필요한 순차 대기를 줄인다. Runtime admission 안전성, Context window 안전성, Evidence/Reviewer
+정책 및 사용자 응답 계약은 유지한다.
+
+WP4-1 Runtime latency telemetry
+-------------------------------
+- [x] Chat perf trace에 RuntimeLease queue_wait_ms 별도 노출.
+- [x] llama.cpp timings.prompt_ms / prompt_per_second / predicted_ms를 각각 Prefill/Decode 필드로 기록.
+- [x] 기존 generation_ms는 HTTP 왕복 전체시간으로 유지해 Prefill/Decode와 구분.
+- [ ] CI 및 포맷/Clippy 회귀 확인.
+- [ ] Windows에서 p50/p95 및 runtime admission 대기/Prefill/Decode 분포 수집.
+
+WP4-2 Context Budget probe latency
+----------------------------------
+- [x] llama.cpp /props (n_ctx)와 /tokenize (prompt token count)가 서로 독립 HTTP 요청임을 확인.
+- [x] 두 probe를 tokio::join!으로 병렬 실행해 순차 네트워크 대기를 제거.
+- [x] 기존 실제 tokenizer 우선, fallback estimator, safety margin, context trim 순서 및 completion reserve 유지.
+- [ ] CI 및 Context Budget unit/integration tests 확인.
+- [ ] 실제 llama.cpp 환경에서 probe latency와 전체 context budget latency 비교.
+
+WP4-3 Runtime Admission / Resource behavior
+-------------------------------------------
+- [ ] Local semaphore, shared SQLite admission, adaptive resource admission wait 분포 분석.
+- [ ] Polling interval/SQLite writer queue가 병목인지 측정 후에만 변경.
+- [ ] CPU MoE/GPU offload, KV cache, VRAM, active sequence telemetry를 실제 runtime 수치와 대조.
+- [ ] Admission limit 변경 및 lease expiry/failover 안전성 회귀 검증.
+
+WP4-4 Runtime throughput and quality
+------------------------------------
+- [ ] Fixed prompt set으로 TTFT, Prefill TPS, Decode TPS, end-to-end latency 반복 측정.
+- [ ] 동일 모델/ctx/GPU offload/CPU MoE 조건에서 baseline과 비교.
+- [ ] Streaming 및 cancellation의 실제 자원 회수 검증은 Phase 5와 통합.
+- [ ] Claim/Evidence/Checker, Independent Reviewer, Insufficient, provenance 비열화 없음 확인.
+
+현재 상태
+--------
+- 코드 구현: WP4-1, WP4-2 반영. CI 대기.
+- Runtime Admission 구조 변경은 아직 하지 않음. 측정 전 스케줄러 변경은 위험하므로 보류.
+- 실측 성능/percentile/CPU-MoE-GPU offload 검증은 최종 Windows 실사용 검증 트랙에 남긴다.
