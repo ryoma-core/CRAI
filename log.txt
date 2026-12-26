@@ -2391,3 +2391,13 @@ Phase 2 CI correction (2026-12-25)
 - No Claim/Evidence/Checker, Independent Reviewer, Insufficient, provenance, Evidence Selection, Answer Gate, or continuation policy was weakened.
 - Full CI #1311 is still running at the time of this log update; no final CI success is claimed here.
 - Runtime latency and fixed-question quality benchmarks require the user's Windows CRAI/llama.cpp/Elasticsearch environment and remain in the final real-use validation track.
+
+
+
+## Phase 3 additional context overlap (2026-12-26)
+
+- Project Semantic Context (SQLite/optional embedding-backed lookup) and Project Evidence (bounded filesystem collection via spawn_blocking) were sequential despite independent inputs after canonical root resolution.
+- Started both operations before awaiting via tokio::join!, retaining the evidence-required gate and original prompt insertion order.
+- Error handling and Evidence metadata/provenance remain unchanged; ordinary queries still skip filesystem evidence collection.
+- CI #1313 passed all four jobs after the Agent follow-up context parallelization and verification-path audit.
+- CI #1314 was triggered for the additional project-context overlap change; result pending at log time.
