@@ -151,7 +151,29 @@ Phase 3. Orchestration 및 Context 최적화
 완료: 중복 추론/Agent/Context가 줄고 Claim/Evidence/Reviewer 품질이 유지되어야 한다.
 
 Phase 4. Runtime 및 Backend 최적화
-완료: Runtime 및 Backend 대기/실행 비용이 계측되고 병목별 개선 효과가 확인되어야 한다.
+완료: 정적 코드 검토로 확인 가능한 반복 작업, 불필요한 순차 대기,
+무제한 재시도/폴링, 자원 누수 및 오류 전파 문제를 수정하고 CI 회귀를 통과해야 한다.
+실측 성능 개선 수치나 사용자 환경에 종속된 Benchmark는 완료 조건에서 제외한다.
+
+Phase 4 정적 검토 범위 (2026-12-26)
+---------------------------------
+- Runtime Admission / lease lifecycle / failover
+- Context Budget / llama.cpp metadata and tokenizer requests
+- Prompt construction / repeated LLM invocation
+- Streaming lifecycle / cancellation / telemetry finalization
+- SQLite Writer / SQL query loops / bounded retries
+- Background scheduler / cleanup / polling
+- CPU/GPU/KV resource budget arithmetic and fallback behavior
+- Error propagation, timeout boundaries, task ownership and cleanup
+
+제외
+----
+- 사용자 Windows/llama.cpp 환경에서만 가능한 실측 TPS, TTFT, p50/p95
+- GPU VRAM, KV cache, CPU MoE 실제 점유량 측정
+- 실제 workload 기반 Throughput Benchmark 및 Before/After 수치
+- 실측하지 않은 성능 개선률 주장
+
+완료 판정은 정적 근거, 자동화 테스트, CI 결과로만 한다.
 
 Phase 5. Streaming 및 사용자 경험
 완료: Token Streaming과 취소 전파가 정상 동작하고 취소 후 자원이 정리되어야 한다.
