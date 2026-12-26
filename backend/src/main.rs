@@ -8404,23 +8404,34 @@ async fn chat(
                 } else {
                     None
                 };
-                let semantic_context = agent_execution::build_project_code_context(
+                let requires_evidence = project_evidence::requires_project_evidence(&query);
+                // Semantic context lookup and filesystem evidence collection are
+                // independent read-only operations. Overlap the async DB/embedding
+                // lookup with bounded blocking filesystem work.
+                let semantic_future = agent_execution::build_project_code_context(
                     state.agent_db.clone(),
                     project_id.to_owned(),
                     root.clone(),
                     query.clone(),
                     project_embedding_provider,
-                )
-                .await;
+                );
+                let evidence_future = async {
+                    if requires_evidence {
+                        let evidence_root = root.clone();
+                        let evidence_query = query.clone();
+                        Some(tokio::task::spawn_blocking(move || {
+                            project_evidence::collect(&evidence_root, &evidence_query)
+                        }).await)
+                    } else {
+                        None
+                    }
+                };
+                crate::agent_execution::assert_send_future(&semantic_future);
+                let (semantic_context, evidence_result) =
+                    tokio::join!(semantic_future, evidence_future);
                 project_context.push_str(&semantic_context);
-                if project_evidence::requires_project_evidence(&query) {
-                    let evidence_root = root.clone();
-                    let evidence_query = query.clone();
-                    let evidence = tokio::task::spawn_blocking(move || {
-                        project_evidence::collect(&evidence_root, &evidence_query)
-                    })
-                    .await
-                    .map_err(|error| {
+                if let Some(evidence_result) = evidence_result {
+                    let evidence = evidence_result.map_err(|error| {
                         (
                             StatusCode::INTERNAL_SERVER_ERROR,
                             Json(json!({
@@ -8428,8 +8439,7 @@ async fn chat(
                                 "details": error.to_string()
                             })),
                         )
-                    })?
-                    .map_err(|error| {
+                    })?.map_err(|error| {
                         (
                             StatusCode::INTERNAL_SERVER_ERROR,
                             Json(json!({
@@ -8438,7 +8448,6 @@ async fn chat(
                             })),
                         )
                     })?;
-
                     project_context.push_str(&evidence.to_prompt());
                     project_evidence_metadata = Some(evidence.to_metadata());
                     println!(
