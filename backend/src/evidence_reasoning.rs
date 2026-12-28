@@ -136,8 +136,16 @@ async fn complete_json(
                 }
             }
             Err(error) => {
-                let retryable = error.is_timeout() || error.is_connect() || error.is_request();
-                last_error = Some(format!("reasoning runtime request failed: {error}"));
+                // A generation timeout is an inference-capacity signal, not a
+                // transient connection failure. Retrying it serially multiplies
+                // a 12-second auxiliary-stage budget into ~37 seconds while
+                // the same saturated model runtime is still busy.
+                let timed_out = error.is_timeout();
+                let retryable = error.is_connect() && !timed_out;
+                last_error = Some(format!(
+                    "reasoning runtime request failed{}: {error}",
+                    if timed_out { " (timeout; not retried)" } else { "" }
+                ));
                 if !retryable || attempt + 1 == MAX_ATTEMPTS {
                     break;
                 }
