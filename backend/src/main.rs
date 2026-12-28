@@ -129,7 +129,7 @@ fn parse_env_flag_value(value: &str) -> bool {
 /// Chat retrieval historically used CRAI_CHAT_HYBRID_RETRIEVAL_ENABLED while
 /// deployment diagnostics and documentation used CRAI_HYBRID_RETRIEVAL_ENABLED.
 /// Prefer the chat-specific override, accept the legacy alias, and default to
-/// the hybrid BM25/ANN pipeline rather than silently disabling it.
+/// the hybrid BM25 pipeline, with ANN when configured, rather than silently disabling it.
 fn chat_hybrid_retrieval_enabled_from(
     chat_override: Option<&str>,
     legacy_override: Option<&str>,
@@ -735,7 +735,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         env::var("CRAI_RUNTIME_URL").unwrap_or_else(|_| "http://127.0.0.1:8081".to_string());
     let reasoning_runtime_configured = env::var("CRAI_REASONING_RUNTIME_URL")
         .ok()
-        .is_some_and(|value| !value.trim().is_empty());
+        .is_some_and(|value| {
+            let candidate = agent_execution::canonical_runtime_identity(value.trim());
+            candidate.is_some()
+                && candidate != agent_execution::canonical_runtime_identity(&runtime_url)
+        });
     let hybrid_retrieval_enabled = chat_hybrid_retrieval_enabled();
     let ann_enabled = knowledge_ann_enabled();
     println!(
