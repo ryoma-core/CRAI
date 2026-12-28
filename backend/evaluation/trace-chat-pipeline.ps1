@@ -1,0 +1,197 @@
+[CmdletBinding()]
+param(
+    [string]$BaseUrl = 'http://127.0.0.1:8080',
+    [string]$ElasticsearchUrl = 'http://127.0.0.1:9200',
+    [string]$BackendLogPath = 'D:\RYOMA-AI\runtime\crai-backend.log',
+    [ValidateRange(30,1800)][int]$TimeoutSeconds = 900,
+    [ValidateRange(1,10)][int]$SampleIntervalSeconds = 2,
+    [string]$OutputDirectory = 'D:\RYOMA-AI\runtime\chat-traces'
+)
+
+$ErrorActionPreference = 'Stop'
+$BaseUrl = $BaseUrl.TrimEnd('/')
+$ElasticsearchUrl = $ElasticsearchUrl.TrimEnd('/')
+$IndexPrefix = if ($env:CRAI_ELASTICSEARCH_INDEX_PREFIX) { $env:CRAI_ELASTICSEARCH_INDEX_PREFIX } else { 'crai-workspace-v1' }
+$IndexKinds = @('documents','evidence','problems','agent-results','reasoning','relationships','metadata')
+$StartedAt = Get-Date
+$Deadline = $StartedAt.AddSeconds($TimeoutSeconds)
+$Samples = [System.Collections.Generic.List[object]]::new()
+$RelevantLogLines = [System.Collections.Generic.List[string]]::new()
+$PerfLine = $null
+$ParentExecutionId = $null
+$LastLogLength = 0
+$LastLogWriteTime = $null
+
+function Get-HttpJson {
+    param([string]$Uri, [int]$Timeout = 15)
+    try {
+        return Invoke-RestMethod -Method Get -Uri $Uri -TimeoutSec $Timeout
+    }
+    catch {
+        return [ordered]@{ _request_error = $_.Exception.Message; _uri = $Uri }
+    }
+}
+
+function Get-WorkspaceCounts {
+    $counts = [ordered]@{}
+    foreach ($kind in $IndexKinds) {
+        $uri = "$ElasticsearchUrl/$IndexPrefix-$kind/_count"
+        try {
+            $result = Invoke-RestMethod -Method Get -Uri $uri -TimeoutSec 5
+            $counts[$kind] = [int64]$result.count
+        }
+        catch {
+            $counts[$kind] = $null
+        }
+    }
+    return $counts
+}
+
+function Get-ChangedLogLines {
+    if (-not (Test-Path -LiteralPath $BackendLogPath)) {
+        return @()
+    }
+    $item = Get-Item -LiteralPath $BackendLogPath
+    if ($null -eq $LastLogWriteTime -or $item.Length -lt $LastLogLength) {
+        $script:LastLogLength = 0
+    }
+    $script:LastLogWriteTime = $item.LastWriteTimeUtc
+    $content = [System.IO.File]::ReadAllText($BackendLogPath)
+    if ($content.Length -le $LastLogLength) {
+        return @()
+    }
+    $delta = $content.Substring([int]$LastLogLength)
+    $script:LastLogLength = $content.Length
+    return @($delta -split '[\r\n]+' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+}
+
+Write-Host ''
+Write-Host 'CRAI Chat Pipeline Trace' -ForegroundColor Cyan
+Write-Host "Backend:       $BaseUrl"
+Write-Host "Elasticsearch: $ElasticsearchUrl"
+Write-Host "Backend log:   $BackendLogPath"
+Write-Host ''
+
+$health = Get-HttpJson "$BaseUrl/health"
+if ($health._request_error) {
+    throw "Backend health check failed: $($health._request_error)"
+}
+
+$initial = [ordered]@{
+    health = $health
+    knowledge_index = Get-HttpJson "$BaseUrl/api/knowledge/index/status"
+    navigation = Get-HttpJson "$BaseUrl/api/navigation/status"
+    embedding = Get-HttpJson "$BaseUrl/api/embedding/status"
+    elasticsearch_cluster = Get-HttpJson "$ElasticsearchUrl/_cluster/health"
+    workspace_counts = Get-WorkspaceCounts
+}
+
+if (-not (Test-Path -LiteralPath $BackendLogPath)) {
+    throw "Backend log file not found: $BackendLogPath. Check the CRAI runtime log location or pass -BackendLogPath."
+}
+
+$LastLogLength = (Get-Item -LiteralPath $BackendLogPath).Length
+$LastLogWriteTime = (Get-Item -LiteralPath $BackendLogPath).LastWriteTimeUtc
+
+Write-Host 'Preflight snapshot collected.' -ForegroundColor Green
+Write-Host 'Now submit exactly ONE normal question in the CRAI UI.'
+Write-Host 'Do not restart CRAI or submit another question until this script finishes.'
+Write-Host 'Waiting for CRAI_CHAT_PERF completion record...' -ForegroundColor Yellow
+Write-Host ''
+
+while ((Get-Date) -lt $Deadline -and -not $PerfLine) {
+    foreach ($line in (Get-ChangedLogLines)) {
+        if ($RelevantLogLines.Count -lt 500 -and
+            $line -match 'CRAI_CHAT_PERF|Cognitive Workspace|Knowledge|Retrieval|Answer Gate|verification|generation|navigation') {
+            $RelevantLogLines.Add($line)
+        }
+        if ($line -match 'CRAI_CHAT_PERF\s+request_id=([^\s]+)') {
+            $PerfLine = $line
+            $ParentExecutionId = $Matches[1]
+            break
+        }
+    }
+
+    $Samples.Add([ordered]@{
+        timestamp = (Get-Date).ToString('o')
+        workspace_counts = Get-WorkspaceCounts
+    })
+
+    if (-not $PerfLine) {
+        Write-Progress -Activity 'Tracing CRAI chat pipeline' -Status 'Waiting for the request completion log' -PercentComplete 0
+        Start-Sleep -Seconds $SampleIntervalSeconds
+    }
+}
+Write-Progress -Activity 'Tracing CRAI chat pipeline' -Completed
+
+if (-not $PerfLine) {
+    throw "Timed out after $TimeoutSeconds seconds without a CRAI_CHAT_PERF record. Check the backend log path and whether the UI request completed."
+}
+
+Write-Host "Detected Parent Execution: $ParentExecutionId" -ForegroundColor Green
+Write-Host 'Fetching persisted execution trace...' -ForegroundColor Cyan
+
+$trace = Get-HttpJson "$BaseUrl/api/executions/$([uri]::EscapeDataString($ParentExecutionId))" 30
+$finalCounts = Get-WorkspaceCounts
+
+$traceSummary = $null
+if (-not $trace._request_error) {
+    $traceSummary = [ordered]@{
+        parent_execution_id = $trace.parent_execution_id
+        integrity = $trace.integrity
+        query_executions = @($trace.query_executions | ForEach-Object {
+            [ordered]@{
+                query_execution_id = $_.query_execution_id
+                status = $_.status
+                query = $_.query
+                retrieval_runs = $_.retrieval_runs
+                navigation_traces = $_.navigation_traces
+                evidence_envelope = $_.evidence_envelope
+            }
+        })
+        retrieval_runs = $trace.retrieval_runs
+        navigation_traces = $trace.navigation_traces
+        agent_runs = $trace.agent_runs
+    }
+}
+
+$report = [ordered]@{
+    schema = 'crai-chat-pipeline-trace/v1'
+    started_at = $StartedAt.ToString('o')
+    completed_at = (Get-Date).ToString('o')
+    backend_url = $BaseUrl
+    elasticsearch_url = $ElasticsearchUrl
+    backend_log_path = $BackendLogPath
+    parent_execution_id = $ParentExecutionId
+    performance_log = $PerfLine
+    preflight = $initial
+    workspace_samples = @($Samples)
+    workspace_counts_after = $finalCounts
+    execution_trace = $traceSummary
+    execution_trace_error = if ($trace._request_error) { $trace._request_error } else { $null }
+    relevant_backend_log_lines = @($RelevantLogLines)
+}
+
+New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
+$fileName = 'chat-trace-{0}-{1}.json' -f (Get-Date -Format 'yyyyMMdd-HHmmss'), $ParentExecutionId
+$reportPath = Join-Path $OutputDirectory $fileName
+$report | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $reportPath -Encoding UTF8
+
+Write-Host ''
+Write-Host '=== CHAT PIPELINE RESULT ===' -ForegroundColor Cyan
+Write-Host $PerfLine
+if ($traceSummary) {
+    Write-Host ("Query executions: {0}" -f @($traceSummary.query_executions).Count)
+    Write-Host ("Retrieval runs:   {0}" -f @($traceSummary.retrieval_runs).Count)
+    Write-Host ("Navigation traces:{0}" -f @($traceSummary.navigation_traces).Count)
+    if ($traceSummary.integrity) {
+        Write-Host ("Trace integrity:  {0}" -f $traceSummary.integrity.status)
+        Write-Host ("Trace violations: {0}" -f $traceSummary.integrity.violation_count)
+    }
+}
+else {
+    Write-Host "Execution trace could not be fetched: $($report.execution_trace_error)" -ForegroundColor Yellow
+}
+Write-Host ''
+Write-Host "Full report: $reportPath" -ForegroundColor Green
+Write-Host 'This script observes one real UI request. It does not send a chat request, mutate Knowledge, or delete Elasticsearch data.'
