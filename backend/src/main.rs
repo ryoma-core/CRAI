@@ -164,8 +164,14 @@ mod retrieval_feature_flag_tests {
 
     #[test]
     fn chat_specific_flag_overrides_legacy_alias() {
-        assert!(chat_hybrid_retrieval_enabled_from(Some("true"), Some("false")));
-        assert!(!chat_hybrid_retrieval_enabled_from(Some("off"), Some("true")));
+        assert!(chat_hybrid_retrieval_enabled_from(
+            Some("true"),
+            Some("false")
+        ));
+        assert!(!chat_hybrid_retrieval_enabled_from(
+            Some("off"),
+            Some("true")
+        ));
     }
 
     #[test]
@@ -733,13 +739,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Runtime URL
     let runtime_url =
         env::var("CRAI_RUNTIME_URL").unwrap_or_else(|_| "http://127.0.0.1:8081".to_string());
-    let reasoning_runtime_configured = env::var("CRAI_REASONING_RUNTIME_URL")
-        .ok()
-        .is_some_and(|value| {
-            let candidate = agent_execution::canonical_runtime_identity(value.trim());
-            candidate.is_some()
-                && candidate != agent_execution::canonical_runtime_identity(&runtime_url)
-        });
+    let reasoning_runtime_configured =
+        env::var("CRAI_REASONING_RUNTIME_URL")
+            .ok()
+            .is_some_and(|value| {
+                let candidate = agent_execution::canonical_runtime_identity(value.trim());
+                candidate.is_some()
+                    && candidate != agent_execution::canonical_runtime_identity(&runtime_url)
+            });
     let hybrid_retrieval_enabled = chat_hybrid_retrieval_enabled();
     let ann_enabled = knowledge_ann_enabled();
     println!(
@@ -9215,8 +9222,9 @@ async fn chat(
                 chat_trace_auxiliary_llm_calls = chat_trace_auxiliary_llm_calls.saturating_add(1);
                 let translation_started = std::time::Instant::now();
                 let translation_result = async {
-                    static KOREAN_TRANSLATION_ADMISSION: std::sync::OnceLock<tokio::sync::Semaphore> =
-                        std::sync::OnceLock::new();
+                    static KOREAN_TRANSLATION_ADMISSION: std::sync::OnceLock<
+                        tokio::sync::Semaphore,
+                    > = std::sync::OnceLock::new();
                     let _permit = KOREAN_TRANSLATION_ADMISSION
                         .get_or_init(|| tokio::sync::Semaphore::new(1))
                         .acquire()
@@ -9231,7 +9239,8 @@ async fn chat(
                         None => discover_runtime_model_id(&state.client, &translation_runtime_url)
                             .await
                             .ok_or_else(|| {
-                                "dedicated reasoning runtime did not report a loaded model".to_string()
+                                "dedicated reasoning runtime did not report a loaded model"
+                                    .to_string()
                             })?,
                     };
                     evidence_reasoning::translate_korean_retrieval_query(
