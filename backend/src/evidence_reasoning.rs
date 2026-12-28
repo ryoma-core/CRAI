@@ -144,7 +144,11 @@ async fn complete_json(
                 let retryable = error.is_connect() && !timed_out;
                 last_error = Some(format!(
                     "reasoning runtime request failed{}: {error}",
-                    if timed_out { " (timeout; not retried)" } else { "" }
+                    if timed_out {
+                        " (timeout; not retried)"
+                    } else {
+                        ""
+                    }
                 ));
                 if !retryable || attempt + 1 == MAX_ATTEMPTS {
                     break;
