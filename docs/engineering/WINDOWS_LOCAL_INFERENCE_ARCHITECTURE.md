@@ -11,6 +11,8 @@
 | CRAI Frontend | Windows workstation | React/TypeScript |
 | Generation LLM | Windows workstation | llama.cpp, `127.0.0.1:8081` |
 | Embedding runtime | Windows workstation | `127.0.0.1:8082` |
+| Independent Reviewer runtime | Windows workstation | `127.0.0.1:8083` |
+| Independent Tester runtime | Windows workstation | `127.0.0.1:8084` |
 | Asset Agent | Windows workstation | Native process and Windows Job Objects |
 | Blender and Bevy validation | Windows workstation | Local executable/toolchain |
 
