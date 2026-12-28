@@ -183,9 +183,9 @@ impl WorkspaceManager {
         self.endpoint.is_some()
     }
 
-    /// Non-secret endpoint information for startup diagnostics.
-    pub fn endpoint_for_diagnostics(&self) -> Option<&str> {
-        self.endpoint.as_deref()
+    /// Whether an endpoint was supplied, without exposing credentials or URL query data.
+    pub fn endpoint_configured(&self) -> bool {
+        self.endpoint.is_some()
     }
 
     pub fn is_required(&self) -> bool {
