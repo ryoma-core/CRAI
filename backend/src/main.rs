@@ -706,13 +706,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let disk_io = disk_io_pressure::DiskIoPressure::start();
     let configured_model_id = env::var("CRAI_TEXT_MODEL_ID").unwrap_or_default();
     let primary_model_id = if configured_model_id.trim().is_empty() {
-        match discover_runtime_model_id(&Client::new(), &runtime_url).await {
+        let discovery_client = Client::new();
+        let mut discovered = None;
+        // Runtime process startup and model registration can race Backend startup.
+        // Retry briefly instead of permanently pinning an empty model identity.
+        for attempt in 1..=6 {
+            if let Some(model_id) =
+                discover_runtime_model_id(&discovery_client, &runtime_url).await
+            {
+                discovered = Some(model_id);
+                break;
+            }
+            if attempt < 6 {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }
+        match discovered {
             Some(model_id) => {
                 println!("CRAI_TEXT_MODEL_ID was not configured; discovered loaded Runtime model: {model_id}");
                 model_id
             }
             None => {
-                eprintln!("CRAI_TEXT_MODEL_ID is not configured and llama.cpp model discovery failed at {runtime_url}/v1/models");
+                eprintln!("CRAI_TEXT_MODEL_ID is not configured and llama.cpp model discovery failed after bounded retries at {runtime_url}/v1/models");
                 String::new()
             }
         }
@@ -9261,7 +9276,10 @@ async fn chat(
         let mut workspace_evidence_candidate_ids = Vec::<String>::new();
         let workspace_started = std::time::Instant::now();
         let mut workspace_staging_succeeded = true;
-        if let Some(workspace) = cognitive_workspace_lease.as_ref() {
+        if let Some(workspace) = cognitive_workspace_lease
+            .as_ref()
+            .filter(|_| state.workspace_manager.is_enabled())
+        {
             const WORKSPACE_CHUNK_BATCH_SIZE: usize = 16;
             for (batch_index, ranked_batch) in ranked_chunk_refs
                 .chunks(WORKSPACE_CHUNK_BATCH_SIZE)
@@ -10830,7 +10848,7 @@ async fn chat(
     let response = state
         .chat_client
         .post(&url)
-        .timeout(Duration::from_secs(300))
+        .timeout(Duration::from_secs(600))
         .json(&payload)
         .send()
         .await
@@ -11058,8 +11076,8 @@ async fn chat(
     // never ask the user to approve or tune a token count.
     const MAX_CONTINUATION_ROUNDS: u32 = 8;
     const CONTINUATION_MAX_TOKENS: u64 = 1_024;
-    const MAX_GENERATION_DURATION: Duration = Duration::from_secs(420);
-    const MAX_CONTINUATION_REQUEST_DURATION: Duration = Duration::from_secs(60);
+    const MAX_GENERATION_DURATION: Duration = Duration::from_secs(900);
+    const MAX_CONTINUATION_REQUEST_DURATION: Duration = Duration::from_secs(240);
     let mut continuation_rounds = 0_u32;
     let mut continuation_stop_reason = "not_required".to_string();
     let mut accumulated_content = body
