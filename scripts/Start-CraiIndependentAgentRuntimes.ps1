@@ -12,9 +12,9 @@ param(
 
     [string]$LlamaServerPath = "llama-server.exe",
     [ValidateRange(1024, 65535)]
-    [int]$ReviewerPort = 8082,
+    [int]$ReviewerPort = 8083,
     [ValidateRange(1024, 65535)]
-    [int]$TesterPort = 8083,
+    [int]$TesterPort = 8084,
     [ValidateRange(512, 131072)]
     [int]$ContextSize = 4096,
     [ValidateRange(0, 999)]
