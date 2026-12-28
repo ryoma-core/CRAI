@@ -4825,7 +4825,7 @@ async fn probe_agent_runtime(
                     "error":error.to_string()
                 })
             }
-        }
+        },
     };
 
     match response.json::<Value>().await {
@@ -11193,8 +11193,7 @@ async fn chat(
         .and_then(Value::as_str)
         == Some("length")
     {
-        if continuation_rounds >= MAX_CONTINUATION_ROUNDS
-            && continuation_stop_reason == "continued"
+        if continuation_rounds >= MAX_CONTINUATION_ROUNDS && continuation_stop_reason == "continued"
         {
             continuation_stop_reason = "max_rounds_reached".into();
         }
