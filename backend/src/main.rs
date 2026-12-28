@@ -7501,7 +7501,7 @@ async fn enforce_answer_gate(
                 if let Ok(http) = state
                     .client
                     .post(retry_url)
-                    .timeout(Duration::from_secs(180))
+                    .timeout(Duration::from_secs(120))
                     .json(&retry_payload)
                     .send()
                     .await
@@ -11190,6 +11190,10 @@ async fn chat(
             Json(json!({
                 "error": "Generation remained truncated after automatic continuation",
                 "continuation_rounds": continuation_rounds,
+                "continuation_round_limit": MAX_CONTINUATION_ROUNDS,
+                "continuation_token_limit_per_round": CONTINUATION_MAX_TOKENS,
+                "continuation_elapsed_ms": continuation_started.elapsed().as_millis(),
+                "accumulated_answer_chars": accumulated_content.chars().count(),
                 "continuation_stop_reason": continuation_stop_reason,
                 "crai_hook_lifecycle": lifecycle_event
             })),
