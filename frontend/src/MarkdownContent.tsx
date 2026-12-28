@@ -74,7 +74,7 @@ function isBlockStart(lines: string[], index: number): boolean {
 /** A deliberately safe Markdown subset: raw HTML is rendered as text, never executed. */
 export default function MarkdownContent({ content }: { content: string }) {
   const normalized = content
-    .replace(/\\([\\\x60*_{}\[\]()#+\-.!|>])/g, '$1')
+    .replace(/\\([\\\x60*_{}\x5b\x5d()#+\-.!|>])/g, '$1')
     .replace(/\r\n?/g, '\n')
   const lines = normalized.split('\n')
   const blocks: ReactNode[] = []
