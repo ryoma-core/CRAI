@@ -7,7 +7,7 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sqlx::{Row, SqlitePool};
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 use uuid::Uuid;
 
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
@@ -370,16 +370,52 @@ pub async fn history(
     .await
     .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
+    // Avoid one layer query per sample. Fetch layer rows in bounded groups so
+    // history remains efficient without materializing all 300 x 256 possible
+    // layer records in one unbounded result set.
+    let telemetry_ids = rows
+        .iter()
+        .map(|row| row.get::<String, _>("id"))
+        .collect::<Vec<_>>();
+    let mut layers_by_telemetry = HashMap::<String, Vec<Value>>::with_capacity(rows.len());
+    for id_batch in telemetry_ids.chunks(25) {
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "SELECT telemetry_id, layer_index, expert_count, resident_expert_count, invocation_count, cache_hit_count, cache_miss_count, eviction_count, transfer_bytes, transfer_duration_us, cpu_fallback_count FROM native_moe_layer_telemetry WHERE telemetry_id IN (",
+        );
+        let mut separated = query.separated(",");
+        for id in id_batch {
+            separated.push_bind(id);
+        }
+        separated.push_unseparated(") ORDER BY telemetry_id, layer_index");
+        let layer_rows = query
+            .build()
+            .fetch_all(&state.agent_db)
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        for layer in layer_rows {
+            let telemetry_id: String = layer.get("telemetry_id");
+            layers_by_telemetry
+                .entry(telemetry_id)
+                .or_default()
+                .push(json!({
+                    "layer_index": layer.get::<i64,_>("layer_index"),
+                    "expert_count": layer.get::<i64,_>("expert_count"),
+                    "resident_expert_count": layer.get::<i64,_>("resident_expert_count"),
+                    "invocation_count": layer.get::<i64,_>("invocation_count"),
+                    "cache_hit_count": layer.get::<i64,_>("cache_hit_count"),
+                    "cache_miss_count": layer.get::<i64,_>("cache_miss_count"),
+                    "eviction_count": layer.get::<i64,_>("eviction_count"),
+                    "transfer_bytes": layer.get::<i64,_>("transfer_bytes"),
+                    "transfer_duration_us": layer.get::<i64,_>("transfer_duration_us"),
+                    "cpu_fallback_count": layer.get::<i64,_>("cpu_fallback_count")
+                }));
+        }
+    }
+
     let mut samples = Vec::with_capacity(rows.len());
     for row in rows {
         let id: String = row.get("id");
-        let layers = sqlx::query(
-            "SELECT * FROM native_moe_layer_telemetry WHERE telemetry_id=? ORDER BY layer_index",
-        )
-        .bind(&id)
-        .fetch_all(&state.agent_db)
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let layers = layers_by_telemetry.remove(&id).unwrap_or_default();
         samples.push(json!({
             "id": id,
             "runtime_instance_id": row.get::<String,_>("runtime_instance_id"),
@@ -406,18 +442,7 @@ pub async fn history(
                 "prefetch_hits": row.try_get::<Option<i64>,_>("moe_prefetch_hits").unwrap_or(None),
                 "prefetch_misses": row.try_get::<Option<i64>,_>("moe_prefetch_misses").unwrap_or(None)
             },
-            "layers": layers.into_iter().map(|layer| json!({
-                "layer_index": layer.get::<i64,_>("layer_index"),
-                "expert_count": layer.get::<i64,_>("expert_count"),
-                "resident_expert_count": layer.get::<i64,_>("resident_expert_count"),
-                "invocation_count": layer.get::<i64,_>("invocation_count"),
-                "cache_hit_count": layer.get::<i64,_>("cache_hit_count"),
-                "cache_miss_count": layer.get::<i64,_>("cache_miss_count"),
-                "eviction_count": layer.get::<i64,_>("eviction_count"),
-                "transfer_bytes": layer.get::<i64,_>("transfer_bytes"),
-                "transfer_duration_us": layer.get::<i64,_>("transfer_duration_us"),
-                "cpu_fallback_count": layer.get::<i64,_>("cpu_fallback_count")
-            })).collect::<Vec<_>>()
+            "layers": layers
         }));
     }
     Ok(Json(json!({ "samples": samples, "count": samples.len() })))
