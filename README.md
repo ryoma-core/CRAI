@@ -116,6 +116,7 @@ Chat Hybrid Retrieval은 별도 설정이 없으면 활성화됩니다. 기존 �
 - `CRAI_HYBRID_RETRIEVAL_ENABLED`: 이전 설정 이름과의 호환 Alias
 - 두 값이 모두 없으면 Hybrid Retrieval을 활성화합니다.
 - `CRAI_KNOWLEDGE_ANN_ENABLED`는 ANN Artifact 사용 여부만 제어하며, 기본값은 비활성화입니다. 유효한 Generation/Model fingerprint가 있는 ANN Artifact를 준비한 뒤 활성화하세요.
+- `CRAI_REASONING_RUNTIME_URL`이 Primary와 다른 Runtime Origin을 가리킬 때만 Korean Query Translation을 실행합니다. 전용 Runtime이 없으면 Primary 추론 부하를 늘리지 않고 번역 Fallback을 건너뜁니다. 필요하면 `CRAI_REASONING_MODEL`로 해당 Runtime의 Model ID를 지정하세요.
 
 Backend 시작 로그의 `CRAI Retrieval configuration`과 각 Retrieval Run의 `retrieval_configuration`, `channel_metrics`, `fallback_reasons`를 함께 확인하세요. `retrieval_channel_hits=0`만으로 SQLite Writer 장애를 판정하지 마세요. 실제 채널 실행 여부와 Fallback 사유를 먼저 확인해야 합니다.
 
