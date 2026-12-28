@@ -11032,8 +11032,11 @@ async fn chat(
     // A runtime length stop is not a completed answer. Continue internally
     // with the accumulated assistant text and a fresh context-aware allowance;
     // never ask the user to approve or tune a token count.
-    const MAX_CONTINUATION_ROUNDS: u32 = 12;
-    const CONTINUATION_MAX_TOKENS: u64 = 2_048;
+    const MAX_CONTINUATION_ROUNDS: u32 = 8;
+    const CONTINUATION_MAX_TOKENS: u64 = 1_024;
+    const MAX_CONTINUATION_DURATION: Duration = Duration::from_secs(240);
+    const MAX_CONTINUATION_REQUEST_DURATION: Duration = Duration::from_secs(60);
+    let continuation_started = std::time::Instant::now();
     let mut continuation_rounds = 0_u32;
     let mut continuation_stop_reason = "not_required".to_string();
     let mut accumulated_content = body
@@ -11086,10 +11089,16 @@ async fn chat(
             continuation_stop_reason = "context_budget_exceeded".into();
             break;
         }
+        let remaining_continuation_time =
+            MAX_CONTINUATION_DURATION.saturating_sub(continuation_started.elapsed());
+        if remaining_continuation_time.is_zero() {
+            continuation_stop_reason = "continuation_deadline_exceeded".into();
+            break;
+        }
         let continuation_response = match state
             .chat_client
             .post(&url)
-            .timeout(Duration::from_secs(180))
+            .timeout(remaining_continuation_time.min(MAX_CONTINUATION_REQUEST_DURATION))
             .json(&continuation_payload)
             .send()
             .await
