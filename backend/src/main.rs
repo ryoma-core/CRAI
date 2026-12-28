@@ -563,7 +563,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "CRAI Elasticsearch Workspace configuration: enabled={}, required={}, endpoint={}",
         workspace_manager.is_enabled(),
         workspace_manager.is_required(),
-        workspace_manager.endpoint_for_diagnostics().unwrap_or("unset")
+        workspace_manager.endpoint_configured()
     );
     match workspace_manager.initialize().await {
         Ok(()) if workspace_manager.is_enabled() => {
@@ -667,6 +667,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Runtime URL
     let runtime_url =
         env::var("CRAI_RUNTIME_URL").unwrap_or_else(|_| "http://127.0.0.1:8081".to_string());
+    let reasoning_runtime_configured = env::var("CRAI_REASONING_RUNTIME_URL")
+        .ok()
+        .is_some_and(|value| !value.trim().is_empty());
+    let hybrid_retrieval_enabled = env::var("CRAI_HYBRID_RETRIEVAL_ENABLED")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    let ann_enabled = env::var("CRAI_KNOWLEDGE_ANN_ENABLED")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    println!(
+        "CRAI Runtime configuration: primary_endpoint_configured=true, dedicated_reasoning_endpoint_configured={reasoning_runtime_configured}"
+    );
+    println!(
+        "CRAI Retrieval configuration: hybrid_enabled={hybrid_retrieval_enabled}, ann_enabled={ann_enabled}"
+    );
 
     // Configuration directory
     let config_dir = config_root_dir();
