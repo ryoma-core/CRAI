@@ -17,7 +17,10 @@ const EVIDENCE_TIMEOUT: Duration = Duration::from_secs(12);
 fn endpoint_origin(value: &str) -> Option<(String, String, u16)> {
     let url = reqwest::Url::parse(value.trim()).ok()?;
     let scheme = url.scheme().to_ascii_lowercase();
-    let host = url.host_str()?.to_ascii_lowercase();
+    let host = url
+        .host_str()?
+        .trim_matches(|character| character == '[' || character == ']')
+        .to_ascii_lowercase();
     let normalized_host = if matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1") {
         "loopback".to_string()
     } else {
