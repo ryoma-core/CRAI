@@ -94,7 +94,7 @@ async fn estimate_prompt_tokens(
         request_payload["model"] = json!(model_id);
     }
     let response = client
-         .post(format!("{}/tokenize", runtime_url.trim_end_matches('/')))
+        .post(format!("{}/tokenize", runtime_url.trim_end_matches('/')))
         .timeout(RUNTIME_METADATA_TIMEOUT)
         .json(&request_payload)
         .send()
