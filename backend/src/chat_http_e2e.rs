@@ -210,6 +210,25 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
         axum::serve(listener, mock_runtime).await.unwrap();
     });
 
+    // Translation is deliberately isolated from the Primary Runtime. Give
+    // this E2E an independently addressed mock endpoint so it verifies the
+    // supported auxiliary path instead of relying on Primary fallback.
+    let reasoning_calls: RuntimeCalls = Arc::new(Mutex::new(Vec::new()));
+    let reasoning_runtime = Router::new()
+        .route("/props", get(mock_props))
+        .route("/tokenize", post(mock_tokenize))
+        .route("/v1/chat/completions", post(mock_chat_completion))
+        .with_state(reasoning_calls.clone());
+    let reasoning_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let reasoning_runtime_url = format!("http://{}", reasoning_listener.local_addr().unwrap());
+    let reasoning_server = tokio::spawn(async move {
+        axum::serve(reasoning_listener, reasoning_runtime).await.unwrap();
+    });
+    let previous_reasoning_runtime_url = std::env::var("CRAI_REASONING_RUNTIME_URL").ok();
+    let previous_reasoning_model = std::env::var("CRAI_REASONING_MODEL").ok();
+    std::env::set_var("CRAI_REASONING_RUNTIME_URL", &reasoning_runtime_url);
+    std::env::set_var("CRAI_REASONING_MODEL", "mock-model");
+
     let user_writer = sqlite_writer::SqliteWriteQueue::start(pools.user.clone(), "chat-e2e-user")
         .await
         .unwrap();
@@ -287,6 +306,14 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
         })),
     )
     .await;
+    match previous_reasoning_runtime_url {
+        Some(value) => std::env::set_var("CRAI_REASONING_RUNTIME_URL", value),
+        None => std::env::remove_var("CRAI_REASONING_RUNTIME_URL"),
+    }
+    match previous_reasoning_model {
+        Some(value) => std::env::set_var("CRAI_REASONING_MODEL", value),
+        None => std::env::remove_var("CRAI_REASONING_MODEL"),
+    }
     assert_eq!(status, StatusCode::OK, "chat response: {response}");
     let final_answer = response
         .pointer("/choices/0/message/content")
@@ -317,7 +344,7 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
         .expect("chat response must expose its QueryExecution ID")
         .to_owned();
 
-    let request_log = calls.lock().await.clone();
+    let request_log = reasoning_calls.lock().await.clone();
     let translator_calls = request_log
         .iter()
         .filter(|request| {
@@ -473,6 +500,7 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
 
     drop(app);
     runtime_server.abort();
+    reasoning_server.abort();
     let user_shutdown = state.user_writer.shutdown().await.unwrap();
     let agent_shutdown = state.agent_writer.shutdown().await.unwrap();
     drop(state);
