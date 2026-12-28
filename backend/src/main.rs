@@ -7390,6 +7390,24 @@ async fn enforce_answer_gate(
         return;
     }
 
+    // The semantic reviewer intentionally caps a single review at 24 claims.
+    // Retrying the same answer against the same cap cannot validate omitted
+    // claims, so fail closed without paying for another full generation.
+    let truncated_knowledge_claims = response
+        .pointer("/crai_grounding/semantic_verification/truncated_claim_count")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if truncated_knowledge_claims > 0 {
+        response["crai_answer_gate"] = json!({
+            "status":"review_incomplete",
+            "retry_attempted":false,
+            "rejection_reason":initial_reason,
+            "truncated_claim_count":truncated_knowledge_claims,
+            "policy":"do_not_regenerate_when_reviewer_claim_limit_was_exceeded"
+        });
+        return;
+    }
+
     let initial_missing_knowledge_claims = extract_missing_knowledge_claims(response);
 
     let original_answer = response
@@ -11034,9 +11052,8 @@ async fn chat(
     // never ask the user to approve or tune a token count.
     const MAX_CONTINUATION_ROUNDS: u32 = 8;
     const CONTINUATION_MAX_TOKENS: u64 = 1_024;
-    const MAX_CONTINUATION_DURATION: Duration = Duration::from_secs(240);
+    const MAX_GENERATION_DURATION: Duration = Duration::from_secs(420);
     const MAX_CONTINUATION_REQUEST_DURATION: Duration = Duration::from_secs(60);
-    let continuation_started = std::time::Instant::now();
     let mut continuation_rounds = 0_u32;
     let mut continuation_stop_reason = "not_required".to_string();
     let mut accumulated_content = body
@@ -11090,7 +11107,7 @@ async fn chat(
             break;
         }
         let remaining_continuation_time =
-            MAX_CONTINUATION_DURATION.saturating_sub(continuation_started.elapsed());
+            MAX_GENERATION_DURATION.saturating_sub(llm_request_started.elapsed());
         if remaining_continuation_time.is_zero() {
             continuation_stop_reason = "continuation_deadline_exceeded".into();
             break;
@@ -11192,7 +11209,8 @@ async fn chat(
                 "continuation_rounds": continuation_rounds,
                 "continuation_round_limit": MAX_CONTINUATION_ROUNDS,
                 "continuation_token_limit_per_round": CONTINUATION_MAX_TOKENS,
-                "continuation_elapsed_ms": continuation_started.elapsed().as_millis(),
+                "generation_elapsed_ms": llm_request_started.elapsed().as_millis(),
+                "generation_deadline_ms": MAX_GENERATION_DURATION.as_millis(),
                 "accumulated_answer_chars": accumulated_content.chars().count(),
                 "continuation_stop_reason": continuation_stop_reason,
                 "crai_hook_lifecycle": lifecycle_event
