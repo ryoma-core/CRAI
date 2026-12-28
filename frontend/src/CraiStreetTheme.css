@@ -1068,3 +1068,332 @@ tr:hover td { background: rgba(242, 240, 233, 0.03); }
   .welcome-screen::before, .welcome-screen::after, .welcome-screen h1, .welcome-description,
   .welcome-screen .welcome-eyebrow, .message, .project-dialog, .privacy-dot, .connection-dot.online { animation: none !important; }
 }
+
+
+
+/* ==========================================================================
+   CRAI CHAT READABILITY + RESPONSIVE LAYOUT
+   Keep the industrial visual identity, remove the cramped editorial treatment.
+   ========================================================================== */
+
+/* The chat transcript is a reading surface, not a narrow status column. */
+.conversation {
+  width: min(960px, 100%) !important;
+  gap: 28px !important;
+  padding: 8px 0 28px;
+}
+.message {
+  gap: 14px !important;
+  align-items: flex-start;
+}
+.message.assistant .message-body {
+  min-width: 0;
+  padding: 0 !important;
+  border-left: 0 !important;
+}
+.message-heading {
+  min-height: 28px;
+  margin: 0 0 12px !important;
+}
+.message-heading strong {
+  font-family: var(--sv-body) !important;
+  font-size: 12px !important;
+  font-weight: 800 !important;
+  letter-spacing: .04em !important;
+}
+.message-heading time {
+  color: #858585 !important;
+  font-family: var(--sv-mono);
+  font-size: 10px !important;
+}
+.message-content.assistant-markdown {
+  max-width: 100%;
+  color: #e9e9e9 !important;
+  font-family: var(--sv-body) !important;
+  font-size: 15px !important;
+  line-height: 1.82 !important;
+  letter-spacing: 0 !important;
+  overflow-wrap: anywhere;
+}
+.message-content.user-plain-text {
+  display: inline-block;
+  max-width: min(760px, 100%);
+  padding: 12px 15px;
+  border: 1px solid #343434 !important;
+  border-left: 3px solid var(--sv-yellow) !important;
+  color: #f2f0e9 !important;
+  background: #1c1c1c !important;
+  font-size: 14px !important;
+  line-height: 1.7 !important;
+  white-space: pre-wrap;
+}
+.markdown-content {
+  width: 100%;
+  color: #e9e9e9 !important;
+  overflow-wrap: anywhere;
+}
+.markdown-content .md-heading {
+  margin: 1.65em 0 .65em !important;
+  color: #fff !important;
+  font-family: var(--sv-body) !important;
+  font-weight: 750 !important;
+  line-height: 1.35 !important;
+  letter-spacing: -.025em !important;
+  text-transform: none !important;
+}
+.markdown-content h1.md-heading { font-size: 1.65rem !important; }
+.markdown-content h2.md-heading {
+  padding: 0 0 .55em !important;
+  border-bottom: 1px solid #383838 !important;
+  color: #fff !important;
+  font-size: 1.35rem !important;
+}
+.markdown-content h3.md-heading { color: #f2d75c !important; font-size: 1.12rem !important; }
+.markdown-content h4.md-heading,
+.markdown-content h5.md-heading,
+.markdown-content h6.md-heading { color: #f2f0e9 !important; font-size: 1rem !important; }
+.markdown-content .md-paragraph {
+  margin: .8em 0 !important;
+  color: #dedede !important;
+  line-height: 1.82 !important;
+}
+.markdown-content strong { color: #fff !important; font-weight: 750 !important; }
+.markdown-content em { color: #e8d989; }
+.markdown-content a {
+  color: #f4d64e !important;
+  text-decoration-color: rgba(244,214,78,.45) !important;
+  text-underline-offset: 3px;
+}
+.markdown-content .md-list {
+  display: grid;
+  gap: .55em !important;
+  margin: .85em 0 1em !important;
+  padding-left: 1.65em !important;
+}
+.markdown-content .md-list li {
+  padding-left: .2em;
+  color: #dedede !important;
+  line-height: 1.75 !important;
+}
+.markdown-content .md-list li::marker { color: var(--sv-yellow) !important; }
+.markdown-content .md-divider {
+  height: 1px !important;
+  margin: 1.5em 0 !important;
+  border: 0 !important;
+  background: #353535 !important;
+}
+.markdown-content .md-quote {
+  margin: 1em 0 !important;
+  padding: 10px 16px !important;
+  border-left: 3px solid var(--sv-red) !important;
+  color: #c9c9c9 !important;
+  background: #202020 !important;
+}
+.markdown-content .md-inline-code {
+  padding: .12em .4em !important;
+  border: 1px solid #414141 !important;
+  border-radius: 3px !important;
+  color: #ffe27a !important;
+  background: #242424 !important;
+  font-family: var(--sv-mono) !important;
+  font-size: .88em !important;
+}
+.markdown-content .md-code-block {
+  max-width: 100%;
+  margin: 1em 0 !important;
+  padding: 16px 18px !important;
+  overflow: auto;
+  border: 1px solid #383838 !important;
+  border-left: 3px solid var(--sv-yellow) !important;
+  border-radius: 2px !important;
+  color: #e8e8e8 !important;
+  background: #111 !important;
+  font: 12px/1.7 var(--sv-mono) !important;
+  tab-size: 4;
+}
+.markdown-content .md-code-block code {
+  color: inherit !important;
+  font: inherit !important;
+  white-space: pre;
+}
+.markdown-content .md-table-wrap {
+  width: 100%;
+  max-width: 100%;
+  margin: 1.1em 0 1.35em !important;
+  overflow-x: auto;
+  border: 1px solid #3a3a3a !important;
+  border-radius: 2px !important;
+  background: #171717 !important;
+}
+.markdown-content .md-table {
+  width: 100%;
+  min-width: 460px;
+  border-collapse: collapse !important;
+  color: #e5e5e5 !important;
+  background: #171717 !important;
+  font-family: var(--sv-body) !important;
+  font-size: 13px !important;
+  line-height: 1.6 !important;
+}
+.markdown-content .md-table th,
+.markdown-content .md-table td {
+  min-width: 100px;
+  padding: 11px 13px !important;
+  border: 0 !important;
+  border-bottom: 1px solid #333 !important;
+  color: #dedede !important;
+  background: transparent !important;
+  text-align: left;
+  vertical-align: top;
+}
+.markdown-content .md-table th {
+  color: #ffe16a !important;
+  background: #242424 !important;
+  font-size: 11px !important;
+  font-weight: 800 !important;
+  letter-spacing: .04em !important;
+}
+.markdown-content .md-table tbody tr:nth-child(even) td { background: #1d1d1d !important; }
+.markdown-content .md-table tbody tr:last-child td { border-bottom: 0 !important; }
+.markdown-content .md-table tr:hover td { background: #292929 !important; }
+.message-warning, .project-evidence-panel {
+  max-width: 100%;
+}
+
+/* Tablet: keep navigation, give the transcript the full remaining width. */
+@media (max-width: 1100px) {
+  .app-shell {
+    grid-template-columns: 220px minmax(0, 1fr) !important;
+    grid-template-rows: minmax(0, 1fr) !important;
+  }
+  .context-panel { display: none !important; }
+  .conversation { width: min(900px, 100%) !important; }
+}
+
+/* Phone and narrow windows: compact horizontal navigation above the chat. */
+@media (max-width: 680px) {
+  html, body, #root { min-width: 320px !important; }
+  body { overflow: hidden !important; }
+  .app-shell {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) !important;
+    grid-template-rows: auto minmax(0, 1fr) !important;
+    width: 100% !important;
+    height: 100dvh !important;
+    min-height: 0 !important;
+    padding: 0 !important;
+    gap: 0 !important;
+  }
+  .sidebar {
+    grid-row: 1;
+    display: flex !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    gap: 10px !important;
+    width: 100%;
+    min-width: 0;
+    height: auto !important;
+    max-height: 72px;
+    padding: 10px 12px !important;
+    overflow-x: auto !important;
+    overflow-y: hidden !important;
+    border-width: 0 0 1px !important;
+    box-shadow: none !important;
+  }
+  .brand {
+    flex: 0 0 auto;
+    gap: 7px !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  .brand-mark {
+    width: 32px !important;
+    height: 32px !important;
+    flex-basis: 32px !important;
+    font-size: 20px !important;
+  }
+  .brand-name { font-size: 19px !important; }
+  .brand-caption, .sidebar-bottom, .nav-label { display: none !important; }
+  .new-chat-button {
+    flex: 0 0 auto;
+    width: auto !important;
+    min-height: 36px !important;
+    padding: 0 10px !important;
+    border: 1px solid #454545 !important;
+    background: #222 !important;
+    box-shadow: none !important;
+    color: #f2f0e9 !important;
+    font-size: 11px !important;
+    white-space: nowrap;
+  }
+  .nav-section {
+    display: flex !important;
+    flex: 0 0 auto;
+    flex-direction: row !important;
+    gap: 4px !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  .nav-item {
+    flex: 0 0 auto;
+    width: auto !important;
+    min-height: 36px !important;
+    padding: 0 9px !important;
+    border: 1px solid transparent !important;
+    font-size: 10px !important;
+    white-space: nowrap;
+  }
+  .nav-item.active {
+    border-color: #4a3e13 !important;
+    background: rgba(255,213,0,.09) !important;
+  }
+  .main-area {
+    grid-row: 2;
+    min-height: 0 !important;
+    height: 100%;
+    border: 0 !important;
+    border-radius: 0 !important;
+  }
+  .topbar {
+    flex-basis: 48px !important;
+    height: 48px !important;
+    min-height: 48px;
+    padding: 0 14px !important;
+    border-bottom-width: 1px !important;
+  }
+  .privacy-label { display: none !important; }
+  .chat-area {
+    align-items: stretch !important;
+    padding: 14px 12px !important;
+  }
+  .conversation {
+    width: 100% !important;
+    gap: 22px !important;
+    padding: 4px 0 20px;
+  }
+  .message { gap: 8px !important; }
+  .message-avatar {
+    flex-basis: 28px !important;
+    width: 28px !important;
+    height: 28px !important;
+    font-size: 14px !important;
+  }
+  .message-heading { margin-bottom: 8px !important; }
+  .message-content.assistant-markdown {
+    font-size: 14px !important;
+    line-height: 1.78 !important;
+  }
+  .message-content.user-plain-text {
+    max-width: 100%;
+    padding: 10px 11px;
+    font-size: 13px !important;
+  }
+  .markdown-content h1.md-heading { font-size: 1.38rem !important; }
+  .markdown-content h2.md-heading { font-size: 1.18rem !important; }
+  .markdown-content .md-code-block { padding: 12px !important; font-size: 11px !important; }
+  .markdown-content .md-table { min-width: 420px; }
+  .composer-area { padding: 8px 10px 10px !important; }
+  .composer { width: 100% !important; }
+  .composer textarea { min-height: 52px !important; }
+  .composer-disclaimer { display: none !important; }
+}
