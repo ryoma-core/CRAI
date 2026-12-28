@@ -9218,7 +9218,7 @@ async fn chat(
             && korean_translation_enabled
             && ranked_chunk_refs.len() < KOREAN_TRANSLATION_FALLBACK_MIN_HITS;
         if translation_is_wanted {
-            if let Some(translation_runtime_url) = reasoning_runtime_url {
+            if let Some(translation_runtime_url) = reasoning_runtime_url.as_deref() {
                 chat_trace_auxiliary_llm_calls = chat_trace_auxiliary_llm_calls.saturating_add(1);
                 let translation_started = std::time::Instant::now();
                 let translation_result = async {
@@ -10336,7 +10336,7 @@ async fn chat(
                                             retrieval_candidate_count = retrieval_candidate_count
                                                 .saturating_add(follow_up_evidence_added);
                                             if let Some(reasoning_runtime_url) =
-                                                reasoning_runtime_url
+                                                reasoning_runtime_url.as_deref()
                                             {
                                                 let reasoning_model = reasoning_model_override
                                                     .clone()
