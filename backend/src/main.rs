@@ -10041,7 +10041,7 @@ async fn chat(
                     .unwrap_or_else(|| "default".to_string());
                 evidence_reasoning::select_evidence(
                     &state.client,
-                    reasoning_runtime_url,
+                    &reasoning_runtime_url,
                     &reasoning_model,
                     &retrieval_query,
                     &chunks,
@@ -10344,7 +10344,7 @@ async fn chat(
                                                 evidence_selection =
                                                     evidence_reasoning::select_evidence(
                                                         &state.client,
-                                                        reasoning_runtime_url,
+                                                        &reasoning_runtime_url,
                                                         &reasoning_model,
                                                         &retrieval_query,
                                                         &chunks,
