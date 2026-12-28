@@ -183,6 +183,11 @@ impl WorkspaceManager {
         self.endpoint.is_some()
     }
 
+    /// Non-secret endpoint information for startup diagnostics.
+    pub fn endpoint_for_diagnostics(&self) -> Option<&str> {
+        self.endpoint.as_deref()
+    }
+
     pub fn is_required(&self) -> bool {
         self.required
     }
