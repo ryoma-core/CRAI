@@ -9426,7 +9426,10 @@ pub(crate) fn canonical_runtime_identity(value: &str) -> Option<String> {
         return None;
     }
     let scheme = url.scheme().to_ascii_lowercase();
-    let host = url.host_str()?.trim_matches(['[', ']']).to_ascii_lowercase();
+    let host = url
+        .host_str()?
+        .trim_matches(|character| character == '[' || character == ']')
+        .to_ascii_lowercase();
     let host = if matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1") {
         "loopback".to_string()
     } else {
