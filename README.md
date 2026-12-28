@@ -108,6 +108,21 @@ Invoke-RestMethod http://127.0.0.1:9200
 | Backend | `http://127.0.0.1:8080` | CRAI API |
 | Frontend Dev Server | `http://127.0.0.1:5173` | Vite 개발 UI |
 
+### Retrieval 및 독립 검증 Runtime 설정
+
+Chat Hybrid Retrieval은 별도 설정이 없으면 활성화됩니다. 기존 배포 환경과의 호환성을 위해 아래 두 환경 변수를 지원하며, Chat 전용 변수가 우선합니다.
+
+- `CRAI_CHAT_HYBRID_RETRIEVAL_ENABLED`: Chat Hybrid Retrieval의 명시적 설정
+- `CRAI_HYBRID_RETRIEVAL_ENABLED`: 이전 설정 이름과의 호환 Alias
+- 두 값이 모두 없으면 Hybrid Retrieval을 활성화합니다.
+- `CRAI_KNOWLEDGE_ANN_ENABLED`는 ANN Artifact 사용 여부만 제어하며, 기본값은 비활성화입니다. 유효한 Generation/Model fingerprint가 있는 ANN Artifact를 준비한 뒤 활성화하세요.
+
+Backend 시작 로그의 `CRAI Retrieval configuration`과 각 Retrieval Run의 `retrieval_configuration`, `channel_metrics`, `fallback_reasons`를 함께 확인하세요. `retrieval_channel_hits=0`만으로 SQLite Writer 장애를 판정하지 마세요. 실제 채널 실행 여부와 Fallback 사유를 먼저 확인해야 합니다.
+
+Reviewer와 Tester는 단순히 서로 다른 Port를 설정하는 것만으로 독립성이 확보되지 않습니다. 각 Runtime이 실제로 응답하고, Primary 및 서로 간의 Model ID와 Model File SHA-256이 모두 구분되어야 합니다. 독립 모델 파일이 준비되지 않은 상태에서는 검증을 성공으로 표시하지 않고 unavailable 상태로 유지합니다. 현재 워크스테이션에서 8083/8084가 응답하지 않는다면 Reviewer/Tester 검증은 아직 구성되지 않은 것입니다.
+
+Qwen4-35B-A3B는 현재 12 GiB급 GPU에 전체 가중치를 상주시킬 수 있는 크기가 아닙니다. `--cpu-moe`를 제거하거나 GPU Layer 값을 무조건 높이는 변경은 VRAM OOM 및 Runtime 시작 실패를 유발할 수 있으므로, GPU/CPU Offload 구성은 실제 Runtime 로그와 측정 결과를 확보한 뒤 조정하세요.
+
 다음 Generation Runtime 설정은 **마지막으로 기록된 Launcher 값**이며, 현재 실행 중인 프로세스를 실시간으로 조회한 값이 아닙니다. Context Size 8192, GPU Layer 99, Vulkan Device `Vulkan1`, CPU 상주 MoE Weight(`--cpu-moe`), Reasoning Budget 1024 Token입니다. Embedding Runtime의 마지막 기록값은 Context Size 8192, GPU Layer 99, `--embedding`, `--pooling last`입니다. 이 값에 의존하기 전에 실제 실행 중인 서버 설정을 확인하세요.
 
 실제 Generation Runtime 속성(유효 Context Window 포함)은 다음 명령어로 확인할 수 있습니다.
