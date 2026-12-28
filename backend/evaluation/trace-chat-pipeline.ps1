@@ -19,8 +19,7 @@ $Samples = [System.Collections.Generic.List[object]]::new()
 $RelevantLogLines = [System.Collections.Generic.List[string]]::new()
 $PerfLine = $null
 $ParentExecutionId = $null
-$LastLogLength = 0
-$LastLogWriteTime = $null
+$LogOffsets = @{}
 
 function Get-HttpJson {
     param([string]$Uri, [int]$Timeout = 15)
@@ -48,7 +47,9 @@ function Get-WorkspaceCounts {
 }
 
 function Get-ChangedLogLines {
-    if (-not (Test-Path -LiteralPath $BackendLogPath)) {
+    param([Parameter(Mandatory)][string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path)) {
         return @()
     }
 
@@ -56,20 +57,22 @@ function Get-ChangedLogLines {
     $reader = $null
 
     try {
-        # Share read/write/delete so the backend can keep appending to the log.
         $stream = [System.IO.File]::Open(
-            $BackendLogPath,
+            $Path,
             [System.IO.FileMode]::Open,
             [System.IO.FileAccess]::Read,
             ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
         )
 
-        if ($stream.Length -lt $LastLogLength) {
-            $script:LastLogLength = 0
+        $offset = [int64]0
+        if ($LogOffsets.ContainsKey($Path)) {
+            $offset = [int64]$LogOffsets[$Path]
+        }
+        if ($stream.Length -lt $offset) {
+            $offset = 0
         }
 
-        [void]$stream.Seek($LastLogLength, [System.IO.SeekOrigin]::Begin)
-
+        [void]$stream.Seek($offset, [System.IO.SeekOrigin]::Begin)
         $reader = [System.IO.StreamReader]::new(
             $stream,
             [System.Text.Encoding]::UTF8,
@@ -77,9 +80,8 @@ function Get-ChangedLogLines {
             4096,
             $true
         )
-
         $content = $reader.ReadToEnd()
-        $script:LastLogLength = $stream.Position
+        $LogOffsets[$Path] = $stream.Position
 
         if ([string]::IsNullOrEmpty($content)) {
             return @()
@@ -91,13 +93,8 @@ function Get-ChangedLogLines {
         )
     }
     finally {
-        if ($null -ne $reader) {
-            $reader.Dispose()
-        }
-
-        if ($null -ne $stream) {
-            $stream.Dispose()
-        }
+        if ($null -ne $reader) { $reader.Dispose() }
+        if ($null -ne $stream) { $stream.Dispose() }
     }
 }
 
@@ -105,7 +102,8 @@ Write-Host ''
 Write-Host 'CRAI Chat Pipeline Trace' -ForegroundColor Cyan
 Write-Host "Backend:       $BaseUrl"
 Write-Host "Elasticsearch: $ElasticsearchUrl"
-Write-Host "Backend log:   $BackendLogPath"
+Write-Host "Backend stdout: $BackendLogPath"
+Write-Host "Backend stderr: $BackendErrorLogPath"
 Write-Host ''
 
 $health = Get-HttpJson "$BaseUrl/health"
@@ -122,12 +120,11 @@ $initial = [ordered]@{
     workspace_counts = Get-WorkspaceCounts
 }
 
-if (-not (Test-Path -LiteralPath $BackendLogPath)) {
-    throw "Backend log file not found: $BackendLogPath. Check the CRAI runtime log location or pass -BackendLogPath."
+foreach ($path in @($BackendLogPath, $BackendErrorLogPath)) {
+    if (Test-Path -LiteralPath $path) {
+        $LogOffsets[$path] = (Get-Item -LiteralPath $path).Length
+    }
 }
-
-$LastLogLength = (Get-Item -LiteralPath $BackendLogPath).Length
-$LastLogWriteTime = (Get-Item -LiteralPath $BackendLogPath).LastWriteTimeUtc
 
 Write-Host 'Preflight snapshot collected.' -ForegroundColor Green
 Write-Host 'Now submit exactly ONE normal question in the CRAI UI.'
@@ -136,9 +133,10 @@ Write-Host 'Waiting for CRAI_CHAT_PERF completion record...' -ForegroundColor Ye
 Write-Host ''
 
 while ((Get-Date) -lt $Deadline -and -not $PerfLine) {
-    foreach ($line in (Get-ChangedLogLines)) {
+    foreach ($path in @($BackendLogPath, $BackendErrorLogPath)) {
+      foreach ($line in (Get-ChangedLogLines -Path $path)) {
         if ($RelevantLogLines.Count -lt 500 -and
-            $line -match 'CRAI_CHAT_PERF|Cognitive Workspace|Knowledge|Retrieval|Answer Gate|verification|generation|navigation') {
+            $line -match 'CRAI_CHAT_PERF|CRAI_CHAT_REVIEW|CRAI_CHAT_GATE|Cognitive Workspace|Knowledge|Retrieval|Answer Gate|verification|generation|navigation') {
             $RelevantLogLines.Add($line)
         }
         if ($line -match 'CRAI_CHAT_PERF\s+request_id=([^\s]+)') {
@@ -146,6 +144,7 @@ while ((Get-Date) -lt $Deadline -and -not $PerfLine) {
             $ParentExecutionId = $Matches[1]
             break
         }
+      }
     }
 
     $Samples.Add([ordered]@{
@@ -161,7 +160,22 @@ while ((Get-Date) -lt $Deadline -and -not $PerfLine) {
 Write-Progress -Activity 'Tracing CRAI chat pipeline' -Completed
 
 if (-not $PerfLine) {
-    throw "Timed out after $TimeoutSeconds seconds without a CRAI_CHAT_PERF record. Check the backend log path and whether the UI request completed."
+    New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
+    $failureReport = [ordered]@{
+        schema = 'crai-chat-pipeline-trace/v2'
+        status = 'timed_out_waiting_for_perf_record'
+        started_at = $StartedAt.ToString('o')
+        completed_at = (Get-Date).ToString('o')
+        backend_log_path = $BackendLogPath
+        backend_error_log_path = $BackendErrorLogPath
+        preflight = $initial
+        workspace_samples = @($Samples)
+        relevant_backend_log_lines = @($RelevantLogLines)
+        note = 'Both stdout and stderr were monitored. No CRAI_CHAT_PERF completion record was observed.'
+    }
+    $failurePath = Join-Path $OutputDirectory ('chat-trace-failure-{0}.json' -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    $failureReport | ConvertTo-Json -Depth 30 | Set-Content -LiteralPath $failurePath -Encoding UTF8
+    throw "Timed out after $TimeoutSeconds seconds without CRAI_CHAT_PERF. Diagnostic report: $failurePath"
 }
 
 Write-Host "Detected Parent Execution: $ParentExecutionId" -ForegroundColor Green
@@ -198,6 +212,7 @@ $report = [ordered]@{
     backend_url = $BaseUrl
     elasticsearch_url = $ElasticsearchUrl
     backend_log_path = $BackendLogPath
+    backend_error_log_path = $BackendErrorLogPath
     parent_execution_id = $ParentExecutionId
     performance_log = $PerfLine
     preflight = $initial
