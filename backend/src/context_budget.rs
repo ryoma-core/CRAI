@@ -3,6 +3,7 @@ use serde_json::{json, Value};
 
 const FALLBACK_CONTEXT_TOKENS: u64 = 8_192;
 const SAFETY_MARGIN_TOKENS: u64 = 128;
+const RUNTIME_METADATA_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 #[derive(Debug, Clone)]
 struct TrimRecord {
@@ -20,7 +21,12 @@ async fn runtime_context_size(
     if let Some(model_id) = model_id.filter(|value| !value.is_empty()) {
         url.query_pairs_mut().append_pair("model", model_id);
     }
-    let response = client.get(url).send().await.ok()?;
+    let response = client
+        .get(url)
+        .timeout(RUNTIME_METADATA_TIMEOUT)
+        .send()
+        .await
+        .ok()?;
     if !response.status().is_success() {
         return None;
     }
@@ -88,7 +94,8 @@ async fn estimate_prompt_tokens(
         request_payload["model"] = json!(model_id);
     }
     let response = client
-        .post(format!("{}/tokenize", runtime_url.trim_end_matches('/')))
+         .post(format!("{}/tokenize", runtime_url.trim_end_matches('/')))
+        .timeout(RUNTIME_METADATA_TIMEOUT)
         .json(&request_payload)
         .send()
         .await;
