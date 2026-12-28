@@ -7378,9 +7378,8 @@ async fn enforce_answer_gate(
     // A second pass on the primary model cannot repair a missing independent
     // reviewer. Avoid spending another full generation cycle when the gate
     // failed solely because reviewer identity or separation was not verified.
-    let reviewer_unavailable = initial_reason.contains("independent_reviewer_identity_or_runtime_not_verified")
-        || initial_reason.contains("independent_reviewer_identity_or_runtime_not_verified")
-        || initial_reason.contains("reviewer_identity_or_runtime_not_verified");
+    let reviewer_unavailable =
+        initial_reason.contains("independent_reviewer_identity_or_runtime_not_verified");
     if reviewer_unavailable {
         response["crai_answer_gate"] = json!({
             "status":"reviewer_unavailable",
