@@ -64,3 +64,21 @@ This work adds diagnostics and fail-closed runtime identity checks. It does not 
 that GPU offload, model throughput, service environment propagation, or Elasticsearch
 availability has been measured successfully until a fresh report and Backend startup log
 are collected on the target Windows machine.
+
+
+## Follow-up implementation (2026-12-29)
+
+The runtime and SQLite reports identified a separate configuration defect in Chat Retrieval:
+
+- Backend startup diagnostics read `CRAI_HYBRID_RETRIEVAL_ENABLED`, while the Chat request path read `CRAI_CHAT_HYBRID_RETRIEVAL_ENABLED`.
+- The request path treated an unset flag as disabled, so the existing Navigation fallback was used even though the deployment diagnostics did not reveal the effective Chat flag.
+- Both paths now use one resolver. The Chat-specific variable takes precedence, the legacy variable remains supported, and the default is enabled. ANN remains independently opt-in because it requires a compatible validated artifact.
+- Korean query translation no longer leases the Primary Runtime. It runs only against an explicitly configured reasoning endpoint with a distinct canonical origin, and a process-local semaphore bounds concurrent translation. Without that endpoint the optional translation fallback is skipped and the original retrieval results are preserved.
+- The runtime diagnostic script now reports both Chat/legacy retrieval flags and probes optional `CRAI-Reviewer` / `CRAI-Tester` Windows services.
+
+The following items remain deployment/runtime verification tasks, not source-code fixes:
+
+1. Reviewer and Tester require separate running Runtime endpoints and model files with distinct model IDs and SHA-256 fingerprints. The current workstation report showed ports 8083/8084 unavailable and no specialist URLs/models configured.
+2. Qwen4-35B-A3B is larger than the installed GPU VRAM. Keep the current CPU-MoE/offload policy until controlled benchmarks and llama.cpp startup telemetry justify a change; blindly removing CPU-MoE can make the model fail to load.
+3. Verify the Windows Backend startup log after rebuilding/restarting. It should report Hybrid Retrieval enabled and Elasticsearch Workspace enabled. Then inspect a new Retrieval Run for BM25 channel metrics and fallback reasons.
+4. No CI, local compilation, or runtime test is implied by these source changes. Run the Windows build/test sequence on the target workstation.
