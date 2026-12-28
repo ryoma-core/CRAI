@@ -103,6 +103,8 @@ Invoke-RestMethod http://127.0.0.1:9200
 |---|---|---|
 | Generation Runtime | `http://127.0.0.1:8081` | llama.cpp를 통한 Qwen4-35B-A3B (현재 워크스테이션 선택 모델) |
 | Embedding Runtime | `http://127.0.0.1:8082` | Qwen3-Embedding-0.6B |
+| Independent Reviewer Runtime | `http://127.0.0.1:8083` | 별도 llama.cpp Reviewer 모델 |
+| Independent Tester Runtime | `http://127.0.0.1:8084` | 별도 llama.cpp Tester 모델 |
 | Backend | `http://127.0.0.1:8080` | CRAI API |
 | Frontend Dev Server | `http://127.0.0.1:5173` | Vite 개발 UI |
 
