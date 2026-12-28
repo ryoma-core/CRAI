@@ -4817,16 +4817,12 @@ async fn probe_agent_runtime(
                 })
             }
             Err(error) => {
-                let router_error = router_response
-                    .err()
-                    .map(|error| error.to_string());
                 return json!({
                     "role":role,
                     "runtime_url":runtime_url,
                     "status":"unreachable",
                     "identity_verified":false,
-                    "error":error.to_string(),
-                    "router_error":router_error
+                    "error":error.to_string()
                 })
             }
         }
