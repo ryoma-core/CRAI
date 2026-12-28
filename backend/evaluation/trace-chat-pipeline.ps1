@@ -51,18 +51,54 @@ function Get-ChangedLogLines {
     if (-not (Test-Path -LiteralPath $BackendLogPath)) {
         return @()
     }
-    $item = Get-Item -LiteralPath $BackendLogPath
-    if ($null -eq $LastLogWriteTime -or $item.Length -lt $LastLogLength) {
-        $script:LastLogLength = 0
+
+    $stream = $null
+    $reader = $null
+
+    try {
+        # Share read/write/delete so the backend can keep appending to the log.
+        $stream = [System.IO.File]::Open(
+            $BackendLogPath,
+            [System.IO.FileMode]::Open,
+            [System.IO.FileAccess]::Read,
+            ([System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+        )
+
+        if ($stream.Length -lt $LastLogLength) {
+            $script:LastLogLength = 0
+        }
+
+        [void]$stream.Seek($LastLogLength, [System.IO.SeekOrigin]::Begin)
+
+        $reader = [System.IO.StreamReader]::new(
+            $stream,
+            [System.Text.Encoding]::UTF8,
+            $true,
+            4096,
+            $true
+        )
+
+        $content = $reader.ReadToEnd()
+        $script:LastLogLength = $stream.Position
+
+        if ([string]::IsNullOrEmpty($content)) {
+            return @()
+        }
+
+        return @(
+            $content -split '[\r\n]+' |
+                Where-Object { -not [string]::IsNullOrWhiteSpace($_) }
+        )
     }
-    $script:LastLogWriteTime = $item.LastWriteTimeUtc
-    $content = [System.IO.File]::ReadAllText($BackendLogPath)
-    if ($content.Length -le $LastLogLength) {
-        return @()
+    finally {
+        if ($null -ne $reader) {
+            $reader.Dispose()
+        }
+
+        if ($null -ne $stream) {
+            $stream.Dispose()
+        }
     }
-    $delta = $content.Substring([int]$LastLogLength)
-    $script:LastLogLength = $content.Length
-    return @($delta -split '[\r\n]+' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
 }
 
 Write-Host ''
