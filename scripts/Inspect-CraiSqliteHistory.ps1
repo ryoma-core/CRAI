@@ -104,7 +104,13 @@ def inspect(path, label):
             if raw:
                 try:
                     meta = json.loads(raw)
-                    item["metadata_summary"] = {k: meta.get(k) for k in ("schema", "strategy", "candidate_count", "final_candidate_count", "selected_count", "status", "fallback_reason", "retrieval_ms", "navigation_search_ms", "workspace_ms") if k in meta}
+                    channel_hits = meta.get("channel_hits") if isinstance(meta.get("channel_hits"), list) else []
+                    fallback_reasons = meta.get("fallback_reasons") if isinstance(meta.get("fallback_reasons"), list) else []
+                    item["metadata_summary"] = {k: meta.get(k) for k in ("schema", "strategy", "candidate_count", "knowledge_candidate_count", "final_candidate_count", "selected_count", "status", "fallback_reason", "retrieval_ms", "navigation_search_ms", "workspace_ms", "hybrid_retrieval", "archive_fallback") if k in meta}
+                    item["metadata_summary"]["channel_hit_count"] = len(channel_hits)
+                    item["metadata_summary"]["channel_metrics"] = meta.get("channel_metrics", [])
+                    item["metadata_summary"]["fallback_reasons"] = fallback_reasons
+                    item["metadata_summary"]["channel_hit_channels"] = sorted({str(hit.get("channel", "unknown")) for hit in channel_hits if isinstance(hit, dict)})
                 except Exception: item["metadata_parse_error"] = True
             result["latest_retrieval_runs"].append(item)
     result["latest_messages"] = []
