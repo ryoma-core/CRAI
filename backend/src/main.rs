@@ -4790,39 +4790,44 @@ async fn probe_agent_runtime(
     requested_model: String,
 ) -> Value {
     let base_url = runtime_url.trim_end_matches('/');
-    let router_response = client
-        .get(format!("{base_url}/models"))
-        .timeout(std::time::Duration::from_secs(5))
-        .send()
-        .await;
+    // Probe both supported model-list routes concurrently. The sequential fallback
+    // could add another full five-second timeout when a runtime did not expose
+    // the router-style endpoint, delaying every reviewer identity check.
+    let (router_response, openai_response) = tokio::join!(
+        client
+            .get(format!("{base_url}/models"))
+            .timeout(std::time::Duration::from_secs(5))
+            .send(),
+        client
+            .get(format!("{base_url}/v1/models"))
+            .timeout(std::time::Duration::from_secs(5))
+            .send()
+    );
     let (response, router_mode) = match router_response {
         Ok(response) if response.status().is_success() => (response, true),
-        _ => {
-            let response = client
-                .get(format!("{base_url}/v1/models"))
-                .timeout(std::time::Duration::from_secs(5))
-                .send()
-                .await;
-            match response {
-                Ok(response) if response.status().is_success() => (response, false),
-                Ok(response) => {
-                    return json!({
-                        "role":role,
-                        "runtime_url":runtime_url,
-                        "status":"http_error",
-                        "identity_verified":false,
-                        "http_status":response.status().as_u16()
-                    })
-                }
-                Err(error) => {
-                    return json!({
-                        "role":role,
-                        "runtime_url":runtime_url,
-                        "status":"unreachable",
-                        "identity_verified":false,
-                        "error":error.to_string()
-                    })
-                }
+        _ => match openai_response {
+            Ok(response) if response.status().is_success() => (response, false),
+            Ok(response) => {
+                return json!({
+                    "role":role,
+                    "runtime_url":runtime_url,
+                    "status":"http_error",
+                    "identity_verified":false,
+                    "http_status":response.status().as_u16()
+                })
+            }
+            Err(error) => {
+                let router_error = router_response
+                    .err()
+                    .map(|error| error.to_string());
+                return json!({
+                    "role":role,
+                    "runtime_url":runtime_url,
+                    "status":"unreachable",
+                    "identity_verified":false,
+                    "error":error.to_string(),
+                    "router_error":router_error
+                })
             }
         }
     };
