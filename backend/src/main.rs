@@ -670,10 +670,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let reasoning_runtime_configured = env::var("CRAI_REASONING_RUNTIME_URL")
         .ok()
         .is_some_and(|value| !value.trim().is_empty());
-    let hybrid_retrieval_enabled = env::var("CRAI_HYBRID_RETRIEVAL_ENABLED")
-        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
-    let ann_enabled = env::var("CRAI_KNOWLEDGE_ANN_ENABLED")
-        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    let hybrid_retrieval_enabled = env::var("CRAI_HYBRID_RETRIEVAL_ENABLED").is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    });
+    let ann_enabled = env::var("CRAI_KNOWLEDGE_ANN_ENABLED").is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    });
     println!(
         "CRAI Runtime configuration: primary_endpoint_configured=true, dedicated_reasoning_endpoint_configured={reasoning_runtime_configured}"
     );
