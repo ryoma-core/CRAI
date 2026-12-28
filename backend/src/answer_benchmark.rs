@@ -1266,6 +1266,15 @@ pub fn answer_gate_rejection_reason(response: &Value) -> Option<String> {
             .get("status")
             .and_then(Value::as_str)
             .unwrap_or("unavailable");
+        let truncated_claim_count = audit
+            .get("truncated_claim_count")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        if truncated_claim_count > 0 {
+            return Some(format!(
+                "knowledge_semantic_review_truncated:{truncated_claim_count}"
+            ));
+        }
         if claims.is_empty() {
             if status != "not_applicable_no_substantive_claims" {
                 return Some(format!("knowledge_semantic_review_has_no_claims:{status}"));
@@ -1455,6 +1464,26 @@ mod answer_gate_tests {
         assert!(answer_gate_rejection_reason(&response)
             .unwrap()
             .contains("independent_reviewer"));
+    }
+
+    #[test]
+    fn answer_gate_rejects_truncated_knowledge_claim_review() {
+        let response = json!({
+            "crai_grounding": {
+                "semantic_verification": {
+                    "status":"incomplete_review",
+                    "independent_from_primary":true,
+                    "total_claims":31,
+                    "truncated_claim_count":7,
+                    "claims":[{"verdict":"supported"}],
+                    "completeness":{"status":"complete"}
+                }
+            }
+        });
+        assert_eq!(
+            answer_gate_rejection_reason(&response).as_deref(),
+            Some("knowledge_semantic_review_truncated:7")
+        );
     }
 
     #[test]
