@@ -10851,7 +10851,10 @@ async fn chat(
                 .url()
                 .map(|url| url.as_str().to_string())
                 .unwrap_or_else(|| url.clone());
-            let details = format!("kind={transport_kind}; endpoint={endpoint}; source={error}");
+            let elapsed_ms = llm_request_started.elapsed().as_millis();
+            let details = format!(
+                "kind={transport_kind}; endpoint={endpoint}; elapsed_ms={elapsed_ms}; source={error}"
+            );
             eprintln!("CRAI Runtime transport failure: {details}");
             let lifecycle_event = hook_system::dispatch_engine_event(
                 &parent_execution_id,
@@ -10861,6 +10864,7 @@ async fn chat(
                     "failure_stage": "runtime_transport",
                     "transport_kind": transport_kind,
                     "endpoint": endpoint,
+                    "elapsed_ms": elapsed_ms,
                     "error": error.to_string()
                 }),
             );
@@ -10870,6 +10874,7 @@ async fn chat(
                     "error": "Failed to communicate with llama.cpp",
                     "transport_kind": transport_kind,
                     "endpoint": endpoint,
+                    "elapsed_ms": elapsed_ms,
                     "details": details,
                     "crai_hook_lifecycle": lifecycle_event
                 })),
