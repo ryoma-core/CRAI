@@ -9184,108 +9184,119 @@ async fn chat(
         chat_trace_navigation_search_ms +=
             navigation_search_started.elapsed().as_secs_f64() * 1000.0;
 
-        // Translation is a recall fallback, not a mandatory pre-retrieval LLM call.
-        // Keep the threshold conservative: a sparse result set triggers one
-        // translated search, while a healthy lexical result avoids the extra decode.
+        // Translation is optional and must never borrow the saturated Primary
+        // Runtime. It runs only against an explicitly configured, distinct
+        // reasoning endpoint and is serialized locally to bound auxiliary load.
         const KOREAN_TRANSLATION_FALLBACK_MIN_HITS: usize = 5;
         let korean_translation_enabled = std::env::var("CRAI_KOREAN_QUERY_TRANSLATION")
-            .map(|value| {
-                matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on"
-                )
-            })
+            .map(|value| parse_env_flag_value(&value))
             .unwrap_or(true);
         let contains_korean = query.chars().any(|character| {
             matches!(character as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF)
         });
+        let reasoning_runtime_url = std::env::var("CRAI_REASONING_RUNTIME_URL")
+            .ok()
+            .map(|value| value.trim().trim_end_matches('/').to_string())
+            .filter(|url| {
+                let candidate = agent_execution::canonical_runtime_identity(url);
+                candidate.is_some()
+                    && candidate != agent_execution::canonical_runtime_identity(&state.runtime_url)
+            });
         let mut translation_fallback_used = false;
-        if contains_korean
+        let translation_is_wanted = contains_korean
             && korean_translation_enabled
-            && ranked_chunk_refs.len() < KOREAN_TRANSLATION_FALLBACK_MIN_HITS
-        {
-            chat_trace_auxiliary_llm_calls = chat_trace_auxiliary_llm_calls.saturating_add(1);
-            let translation_started = std::time::Instant::now();
-            let translation_result = async {
-                let translation_lease = state
-                    .runtime_manager
-                    .lease_for_request(
-                        runtime_manager::RuntimeProfile::General,
-                        runtime_manager::RuntimeRequestClass::KnowledgeProcessing,
-                    )
-                    .await?;
-                translation_lease.ensure_admission_valid()?;
-                let translation_runtime_url = translation_lease.base_url().to_string();
-                let translation_model = translation_lease
-                    .model_id()
-                    .unwrap_or("default")
-                    .to_string();
-                let translated = evidence_reasoning::translate_korean_retrieval_query(
-                    &state.client,
-                    &translation_runtime_url,
-                    &translation_model,
-                    &query,
-                )
-                .await;
-                drop(translation_lease);
-                translated
-            }
-            .await;
-            chat_trace_translation_fallback_ms +=
-                translation_started.elapsed().as_secs_f64() * 1000.0;
-            eprintln!(
-                "CRAI chat stage: korean_query_translation_fallback_ms={} initial_hits={}",
-                translation_started.elapsed().as_millis(),
-                ranked_chunk_refs.len()
-            );
-            match translation_result {
-                Ok(translated) => {
-                    let translated_query = evidence_reasoning::combine_retrieval_queries(
-                        &translated,
+            && ranked_chunk_refs.len() < KOREAN_TRANSLATION_FALLBACK_MIN_HITS;
+        if translation_is_wanted {
+            if let Some(translation_runtime_url) = reasoning_runtime_url {
+                chat_trace_auxiliary_llm_calls = chat_trace_auxiliary_llm_calls.saturating_add(1);
+                let translation_started = std::time::Instant::now();
+                let translation_result = async {
+                    static KOREAN_TRANSLATION_ADMISSION: std::sync::OnceLock<tokio::sync::Semaphore> =
+                        std::sync::OnceLock::new();
+                    let _permit = KOREAN_TRANSLATION_ADMISSION
+                        .get_or_init(|| tokio::sync::Semaphore::new(1))
+                        .acquire()
+                        .await
+                        .map_err(|error| format!("Korean translation admission closed: {error}"))?;
+                    let translation_model = match std::env::var("CRAI_REASONING_MODEL")
+                        .ok()
+                        .map(|value| value.trim().to_string())
+                        .filter(|value| !value.is_empty())
+                    {
+                        Some(model) => model,
+                        None => discover_runtime_model_id(&state.client, &translation_runtime_url)
+                            .await
+                            .ok_or_else(|| {
+                                "dedicated reasoning runtime did not report a loaded model".to_string()
+                            })?,
+                    };
+                    evidence_reasoning::translate_korean_retrieval_query(
+                        &state.client,
+                        &translation_runtime_url,
+                        &translation_model,
                         &query,
-                    );
-                    match navigation::search_knowledge_chunk_refs(
-                        &state.agent_db,
-                        &state.knowledge_root,
-                        vec![translated_query],
-                        retrieval_top_k,
                     )
                     .await
-                    {
-                        Ok(translated_refs) => {
-                            // Reciprocal Rank Fusion combines rankings without
-                            // comparing incomparable native lexical scores.
-                            let mut fused = std::collections::HashMap::<String, f64>::new();
-                            for (rank, item) in ranked_chunk_refs.iter().enumerate() {
-                                *fused.entry(item.chunk_id.clone()).or_default() +=
-                                    1.0 / (60.0 + rank as f64 + 1.0);
-                            }
-                            for (rank, item) in translated_refs.iter().enumerate() {
-                                *fused.entry(item.chunk_id.clone()).or_default() +=
-                                    1.0 / (60.0 + rank as f64 + 1.0);
-                            }
-                            let mut merged = fused
-                                .into_iter()
-                                .map(|(chunk_id, score)| {
-                                    retriever::RankedChunkRef { chunk_id, score }
-                                })
-                                .collect::<Vec<_>>();
-                            merged.sort_by(|left, right| {
-                                right.score.total_cmp(&left.score)
-                                    .then_with(|| left.chunk_id.cmp(&right.chunk_id))
-                            });
-                            merged.truncate(retrieval_top_k);
-                            ranked_chunk_refs = merged;
-                            translation_fallback_used = true;
-                        }
-                        Err(error) => eprintln!(
-                            "Korean translation fallback retrieval failed; preserving original results: {error}"
-                        ),
-                    }
                 }
-                Err(error) => eprintln!(
-                    "Korean query translation unavailable; preserving original retrieval results: {error}"
-                ),
+                .await;
+                chat_trace_translation_fallback_ms +=
+                    translation_started.elapsed().as_secs_f64() * 1000.0;
+                eprintln!(
+                    "CRAI chat stage: korean_query_translation_fallback_ms={} initial_hits={}",
+                    translation_started.elapsed().as_millis(),
+                    ranked_chunk_refs.len()
+                );
+                match translation_result {
+                    Ok(translated) => {
+                        let translated_query = evidence_reasoning::combine_retrieval_queries(
+                            &translated,
+                            &query,
+                        );
+                        match navigation::search_knowledge_chunk_refs(
+                            &state.agent_db,
+                            &state.knowledge_root,
+                            vec![translated_query],
+                            retrieval_top_k,
+                        )
+                        .await
+                        {
+                            Ok(translated_refs) => {
+                                let mut fused = std::collections::HashMap::<String, f64>::new();
+                                for (rank, item) in ranked_chunk_refs.iter().enumerate() {
+                                    *fused.entry(item.chunk_id.clone()).or_default() +=
+                                        1.0 / (60.0 + rank as f64 + 1.0);
+                                }
+                                for (rank, item) in translated_refs.iter().enumerate() {
+                                    *fused.entry(item.chunk_id.clone()).or_default() +=
+                                        1.0 / (60.0 + rank as f64 + 1.0);
+                                }
+                                let mut merged = fused
+                                    .into_iter()
+                                    .map(|(chunk_id, score)| {
+                                        retriever::RankedChunkRef { chunk_id, score }
+                                    })
+                                    .collect::<Vec<_>>();
+                                merged.sort_by(|left, right| {
+                                    right.score.total_cmp(&left.score)
+                                        .then_with(|| left.chunk_id.cmp(&right.chunk_id))
+                                });
+                                merged.truncate(retrieval_top_k);
+                                ranked_chunk_refs = merged;
+                                translation_fallback_used = true;
+                            }
+                            Err(error) => eprintln!(
+                                "Korean translation fallback retrieval failed; preserving original results: {error}"
+                            ),
+                        }
+                    }
+                    Err(error) => eprintln!(
+                        "Korean query translation unavailable; preserving original retrieval results: {error}"
+                    ),
+                }
+            } else {
+                eprintln!(
+                    "CRAI_AUXILIARY_STAGE stage=korean_query_translation outcome=skipped reason=no_distinct_reasoning_runtime"
+                );
             }
         }
         eprintln!(
