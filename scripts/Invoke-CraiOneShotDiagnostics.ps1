@@ -14,7 +14,7 @@ if ($PSVersionTable.PSVersion -lt [Version]'5.1') { throw 'PowerShell 5.1 or lat
 function Get-EndpointSnapshot([string]$Name, [string]$Url) {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     try {
-        $response = Invoke-WebRequest -Uri $Url -Method Get -TimeoutSec 5 -UseBasicParsing
+        $response = Invoke-WebRequest -Uri $Url -Method Get -TimeoutSec 2 -UseBasicParsing
         $watch.Stop()
         return [pscustomobject]@{ name=$Name; url=$Url; reachable=$true; status_code=[int]$response.StatusCode; latency_ms=[Math]::Round($watch.Elapsed.TotalMilliseconds,2); error=$null }
     } catch {
@@ -83,6 +83,7 @@ Write-Host 'CRAI one-shot diagnostic capture' -ForegroundColor Cyan
 Write-Host "Duration: $DurationSeconds seconds. Start your normal CRAI usage now."
 Write-Host 'Do not run benchmarks or change service configuration during this capture.'
 Write-Host 'Prompt text and generated answers are NOT intentionally collected.'
+Write-Host 'Progress is printed every 10 seconds; endpoint probes have a 2-second timeout.'
 Write-Host ''
 
 $initialEndpoints = @(
@@ -93,6 +94,7 @@ $initialEndpoints = @(
 )
 $samples = [Collections.Generic.List[object]]::new()
 $watch = [Diagnostics.Stopwatch]::StartNew()
+$lastProgress = 0
 while ($watch.Elapsed.TotalSeconds -lt $DurationSeconds) {
     $sampleTime = (Get-Date).ToUniversalTime().ToString('o')
     $samples.Add([pscustomobject]@{
@@ -102,7 +104,12 @@ while ($watch.Elapsed.TotalSeconds -lt $DurationSeconds) {
         backend_health=(Get-EndpointSnapshot 'backend_health' ($BackendUrl.TrimEnd('/')+'/health'))
         generation_props=(Get-EndpointSnapshot 'generation_props' ($GenerationRuntimeUrl.TrimEnd('/')+'/props'))
     })
-    $remaining = $DurationSeconds - [int]$watch.Elapsed.TotalSeconds
+    $elapsed = [int]$watch.Elapsed.TotalSeconds
+    if (($elapsed - $lastProgress) -ge 10) {
+        Write-Host ("Capture progress: {0}/{1}s, samples={2}" -f [Math]::Min($elapsed,$DurationSeconds),$DurationSeconds,$samples.Count)
+        $lastProgress = $elapsed
+    }
+    $remaining = $DurationSeconds - $elapsed
     if ($remaining -gt 0) { Start-Sleep -Seconds ([Math]::Min($SampleIntervalSeconds,$remaining)) }
 }
 $watch.Stop()
