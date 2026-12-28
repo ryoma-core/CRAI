@@ -7374,6 +7374,23 @@ async fn enforce_answer_gate(
         });
         return;
     };
+
+    // A second pass on the primary model cannot repair a missing independent
+    // reviewer. Avoid spending another full generation cycle when the gate
+    // failed solely because reviewer identity or separation was not verified.
+    let reviewer_unavailable = initial_reason.contains("independent_reviewer_identity_or_runtime_not_verified")
+        || initial_reason.contains("independent_reviewer_identity_or_runtime_not_verified")
+        || initial_reason.contains("reviewer_identity_or_runtime_not_verified");
+    if reviewer_unavailable {
+        response["crai_answer_gate"] = json!({
+            "status":"reviewer_unavailable",
+            "retry_attempted":false,
+            "rejection_reason":initial_reason,
+            "policy":"do_not_regenerate_without_independent_reviewer"
+        });
+        return;
+    }
+
     let initial_missing_knowledge_claims = extract_missing_knowledge_claims(response);
 
     let original_answer = response
