@@ -173,6 +173,11 @@ try {
         ContextSize = $ContextSize
         GpuLayers = $GpuLayers
         PrimaryModel = $PrimaryModelPath
+        ModelSha256 = [ordered]@{
+            Primary = $primaryHash.ToLowerInvariant()
+            Reviewer = $reviewerHash.ToLowerInvariant()
+            Tester = $testerHash.ToLowerInvariant()
+        }
         Runtimes = @($started | ForEach-Object {
             [pscustomobject]@{
                 Role = $_.Role
