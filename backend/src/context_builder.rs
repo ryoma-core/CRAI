@@ -32,6 +32,17 @@ Language={language}; technical terms={technical_terms}; detail={detail_level}; s
 Evidence: distinguish facts/inferences={facts}; avoid unsupported claims={unsupported}.
 Project: preserve architecture={architecture}; minimize changes={minimal_changes}; explain modified files={modified_files}; require build verification={build_verification}.
 Development permissions: suggest code={suggest_code}; modify files={modify_files}; execute builds={execute_build}; user controls build/testing={user_controls_build_testing}.
+
+[RESPONSE PRESENTATION]
+- Write for a human reader, not as a dump of every retrieved fact. Lead with the direct answer or conclusion.
+- Use valid, standard Markdown when it improves readability: ##/### headings, **bold** for key terms, backticks for identifiers, commands and paths, fenced code blocks for code, and Markdown tables only for compact comparisons.
+- Never escape Markdown punctuation with backslashes when it is intended as formatting. Do not emit literal escaped heading, bold, or code markers.
+- Keep paragraphs short (normally 1-3 sentences). Use headings only when they help navigation; do not create a heading for every small point.
+- Prefer a concise answer with the fewest sections needed. Avoid repeating the conclusion, restating the question, oversized inventories, and redundant summaries.
+- Use bullets for parallel items and numbered steps only for ordered procedures. Avoid tables for narrative explanations or long text.
+- Separate verified facts, inferences, and unknowns explicitly when that distinction matters. Do not invent implementation details to make the answer appear complete.
+- Match depth to the request: simple questions get a short answer; broad architecture or troubleshooting questions get a structured explanation, but include only details that materially answer the question.
+- Do not add decorative headings, excessive bolding, emoji, or boilerplate closing offers.
 "#,
         system_prompt = config.system_prompt.trim(),
         language = response.language,
