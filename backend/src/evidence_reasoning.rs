@@ -426,7 +426,13 @@ pub async fn analyze_intent(
     .await
     {
         Ok(value) => value,
-        Err(error) => return fallback(error),
+        Err(error) => {
+            eprintln!(
+                "CRAI_AUXILIARY_STAGE stage=intent_analysis outcome=fallback reason={}",
+                error
+            );
+            return fallback(error);
+        }
     };
     let Some(intent) = parsed.get("intent").and_then(Value::as_str) else {
         return fallback("model intent field is missing".into());
@@ -530,7 +536,13 @@ pub async fn select_evidence(
     .await
     {
         Ok(value) => value,
-        Err(error) => return fallback(error),
+        Err(error) => {
+            eprintln!(
+                "CRAI_AUXILIARY_STAGE stage=evidence_selection outcome=fallback reason={}",
+                error
+            );
+            return fallback(error);
+        }
     };
     let allowed = candidates
         .iter()
