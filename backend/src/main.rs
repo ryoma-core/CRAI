@@ -711,8 +711,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         // Runtime process startup and model registration can race Backend startup.
         // Retry briefly instead of permanently pinning an empty model identity.
         for attempt in 1..=6 {
-            if let Some(model_id) =
-                discover_runtime_model_id(&discovery_client, &runtime_url).await
+            if let Some(model_id) = discover_runtime_model_id(&discovery_client, &runtime_url).await
             {
                 discovered = Some(model_id);
                 break;
