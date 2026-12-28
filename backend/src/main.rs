@@ -9744,6 +9744,10 @@ async fn chat(
             "top_k": retrieval_top_k,
             "per_query_fusion_limit": retrieval_top_k.saturating_mul(4),
             "per_query_channel_candidate_limit": retrieval_top_k.saturating_mul(16),
+            "retrieval_configuration": {
+                "hybrid_retrieval_enabled": hybrid_retrieval_enabled,
+                "ann_enabled": ann_enabled
+            },
             "channels": {
                 "sqlite_item_navigation": { "enabled": true, "score_semantics": "classified Item path candidate + on-demand Chunk lexical match" },
                 "bm25_artifact": { "enabled": false, "reason": "offline evaluation only; not used by Navigation runtime" },
@@ -9763,6 +9767,7 @@ async fn chat(
                 }
             },
             "channel_hits": retrieval_trace.channel_hits,
+            "channel_metrics": retrieval_trace.channel_metrics,
             "fallback_reasons": retrieval_trace.fallback_reasons,
             "archive_fallback": {
                 "attempted": archive_fallback_attempted,
