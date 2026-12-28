@@ -117,7 +117,13 @@ impl WorkspaceManager {
         let endpoint = env::var("CRAI_ELASTICSEARCH_URL")
             .ok()
             .map(|value| value.trim().trim_end_matches('/').to_string())
-            .filter(|value| !value.is_empty());
+            .filter(|value| !value.is_empty())
+            .or_else(|| {
+                // Match the Windows CRAI launcher default. Service processes do
+                // not necessarily inherit the interactive shell environment,
+                // so an unset variable must not silently disable the workspace.
+                cfg!(windows).then(|| "http://127.0.0.1:9200".to_string())
+            });
         if let Some(value) = endpoint.as_deref() {
             if !(value.starts_with("http://") || value.starts_with("https://")) {
                 return Err("CRAI_ELASTICSEARCH_URL must use http:// or https://".into());
