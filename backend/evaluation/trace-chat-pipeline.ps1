@@ -3,6 +3,7 @@ param(
     [string]$BaseUrl = 'http://127.0.0.1:8080',
     [string]$ElasticsearchUrl = 'http://127.0.0.1:9200',
     [string]$BackendLogPath = 'D:\RYOMA-AI\runtime\crai-backend.log',
+    [string]$BackendErrorLogPath = 'D:\RYOMA-AI\runtime\crai-backend-error.log',
     [ValidateRange(30,1800)][int]$TimeoutSeconds = 900,
     [ValidateRange(1,10)][int]$SampleIntervalSeconds = 2,
     [string]$OutputDirectory = 'D:\RYOMA-AI\runtime\chat-traces'
