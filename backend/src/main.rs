@@ -10811,6 +10811,7 @@ async fn chat(
     let response = state
         .chat_client
         .post(&url)
+        .timeout(Duration::from_secs(300))
         .json(&payload)
         .send()
         .await
@@ -11031,6 +11032,8 @@ async fn chat(
     // A runtime length stop is not a completed answer. Continue internally
     // with the accumulated assistant text and a fresh context-aware allowance;
     // never ask the user to approve or tune a token count.
+    const MAX_CONTINUATION_ROUNDS: u32 = 12;
+    const CONTINUATION_MAX_TOKENS: u64 = 2_048;
     let mut continuation_rounds = 0_u32;
     let mut continuation_stop_reason = "not_required".to_string();
     let mut accumulated_content = body
@@ -11042,7 +11045,7 @@ async fn chat(
         .pointer("/choices/0/finish_reason")
         .and_then(Value::as_str)
         == Some("length")
-        && continuation_rounds < 256
+        && continuation_rounds < MAX_CONTINUATION_ROUNDS
     {
         continuation_rounds += 1;
         let mut continuation_payload = payload.clone();
@@ -11072,7 +11075,7 @@ async fn chat(
             state.client.clone(),
             chat_runtime_url.clone(),
             &mut continuation_payload,
-            u64::MAX,
+            CONTINUATION_MAX_TOKENS,
         )
         .await;
         if continuation_budget
@@ -11086,6 +11089,7 @@ async fn chat(
         let continuation_response = match state
             .chat_client
             .post(&url)
+            .timeout(Duration::from_secs(180))
             .json(&continuation_payload)
             .send()
             .await
@@ -11157,7 +11161,9 @@ async fn chat(
         .and_then(Value::as_str)
         == Some("length")
     {
-        if continuation_rounds >= 256 && continuation_stop_reason == "continued" {
+        if continuation_rounds >= MAX_CONTINUATION_ROUNDS
+            && continuation_stop_reason == "continued"
+        {
             continuation_stop_reason = "max_rounds_reached".into();
         }
         let lifecycle_event = hook_system::dispatch_engine_event(
