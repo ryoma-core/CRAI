@@ -5,9 +5,30 @@ param(
     [string]$OutputPath = ''
 )
 $ErrorActionPreference = 'Stop'
-$python = Get-Command python -ErrorAction SilentlyContinue
-if (-not $python) { $python = Get-Command py -ErrorAction SilentlyContinue }
-if (-not $python) { throw 'Python 3 with the standard sqlite3 module is required.' }
+# Windows may resolve the Microsoft Store execution alias before a real Python
+# installation. Probe every discovered interpreter and select one that can import
+# sqlite3; never treat the WindowsApps stub as a usable Python runtime.
+$pythonCandidates = @()
+foreach ($command in @(Get-Command python -All -ErrorAction SilentlyContinue)) {
+    if ($command.Source -and $command.Source -notmatch '\\Microsoft\\WindowsApps\\') {
+        $pythonCandidates += [pscustomobject]@{ Executable = $command.Source; Prefix = @() }
+    }
+}
+foreach ($command in @(Get-Command py -All -ErrorAction SilentlyContinue)) {
+    if ($command.Source) {
+        $pythonCandidates += [pscustomobject]@{ Executable = $command.Source; Prefix = @('-3') }
+    }
+}
+$python = $null
+foreach ($candidate in $pythonCandidates) {
+    try {
+        & $candidate.Executable @($candidate.Prefix) -B -c 'import sqlite3, sys; print(sys.version)' *> $null
+        if ($LASTEXITCODE -eq 0) { $python = $candidate; break }
+    } catch { }
+}
+if (-not $python) {
+    throw 'No usable Python 3 interpreter with the standard sqlite3 module was found. Checked installed Python commands and the Python launcher.'
+}
 $data = Join-Path $CraiHome 'Data'
 $userDb = Join-Path $data 'crai_user.db'
 $agentDb = Join-Path $data 'crai_agent.db'
@@ -119,8 +140,7 @@ print(json.dumps(report, ensure_ascii=False, indent=2))
 $tempScript = Join-Path ([IO.Path]::GetTempPath()) ("crai-sqlite-inspect-{0}.py" -f [guid]::NewGuid().ToString('N'))
 try {
     Set-Content -LiteralPath $tempScript -Value $pythonSource -Encoding UTF8
-    if ($python.Name -eq 'py.exe') { & $python.Source -3 -B $tempScript $userDb $agentDb $OutputPath }
-    else { & $python.Source -B $tempScript $userDb $agentDb $OutputPath }
+    & $python.Executable @($python.Prefix) -B $tempScript $userDb $agentDb $OutputPath
     if ($LASTEXITCODE -ne 0) { throw "SQLite inspection failed (exit code $LASTEXITCODE)." }
 } finally {
     Remove-Item -LiteralPath $tempScript -Force -ErrorAction SilentlyContinue
