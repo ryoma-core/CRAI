@@ -8773,16 +8773,13 @@ async fn chat(
             query_plan.decomposed,
         );
         let intent_analysis_started = std::time::Instant::now();
-        let reasoning_runtime_url = reasoning_runtime_override
-            .as_deref()
-            .filter(|url| {
-                (url.starts_with("http://") || url.starts_with("https://"))
-                    && !url.chars().any(char::is_whitespace)
-            });
+        let reasoning_runtime_url = reasoning_runtime_override.as_deref().filter(|url| {
+            (url.starts_with("http://") || url.starts_with("https://"))
+                && !url.chars().any(char::is_whitespace)
+        });
         let llm_intent_analysis = if needs_llm_intent_analysis {
             if let Some(reasoning_runtime_url) = reasoning_runtime_url {
-                chat_trace_auxiliary_llm_calls =
-                    chat_trace_auxiliary_llm_calls.saturating_add(1);
+                chat_trace_auxiliary_llm_calls = chat_trace_auxiliary_llm_calls.saturating_add(1);
                 let reasoning_model = reasoning_model_override
                     .clone()
                     .unwrap_or_else(|| "default".to_string());
@@ -9927,8 +9924,7 @@ async fn chat(
         let evidence_selection_started = std::time::Instant::now();
         let mut evidence_selection = if should_select_evidence && chunks.len() > 1 {
             if let Some(reasoning_runtime_url) = reasoning_runtime_url {
-                chat_trace_auxiliary_llm_calls =
-                    chat_trace_auxiliary_llm_calls.saturating_add(1);
+                chat_trace_auxiliary_llm_calls = chat_trace_auxiliary_llm_calls.saturating_add(1);
                 let reasoning_model = reasoning_model_override
                     .clone()
                     .unwrap_or_else(|| "default".to_string());
@@ -10228,18 +10224,21 @@ async fn chat(
                                         if follow_up_evidence_added > 0 {
                                             retrieval_candidate_count = retrieval_candidate_count
                                                 .saturating_add(follow_up_evidence_added);
-                                            if let Some(reasoning_runtime_url) = reasoning_runtime_url {
+                                            if let Some(reasoning_runtime_url) =
+                                                reasoning_runtime_url
+                                            {
                                                 let reasoning_model = reasoning_model_override
                                                     .clone()
                                                     .unwrap_or_else(|| "default".to_string());
-                                                evidence_selection = evidence_reasoning::select_evidence(
-                                                    &state.client,
-                                                    reasoning_runtime_url,
-                                                    &reasoning_model,
-                                                    &retrieval_query,
-                                                    &chunks,
-                                                )
-                                                .await;
+                                                evidence_selection =
+                                                    evidence_reasoning::select_evidence(
+                                                        &state.client,
+                                                        reasoning_runtime_url,
+                                                        &reasoning_model,
+                                                        &retrieval_query,
+                                                        &chunks,
+                                                    )
+                                                    .await;
                                             } else {
                                                 eprintln!("CRAI_AUXILIARY_STAGE stage=evidence_reselection outcome=skipped reason=no_dedicated_reasoning_runtime");
                                                 evidence_selection.needs_more_evidence = false;
