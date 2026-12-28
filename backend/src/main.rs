@@ -7393,8 +7393,22 @@ async fn enforce_answer_gate(
     // A second pass on the primary model cannot repair a missing independent
     // reviewer. Avoid spending another full generation cycle when the gate
     // failed solely because reviewer identity or separation was not verified.
-    let reviewer_unavailable =
-        initial_reason.contains("independent_reviewer_identity_or_runtime_not_verified");
+    let semantic_review = response.pointer("/crai_grounding/semantic_verification");
+    let semantic_review_status = semantic_review
+        .and_then(|review| review.get("status"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let reviewer_independence_unverified = semantic_review
+        .and_then(|review| review.get("independent_from_primary"))
+        .and_then(Value::as_bool)
+        == Some(false);
+    let reviewer_unavailable = initial_reason
+        .contains("independent_reviewer_identity_or_runtime_not_verified")
+        || reviewer_independence_unverified
+        || matches!(
+            semantic_review_status,
+            "reviewer_not_independent" | "reviewer_model_identity_unverified"
+        );
     if reviewer_unavailable {
         response["crai_answer_gate"] = json!({
             "status":"reviewer_unavailable",
