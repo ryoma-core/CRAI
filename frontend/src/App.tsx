@@ -1,6 +1,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 import './App.css'
+import MarkdownContent from './MarkdownContent'
 import './RedlineTheme.css'
 import RavenCompanion from './RavenCompanion'
 import KnowledgeRefreshSchedules from './KnowledgeRefreshSchedules'
@@ -2713,8 +2714,10 @@ ${fileContext}`
                       <time>{message.time}</time>
                     </div>
 
-                    <div className="message-content">
-                      {message.content}
+                    <div className={`message-content ${message.role === 'assistant' ? 'assistant-markdown' : 'user-plain-text'}`}>
+                      {message.role === 'assistant'
+                        ? <MarkdownContent content={message.content} />
+                        : message.content}
                     </div>
                     {message.projectEvidence && (
                       <section className="project-evidence-panel" aria-label="프로젝트 근거 상태">
