@@ -30,6 +30,27 @@ if ($env:CRAI_AGENT_REVIEWER_URL -ne $reviewer.Url -or $env:CRAI_AGENT_REVIEWER_
     $env:CRAI_AGENT_TESTER_URL -ne $tester.Url -or $env:CRAI_AGENT_TESTER_MODEL -ne $tester.Model) {
     throw 'Current process environment does not match the independent runtime manifest. Restart CRAI Backend from the launcher session.'
 }
+if ($env:CRAI_AGENT_CITATION_REVIEWER_URL -ne $reviewer.Url -or $env:CRAI_AGENT_CITATION_REVIEWER_MODEL -ne $reviewer.Model -or
+    $env:CRAI_AGENT_CITATION_REVIEWER_MODEL_SHA256 -ne $env:CRAI_AGENT_REVIEWER_MODEL_SHA256) {
+    throw 'Citation Reviewer must resolve to the same verified independent Reviewer endpoint, alias, and weight fingerprint.'
+}
+if (-not $manifest.ModelSha256 -or
+    $manifest.ModelSha256.Primary -ne $env:CRAI_MODEL_SHA256 -or
+    $manifest.ModelSha256.Reviewer -ne $env:CRAI_AGENT_REVIEWER_MODEL_SHA256 -or
+    $manifest.ModelSha256.Tester -ne $env:CRAI_AGENT_TESTER_MODEL_SHA256) {
+    throw 'Runtime manifest fingerprints do not match the active process environment.'
+}
+foreach ($entry in @(
+    [pscustomobject]@{ Role='Primary'; Path=[string]$manifest.PrimaryModel; Expected=[string]$manifest.ModelSha256.Primary },
+    [pscustomobject]@{ Role='Reviewer'; Path=[string]$reviewer.ModelPath; Expected=[string]$manifest.ModelSha256.Reviewer },
+    [pscustomobject]@{ Role='Tester'; Path=[string]$tester.ModelPath; Expected=[string]$manifest.ModelSha256.Tester }
+)) {
+    if (-not (Test-Path -LiteralPath $entry.Path -PathType Leaf)) { throw "$($entry.Role) model file is missing: $($entry.Path)" }
+    $actual = (Get-FileHash -LiteralPath $entry.Path -Algorithm SHA256).Hash
+    if (-not [string]::Equals($actual, $entry.Expected, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "$($entry.Role) model file SHA-256 no longer matches the runtime manifest. Restart the runtimes after reviewing the model files."
+    }
+}
 
 $steps = [Collections.Generic.List[object]]::new()
 $failure = $null
