@@ -8795,6 +8795,7 @@ async fn chat(
                 )
                 .await
             } else {
+                eprintln!("CRAI_AUXILIARY_STAGE stage=intent_analysis outcome=skipped reason=no_dedicated_reasoning_runtime");
                 evidence_reasoning::IntentAnalysis {
                     intent: deterministic_intent.to_string(),
                     subquestions: Vec::new(),
@@ -9940,6 +9941,7 @@ async fn chat(
                 )
                 .await
             } else {
+                eprintln!("CRAI_AUXILIARY_STAGE stage=evidence_selection outcome=skipped reason=no_dedicated_reasoning_runtime");
                 evidence_reasoning::EvidenceSelection {
                     selected_chunk_ids: chunks
                         .iter()
@@ -10226,39 +10228,22 @@ async fn chat(
                                         if follow_up_evidence_added > 0 {
                                             retrieval_candidate_count = retrieval_candidate_count
                                                 .saturating_add(follow_up_evidence_added);
-                                            match state
-                                                .runtime_manager
-                                                .lease_for_request(
-                                                    runtime_manager::RuntimeProfile::General,
-                                                    runtime_manager::RuntimeRequestClass::KnowledgeProcessing,
+                                            if let Some(reasoning_runtime_url) = reasoning_runtime_url {
+                                                let reasoning_model = reasoning_model_override
+                                                    .clone()
+                                                    .unwrap_or_else(|| "default".to_string());
+                                                evidence_selection = evidence_reasoning::select_evidence(
+                                                    &state.client,
+                                                    reasoning_runtime_url,
+                                                    &reasoning_model,
+                                                    &retrieval_query,
+                                                    &chunks,
                                                 )
-                                                .await
-                                            {
-                                                Ok(lease) => {
-                                                    let reasoning_runtime_url = reasoning_runtime_override
-                                                        .as_deref()
-                                                        .unwrap_or_else(|| lease.base_url())
-                                                        .to_string();
-                                                    let reasoning_model = reasoning_model_override
-                                                        .clone()
-                                                        .or_else(|| lease.model_id().map(str::to_owned))
-                                                        .unwrap_or_else(|| "default".to_string());
-                                                    let updated_selection = evidence_reasoning::select_evidence(
-                                                        &state.client,
-                                                        &reasoning_runtime_url,
-                                                        &reasoning_model,
-                                                        &retrieval_query,
-                                                        &chunks,
-                                                    )
-                                                    .await;
-                                                    drop(lease);
-                                                    evidence_selection = updated_selection;
-                                                }
-                                                Err(error) => {
-                                                    eprintln!("Follow-up Evidence re-selection unavailable; stopping bounded retrieval: {error}");
-                                                    evidence_selection.needs_more_evidence = false;
-                                                    evidence_selection.follow_up_queries.clear();
-                                                }
+                                                .await;
+                                            } else {
+                                                eprintln!("CRAI_AUXILIARY_STAGE stage=evidence_reselection outcome=skipped reason=no_dedicated_reasoning_runtime");
+                                                evidence_selection.needs_more_evidence = false;
+                                                evidence_selection.follow_up_queries.clear();
                                             }
                                         }
                                     }
