@@ -222,7 +222,9 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
     let reasoning_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let reasoning_runtime_url = format!("http://{}", reasoning_listener.local_addr().unwrap());
     let reasoning_server = tokio::spawn(async move {
-        axum::serve(reasoning_listener, reasoning_runtime).await.unwrap();
+        axum::serve(reasoning_listener, reasoning_runtime)
+            .await
+            .unwrap();
     });
     let previous_reasoning_runtime_url = std::env::var("CRAI_REASONING_RUNTIME_URL").ok();
     let previous_reasoning_model = std::env::var("CRAI_REASONING_MODEL").ok();
