@@ -182,6 +182,7 @@ try {
             [pscustomobject]@{
                 Role = $_.Role
                 Url = "http://127.0.0.1:$($_.Port)"
+                Port = $_.Port
                 Model = $_.Alias
                 ModelPath = $_.Model
                 ProcessId = $_.ProcessId
