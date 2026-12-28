@@ -26,6 +26,13 @@ fn endpoint_origin(value: &str) -> Option<(String, String, u16)> {
     Some((scheme, normalized_host, url.port_or_known_default()?))
 }
 
+fn same_runtime_origin(left: &str, right: &str) -> bool {
+    matches!(
+        (endpoint_origin(left), endpoint_origin(right)),
+        (Some(left), Some(right)) if left == right
+    )
+}
+
 fn primary_runtime_endpoint() -> String {
     std::env::var("CRAI_RUNTIME_URL")
         .ok()
@@ -35,11 +42,12 @@ fn primary_runtime_endpoint() -> String {
 
 fn dedicated_runtime_error(runtime_url: &str) -> Option<String> {
     let primary = primary_runtime_endpoint();
-    match (endpoint_origin(runtime_url), endpoint_origin(&primary)) {
-        (Some(auxiliary), Some(primary_origin)) if auxiliary == primary_origin => Some(format!(
+    if same_runtime_origin(runtime_url, &primary) {
+        Some(format!(
             "auxiliary reasoning endpoint shares the Primary Runtime origin ({primary}); configure a separate llama-server endpoint"
-        )),
-        _ => None,
+        ))
+    } else {
+        None
     }
 }
 
@@ -636,14 +644,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn auxiliary_runtime_rejects_primary_endpoint_aliases() {
-        std::env::remove_var("CRAI_RUNTIME_URL");
-        assert!(dedicated_runtime_error("http://localhost:8081/").is_some());
-        assert!(dedicated_runtime_error("http://127.0.0.1:8081").is_some());
-        assert!(dedicated_runtime_error("http://127.0.0.1:8083").is_none());
-        std::env::set_var("CRAI_RUNTIME_URL", "http://localhost:9000");
-        assert!(dedicated_runtime_error("http://127.0.0.1:9000").is_some());
-        std::env::remove_var("CRAI_RUNTIME_URL");
+    fn auxiliary_runtime_endpoint_identity_normalizes_loopback_aliases() {
+        assert!(same_runtime_origin(
+            "http://localhost:8081/",
+            "http://127.0.0.1:8081"
+        ));
+        assert!(same_runtime_origin(
+            "http://[::1]:8081",
+            "http://localhost:8081"
+        ));
+        assert!(!same_runtime_origin(
+            "http://127.0.0.1:8083",
+            "http://127.0.0.1:8081"
+        ));
+        assert!(!same_runtime_origin(
+            "https://127.0.0.1:8081",
+            "http://127.0.0.1:8081"
+        ));
     }
 
     #[test]
