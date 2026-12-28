@@ -11529,6 +11529,18 @@ async fn chat(
     semantic_future.await;
     chat_trace_semantic_verification_ms =
         semantic_verification_started.elapsed().as_secs_f64() * 1000.0;
+    let semantic_audit = body.pointer("/crai_grounding/semantic_verification");
+    eprintln!(
+        "CRAI_CHAT_REVIEW request_id={} stage=semantic_complete status={} independent={} reviewer_model={} reviewer_runtime={} reviewer_calls={} reviewer_http_ms={:.2} elapsed_ms={:.2}",
+        parent_execution_id,
+        semantic_audit.and_then(|value| value.get("status")).and_then(Value::as_str).unwrap_or("missing"),
+        semantic_audit.and_then(|value| value.get("independent_from_primary")).and_then(Value::as_bool).map(|value| value.to_string()).unwrap_or_else(|| "unknown".into()),
+        semantic_audit.and_then(|value| value.get("reviewer_model")).and_then(Value::as_str).unwrap_or("unknown"),
+        semantic_audit.and_then(|value| value.get("reviewer_runtime")).and_then(Value::as_str).unwrap_or("unknown"),
+        chat_trace_reviewer_calls,
+        chat_trace_reviewer_http_ms,
+        chat_trace_semantic_verification_ms
+    );
     let answer_gate_started = std::time::Instant::now();
     let answer_gate_future = enforce_answer_gate(
         state.clone(),
@@ -11551,6 +11563,24 @@ async fn chat(
     answer_gate_future.await;
     chat_trace_answer_gate_ms = answer_gate_started.elapsed().as_secs_f64() * 1000.0;
     chat_trace_verification_ms = verification_started.elapsed().as_secs_f64() * 1000.0;
+    let gate_reason = answer_benchmark::answer_gate_rejection_reason(&body);
+    let gate_audit = body.pointer("/crai_grounding/semantic_verification");
+    let gate_result = body.pointer("/crai_answer_gate");
+    eprintln!(
+        "CRAI_CHAT_GATE request_id={} status={} rejection_reason={} reviewer_status={} reviewer_independent={} reviewer_calls={} reviewer_http_ms={:.2} semantic_ms={:.2} gate_ms={:.2} retry_attempted={} retry_calls={} retry_ms={:.2}",
+        parent_execution_id,
+        gate_result.and_then(|value| value.get("status")).and_then(Value::as_str).unwrap_or("not_set"),
+        gate_reason.as_deref().unwrap_or("none"),
+        gate_audit.and_then(|value| value.get("status")).and_then(Value::as_str).unwrap_or("missing"),
+        gate_audit.and_then(|value| value.get("independent_from_primary")).and_then(Value::as_bool).map(|value| value.to_string()).unwrap_or_else(|| "unknown".into()),
+        chat_trace_reviewer_calls,
+        chat_trace_reviewer_http_ms,
+        chat_trace_semantic_verification_ms,
+        chat_trace_answer_gate_ms,
+        gate_result.and_then(|value| value.get("retry_attempted")).and_then(Value::as_bool).map(|value| value.to_string()).unwrap_or_else(|| "unknown".into()),
+        chat_trace_answer_gate_retry_calls,
+        chat_trace_answer_gate_retry_ms
+    );
 
     // Keep the final synthesis and its validated provenance links in the
     // execution-scoped workspace. SQLite conversation/message records remain
