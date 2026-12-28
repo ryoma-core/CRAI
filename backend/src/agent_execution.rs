@@ -9425,7 +9425,23 @@ pub(crate) fn canonical_runtime_identity(value: &str) -> Option<String> {
     {
         return None;
     }
-    Some(url.as_str().trim_end_matches('/').to_string())
+    let scheme = url.scheme().to_ascii_lowercase();
+    let host = url.host_str()?.trim_matches(['[', ']']).to_ascii_lowercase();
+    let host = if matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1") {
+        "loopback".to_string()
+    } else {
+        host
+    };
+    let host = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host
+    };
+    let port = url.port_or_known_default()?;
+    // Independence is a process/endpoint boundary, not a URL path boundary.
+    // Different reverse-proxy paths on the same origin are not accepted as
+    // proof of separate inference capacity.
+    Some(format!("{scheme}://{host}:{port}"))
 }
 
 pub(crate) fn runtime_identities_are_independent(
@@ -18928,6 +18944,14 @@ mod tests {
         assert_ne!(
             canonical_runtime_identity("http://example.com:8081"),
             canonical_runtime_identity("http://example.com:8082")
+        );
+        assert_eq!(
+            canonical_runtime_identity("http://localhost:8081/reviewer"),
+            canonical_runtime_identity("http://127.0.0.1:8081/primary")
+        );
+        assert_eq!(
+            canonical_runtime_identity("http://[::1]:8081"),
+            canonical_runtime_identity("http://localhost:8081")
         );
         assert!(canonical_runtime_identity("file:///tmp/runtime").is_none());
         assert!(canonical_runtime_identity("http://user:secret@example.com").is_none());
