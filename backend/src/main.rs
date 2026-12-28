@@ -119,6 +119,72 @@ use uuid::Uuid;
 
 fn assert_send_future<F: std::future::Future + Send>(_: &F) {}
 
+fn parse_env_flag_value(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "1" | "true" | "yes" | "on"
+    )
+}
+
+/// Chat retrieval historically used CRAI_CHAT_HYBRID_RETRIEVAL_ENABLED while
+/// deployment diagnostics and documentation used CRAI_HYBRID_RETRIEVAL_ENABLED.
+/// Prefer the chat-specific override, accept the legacy alias, and default to
+/// the hybrid BM25/ANN pipeline rather than silently disabling it.
+fn chat_hybrid_retrieval_enabled_from(
+    chat_override: Option<&str>,
+    legacy_override: Option<&str>,
+) -> bool {
+    chat_override
+        .or(legacy_override)
+        .map(parse_env_flag_value)
+        .unwrap_or(true)
+}
+
+fn chat_hybrid_retrieval_enabled() -> bool {
+    let chat_override = env::var("CRAI_CHAT_HYBRID_RETRIEVAL_ENABLED").ok();
+    let legacy_override = env::var("CRAI_HYBRID_RETRIEVAL_ENABLED").ok();
+    chat_hybrid_retrieval_enabled_from(chat_override.as_deref(), legacy_override.as_deref())
+}
+
+fn knowledge_ann_enabled() -> bool {
+    env::var("CRAI_KNOWLEDGE_ANN_ENABLED")
+        .ok()
+        .as_deref()
+        .is_some_and(parse_env_flag_value)
+}
+
+#[cfg(test)]
+mod retrieval_feature_flag_tests {
+    use super::*;
+
+    #[test]
+    fn hybrid_retrieval_defaults_to_enabled() {
+        assert!(chat_hybrid_retrieval_enabled_from(None, None));
+    }
+
+    #[test]
+    fn chat_specific_flag_overrides_legacy_alias() {
+        assert!(chat_hybrid_retrieval_enabled_from(Some("true"), Some("false")));
+        assert!(!chat_hybrid_retrieval_enabled_from(Some("off"), Some("true")));
+    }
+
+    #[test]
+    fn legacy_hybrid_flag_remains_supported() {
+        assert!(chat_hybrid_retrieval_enabled_from(None, Some("YES")));
+        assert!(!chat_hybrid_retrieval_enabled_from(None, Some("0")));
+    }
+
+    #[test]
+    fn ann_flag_parser_accepts_only_explicit_truthy_values() {
+        for value in ["1", "true", "YES", "on"] {
+            assert!(parse_env_flag_value(value));
+        }
+        for value in ["", "0", "false", "off", "enabled"] {
+            assert!(!parse_env_flag_value(value));
+        }
+    }
+}
+
 static WINDOWS_SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
 
 #[cfg(windows)]
@@ -670,18 +736,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let reasoning_runtime_configured = env::var("CRAI_REASONING_RUNTIME_URL")
         .ok()
         .is_some_and(|value| !value.trim().is_empty());
-    let hybrid_retrieval_enabled = env::var("CRAI_HYBRID_RETRIEVAL_ENABLED").is_ok_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    });
-    let ann_enabled = env::var("CRAI_KNOWLEDGE_ANN_ENABLED").is_ok_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    });
+    let hybrid_retrieval_enabled = chat_hybrid_retrieval_enabled();
+    let ann_enabled = knowledge_ann_enabled();
     println!(
         "CRAI Runtime configuration: primary_endpoint_configured=true, dedicated_reasoning_endpoint_configured={reasoning_runtime_configured}"
     );
@@ -9062,19 +9118,8 @@ async fn chat(
 
         // SQLite selects Item metadata; only matching Item artifacts are inspected, then the chosen Chunk numbers are resolved on demand.
         let navigation_search_started = std::time::Instant::now();
-        let hybrid_retrieval_enabled = std::env::var("CRAI_CHAT_HYBRID_RETRIEVAL_ENABLED")
-            .is_ok_and(|value| {
-                matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on"
-                )
-            });
-        let ann_enabled = std::env::var("CRAI_KNOWLEDGE_ANN_ENABLED").is_ok_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        });
+        let hybrid_retrieval_enabled = chat_hybrid_retrieval_enabled();
+        let ann_enabled = knowledge_ann_enabled();
         let mut hybrid_retrieval_trace = None;
         let hybrid_results = if hybrid_retrieval_enabled {
             if let Some(generation_id) = active_generation_id.as_deref() {
