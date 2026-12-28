@@ -8882,7 +8882,7 @@ async fn chat(
                 && !url.chars().any(char::is_whitespace)
         });
         let llm_intent_analysis = if needs_llm_intent_analysis {
-            if let Some(reasoning_runtime_url) = reasoning_runtime_url {
+            if let Some(reasoning_runtime_url) = reasoning_runtime_url.as_deref() {
                 chat_trace_auxiliary_llm_calls = chat_trace_auxiliary_llm_calls.saturating_add(1);
                 let reasoning_model = reasoning_model_override
                     .clone()
@@ -10034,7 +10034,7 @@ async fn chat(
             || query_plan.decomposed;
         let evidence_selection_started = std::time::Instant::now();
         let mut evidence_selection = if should_select_evidence && chunks.len() > 1 {
-            if let Some(reasoning_runtime_url) = reasoning_runtime_url {
+            if let Some(reasoning_runtime_url) = reasoning_runtime_url.as_deref() {
                 chat_trace_auxiliary_llm_calls = chat_trace_auxiliary_llm_calls.saturating_add(1);
                 let reasoning_model = reasoning_model_override
                     .clone()
