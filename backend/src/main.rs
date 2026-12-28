@@ -559,6 +559,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     database::spawn_pool_telemetry(databases.user.clone(), databases.agent.clone());
     let workspace_manager = Arc::new(cognitive_workspace::WorkspaceManager::from_env()?);
+    println!(
+        "CRAI Elasticsearch Workspace configuration: enabled={}, required={}, endpoint={}",
+        workspace_manager.is_enabled(),
+        workspace_manager.is_required(),
+        workspace_manager.endpoint_for_diagnostics().unwrap_or("unset")
+    );
     match workspace_manager.initialize().await {
         Ok(()) if workspace_manager.is_enabled() => {
             println!("CRAI Elasticsearch Cognitive Workspace initialized.");
