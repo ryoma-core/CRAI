@@ -384,7 +384,7 @@ pub async fn history(
         );
         let mut separated = query.separated(",");
         for id in id_batch {
-            separated.push_bind(id);
+            separated.push_bind(id.as_str());
         }
         separated.push_unseparated(") ORDER BY telemetry_id, layer_index");
         let layer_rows = query
