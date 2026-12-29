@@ -1176,22 +1176,21 @@ const MAX_ITEM_SEARCH_CANDIDATES: i64 = 64;
 /// involved in interactive retrieval.
 pub async fn search_knowledge_chunk_refs(
     pool: &SqlitePool,
-    knowledge_root: &std::path::Path,
+    _knowledge_root: &std::path::Path,
     queries: Vec<String>,
     category: Option<String>,
     limit: usize,
 ) -> Result<Vec<crate::retriever::RankedChunkRef>, String> {
     let terms = ordered_navigation_terms(&queries.iter().map(String::as_str).collect::<Vec<_>>());
-    if terms.is_empty() {
+    if terms.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
 
-    // Resolve candidate Documents through the compact exact-term index.
-    // This avoids a leading-wildcard LIKE scan over the entire Item catalog.
+    // Chunk candidates are resolved entirely through the compact term index.
+    // Chunk payloads are loaded later through the validated offset sidecar.
     let mut sql = String::from(
-        "SELECT c.namespace,c.native_id,c.display_label,c.metadata_json,
-                COUNT(DISTINCT t.term) AS matched_terms
-         FROM navigation_knowledge_terms t
+        "SELECT t.document_id,t.chunk_index,COUNT(DISTINCT t.term) AS matched_terms
+         FROM navigation_knowledge_chunk_terms t
          JOIN navigation_source_catalog c
            ON c.source_kind='knowledge_item'
           AND c.namespace=t.generation_id
@@ -1199,167 +1198,46 @@ pub async fn search_knowledge_chunk_refs(
          WHERE t.term IN (",
     );
     for index in 0..terms.len() {
-        if index > 0 {
-            sql.push(',');
-        }
+        if index > 0 { sql.push(','); }
         sql.push('?');
     }
-    sql.push_str(")");
+    sql.push(')');
     if category.as_deref().is_some_and(|value| !value.trim().is_empty()) {
         sql.push_str(" AND EXISTS (
             SELECT 1 FROM navigation_knowledge_categories k
-            WHERE k.generation_id=c.namespace AND k.document_id=c.native_id AND k.category=?
+            WHERE k.generation_id=t.generation_id
+              AND k.document_id=t.document_id AND k.category=?
         )");
     }
-    sql.push_str(" GROUP BY c.namespace,c.native_id,c.display_label,c.metadata_json
-                  ORDER BY matched_terms DESC,c.display_label,c.native_id LIMIT ?");
+    sql.push_str(
+        " GROUP BY t.generation_id,t.document_id,t.chunk_index
+          ORDER BY matched_terms DESC,t.document_id,t.chunk_index LIMIT ?",
+    );
     let mut statement = sqlx::query(&sql);
-    for term in &terms {
-        statement = statement.bind(term);
-    }
+    for term in &terms { statement = statement.bind(term); }
     if let Some(category) = category.as_deref().filter(|value| !value.trim().is_empty()) {
         statement = statement.bind(category.trim());
     }
     let rows = statement
-        .bind(MAX_ITEM_SEARCH_CANDIDATES)
+        .bind(limit.min(MAX_LIMIT) as i64)
         .fetch_all(pool)
         .await
-        .map_err(|error| format!("Knowledge Item term lookup failed: {error}"))?;
+        .map_err(|error| format!("Knowledge Chunk term lookup failed: {error}"))?;
 
-    let mut candidates = Vec::with_capacity(rows.len());
+    let mut results = Vec::with_capacity(rows.len());
     for row in rows {
-        let generation_id: String = row
-            .try_get("namespace")
-            .map_err(|error| error.to_string())?;
-        let document_id: String = row
-            .try_get("native_id")
-            .map_err(|error| error.to_string())?;
-        let source_path: String = row.try_get("display_label").unwrap_or_default();
-        let metadata_raw: String = row
-            .try_get("metadata_json")
-            .map_err(|error| error.to_string())?;
-        let metadata: Value = serde_json::from_str(&metadata_raw)
-            .map_err(|error| format!("Knowledge Item metadata is invalid: {error}"))?;
-        let expected_artifact = format!("documents/{document_id}.jsonl");
-        if metadata.get("artifact").and_then(Value::as_str) != Some(expected_artifact.as_str()) {
+        let document_id: String = row.try_get("document_id").map_err(|error| error.to_string())?;
+        let chunk_index: i64 = row.try_get("chunk_index").map_err(|error| error.to_string())?;
+        let matched_terms: i64 = row.try_get("matched_terms").map_err(|error| error.to_string())?;
+        if chunk_index < 0 || document_id.len() != 64
+            || !document_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             continue;
         }
-        candidates.push((generation_id, document_id, source_path));
+        let chunk_id = format!("{document_id}:{chunk_index}");
+        let score = matched_terms as f64 / terms.len() as f64;
+        results.push(crate::retriever::RankedChunkRef { chunk_id, score });
     }
-
-    let root = knowledge_root.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        let normalized_queries = queries
-            .iter()
-            .map(|query| query.to_lowercase())
-            .collect::<Vec<_>>();
-        let mut ranked = std::collections::HashMap::<String, f64>::new();
-        let mut total_bytes_read = 0usize;
-
-        for (generation_id, document_id, _source_path) in candidates {
-            if total_bytes_read >= MAX_TOTAL_ITEM_SEARCH_BYTES {
-                break;
-            }
-            if document_id.len() != 64 || !document_id.bytes().all(|byte| byte.is_ascii_hexdigit())
-            {
-                continue;
-            }
-            if !generation_id
-                .strip_prefix("generation-")
-                .is_some_and(|suffix| {
-                    suffix.len() == 64 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
-                })
-            {
-                continue;
-            }
-            let artifact_path = root
-                .join("Generations")
-                .join(&generation_id)
-                .join("documents")
-                .join(format!("{document_id}.jsonl"));
-            let file = match fs::File::open(&artifact_path) {
-                Ok(file) => file,
-                Err(_) => continue,
-            };
-            let mut reader = BufReader::new(file);
-            let mut line = Vec::with_capacity(8192);
-            let mut item_bytes = 0usize;
-
-            loop {
-                if item_bytes >= MAX_ITEM_SEARCH_BYTES
-                    || total_bytes_read >= MAX_TOTAL_ITEM_SEARCH_BYTES
-                {
-                    break;
-                }
-                line.clear();
-                let bytes_read = reader
-                    .read_until(b'\n', &mut line)
-                    .map_err(|error| format!("Knowledge Item read failed: {error}"))?;
-                if bytes_read == 0 {
-                    break;
-                }
-                item_bytes = item_bytes.saturating_add(bytes_read);
-                total_bytes_read = total_bytes_read.saturating_add(bytes_read);
-                if bytes_read > MAX_CHUNK_LOCATOR_BYTES as usize {
-                    return Err("Knowledge Item contains a Chunk exceeding the read budget".into());
-                }
-                let chunk: Value = match serde_json::from_slice(&line) {
-                    Ok(chunk) => chunk,
-                    Err(_) => continue,
-                };
-                if chunk.get("document_id").and_then(Value::as_str) != Some(document_id.as_str()) {
-                    continue;
-                }
-                let chunk_id = chunk
-                    .get("chunk_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let chunk_index = chunk
-                    .get("chunk_index")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(u64::MAX);
-                if chunk_id.is_empty() || chunk_id != format!("{document_id}:{chunk_index}") {
-                    continue;
-                }
-                let content = chunk
-                    .get("content")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_lowercase();
-                let matched_terms = terms
-                    .iter()
-                    .filter(|term| content.contains(term.as_str()))
-                    .count();
-                if matched_terms == 0 {
-                    continue;
-                }
-                let phrase_bonus = normalized_queries
-                    .iter()
-                    .any(|query| !query.is_empty() && content.contains(query.as_str()))
-                    as u8 as f64;
-                let score = matched_terms as f64 / terms.len() as f64 + phrase_bonus * 2.0;
-                ranked
-                    .entry(chunk_id.to_string())
-                    .and_modify(|current| *current = current.max(score))
-                    .or_insert(score);
-            }
-        }
-
-        let mut results = ranked
-            .into_iter()
-            .map(|(chunk_id, score)| crate::retriever::RankedChunkRef { chunk_id, score })
-            .collect::<Vec<_>>();
-        results.sort_by(|left, right| {
-            right
-                .score
-                .total_cmp(&left.score)
-                .then_with(|| left.chunk_id.cmp(&right.chunk_id))
-        });
-        results.truncate(limit.min(MAX_LIMIT));
-        Ok::<_, String>(results)
-    })
-    .await
-    .map_err(|error| format!("On-demand Knowledge Item search task failed: {error}"))?
+    Ok(results)
 }
 
 fn parse_knowledge_chunk_reference(chunk_id: &str) -> Option<(String, usize)> {
