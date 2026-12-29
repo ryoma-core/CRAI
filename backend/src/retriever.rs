@@ -766,12 +766,7 @@ impl Retriever {
         let bm25_task = self.index.as_ref().map(|index| {
             let index = Arc::clone(index);
             let bm25_queries = queries.clone();
-            tokio::task::spawn_blocking(move || {
-                bm25_queries
-                    .iter()
-                    .map(|query| index.search(query, channel_top_k))
-                    .collect::<Vec<_>>()
-            })
+            tokio::task::spawn_blocking(move || index.search_many(&bm25_queries, channel_top_k))
         });
         let vector_usable = self.vector_index_usable();
         let vector_provider = if vector_usable {
