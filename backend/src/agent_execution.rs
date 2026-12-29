@@ -4577,6 +4577,7 @@ async fn dispatch_action(request: DispatchActionRequest) -> Result<Value, String
                 crate::navigation::SearchRequest {
                     query,
                     project_id: Some(project_id.clone()),
+                    category: None,
                     sources,
                     limit,
                     include_archived,
