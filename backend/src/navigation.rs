@@ -2722,7 +2722,7 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
                             },
                             Err(error) => (false, 0, Some(format!("active_generation_manifest_unavailable: {error}"))),
                         };
-                        *summary = Some((id.clone(), result.0, result.1, result.2.clone()));
+                        *summary = Some((state.knowledge_root.clone(), id.clone(), result.0, result.1, result.2.clone()));
                         (Some(id), result.0, result.1, result.2)
                     }
                 }
