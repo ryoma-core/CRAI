@@ -1107,6 +1107,37 @@ impl Retriever {
             })
             .collect();
         trace.channel_metrics = summarize_channel_hits(&trace.channel_hits, queries.len());
+        if capture_trace {
+            let channel_summary = trace.channel_metrics.iter()
+                .map(|metric| format!(
+                    "{}:hits={},unique={},queries_with_hits={},mrr={:.4}",
+                    metric.channel,
+                    metric.hit_count,
+                    metric.unique_chunk_count,
+                    metric.queries_with_hits,
+                    metric.mean_reciprocal_rank
+                ))
+                .collect::<Vec<_>>()
+                .join(";");
+            eprintln!(
+                "CRAI retrieval trace: generation={}, queries={}, top_k={}, query_top_k={}, channel_top_k={}, bm25_index={}, ann_state={}, ann_vectors={}, secondary_ann_state={}, secondary_ann_vectors={}, ann_candidates={}, valid_ann_candidates={}, fused_results={}, channels=[{}], fallback_reasons={:?}",
+                self.generation_id.as_deref().unwrap_or("unknown"),
+                queries.len(),
+                top_k,
+                query_top_k,
+                channel_top_k,
+                self.index.is_some(),
+                self.vector_index_state(),
+                self.ann_vector_count,
+                self.secondary_vector_index_state,
+                self.secondary_ann_vector_count,
+                ann_candidate_ids.len(),
+                valid_ann_candidate_ids.len(),
+                results.len(),
+                channel_summary,
+                trace.fallback_reasons
+            );
+        }
         (results, trace)
     }
 
