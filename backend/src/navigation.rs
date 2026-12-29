@@ -425,10 +425,22 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
                     .map_err(|error| format!("Knowledge category index insert failed: {error}"))?;
             }
             if rebuild_chunk_indexes {
+                let path_terms = navigation_path_terms(source_path);
                 for (chunk_index, term) in chunk_terms {
                     navigation_chunk_term_batch.push((generation_id.clone(), document_id.clone(), chunk_index, term));
                     if navigation_chunk_term_batch.len() >= 200 {
                         flush_navigation_chunk_terms(connection, &mut navigation_chunk_term_batch).await?;
+                    }
+                }
+                // Preserve filename/category discovery while keeping payload
+                // terms scoped to the individual Chunk.
+                let chunk_count = document.get("chunk_count").and_then(Value::as_i64).unwrap_or(0);
+                for chunk_index in 0..chunk_count {
+                    for term in &path_terms {
+                        navigation_chunk_term_batch.push((generation_id.clone(), document_id.clone(), chunk_index, term.clone()));
+                        if navigation_chunk_term_batch.len() >= 200 {
+                            flush_navigation_chunk_terms(connection, &mut navigation_chunk_term_batch).await?;
+                        }
                     }
                 }
             }
