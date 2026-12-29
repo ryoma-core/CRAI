@@ -467,7 +467,7 @@ fn ensure_document_offsets(path: &Path, expected_chunks: usize) -> Result<(), St
     let mut offset = 0u64;
     loop {
         line.clear();
-        let read = reader.read_until(b'\\n', &mut line)
+        let read = reader.read_until(b'\n', &mut line)
             .map_err(|error| format!("Artifact offset scan failed: {error}"))?;
         if read == 0 { break; }
         writer.write_all(&offset.to_le_bytes())
@@ -3010,7 +3010,7 @@ mod content_tests {
         let bytes = fs::read(&path).unwrap();
         let second_line = &bytes[second as usize..];
         let second_chunk: ChunkRecord = serde_json::from_slice(
-            second_line.split(|byte| *byte == b'\\n').next().unwrap()
+            second_line.split(|byte| *byte == b'\n').next().unwrap()
         ).unwrap();
         assert_eq!(second_chunk.chunk_index, 1);
         let _ = fs::remove_dir_all(root);
