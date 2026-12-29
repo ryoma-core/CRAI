@@ -997,7 +997,10 @@ impl SqliteWriteQueue {
         request: PersistedRequest,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<WriteTicket, String> {
+        let admission_started = std::time::Instant::now();
         let request_id = request.request_id.clone();
+        let requester = request.requester.clone();
+        let statement_count = request.statements.len();
         let encoded = serde_json::to_vec(&request)
             .map_err(|error| format!("SQLite write request serialization failed: {error}"))?;
         if encoded.len() > MAX_REQUEST_BYTES {
@@ -1026,6 +1029,16 @@ impl SqliteWriteQueue {
             accepted_rx.await.map_err(|_| {
                 "SQLite writer stopped before acknowledging admission".to_string()
             })??;
+        }
+        let admission_elapsed_ms = admission_started.elapsed().as_millis();
+        if admission_elapsed_ms >= 50 {
+            eprintln!(
+                "CRAI SQLite writer admission: requester={}, statements={}, admission_elapsed_ms={}, deadline_bounded={}",
+                requester,
+                statement_count,
+                admission_elapsed_ms,
+                deadline.is_some()
+            );
         }
         Ok(WriteTicket {
             request_id,
