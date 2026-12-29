@@ -472,7 +472,7 @@ function App() {
       if (document.visibilityState === 'visible') void refreshTaskMonitor()
     }
     void refreshTaskMonitor()
-    const interval = window.setInterval(() => void refreshTaskMonitor(), 5000)
+    const interval = window.setInterval(() => void refreshTaskMonitor(), 15000)
     document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
       cancelled = true
@@ -545,7 +545,7 @@ function App() {
       if (document.visibilityState === 'visible') void refreshRuntimeProfile()
     }
     void refreshRuntimeProfile()
-    const interval = window.setInterval(() => void refreshRuntimeProfile(), 5000)
+    const interval = window.setInterval(() => void refreshRuntimeProfile(), 30000)
     document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
       cancelled = true
@@ -790,7 +790,7 @@ function App() {
       }
     }
     void refreshNativeTelemetry()
-    const timer = window.setInterval(() => void refreshNativeTelemetry(), 5000)
+    const timer = window.setInterval(() => void refreshNativeTelemetry(), 15000)
     return () => {
       cancelled = true
       window.clearInterval(timer)
