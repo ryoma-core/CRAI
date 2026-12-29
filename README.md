@@ -395,7 +395,7 @@ CRAI Home은 `D:\RYOMA-AI`로 통합되어 있습니다. Runtime Binary, GGUF Mo
 - `CRAI_KNOWLEDGE_DIR`: Knowledge 저장소 Root. `Sources`, `Catalog`, `Chunks`, `Generations` 등을 포함합니다.
 - `CRAI_KNOWLEDGE_SOURCE_DIR`: 문서 Source Directory. 기본값은 `<CRAI_KNOWLEDGE_DIR>\Sources`입니다.
 
-현재 워크스테이션에서 확인된 Data Root는 `D:\RYOMA-AI\Knowledge`입니다. Repository를 Pull한 뒤 관리자 권한 PowerShell에서 다음 명령어를 실행하세요.
+현재 워크스테이션에서 확인된 Data Root는 `C:\RYOMA-AI\Knowledge`입니다. Repository를 Pull한 뒤 관리자 권한 PowerShell에서 다음 명령어를 실행하세요.
 
 ```powershell
 Set-Location D:\SaveProject\AI\CRAI
