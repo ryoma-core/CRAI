@@ -50,6 +50,14 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_navigation_catalog_project
             ON navigation_source_catalog(project_id, source_kind, updated_at DESC);
+        CREATE TABLE IF NOT EXISTS navigation_knowledge_terms (
+            generation_id TEXT NOT NULL,
+            document_id TEXT NOT NULL,
+            term TEXT NOT NULL,
+            PRIMARY KEY(generation_id, document_id, term)
+        );
+        CREATE INDEX IF NOT EXISTS idx_navigation_knowledge_terms_lookup
+            ON navigation_knowledge_terms(term, generation_id, document_id);
         CREATE TABLE IF NOT EXISTS navigation_query_links (
             trace_id TEXT PRIMARY KEY REFERENCES navigation_traces(id) ON DELETE CASCADE,
             query_execution_id TEXT NOT NULL,
@@ -131,6 +139,42 @@ pub(crate) struct SynchronizeNavigationCatalogCommand {
     pub knowledge_root: String,
 }
 
+async fn flush_navigation_knowledge_terms(
+    connection: &mut sqlx::SqliteConnection,
+    rows: &mut Vec<(String, String, String)>,
+) -> Result<(), String> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let batch = std::mem::take(rows);
+    let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+        "INSERT OR IGNORE INTO navigation_knowledge_terms (generation_id,document_id,term) ",
+    );
+    query.push_values(batch.iter(), |mut values, row| {
+        values.push_bind(&row.0).push_bind(&row.1).push_bind(&row.2);
+    });
+    query
+        .build()
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| format!("Knowledge term index batch insert failed: {error}"))?;
+    Ok(())
+}
+
+fn navigation_path_terms(source_path: &str) -> Vec<String> {
+    let normalized = source_path
+        .chars()
+        .map(|character| {
+            if matches!(character, '/' | '\\\\' | '.' | '_' | '-') {
+                ' '
+            } else {
+                character
+            }
+        })
+        .collect::<String>();
+    navigation_query_terms(&normalized)
+}
+
 pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
     connection: &mut sqlx::SqliteConnection,
     command: SynchronizeNavigationCatalogCommand,
@@ -172,6 +216,12 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
     let mut asset_jobs_indexed = 0usize;
     let mut asset_artifacts_indexed = 0usize;
     let mut research_jobs_indexed = 0usize;
+    let mut navigation_term_batch = Vec::<(String, String, String)>::with_capacity(512);
+    sqlx::query("DELETE FROM navigation_knowledge_terms WHERE generation_id=?")
+        .bind(&generation_id)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| format!("Active Generation term index reset failed: {error}"))?;
 
     for (document_id, document) in documents {
         let source_path = document
@@ -203,8 +253,20 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
         .execute(&mut *connection)
         .await
         .map_err(|error| format!("Knowledge Item catalog upsert failed: {error}"))?;
+        for term in navigation_path_terms(source_path) {
+            navigation_term_batch.push((generation_id.clone(), document_id.clone(), term));
+            if navigation_term_batch.len() >= 400 {
+                flush_navigation_knowledge_terms(connection, &mut navigation_term_batch).await?;
+            }
+        }
         items_indexed += 1;
     }
+    flush_navigation_knowledge_terms(connection, &mut navigation_term_batch).await?;
+    sqlx::query("DELETE FROM navigation_knowledge_terms WHERE generation_id<>?")
+        .bind(&generation_id)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| format!("Stale Knowledge term index cleanup failed: {error}"))?;
 
     // Knowledge is cataloged at Item granularity. Chunk bodies and per-Item
     // chunk numbers remain in immutable documents/{document_id}.jsonl files.
@@ -911,40 +973,35 @@ pub async fn search_knowledge_chunk_refs(
         return Ok(Vec::new());
     }
 
-    // Candidate discovery touches only Item metadata (source path/taxonomy),
-    // never Chunk payloads. The candidate cap bounds the subsequent file reads.
+    // Resolve candidate Documents through the compact exact-term index.
+    // This avoids a leading-wildcard LIKE scan over the entire Item catalog.
     let mut sql = String::from(
-        "SELECT namespace,native_id,display_label,metadata_json
-         FROM navigation_source_catalog
-         WHERE source_kind='knowledge_item' AND (",
+        "SELECT c.namespace,c.native_id,c.display_label,c.metadata_json,
+                COUNT(DISTINCT t.term) AS matched_terms
+         FROM navigation_knowledge_terms t
+         JOIN navigation_source_catalog c
+           ON c.source_kind='knowledge_item'
+          AND c.namespace=t.generation_id
+          AND c.native_id=t.document_id
+         WHERE t.term IN (",
     );
     for index in 0..terms.len() {
         if index > 0 {
-            sql.push_str(" OR ");
+            sql.push(',');
         }
-        sql.push_str("(lower(display_label) LIKE ? OR lower(json_extract(metadata_json,'$.source_path')) LIKE ?)");
+        sql.push('?');
     }
-    sql.push_str(") ORDER BY (");
-    for index in 0..terms.len() {
-        if index > 0 {
-            sql.push_str(" + ");
-        }
-        sql.push_str("(CASE WHEN lower(display_label) LIKE ? THEN 1 ELSE 0 END)");
-    }
-    sql.push_str(") DESC,display_label,native_id LIMIT ?");
+    sql.push_str(") GROUP BY c.namespace,c.native_id,c.display_label,c.metadata_json
+                  ORDER BY matched_terms DESC,c.display_label,c.native_id LIMIT ?");
     let mut statement = sqlx::query(&sql);
     for term in &terms {
-        let pattern = format!("%{term}%");
-        statement = statement.bind(pattern.clone()).bind(pattern);
-    }
-    for term in &terms {
-        statement = statement.bind(format!("%{term}%"));
+        statement = statement.bind(term);
     }
     let rows = statement
         .bind(MAX_ITEM_SEARCH_CANDIDATES)
         .fetch_all(pool)
         .await
-        .map_err(|error| format!("Knowledge Item navigation query failed: {error}"))?;
+        .map_err(|error| format!("Knowledge Item term lookup failed: {error}"))?;
 
     let mut candidates = Vec::with_capacity(rows.len());
     for row in rows {
