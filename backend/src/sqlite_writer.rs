@@ -494,6 +494,7 @@ impl WriterTiming {
 
 struct Enqueue {
     request: PersistedRequest,
+    enqueued_at: Instant,
     accepted: oneshot::Sender<Result<(), String>>,
     completed: oneshot::Sender<Result<WriteResult, String>>,
 }
@@ -670,6 +671,17 @@ impl SqliteWriteQueue {
                     }
                     continue;
                 };
+
+                let queue_wait = envelope.enqueued_at.elapsed();
+                if queue_wait >= std::time::Duration::from_millis(50) {
+                    eprintln!(
+                        "CRAI SQLite writer queue wait: database={}, requester={}, request_id={}, queue_wait_ms={}",
+                        worker_pool.connect_options().filename().unwrap_or("<memory>"),
+                        envelope.request.requester,
+                        envelope.request.request_id,
+                        queue_wait.as_millis()
+                    );
+                }
 
                 let encoded = match serde_json::to_string(&envelope.request) {
                     Ok(value) if value.len() <= MAX_REQUEST_BYTES => value,
@@ -1010,6 +1022,7 @@ impl SqliteWriteQueue {
         let (completed_tx, completed_rx) = oneshot::channel();
         let enqueue = self.sender.send(Enqueue {
             request,
+            enqueued_at: Instant::now(),
             accepted: accepted_tx,
             completed: completed_tx,
         });
