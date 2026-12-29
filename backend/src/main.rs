@@ -9203,6 +9203,7 @@ async fn chat(
                 &state.agent_db,
                 &state.knowledge_root,
                 queries.clone(),
+                None,
                 retrieval_top_k,
             )
             .await
@@ -9310,6 +9311,7 @@ async fn chat(
                             &state.agent_db,
                             &state.knowledge_root,
                             vec![translated_query],
+                            None,
                             retrieval_top_k,
                         )
                         .await
@@ -10188,6 +10190,7 @@ async fn chat(
                         &state.agent_db,
                         &state.knowledge_root,
                         vec![follow_up_query.clone()],
+                        None,
                         FOLLOW_UP_RETRIEVAL_TOP_K,
                     ).await.map_err(|error| (
                         StatusCode::INTERNAL_SERVER_ERROR,
@@ -12945,6 +12948,7 @@ async fn search_knowledge(
         &state.agent_db,
         &state.knowledge_root,
         vec![query.clone()],
+        None,
         request.top_k,
     )
     .await
