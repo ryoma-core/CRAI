@@ -762,6 +762,7 @@ impl Retriever {
         // query embedding and HNSW retrieval proceed on the async executor.
         // The immutable Generation index is shared through Arc and remains
         // alive until this task has completed.
+        let bm25_started = std::time::Instant::now();
         let bm25_task = self.index.as_ref().map(|index| {
             let index = Arc::clone(index);
             let bm25_queries = queries.clone();
@@ -802,6 +803,7 @@ impl Retriever {
 
         // Independent embedding services are queried concurrently. Each channel
         // is validated separately so one provider failure cannot suppress the other.
+        let embedding_started = std::time::Instant::now();
         let (primary_embedding_result, secondary_embedding_result) = tokio::join!(
             async {
                 match vector_provider {
@@ -980,10 +982,26 @@ impl Retriever {
             .map(|index| index.contains_chunk_ids(&ann_candidate_ids))
             .unwrap_or_default();
 
+        let embedding_elapsed_ms = embedding_started.elapsed().as_millis();
         let bm25_batches = match bm25_task {
-            Some(task) => task.await.unwrap_or_default(),
-            None => Vec::new(),
+            Some(task) => match task.await {
+                Ok(batches) => batches,
+                Err(error) => {
+                    if capture_trace {
+                        trace.fallback_reasons.push(format!("BM25 blocking task failed: {error}"));
+                    }
+                    eprintln!("CRAI retrieval BM25 task failed: {error}");
+                    Vec::new()
+                }
+            },
+            None => {
+                if capture_trace {
+                    trace.fallback_reasons.push("BM25 index unavailable".into());
+                }
+                Vec::new()
+            }
         };
+        let bm25_elapsed_ms = bm25_started.elapsed().as_millis();
         let mut ranked_lists = Vec::with_capacity(queries.len());
         for (query_index, _query) in queries.iter().enumerate() {
             let bm25_results: Vec<SearchResult> =
@@ -1124,13 +1142,15 @@ impl Retriever {
                 .collect::<Vec<_>>()
                 .join(";");
             eprintln!(
-                "CRAI retrieval trace: generation={}, queries={}, top_k={}, query_top_k={}, channel_top_k={}, bm25_index={}, ann_state={}, ann_vectors={}, secondary_ann_state={}, secondary_ann_vectors={}, ann_candidates={}, valid_ann_candidates={}, fused_results={}, channels=[{}], fallback_reasons={:?}",
+                "CRAI retrieval trace: generation={}, queries={}, top_k={}, query_top_k={}, channel_top_k={}, bm25_index={}, bm25_elapsed_ms={}, embedding_elapsed_ms={}, ann_state={}, ann_vectors={}, secondary_ann_state={}, secondary_ann_vectors={}, ann_candidates={}, valid_ann_candidates={}, fused_results={}, channels=[{}], fallback_reasons={:?}",
                 self.generation_id.as_deref().unwrap_or("unknown"),
                 queries.len(),
                 top_k,
                 query_top_k,
                 channel_top_k,
                 self.index.is_some(),
+                bm25_elapsed_ms,
+                embedding_elapsed_ms,
                 self.vector_index_state(),
                 self.ann_vector_count,
                 self.secondary_vector_index_state,
