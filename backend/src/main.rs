@@ -623,6 +623,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .unwrap_or_else(|_| data_root.join("crai.db"))
         .to_string_lossy()
         .to_string();
+    println!(
+        "CRAI storage roots: home={}, knowledge={}, sources={}, catalog={}, data={}",
+        crai_home_dir().display(),
+        knowledge_root_dir().display(),
+        knowledge_source_dir().display(),
+        knowledge_catalog_dir().display(),
+        data_root.display()
+    );
+    println!(
+        "CRAI SQLite database paths: user={}, agent={}, legacy={}",
+        user_database_path,
+        agent_database_path,
+        legacy_database_path
+    );
     let databases = database::initialize_split(
         &user_database_path,
         &agent_database_path,
