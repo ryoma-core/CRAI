@@ -6798,6 +6798,7 @@ fn strip_answer_citation_markers(sentence: &str) -> String {
     output.trim().to_string()
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn verify_knowledge_answer_semantics(
     state: Arc<AppState>,
     response: &mut Value,
@@ -6905,7 +6906,7 @@ async fn verify_knowledge_answer_semantics(
         .unwrap_or_default();
     let different_runtime = match (
         agent_execution::canonical_runtime_identity(&reviewer_url),
-        agent_execution::canonical_runtime_identity(&primary_runtime_url),
+        agent_execution::canonical_runtime_identity(primary_runtime_url),
     ) {
         (Some(reviewer), Some(primary)) => reviewer != primary,
         _ => false,
@@ -8224,6 +8225,7 @@ fn append_continuation_segment(accumulated: &mut String, next: &str) {
     accumulated.extend(next.chars().skip(overlap));
 }
 
+#[allow(clippy::needless_late_init)]
 async fn chat(
     State(state): State<Arc<AppState>>,
     Json(mut payload): Json<Value>,
@@ -8894,7 +8896,7 @@ async fn chat(
                 && !url.chars().any(char::is_whitespace)
         });
         let llm_intent_analysis = if needs_llm_intent_analysis {
-            if let Some(reasoning_runtime_url) = reasoning_runtime_url.as_deref() {
+            if let Some(reasoning_runtime_url) = reasoning_runtime_url {
                 chat_trace_auxiliary_llm_calls = chat_trace_auxiliary_llm_calls.saturating_add(1);
                 let reasoning_model = reasoning_model_override
                     .clone()
@@ -9278,7 +9280,7 @@ async fn chat(
                         .filter(|value| !value.is_empty())
                     {
                         Some(model) => model,
-                        None => discover_runtime_model_id(&state.client, &translation_runtime_url)
+                        None => discover_runtime_model_id(&state.client, translation_runtime_url)
                             .await
                             .ok_or_else(|| {
                                 "dedicated reasoning runtime did not report a loaded model"
@@ -9287,7 +9289,7 @@ async fn chat(
                     };
                     evidence_reasoning::translate_korean_retrieval_query(
                         &state.client,
-                        &translation_runtime_url,
+                        translation_runtime_url,
                         &translation_model,
                         &query,
                     )
@@ -10096,7 +10098,7 @@ async fn chat(
                     .unwrap_or_else(|| "default".to_string());
                 evidence_reasoning::select_evidence(
                     &state.client,
-                    &reasoning_runtime_url,
+                    reasoning_runtime_url,
                     &reasoning_model,
                     &retrieval_query,
                     &chunks,
@@ -10400,7 +10402,7 @@ async fn chat(
                                                 evidence_selection =
                                                     evidence_reasoning::select_evidence(
                                                         &state.client,
-                                                        &reasoning_runtime_url,
+                                                        reasoning_runtime_url,
                                                         &reasoning_model,
                                                         &retrieval_query,
                                                         &chunks,
