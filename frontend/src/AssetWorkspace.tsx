@@ -165,7 +165,10 @@ export default function AssetWorkspace({
 
   useEffect(() => {
     let cancelled = false
+    let inFlight = false
     const refresh = async () => {
+      if (cancelled || inFlight || document.visibilityState !== 'visible') return
+      inFlight = true
       try {
         const [response, gameProjectResponse] = await Promise.all([
           request<{ items: AssetProject[] }>('/asset-projects'),
@@ -189,13 +192,20 @@ export default function AssetWorkspace({
         setConversations(Object.fromEntries(conversationResults))
       } catch (error) {
         if (!cancelled) setNotice(error instanceof Error ? error.message : 'Asset Project load failed')
+      } finally {
+        inFlight = false
       }
     }
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') void refresh()
+    }
     void refresh()
-    const interval = window.setInterval(() => { void refresh() }, 10000)
+    const interval = window.setInterval(() => { void refresh() }, 30000)
+    document.addEventListener('visibilitychange', onVisibilityChange)
     return () => {
       cancelled = true
       window.clearInterval(interval)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
     }
   }, [])
 
