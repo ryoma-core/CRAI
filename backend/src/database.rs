@@ -2534,7 +2534,24 @@ pub async fn persist_retrieval_run_queued(
         )
         .expect_rows_affected(1),
     ];
-    writer.execute("retrieval-run-persist", statements).await?;
+    writer
+        .execute("retrieval-run-persist", statements)
+        .await
+        .map_err(|error| {
+            format!(
+                "RetrievalRun persistence transaction failed: retrieval_run_id={id}, query_execution_id={query_execution_id}, channel_hits={}, fallback_reasons={}, backend_instance_id={}, owner_instance_id={}, fencing_token={fencing_token}: {error}",
+                metadata
+                    .get("channel_hits")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len),
+                metadata
+                    .get("fallback_reasons")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len),
+                backend_instance_id,
+                owner_instance_id,
+            )
+        })?;
     Ok(())
 }
 
