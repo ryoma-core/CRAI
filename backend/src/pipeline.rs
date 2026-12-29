@@ -3017,6 +3017,24 @@ mod content_tests {
     }
 
     #[test]
+    fn rebuilds_missing_or_incomplete_offset_sidecars() {
+        let root = std::env::temp_dir().join(format!("crai-offset-rebuild-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let artifact = root.join("document.jsonl");
+        fs::write(&artifact, b"{\\"chunk_index\\":0}\\n{\\"chunk_index\\":1}\\n").unwrap();
+        ensure_document_offsets(&artifact, 2).unwrap();
+        let sidecar = artifact.with_extension("offsets");
+        let first = fs::read(&sidecar).unwrap();
+        assert_eq!(first.len(), 16);
+        assert_eq!(u64::from_le_bytes(first[0..8].try_into().unwrap()), 0);
+        assert!(u64::from_le_bytes(first[8..16].try_into().unwrap()) > 0);
+        fs::write(&sidecar, [0u8; 8]).unwrap();
+        ensure_document_offsets(&artifact, 2).unwrap();
+        assert_eq!(fs::metadata(&sidecar).unwrap().len(), 16);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn decodes_utf8_bom_and_utf16_bom() {
         assert_eq!(
             decode_text_bytes(&[0xEF, 0xBB, 0xBF, b'h', b'i']),
