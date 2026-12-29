@@ -9182,9 +9182,16 @@ async fn chat(
                     }
                 }
             } else {
+                eprintln!(
+                    "CRAI retrieval stage: hybrid_skipped=true, reason=active_generation_missing, knowledge_root={}",
+                    state.knowledge_root.display()
+                );
                 None
             }
         } else {
+            eprintln!(
+                "CRAI retrieval stage: hybrid_skipped=true, reason=disabled_by_configuration"
+            );
             None
         };
         let hybrid_hit_count = hybrid_results.as_ref().map(Vec::len).unwrap_or(0);
