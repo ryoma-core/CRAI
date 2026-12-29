@@ -2557,7 +2557,7 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
                 let id = raw.trim().to_string();
                 if id.is_empty()
                     || id.contains('/')
-                    || id.contains('\\\\')
+                    || id.contains('\\')
                     || id == "."
                     || id == ".."
                 {
