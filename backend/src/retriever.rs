@@ -845,6 +845,7 @@ impl Retriever {
         // Load the mmap-backed HNSW graph once for the entire planned-query batch.
         // If batch validation fails, retry each vector independently so one bad
         // query does not suppress valid ANN results for its siblings.
+        let ann_search_started = std::time::Instant::now();
         let ann_batches = if let (Some(vectors), Some(artifact), Some(generation), Some(model)) = (
             query_vectors.as_ref(),
             self.ann_artifact_path.as_ref(),
@@ -957,6 +958,8 @@ impl Retriever {
                 None
             };
 
+        let ann_search_elapsed_ms = ann_search_started.elapsed().as_millis();
+
         // Validate the union of primary and secondary ANN candidates once,
         // before fusion. This preserves stale-ID filtering without one SQLite
         // round trip and connection-pool lock acquisition per candidate.
@@ -976,11 +979,14 @@ impl Retriever {
                 }
             }
         }
+        let candidate_validation_started = std::time::Instant::now();
         let valid_ann_candidate_ids = self
             .index
             .as_ref()
             .map(|index| index.contains_chunk_ids(&ann_candidate_ids))
             .unwrap_or_default();
+        let candidate_validation_elapsed_ms =
+            candidate_validation_started.elapsed().as_millis();
 
         let embedding_elapsed_ms = embedding_started.elapsed().as_millis();
         let bm25_batches = match bm25_task {
@@ -1004,6 +1010,7 @@ impl Retriever {
             }
         };
         let bm25_elapsed_ms = bm25_started.elapsed().as_millis();
+        let fusion_started = std::time::Instant::now();
         let mut ranked_lists = Vec::with_capacity(queries.len());
         for (query_index, _query) in queries.iter().enumerate() {
             let bm25_results: Vec<SearchResult> =
@@ -1126,6 +1133,7 @@ impl Retriever {
                 score: result.score as f64,
             })
             .collect();
+        let fusion_elapsed_ms = fusion_started.elapsed().as_millis();
         trace.channel_metrics = summarize_channel_hits(&trace.channel_hits, queries.len());
         if capture_trace {
             let channel_summary = trace
@@ -1144,7 +1152,7 @@ impl Retriever {
                 .collect::<Vec<_>>()
                 .join(";");
             eprintln!(
-                "CRAI retrieval trace: generation={}, queries={}, top_k={}, query_top_k={}, channel_top_k={}, bm25_index={}, bm25_elapsed_ms={}, embedding_elapsed_ms={}, ann_state={}, ann_vectors={}, secondary_ann_state={}, secondary_ann_vectors={}, ann_candidates={}, valid_ann_candidates={}, fused_results={}, channels=[{}], fallback_reasons={:?}",
+                "CRAI retrieval trace: generation={}, queries={}, top_k={}, query_top_k={}, channel_top_k={}, bm25_index={}, bm25_elapsed_ms={}, embedding_elapsed_ms={}, ann_search_elapsed_ms={}, candidate_validation_elapsed_ms={}, fusion_elapsed_ms={}, ann_state={}, ann_vectors={}, secondary_ann_state={}, secondary_ann_vectors={}, ann_candidates={}, valid_ann_candidates={}, fused_results={}, channels=[{}], fallback_reasons={:?}",
                 self.generation_id.as_deref().unwrap_or("unknown"),
                 queries.len(),
                 top_k,
@@ -1153,6 +1161,9 @@ impl Retriever {
                 self.index.is_some(),
                 bm25_elapsed_ms,
                 embedding_elapsed_ms,
+                ann_search_elapsed_ms,
+                candidate_validation_elapsed_ms,
+                fusion_elapsed_ms,
                 self.vector_index_state(),
                 self.ann_vector_count,
                 self.secondary_vector_index_state,
