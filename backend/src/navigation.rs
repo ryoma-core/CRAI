@@ -968,6 +968,7 @@ pub async fn search_knowledge_chunk_refs(
     }
 
     let root = knowledge_root.to_path_buf();
+    let reference_count = refs.len();
     tokio::task::spawn_blocking(move || {
         let normalized_queries = queries
             .iter()
@@ -1259,7 +1260,7 @@ pub async fn load_knowledge_chunk_batch_bounded(
                 .push((chunk_index, reference));
         }
 
-        let mut chunks = Vec::with_capacity(refs.len());
+        let mut chunks = Vec::with_capacity(reference_count);
         for ((generation_id, document_id), mut references) in groups {
             references.sort_by_key(|(chunk_index, _)| *chunk_index);
             let indices = references
