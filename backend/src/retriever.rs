@@ -1108,15 +1108,19 @@ impl Retriever {
             .collect();
         trace.channel_metrics = summarize_channel_hits(&trace.channel_hits, queries.len());
         if capture_trace {
-            let channel_summary = trace.channel_metrics.iter()
-                .map(|metric| format!(
-                    "{}:hits={},unique={},queries_with_hits={},mrr={:.4}",
-                    metric.channel,
-                    metric.hit_count,
-                    metric.unique_chunk_count,
-                    metric.queries_with_hits,
-                    metric.mean_reciprocal_rank
-                ))
+            let channel_summary = trace
+                .channel_metrics
+                .iter()
+                .map(|metric| {
+                    format!(
+                        "{}:hits={},unique={},queries_with_hits={},mrr={:.4}",
+                        metric.channel,
+                        metric.hit_count,
+                        metric.unique_chunk_count,
+                        metric.queries_with_hits,
+                        metric.mean_reciprocal_rank
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join(";");
             eprintln!(
