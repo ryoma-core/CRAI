@@ -1428,6 +1428,18 @@ impl RuntimeManager {
         let admission_wait_ms = queue_started.elapsed().as_millis().min(u64::MAX as u128) as u64;
         self.last_queue_wait_ms
             .store(admission_wait_ms, Ordering::Release);
+        if admission_wait_ms >= 50 {
+            eprintln!(
+                "CRAI runtime admission: profile={}, priority={:?}, queue_wait_ms={}, active_requests={}, queued_requests={}, max_in_flight={}, shared_admission={}",
+                requested.as_str(),
+                priority,
+                admission_wait_ms,
+                self.active_admissions.load(Ordering::Acquire),
+                self.queued_requests.load(Ordering::Acquire).saturating_sub(1),
+                self.effective_in_flight_limit(),
+                self.admission_store.is_some()
+            );
+        }
         drop(queue_waiter);
         let mut request_slot = Some(request_slot);
 
