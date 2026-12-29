@@ -17,8 +17,9 @@ $values = [ordered]@{
     CRAI_BACKEND_SERVICE = 'CRAI-Backend'
     CRAI_WEB_SERVICE = 'CRAI-Web'
     CRAI_KNOWLEDGE_DIR = 'C:\RYOMA-AI\Knowledge'
-    CRAI_KNOWLEDGE_SOURCE_DIR = (Join-Path $CraiHome 'Knowledge\Sources')
-    CRAI_KNOWLEDGE_CATALOG_DIR = (Join-Path $CraiHome 'Knowledge\Catalog')
+    CRAI_KNOWLEDGE_SOURCE_DIR = 'C:\RYOMA-AI\Knowledge\Sources'
+    CRAI_KNOWLEDGE_CATALOG_DIR = 'C:\RYOMA-AI\Knowledge\Catalog'
+    CRAI_DATA_DIR = 'C:\RYOMA-AI\Data'
 }
 foreach ($entry in $values.GetEnumerator()) {
     if ($PSCmdlet.ShouldProcess("User environment variable $($entry.Key)", "Set to $($entry.Value)")) {
