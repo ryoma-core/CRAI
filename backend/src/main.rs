@@ -12622,14 +12622,23 @@ async fn pipeline_status() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     // the request path and refresh it at a bounded interval instead of walking
     // the complete Sources/Generations/Checkpoint trees on every poll.
     static SNAPSHOT: std::sync::OnceLock<
-        tokio::sync::Mutex<Option<(tokio::time::Instant, Value)>>,
+        tokio::sync::Mutex<Option<(tokio::time::Instant, String, Value)>>,
     > = std::sync::OnceLock::new();
     const SNAPSHOT_TTL: Duration = Duration::from_secs(30);
 
+    // The active pointer is tiny. Read it on every poll so a newly published
+    // Generation invalidates the expensive inventory snapshot immediately.
+    let root = knowledge_root_dir();
+    let pointer = root.join("State").join("active-generation.txt");
+    let active_generation_key = tokio::fs::read_to_string(&pointer)
+        .await
+        .map(|raw| raw.trim().to_string())
+        .unwrap_or_default();
+
     let cache = SNAPSHOT.get_or_init(|| tokio::sync::Mutex::new(None));
     let mut cached = cache.lock().await;
-    if let Some((created_at, value)) = cached.as_ref() {
-        if created_at.elapsed() < SNAPSHOT_TTL {
+    if let Some((created_at, cached_generation, value)) = cached.as_ref() {
+        if cached_generation == &active_generation_key && created_at.elapsed() < SNAPSHOT_TTL {
             return Ok(Json(value.clone()));
         }
     }
@@ -12790,7 +12799,11 @@ async fn pipeline_status() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
         )
     })?;
 
-    *cached = Some((tokio::time::Instant::now(), snapshot.clone()));
+    *cached = Some((
+        tokio::time::Instant::now(),
+        active_generation_key,
+        snapshot.clone(),
+    ));
     Ok(Json(snapshot))
 }
 
