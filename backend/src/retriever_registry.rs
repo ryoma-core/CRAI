@@ -78,10 +78,27 @@ impl GenerationRetrieverRegistry {
         let mut current = self.current.lock().await;
         if let Some(cached) = current.as_ref() {
             if cached.key == key {
+                eprintln!(
+                    "CRAI retriever registry: cache_hit=true, generation={}, ann_enabled={}, primary_embedding={}, secondary_embedding={}",
+                    generation_id,
+                    ann_enabled,
+                    key.primary_model_id.as_deref().unwrap_or("unconfigured"),
+                    key.secondary_model_id.as_deref().unwrap_or("unconfigured")
+                );
                 return Ok(cached.value.clone());
             }
         }
 
+        let load_started = std::time::Instant::now();
+        eprintln!(
+            "CRAI retriever registry: cache_hit=false, loading_generation={}, chunks_source_exists={}, embeddings_source_exists={}, ann_enabled={}, primary_embedding={}, secondary_embedding={}",
+            generation_id,
+            chunks_path.is_file(),
+            embeddings_path.is_file(),
+            ann_enabled,
+            key.primary_model_id.as_deref().unwrap_or("unconfigured"),
+            key.secondary_model_id.as_deref().unwrap_or("unconfigured")
+        );
         let chunks = chunks_path.to_path_buf();
         let embeddings = embeddings_path.to_path_buf();
         let loaded = tokio::task::spawn_blocking(move || {
@@ -104,6 +121,13 @@ impl GenerationRetrieverRegistry {
             ));
         }
 
+        eprintln!(
+            "CRAI retriever registry: load_complete=true, generation={}, elapsed_ms={}, bm25_state={}, document_count={}",
+            generation_id,
+            load_started.elapsed().as_millis(),
+            loaded.vector_index_state(),
+            loaded.document_count()
+        );
         let value = Arc::new(loaded);
         *current = Some(CachedRetriever {
             key,
