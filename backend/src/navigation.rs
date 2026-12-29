@@ -216,7 +216,7 @@ fn navigation_artifact_document_terms(
     let mut document_terms = std::collections::HashSet::<String>::new();
     loop {
         line.clear();
-        let read = reader.read_until(b'\\n', &mut line)
+        let read = reader.read_until(b'\n', &mut line)
             .map_err(|error| format!("Knowledge Item artifact read failed: {error}"))?;
         if read == 0 { break; }
         let chunk: Value = serde_json::from_slice(&line)
@@ -435,7 +435,7 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
                 loop {
                     use std::io::BufRead;
                     line.clear();
-                    let read = reader.read_until(b'\\n', &mut line)
+                    let read = reader.read_until(b'\n', &mut line)
                         .map_err(|error| format!("Knowledge Chunk index read failed: {error}"))?;
                     if read == 0 { break; }
                     let chunk: Value = serde_json::from_slice(&line)
@@ -1490,6 +1490,7 @@ pub async fn load_knowledge_chunk_batch_bounded(
                 document_id,
                 generation_id.clone(),
                 chunk_index,
+                chunk_count,
             ));
         }
     }
@@ -1501,27 +1502,23 @@ pub async fn load_knowledge_chunk_batch_bounded(
         // opened and scanned only once for the requested Chunk positions.
         let mut groups = std::collections::BTreeMap::<
             (String, String),
-            Vec<(usize, crate::retriever::RankedChunkRef)>,
+            Vec<(usize, usize, crate::retriever::RankedChunkRef)>,
         >::new();
-        for (reference, document_id, generation_id, chunk_index) in selected {
+        for (reference, document_id, generation_id, chunk_index, chunk_count) in selected {
             groups
                 .entry((generation_id, document_id))
                 .or_default()
-                .push((chunk_index, reference));
+                .push((chunk_index, chunk_count, reference));
         }
 
         let mut chunks = Vec::with_capacity(reference_count);
         for ((generation_id, document_id), mut references) in groups {
-            references.sort_by_key(|(chunk_index, _)| *chunk_index);
+            references.sort_by_key(|(chunk_index, _, _)| *chunk_index);
             let indices = references
                 .iter()
-                .map(|(chunk_index, _)| *chunk_index)
+                .map(|(chunk_index, _, _)| *chunk_index)
                 .collect::<std::collections::BTreeSet<_>>();
-            let expected_chunk_count = catalog
-                .get(&document_id)
-                .and_then(|(_, metadata)| metadata.get("chunk_count"))
-                .and_then(Value::as_u64)
-                .unwrap_or(0) as usize;
+            let expected_chunk_count = references.first().map(|(_, count, _)| *count).unwrap_or(0);
             let values = load_generation_chunks_by_indices(
                 &root,
                 &generation_id,
@@ -1531,7 +1528,7 @@ pub async fn load_knowledge_chunk_batch_bounded(
                 max_source_bytes,
             )?;
 
-            for (chunk_index, reference) in references {
+            for (chunk_index, _, reference) in references {
                 let Some(value) = values.get(&chunk_index) else {
                     continue;
                 };
