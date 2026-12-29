@@ -2662,7 +2662,7 @@ pub async fn search_workspace(
 
 pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
     static GENERATION_SUMMARY: std::sync::OnceLock<
-        tokio::sync::Mutex<Option<(String, bool, usize, Option<String>)>>
+        tokio::sync::Mutex<Option<(std::path::PathBuf, String, bool, usize, Option<String>)>>
     > = std::sync::OnceLock::new();
 
     let traces: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM navigation_traces")
@@ -2690,8 +2690,8 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
                 } else {
                     let cache = GENERATION_SUMMARY.get_or_init(|| tokio::sync::Mutex::new(None));
                     let mut summary = cache.lock().await;
-                    if let Some((cached_id, valid, documents, cached_error)) = summary.as_ref() {
-                        if cached_id == &id {
+                    if let Some((cached_root, cached_id, valid, documents, cached_error)) = summary.as_ref() {
+                        if cached_root == &state.knowledge_root && cached_id == &id {
                             (Some(id), *valid, *documents, cached_error.clone())
                         } else {
                             let manifest_path = state.knowledge_root.join("Generations").join(&id).join("manifest.json");
@@ -2706,7 +2706,7 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
                                 },
                                 Err(error) => (false, 0, Some(format!("active_generation_manifest_unavailable: {error}"))),
                             };
-                            *summary = Some((id.clone(), result.0, result.1, result.2.clone()));
+                            *summary = Some((state.knowledge_root.clone(), id.clone(), result.0, result.1, result.2.clone()));
                             (Some(id), result.0, result.1, result.2)
                         }
                     } else {
