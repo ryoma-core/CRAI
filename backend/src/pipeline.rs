@@ -2360,7 +2360,7 @@ mod tests {
         let original = fs::read_to_string(&artifact).unwrap();
         let mut chunk: ChunkRecord = serde_json::from_str(original.trim()).unwrap();
         chunk.content.push_str(" changed");
-        fs::write(&artifact, br#"{"chunk_index":0}
+        fs::write(&artifact, b"{\"chunk_index\":0}\n{\"chunk_index\":1}\n").unwrap();
 {"chunk_index":1}
 "#).unwrap();
         assert!(validate_generation(&generation_dir, &mut manifest).is_ok());
