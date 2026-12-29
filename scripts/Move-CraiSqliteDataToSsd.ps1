@@ -71,9 +71,16 @@ foreach ($destination in $destinationNames) {
 if ($existing.Count -gt 0) {
     New-Item -ItemType Directory -Force -Path $backupRoot | Out-Null
     foreach ($file in $existing) {
-        Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $backupRoot $file.Name)
+        $backupPath = Join-Path $backupRoot $file.Name
+        if ($file.Name.EndsWith('-wal', [StringComparison]::OrdinalIgnoreCase) -or
+            $file.Name.EndsWith('-shm', [StringComparison]::OrdinalIgnoreCase)) {
+            Move-Item -LiteralPath $file.FullName -Destination $backupPath
+        } else {
+            Copy-Item -LiteralPath $file.FullName -Destination $backupPath
+        }
     }
     Write-Host "Previous destination DB files backed up to: $backupRoot" -ForegroundColor Yellow
+    Write-Host 'Stale destination WAL/SHM sidecars were moved into the backup to prevent replay against the replacement database.' -ForegroundColor Yellow
 }
 
 foreach ($source in $sourceFiles) {
