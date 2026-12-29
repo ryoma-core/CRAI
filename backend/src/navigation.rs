@@ -2934,23 +2934,6 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
     .await
     .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
-    let (indexed_term_documents, indexed_category_documents, indexed_document_count): (i64, i64, Option<i64>) =
-        sqlx::query_as(
-            "SELECT
-                (SELECT COUNT(DISTINCT document_id) FROM navigation_knowledge_terms
-                 WHERE generation_id=(SELECT namespace FROM navigation_source_catalog
-                   WHERE source_kind='knowledge_item' ORDER BY updated_at DESC LIMIT 1)),
-                (SELECT COUNT(DISTINCT document_id) FROM navigation_knowledge_categories
-                 WHERE generation_id=(SELECT namespace FROM navigation_source_catalog
-                   WHERE source_kind='knowledge_item' ORDER BY updated_at DESC LIMIT 1)),
-                (SELECT document_count FROM navigation_generation_index_state
-                 WHERE generation_id=(SELECT namespace FROM navigation_source_catalog
-                   WHERE source_kind='knowledge_item' ORDER BY updated_at DESC LIMIT 1))",
-        )
-        .fetch_one(&state.agent_db)
-        .await
-        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-
     let pointer_path = state
         .knowledge_root
         .join("State")
@@ -3061,6 +3044,21 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
                 Some(format!("active_generation_pointer_unavailable: {error}")),
             ),
         };
+
+    let active_generation_key = generation_id.as_deref().unwrap_or("");
+    let (indexed_term_documents, indexed_category_documents, indexed_document_count): (i64, i64, Option<i64>) =
+        sqlx::query_as(
+            "SELECT
+                (SELECT COUNT(DISTINCT document_id) FROM navigation_knowledge_terms WHERE generation_id=?),
+                (SELECT COUNT(DISTINCT document_id) FROM navigation_knowledge_categories WHERE generation_id=?),
+                (SELECT document_count FROM navigation_generation_index_state WHERE generation_id=?)",
+        )
+        .bind(active_generation_key)
+        .bind(active_generation_key)
+        .bind(active_generation_key)
+        .fetch_one(&state.agent_db)
+        .await
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     let knowledge_catalog_status = if !generation_manifest {
         "unavailable"
