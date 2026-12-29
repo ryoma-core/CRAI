@@ -1,7 +1,7 @@
 #requires -Version 5.1
 [CmdletBinding()]
 param(
-    [string]$CraiHome = $(if ($env:CRAI_HOME) { $env:CRAI_HOME } else { 'C:\RYOMA-AI' }),
+    [string]$CraiHome = $(if ($env:CRAI_HOME) { $env:CRAI_HOME } else { 'D:\RYOMA-AI' }),
     [string]$OutputPath = ''
 )
 $ErrorActionPreference = 'Stop'
