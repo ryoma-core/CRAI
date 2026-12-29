@@ -1,6 +1,6 @@
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
-    [string]$KnowledgeRoot = "D:\RYOMA-AI\Knowledge",
+    [string]$KnowledgeRoot = "C:\RYOMA-AI\Knowledge",
     [switch]$RestartBackend
 )
 
