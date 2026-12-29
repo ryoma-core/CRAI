@@ -988,7 +988,9 @@ impl Retriever {
                 Ok(batches) => batches,
                 Err(error) => {
                     if capture_trace {
-                        trace.fallback_reasons.push(format!("BM25 blocking task failed: {error}"));
+                        trace
+                            .fallback_reasons
+                            .push(format!("BM25 blocking task failed: {error}"));
                     }
                     eprintln!("CRAI retrieval BM25 task failed: {error}");
                     Vec::new()
