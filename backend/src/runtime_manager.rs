@@ -1813,11 +1813,30 @@ impl RuntimeManager {
                 .and_then(Value::as_str)
                 .is_some_and(|name| normalize(name) == requested_file)
         });
+        // Static llama-server reports the loaded GGUF path as the model ID.
+        // CRAI profiles commonly use the model directory name as a stable
+        // friendly ID, so accept that exact parent-directory alias as well.
+        let directory_alias = models.iter().find(|item| {
+            ["id", "path", "name"].iter().any(|field| {
+                item.get(*field)
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| {
+                        let normalized = normalize(value);
+                        normalized
+                            .rsplit_once('/')
+                            .map(|(parent, _)| {
+                                parent.rsplit('/').next().unwrap_or(parent) == wanted
+                            })
+                            .unwrap_or(false)
+                    })
+            })
+        });
         let entry = exact_id
             .or(exact_path)
             .or(exact_name)
             .or(directory_id)
             .or(file_name)
+            .or(directory_alias)
             .ok_or_else(|| {
                 let available = models
                     .iter()
