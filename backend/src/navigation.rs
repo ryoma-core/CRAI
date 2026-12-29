@@ -66,6 +66,11 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_navigation_knowledge_categories_lookup
             ON navigation_knowledge_categories(category, generation_id, document_id);
+        CREATE TABLE IF NOT EXISTS navigation_generation_index_state (
+            generation_id TEXT PRIMARY KEY,
+            document_count INTEGER NOT NULL,
+            indexed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
         CREATE TABLE IF NOT EXISTS navigation_query_links (
             trace_id TEXT PRIMARY KEY REFERENCES navigation_traces(id) ON DELETE CASCADE,
             query_execution_id TEXT NOT NULL,
@@ -262,17 +267,28 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
     let mut asset_jobs_indexed = 0usize;
     let mut asset_artifacts_indexed = 0usize;
     let mut research_jobs_indexed = 0usize;
+    let document_count = documents.len() as i64;
+    let indexed_document_count: Option<i64> = sqlx::query_scalar(
+        "SELECT document_count FROM navigation_generation_index_state WHERE generation_id=?",
+    )
+    .bind(&generation_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| format!("Knowledge index state lookup failed: {error}"))?;
+    let rebuild_document_indexes = indexed_document_count != Some(document_count);
     let mut navigation_term_batch = Vec::<(String, String, String)>::with_capacity(512);
-    sqlx::query("DELETE FROM navigation_knowledge_terms WHERE generation_id=?")
-        .bind(&generation_id)
-        .execute(&mut *connection)
-        .await
-        .map_err(|error| format!("Active Generation term index reset failed: {error}"))?;
-    sqlx::query("DELETE FROM navigation_knowledge_categories WHERE generation_id=?")
-        .bind(&generation_id)
-        .execute(&mut *connection)
-        .await
-        .map_err(|error| format!("Active Generation category index reset failed: {error}"))?;
+    if rebuild_document_indexes {
+        sqlx::query("DELETE FROM navigation_knowledge_terms WHERE generation_id=?")
+            .bind(&generation_id)
+            .execute(&mut *connection)
+            .await
+            .map_err(|error| format!("Active Generation term index reset failed: {error}"))?;
+        sqlx::query("DELETE FROM navigation_knowledge_categories WHERE generation_id=?")
+            .bind(&generation_id)
+            .execute(&mut *connection)
+            .await
+            .map_err(|error| format!("Active Generation category index reset failed: {error}"))?;
+    }
 
     for (document_id, document) in documents {
         let source_path = document
@@ -306,31 +322,44 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
         .execute(&mut *connection)
         .await
         .map_err(|error| format!("Knowledge Item catalog upsert failed: {error}"))?;
-        let mut document_terms = navigation_path_terms(source_path);
-        let artifact_rel = document.get("artifact").and_then(Value::as_str)
-            .unwrap_or("");
-        let expected_artifact = format!("documents/{document_id}.jsonl");
-        if artifact_rel == expected_artifact {
-            let artifact_path = generation_dir.join(&expected_artifact);
-            if artifact_path.is_file() {
-                document_terms.extend(navigation_document_terms(&artifact_path)?);
+        if rebuild_document_indexes {
+            let mut document_terms = navigation_path_terms(source_path);
+            let artifact_rel = document.get("artifact").and_then(Value::as_str).unwrap_or("");
+            let expected_artifact = format!("documents/{document_id}.jsonl");
+            if artifact_rel == expected_artifact {
+                let artifact_path = generation_dir.join(&expected_artifact);
+                if artifact_path.is_file() {
+                    document_terms.extend(navigation_document_terms(&artifact_path)?);
+                }
             }
-        }
-        document_terms.sort();
-        document_terms.dedup();
-        for term in document_terms {
-            navigation_term_batch.push((generation_id.clone(), document_id.clone(), term));
-            if navigation_term_batch.len() >= 400 {
-                flush_navigation_knowledge_terms(connection, &mut navigation_term_batch).await?;
+            document_terms.sort();
+            document_terms.dedup();
+            for term in document_terms {
+                navigation_term_batch.push((generation_id.clone(), document_id.clone(), term));
+                if navigation_term_batch.len() >= 400 {
+                    flush_navigation_knowledge_terms(connection, &mut navigation_term_batch).await?;
+                }
             }
+            sqlx::query("INSERT OR IGNORE INTO navigation_knowledge_categories (generation_id,document_id,category) VALUES (?,?,?)")
+                .bind(&generation_id).bind(document_id).bind(&category)
+                .execute(&mut *connection).await
+                .map_err(|error| format!("Knowledge category index insert failed: {error}"))?;
         }
-        sqlx::query("INSERT OR IGNORE INTO navigation_knowledge_categories (generation_id,document_id,category) VALUES (?,?,?)")
-            .bind(&generation_id).bind(document_id).bind(&category)
-            .execute(&mut *connection).await
-            .map_err(|error| format!("Knowledge category index insert failed: {error}"))?;
         items_indexed += 1;
     }
-    flush_navigation_knowledge_terms(connection, &mut navigation_term_batch).await?;
+    if rebuild_document_indexes {
+        flush_navigation_knowledge_terms(connection, &mut navigation_term_batch).await?;
+        sqlx::query(
+            "INSERT INTO navigation_generation_index_state (generation_id,document_count)
+             VALUES (?,?) ON CONFLICT(generation_id) DO UPDATE SET
+             document_count=excluded.document_count,indexed_at=CURRENT_TIMESTAMP",
+        )
+        .bind(&generation_id)
+        .bind(document_count)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| format!("Knowledge index state update failed: {error}"))?;
+    }
     sqlx::query("DELETE FROM navigation_knowledge_terms WHERE generation_id<>?")
         .bind(&generation_id)
         .execute(&mut *connection)
