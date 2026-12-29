@@ -225,7 +225,7 @@ fn navigation_artifact_terms(
             .map_err(|error| format!("Knowledge Item artifact JSON is invalid: {error}"))?;
         let content = chunk.get("content").and_then(Value::as_str).unwrap_or("");
         let terms = navigation_query_terms(content);
-        for term in &terms {
+        for term in terms.iter().take(16) {
             document_terms.insert(term.clone());
             chunk_terms.push((chunk_index, term.clone()));
         }
@@ -427,7 +427,7 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
             if rebuild_chunk_indexes {
                 for (chunk_index, term) in chunk_terms {
                     navigation_chunk_term_batch.push((generation_id.clone(), document_id.clone(), chunk_index, term));
-                    if navigation_chunk_term_batch.len() >= 400 {
+                    if navigation_chunk_term_batch.len() >= 200 {
                         flush_navigation_chunk_terms(connection, &mut navigation_chunk_term_batch).await?;
                     }
                 }
