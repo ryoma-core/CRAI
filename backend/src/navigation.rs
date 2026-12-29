@@ -1195,10 +1195,6 @@ fn rank_hit(query: &str, hit: &Value) -> f64 {
     score
 }
 
-const MAX_ITEM_SEARCH_BYTES: usize = 8 * 1024 * 1024;
-const MAX_TOTAL_ITEM_SEARCH_BYTES: usize = 32 * 1024 * 1024;
-const MAX_ITEM_SEARCH_CANDIDATES: i64 = 64;
-
 /// Search the SQLite Item catalog first, then inspect only those selected
 /// Item artifacts. No corpus-wide BM25/FTS index or aggregate Chunk scan is
 /// involved in interactive retrieval.
