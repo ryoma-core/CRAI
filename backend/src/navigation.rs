@@ -1203,44 +1203,63 @@ fn load_generation_chunks_by_indices(
     refs: &[crate::retriever::RankedChunkRef],
     max_source_bytes: usize,
 ) -> Result<Vec<crate::retriever::RetrievedChunk>, String> {
+    let mut document_ids = refs
+        .iter()
+        .filter_map(|reference| parse_knowledge_chunk_reference(&reference.chunk_id))
+        .map(|(document_id, _)| document_id)
+        .collect::<Vec<_>>();
+    document_ids.sort();
+    document_ids.dedup();
+
+    // Resolve all selected Item locators in one bounded SQLite query instead
+    // of issuing one round-trip per Chunk reference.
     let mut selected = Vec::with_capacity(refs.len());
-    for reference in refs {
-        let Some((document_id, chunk_index)) = parse_knowledge_chunk_reference(&reference.chunk_id)
-        else {
-            continue;
-        };
-        let row = sqlx::query(
-            "SELECT namespace,metadata_json FROM navigation_source_catalog
-             WHERE source_kind='knowledge_item' AND native_id=?
-             ORDER BY updated_at DESC LIMIT 1",
-        )
-        .bind(&document_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|error| error.to_string())?;
-        let Some(row) = row else {
-            continue;
-        };
-        let generation_id: String = row
-            .try_get("namespace")
-            .map_err(|error| error.to_string())?;
-        let metadata_raw: String = row
-            .try_get("metadata_json")
-            .map_err(|error| error.to_string())?;
-        let metadata: Value = serde_json::from_str(&metadata_raw)
-            .map_err(|error| format!("Knowledge Item metadata is invalid: {error}"))?;
-        let expected_artifact = format!("documents/{document_id}.jsonl");
-        if metadata.get("artifact").and_then(Value::as_str) != Some(expected_artifact.as_str()) {
-            continue;
+    if !document_ids.is_empty() {
+        const MAX_CATALOG_LOOKUP_IDS: usize = 900;
+        let mut catalog = std::collections::HashMap::<String, (String, Value)>::new();
+        for batch in document_ids.chunks(MAX_CATALOG_LOOKUP_IDS) {
+            let placeholders = std::iter::repeat("?")
+                .take(batch.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT native_id,namespace,metadata_json FROM navigation_source_catalog
+                 WHERE source_kind='knowledge_item' AND native_id IN ({placeholders})
+                 AND updated_at=(SELECT MAX(latest.updated_at) FROM navigation_source_catalog latest
+                     WHERE latest.source_kind='knowledge_item'
+                       AND latest.native_id=navigation_source_catalog.native_id)"
+            );
+            let mut query = sqlx::query(&sql);
+            for document_id in batch {
+                query = query.bind(document_id);
+            }
+            for row in query.fetch_all(pool).await.map_err(|error| error.to_string())? {
+                let document_id: String = row.try_get("native_id").map_err(|error| error.to_string())?;
+                let generation_id: String = row.try_get("namespace").map_err(|error| error.to_string())?;
+                let metadata_raw: String = row.try_get("metadata_json").map_err(|error| error.to_string())?;
+                let metadata: Value = serde_json::from_str(&metadata_raw)
+                    .map_err(|error| format!("Knowledge Item metadata is invalid: {error}"))?;
+                catalog.insert(document_id, (generation_id, metadata));
+            }
         }
-        let chunk_count = metadata
-            .get("chunk_count")
-            .and_then(Value::as_u64)
-            .unwrap_or(0) as usize;
-        if chunk_index >= chunk_count {
-            continue;
+
+        for reference in refs {
+            let Some((document_id, chunk_index)) = parse_knowledge_chunk_reference(&reference.chunk_id) else {
+                continue;
+            };
+            let Some((generation_id, metadata)) = catalog.get(&document_id) else {
+                continue;
+            };
+            let expected_artifact = format!("documents/{document_id}.jsonl");
+            if metadata.get("artifact").and_then(Value::as_str) != Some(expected_artifact.as_str()) {
+                continue;
+            }
+            let chunk_count = metadata.get("chunk_count").and_then(Value::as_u64).unwrap_or(0) as usize;
+            if chunk_index >= chunk_count {
+                continue;
+            }
+            selected.push((reference.clone(), document_id, generation_id.clone(), chunk_index));
         }
-        selected.push((reference.clone(), document_id, generation_id, chunk_index));
     }
 
     let root = knowledge_root.to_path_buf();
