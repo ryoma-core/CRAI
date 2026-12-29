@@ -16,7 +16,7 @@ $values = [ordered]@{
     CRAI_EMBEDDING_SERVICE = 'CRAI-Embedding'
     CRAI_BACKEND_SERVICE = 'CRAI-Backend'
     CRAI_WEB_SERVICE = 'CRAI-Web'
-    CRAI_KNOWLEDGE_DIR = (Join-Path $CraiHome 'Knowledge')
+    CRAI_KNOWLEDGE_DIR = 'C:\RYOMA-AI\Knowledge'
     CRAI_KNOWLEDGE_SOURCE_DIR = (Join-Path $CraiHome 'Knowledge\Sources')
     CRAI_KNOWLEDGE_CATALOG_DIR = (Join-Path $CraiHome 'Knowledge\Catalog')
 }
