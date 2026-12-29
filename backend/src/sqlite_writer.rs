@@ -675,8 +675,7 @@ impl SqliteWriteQueue {
                 let queue_wait = envelope.enqueued_at.elapsed();
                 if queue_wait >= std::time::Duration::from_millis(50) {
                     eprintln!(
-                        "CRAI SQLite writer queue wait: database={}, requester={}, request_id={}, queue_wait_ms={}",
-                        worker_pool.connect_options().filename().unwrap_or("<memory>"),
+                        "CRAI SQLite writer queue wait: requester={}, request_id={}, queue_wait_ms={}",
                         envelope.request.requester,
                         envelope.request.request_id,
                         queue_wait.as_millis()
