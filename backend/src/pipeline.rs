@@ -481,6 +481,10 @@ fn ensure_document_offsets(path: &Path, expected_chunks: usize) -> Result<(), St
         let _ = fs::remove_file(&temporary);
         return Err("Offset rebuild byte count does not match artifact size".into());
     }
+    if offsets_path.exists() {
+        fs::remove_file(&offsets_path)
+            .map_err(|error| format!("Invalid offset sidecar removal failed: {error}"))?;
+    }
     fs::rename(&temporary, &offsets_path)
         .map_err(|error| format!("Offset sidecar replace failed: {error}"))?;
     Ok(())
