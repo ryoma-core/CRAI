@@ -2926,6 +2926,49 @@ mod content_tests {
     use super::*;
 
     #[test]
+    fn document_chunk_writer_emits_seekable_offset_sidecar() {
+        let root = std::env::temp_dir().join(format!("crai-offset-test-{}", Uuid::new_v4()));
+        fs::create_dir_all(&root).unwrap();
+        let path = root.join("document.jsonl");
+        let document_id = "a".repeat(64);
+        let chunks = vec![
+            ChunkRecord {
+                chunk_id: format!("{document_id}:0"),
+                document_id: document_id.clone(),
+                source_path: "sample.rs".into(),
+                extension: "rs".into(),
+                source_size_bytes: 12,
+                chunk_index: 0,
+                content: "first chunk".into(),
+            },
+            ChunkRecord {
+                chunk_id: format!("{document_id}:1"),
+                document_id,
+                source_path: "sample.rs".into(),
+                extension: "rs".into(),
+                source_size_bytes: 12,
+                chunk_index: 1,
+                content: "second chunk".into(),
+            },
+        ];
+        let size = write_document_chunks(&path, &chunks).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().len(), size);
+        let offsets = fs::read(path.with_extension("offsets")).unwrap();
+        assert_eq!(offsets.len(), chunks.len() * 8);
+        let first = u64::from_le_bytes(offsets[0..8].try_into().unwrap());
+        let second = u64::from_le_bytes(offsets[8..16].try_into().unwrap());
+        assert_eq!(first, 0);
+        assert!(second > first);
+        let bytes = fs::read(&path).unwrap();
+        let second_line = &bytes[second as usize..];
+        let second_chunk: ChunkRecord = serde_json::from_slice(
+            second_line.split(|byte| *byte == b'\\n').next().unwrap()
+        ).unwrap();
+        assert_eq!(second_chunk.chunk_index, 1);
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
     fn decodes_utf8_bom_and_utf16_bom() {
         assert_eq!(
             decode_text_bytes(&[0xEF, 0xBB, 0xBF, b'h', b'i']),
