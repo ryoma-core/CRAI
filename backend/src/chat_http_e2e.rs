@@ -131,7 +131,10 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
     }
 
     let elasticsearch_url = std::env::var("CRAI_ELASTICSEARCH_URL").unwrap();
-    let health_url = format!("{}/_cluster/health", elasticsearch_url.trim_end_matches('/'));
+    let health_url = format!(
+        "{}/_cluster/health",
+        elasticsearch_url.trim_end_matches('/')
+    );
     let elasticsearch_available = Client::builder()
         .connect_timeout(Duration::from_secs(2))
         .timeout(Duration::from_secs(3))
