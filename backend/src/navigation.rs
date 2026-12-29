@@ -258,42 +258,6 @@ fn navigation_document_category(source_path: &str) -> String {
         .unwrap_or_else(|| "Unknown".to_string())
 }
 
-// Build a bounded document-level term set from the immutable per-document
-// artifact. Chunk bodies are streamed and never copied into SQLite.
-fn navigation_document_terms(artifact_path: &std::path::Path) -> Result<Vec<String>, String> {
-    use std::io::BufRead;
-    let file = fs::File::open(artifact_path)
-        .map_err(|error| format!("Knowledge Item artifact open failed: {error}"))?;
-    let mut reader = std::io::BufReader::new(file);
-    let mut line = Vec::with_capacity(8192);
-    let mut terms = std::collections::HashSet::<String>::new();
-    loop {
-        line.clear();
-        let read = reader
-            .read_until(b'\n', &mut line)
-            .map_err(|error| format!("Knowledge Item artifact read failed: {error}"))?;
-        if read == 0 {
-            break;
-        }
-        let chunk: Value = serde_json::from_slice(&line)
-            .map_err(|error| format!("Knowledge Item artifact JSON is invalid: {error}"))?;
-        if let Some(content) = chunk.get("content").and_then(Value::as_str) {
-            for term in navigation_query_terms(content) {
-                terms.insert(term);
-                if terms.len() >= 4096 {
-                    break;
-                }
-            }
-        }
-        if terms.len() >= 4096 {
-            break;
-        }
-    }
-    let mut terms = terms.into_iter().collect::<Vec<_>>();
-    terms.sort();
-    Ok(terms)
-}
-
 fn navigation_path_terms(source_path: &str) -> Vec<String> {
     let normalized = source_path
         .chars()
@@ -1539,8 +1503,7 @@ pub async fn load_knowledge_chunk_batch_bounded(
         let mut catalog = std::collections::HashMap::<String, (String, Value)>::new();
 
         for batch in document_ids.chunks(MAX_CATALOG_LOOKUP_IDS) {
-            let placeholders = std::iter::repeat("?")
-                .take(batch.len())
+            let placeholders = std::iter::repeat_n("?", batch.len())
                 .collect::<Vec<_>>()
                 .join(",");
             let sql = format!(
@@ -3031,9 +2994,11 @@ pub async fn search_workspace(
     Ok(result)
 }
 
+type GenerationSummary = Option<(std::path::PathBuf, String, bool, usize, Option<String>)>;
+
 pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
     static GENERATION_SUMMARY: std::sync::OnceLock<
-        tokio::sync::Mutex<Option<(std::path::PathBuf, String, bool, usize, Option<String>)>>,
+        tokio::sync::Mutex<GenerationSummary>,
     > = std::sync::OnceLock::new();
 
     let traces: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM navigation_traces")
