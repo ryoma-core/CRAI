@@ -9175,6 +9175,9 @@ async fn chat(
         } else {
             None
         };
+        let hybrid_hit_count = hybrid_results.as_ref().map(Vec::len).unwrap_or(0);
+        let navigation_fallback_used = hybrid_hit_count == 0;
+        let navigation_started = std::time::Instant::now();
         let mut ranked_chunk_refs = match hybrid_results {
             Some(results) if !results.is_empty() => results,
             _ => navigation::search_knowledge_chunk_refs(
@@ -9185,13 +9188,32 @@ async fn chat(
             )
             .await
             .map_err(|error| {
+                eprintln!(
+                    "CRAI retrieval stage failed: stage=navigation_fallback elapsed_ms={} error={}",
+                    navigation_started.elapsed().as_millis(),
+                    error
+                );
                 (
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({"error":"Navigation catalog search failed","details":error})),
                 )
             })?,
         };
-
+        let navigation_elapsed_ms = navigation_started.elapsed().as_millis();
+        let retrieval_elapsed_ms = navigation_search_started.elapsed().as_millis();
+        eprintln!(
+            "CRAI retrieval stage: generation={}, hybrid_enabled={}, ann_enabled={}, hybrid_hits={}, navigation_fallback_used={}, navigation_hits={}, navigation_elapsed_ms={}, total_elapsed_ms={}, planned_queries={}, top_k={}",
+            active_generation_id.as_deref().unwrap_or("none"),
+            hybrid_retrieval_enabled,
+            ann_enabled,
+            hybrid_hit_count,
+            navigation_fallback_used,
+            if navigation_fallback_used { ranked_chunk_refs.len() } else { 0 },
+            navigation_elapsed_ms,
+            retrieval_elapsed_ms,
+            queries.len(),
+            retrieval_top_k
+        );
         chat_trace_navigation_search_ms +=
             navigation_search_started.elapsed().as_secs_f64() * 1000.0;
 
@@ -9620,6 +9642,18 @@ async fn chat(
                 })),
             ));
         }
+        eprintln!(
+            "CRAI workspace stage: enabled={}, required={}, lease_available={}, staging_succeeded={}, evidence_ready={}, source_candidates={}, archive_candidates={}, workspace_selected_candidates={}, elapsed_ms={}",
+            state.workspace_manager.is_enabled(),
+            state.workspace_manager.is_required(),
+            cognitive_workspace_lease.is_some(),
+            workspace_staging_succeeded,
+            workspace_evidence_ready,
+            ranked_chunk_refs.len(),
+            archive_chunks.len(),
+            workspace_evidence_candidate_ids.len(),
+            workspace_started.elapsed().as_millis()
+        );
 
         // Only materialize the bounded Evidence candidate set after the
         // Elasticsearch search has selected it. The complete retrieval result
