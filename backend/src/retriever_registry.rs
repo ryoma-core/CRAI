@@ -122,7 +122,7 @@ impl GenerationRetrieverRegistry {
         }
 
         eprintln!(
-            "CRAI retriever registry: load_complete=true, generation={}, elapsed_ms={}, bm25_state={}, document_count={}",
+            "CRAI retriever registry: load_complete=true, generation={}, elapsed_ms={}, vector_index_state={}, document_count={}",
             generation_id,
             load_started.elapsed().as_millis(),
             loaded.vector_index_state(),
