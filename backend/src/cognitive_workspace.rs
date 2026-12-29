@@ -2559,6 +2559,21 @@ mod elasticsearch_workspace_e2e_tests {
         }
 
         let manager = Arc::new(WorkspaceManager::from_env().unwrap());
+        let health_url = manager.url("/_cluster/health").unwrap();
+        let elasticsearch_available = manager
+            .authenticated(manager.client.get(&health_url))
+            .timeout(Duration::from_secs(3))
+            .send()
+            .await
+            .is_ok();
+        if !elasticsearch_available {
+            if env_flag("CRAI_ELASTICSEARCH_REQUIRED") {
+                panic!("CRAI_ELASTICSEARCH_REQUIRED is enabled but Elasticsearch is unreachable at {health_url}.");
+            }
+            eprintln!("Skipping Elasticsearch workspace E2E: Elasticsearch is unreachable at {health_url}.");
+            return;
+        }
+
         for kind in WORKSPACE_INDEX_KINDS {
             manager.ensure_index(kind).await.unwrap();
         }
