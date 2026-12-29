@@ -817,8 +817,24 @@ impl SqliteWriteQueue {
                 }
 
                 let _ = envelope.accepted.send(Ok(()));
+                let lock_wait_started = Instant::now();
                 let _write_guard = worker_write_lock.clone().lock_owned().await;
+                let write_lock_wait = lock_wait_started.elapsed();
+                let execution_started = Instant::now();
                 let result = process_request(&worker_pool, &envelope.request, &worker_timing).await;
+                let execution_elapsed = execution_started.elapsed();
+                if write_lock_wait >= std::time::Duration::from_millis(50)
+                    || execution_elapsed >= std::time::Duration::from_millis(50)
+                {
+                    eprintln!(
+                        "CRAI SQLite writer execution: requester={}, request_id={}, lock_wait_ms={}, execution_ms={}, outcome={}",
+                        envelope.request.requester,
+                        envelope.request.request_id,
+                        write_lock_wait.as_millis(),
+                        execution_elapsed.as_millis(),
+                        if result.is_ok() { "completed" } else { "failed" }
+                    );
+                }
                 writes_since_prune = writes_since_prune.saturating_add(1);
                 if writes_since_prune >= 128 {
                     if let Err(error) = prune_terminal_requests(&worker_pool).await {
