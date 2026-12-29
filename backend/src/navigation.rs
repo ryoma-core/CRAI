@@ -2997,9 +2997,8 @@ pub async fn search_workspace(
 type GenerationSummary = Option<(std::path::PathBuf, String, bool, usize, Option<String>)>;
 
 pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
-    static GENERATION_SUMMARY: std::sync::OnceLock<
-        tokio::sync::Mutex<GenerationSummary>,
-    > = std::sync::OnceLock::new();
+    static GENERATION_SUMMARY: std::sync::OnceLock<tokio::sync::Mutex<GenerationSummary>> =
+        std::sync::OnceLock::new();
 
     let traces: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM navigation_traces")
         .fetch_one(&state.agent_db)
