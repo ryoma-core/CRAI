@@ -585,6 +585,10 @@ pub fn apply_knowledge_context(
 
     let mut citations = Vec::new();
     let mut seen_chunks = HashSet::new();
+    // Different Chunk IDs can still carry byte-identical excerpts. Avoid
+    // spending the bounded prompt budget on exact duplicate evidence.
+    let mut seen_content_sha256 = HashSet::new();
+    let mut duplicate_content_count = 0usize;
     let mut total_chars = 0usize;
 
     for chunk in chunks {
@@ -597,6 +601,11 @@ pub fn apply_knowledge_context(
         }
 
         if !seen_chunks.insert(chunk.chunk_id.clone()) {
+            continue;
+        }
+        let content_sha256 = hex::encode(sha2::Sha256::digest(chunk.content.trim().as_bytes()));
+        if !seen_content_sha256.insert(content_sha256) {
+            duplicate_content_count += 1;
             continue;
         }
 
@@ -694,6 +703,14 @@ pub fn apply_knowledge_context(
 
     context.push_str("\n[/CRAI_CONTEXT:KNOWLEDGE]\n");
     system_message["content"] = json!(format!("{existing_prompt}{context}"));
+    if duplicate_content_count > 0 {
+        eprintln!(
+            "CRAI context assembly: exact_duplicate_excerpts_skipped={}, included_sources={}, content_chars={}",
+            duplicate_content_count,
+            citations.len(),
+            total_chars
+        );
+    }
 
     Ok(citations)
 }
