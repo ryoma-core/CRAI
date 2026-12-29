@@ -71,6 +71,20 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
             document_count INTEGER NOT NULL,
             indexed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         );
+        CREATE TABLE IF NOT EXISTS navigation_knowledge_chunk_terms (
+            generation_id TEXT NOT NULL,
+            document_id TEXT NOT NULL,
+            chunk_index INTEGER NOT NULL,
+            term TEXT NOT NULL,
+            PRIMARY KEY(generation_id, document_id, chunk_index, term)
+        );
+        CREATE INDEX IF NOT EXISTS idx_navigation_chunk_terms_lookup
+            ON navigation_knowledge_chunk_terms(term, generation_id, document_id, chunk_index);
+        CREATE TABLE IF NOT EXISTS navigation_generation_chunk_index_state (
+            generation_id TEXT PRIMARY KEY,
+            chunk_count INTEGER NOT NULL,
+            indexed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
         CREATE TABLE IF NOT EXISTS navigation_query_links (
             trace_id TEXT PRIMARY KEY REFERENCES navigation_traces(id) ON DELETE CASCADE,
             query_execution_id TEXT NOT NULL,
@@ -172,6 +186,54 @@ async fn flush_navigation_knowledge_terms(
         .await
         .map_err(|error| format!("Knowledge term index batch insert failed: {error}"))?;
     Ok(())
+}
+
+async fn flush_navigation_chunk_terms(
+    connection: &mut sqlx::SqliteConnection,
+    rows: &mut Vec<(String, String, i64, String)>,
+) -> Result<(), String> {
+    if rows.is_empty() { return Ok(()); }
+    let batch = std::mem::take(rows);
+    let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+        "INSERT OR IGNORE INTO navigation_knowledge_chunk_terms (generation_id,document_id,chunk_index,term) ",
+    );
+    query.push_values(batch.iter(), |mut values, row| {
+        values.push_bind(&row.0).push_bind(&row.1).push_bind(row.2).push_bind(&row.3);
+    });
+    query.build().execute(&mut *connection).await
+        .map_err(|error| format!("Knowledge Chunk term index batch insert failed: {error}"))?;
+    Ok(())
+}
+
+fn navigation_artifact_terms(
+    artifact_path: &std::path::Path,
+) -> Result<(Vec<String>, Vec<(i64, String)>), String> {
+    use std::io::BufRead;
+    let file = fs::File::open(artifact_path)
+        .map_err(|error| format!("Knowledge Item artifact open failed: {error}"))?;
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::with_capacity(8192);
+    let mut document_terms = std::collections::HashSet::<String>::new();
+    let mut chunk_terms = Vec::new();
+    let mut chunk_index = 0i64;
+    loop {
+        line.clear();
+        let read = reader.read_until(b'\\n', &mut line)
+            .map_err(|error| format!("Knowledge Item artifact read failed: {error}"))?;
+        if read == 0 { break; }
+        let chunk: Value = serde_json::from_slice(&line)
+            .map_err(|error| format!("Knowledge Item artifact JSON is invalid: {error}"))?;
+        let content = chunk.get("content").and_then(Value::as_str).unwrap_or("");
+        let terms = navigation_query_terms(content);
+        for term in &terms {
+            document_terms.insert(term.clone());
+            chunk_terms.push((chunk_index, term.clone()));
+        }
+        chunk_index = chunk_index.saturating_add(1);
+    }
+    let mut document_terms = document_terms.into_iter().collect::<Vec<_>>();
+    document_terms.sort();
+    Ok((document_terms, chunk_terms))
 }
 
 fn navigation_document_category(source_path: &str) -> String {
@@ -276,13 +338,26 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
     .await
     .map_err(|error| format!("Knowledge index state lookup failed: {error}"))?;
     let rebuild_document_indexes = indexed_document_count != Some(document_count);
+    let indexed_chunk_count: Option<i64> = sqlx::query_scalar(
+        "SELECT chunk_count FROM navigation_generation_chunk_index_state WHERE generation_id=?",
+    ).bind(&generation_id).fetch_optional(&mut *connection).await
+      .map_err(|error| format!("Knowledge Chunk index state lookup failed: {error}"))?;
+    let manifest_chunk_count = documents.values().map(|document|
+        document.get("chunk_count").and_then(Value::as_i64).unwrap_or(0)
+    ).sum::<i64>();
+    let rebuild_chunk_indexes = indexed_chunk_count != Some(manifest_chunk_count);
+    let rebuild_indexes = rebuild_document_indexes || rebuild_chunk_indexes;
     let mut navigation_term_batch = Vec::<(String, String, String)>::with_capacity(512);
-    if rebuild_document_indexes {
+    let mut navigation_chunk_term_batch = Vec::<(String, String, i64, String)>::with_capacity(400);
+    if rebuild_indexes {
         sqlx::query("DELETE FROM navigation_knowledge_terms WHERE generation_id=?")
             .bind(&generation_id)
             .execute(&mut *connection)
             .await
             .map_err(|error| format!("Active Generation term index reset failed: {error}"))?;
+        sqlx::query("DELETE FROM navigation_knowledge_chunk_terms WHERE generation_id=?")
+            .bind(&generation_id).execute(&mut *connection).await
+            .map_err(|error| format!("Active Generation Chunk term index reset failed: {error}"))?;
         sqlx::query("DELETE FROM navigation_knowledge_categories WHERE generation_id=?")
             .bind(&generation_id)
             .execute(&mut *connection)
@@ -322,8 +397,7 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
         .execute(&mut *connection)
         .await
         .map_err(|error| format!("Knowledge Item catalog upsert failed: {error}"))?;
-        if rebuild_document_indexes {
-            let mut document_terms = navigation_path_terms(source_path);
+        if rebuild_indexes {
             let artifact_rel = document.get("artifact").and_then(Value::as_str).unwrap_or("");
             let expected_artifact = format!("documents/{document_id}.jsonl");
             if artifact_rel != expected_artifact {
@@ -333,24 +407,49 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
             if !artifact_path.is_file() {
                 return Err(format!("Knowledge Item artifact is missing for {document_id}"));
             }
-            document_terms.extend(navigation_document_terms(&artifact_path)?);
-            document_terms.sort();
-            document_terms.dedup();
-            for term in document_terms {
-                navigation_term_batch.push((generation_id.clone(), document_id.clone(), term));
-                if navigation_term_batch.len() >= 400 {
-                    flush_navigation_knowledge_terms(connection, &mut navigation_term_batch).await?;
+            let (content_terms, chunk_terms) = navigation_artifact_terms(&artifact_path)?;
+            if rebuild_document_indexes {
+                let mut document_terms = navigation_path_terms(source_path);
+                document_terms.extend(content_terms);
+                document_terms.sort();
+                document_terms.dedup();
+                for term in document_terms {
+                    navigation_term_batch.push((generation_id.clone(), document_id.clone(), term));
+                    if navigation_term_batch.len() >= 400 {
+                        flush_navigation_knowledge_terms(connection, &mut navigation_term_batch).await?;
+                    }
+                }
+                sqlx::query("INSERT OR IGNORE INTO navigation_knowledge_categories (generation_id,document_id,category) VALUES (?,?,?)")
+                    .bind(&generation_id).bind(document_id).bind(&category)
+                    .execute(&mut *connection).await
+                    .map_err(|error| format!("Knowledge category index insert failed: {error}"))?;
+            }
+            if rebuild_chunk_indexes {
+                for (chunk_index, term) in chunk_terms {
+                    navigation_chunk_term_batch.push((generation_id.clone(), document_id.clone(), chunk_index, term));
+                    if navigation_chunk_term_batch.len() >= 400 {
+                        flush_navigation_chunk_terms(connection, &mut navigation_chunk_term_batch).await?;
+                    }
                 }
             }
-            sqlx::query("INSERT OR IGNORE INTO navigation_knowledge_categories (generation_id,document_id,category) VALUES (?,?,?)")
-                .bind(&generation_id).bind(document_id).bind(&category)
-                .execute(&mut *connection).await
-                .map_err(|error| format!("Knowledge category index insert failed: {error}"))?;
         }
         items_indexed += 1;
     }
+    if rebuild_indexes {
+        if rebuild_document_indexes {
+            flush_navigation_knowledge_terms(connection, &mut navigation_term_batch).await?;
+        }
+        if rebuild_chunk_indexes {
+            flush_navigation_chunk_terms(connection, &mut navigation_chunk_term_batch).await?;
+            sqlx::query(
+                "INSERT INTO navigation_generation_chunk_index_state (generation_id,chunk_count)
+                 VALUES (?,?) ON CONFLICT(generation_id) DO UPDATE SET
+                 chunk_count=excluded.chunk_count,indexed_at=CURRENT_TIMESTAMP",
+            ).bind(&generation_id).bind(manifest_chunk_count).execute(&mut *connection).await
+             .map_err(|error| format!("Knowledge Chunk index state update failed: {error}"))?;
+        }
+    }
     if rebuild_document_indexes {
-        flush_navigation_knowledge_terms(connection, &mut navigation_term_batch).await?;
         sqlx::query(
             "INSERT INTO navigation_generation_index_state (generation_id,document_count)
              VALUES (?,?) ON CONFLICT(generation_id) DO UPDATE SET
@@ -367,6 +466,12 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
         .execute(&mut *connection)
         .await
         .map_err(|error| format!("Stale Knowledge term index cleanup failed: {error}"))?;
+    sqlx::query("DELETE FROM navigation_knowledge_chunk_terms WHERE generation_id<>?")
+        .bind(&generation_id).execute(&mut *connection).await
+        .map_err(|error| format!("Stale Knowledge Chunk term index cleanup failed: {error}"))?;
+    sqlx::query("DELETE FROM navigation_generation_chunk_index_state WHERE generation_id<>?")
+        .bind(&generation_id).execute(&mut *connection).await
+        .map_err(|error| format!("Stale Knowledge Chunk index state cleanup failed: {error}"))?;
     sqlx::query("DELETE FROM navigation_knowledge_categories WHERE generation_id<>?")
         .bind(&generation_id)
         .execute(&mut *connection)
