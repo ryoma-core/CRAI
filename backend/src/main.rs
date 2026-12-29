@@ -633,9 +633,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     println!(
         "CRAI SQLite database paths: user={}, agent={}, legacy={}",
-        user_database_path,
-        agent_database_path,
-        legacy_database_path
+        user_database_path, agent_database_path, legacy_database_path
     );
     let databases = database::initialize_split(
         &user_database_path,
