@@ -1118,7 +1118,7 @@ impl Retriever {
             .as_ref()
             .map(|index| index.contains_chunk_ids(&fused_ids))
             .unwrap_or_default();
-        let results = fused_results
+        let results: Vec<RankedChunkRef> = fused_results
             .into_iter()
             .filter(|result| valid_ids.contains(&result.document_id))
             .map(|result| RankedChunkRef {
