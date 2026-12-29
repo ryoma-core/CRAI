@@ -12622,7 +12622,7 @@ async fn pipeline_status() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     // the request path and refresh it at a bounded interval instead of walking
     // the complete Sources/Generations/Checkpoint trees on every poll.
     static SNAPSHOT: std::sync::OnceLock<
-        tokio::sync::Mutex<Option<(tokio::time::Instant, Value)>>
+        tokio::sync::Mutex<Option<(tokio::time::Instant, Value)>>,
     > = std::sync::OnceLock::new();
     const SNAPSHOT_TTL: Duration = Duration::from_secs(30);
 
@@ -12640,7 +12640,8 @@ async fn pipeline_status() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
         let active_generation = match std::fs::read_to_string(&pointer) {
             Ok(raw) => {
                 let id = raw.trim().to_string();
-                if id.is_empty() || id.contains('/') || id.contains('\\') || id == "." || id == ".." {
+                if id.is_empty() || id.contains('/') || id.contains('\\') || id == "." || id == ".."
+                {
                     return Err("Active generation ID is invalid".into());
                 }
                 Some(id)
@@ -12649,9 +12650,15 @@ async fn pipeline_status() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
             Err(error) => return Err(format!("Failed to read active generation: {error}")),
         };
 
-        let generation_dir = active_generation.as_ref().map(|id| root.join("Generations").join(id));
-        let manifest_path = generation_dir.as_ref().map(|path| path.join("manifest.json"));
-        let chunks_path = generation_dir.as_ref().map(|path| path.join("chunks.jsonl"));
+        let generation_dir = active_generation
+            .as_ref()
+            .map(|id| root.join("Generations").join(id));
+        let manifest_path = generation_dir
+            .as_ref()
+            .map(|path| path.join("manifest.json"));
+        let chunks_path = generation_dir
+            .as_ref()
+            .map(|path| path.join("chunks.jsonl"));
         let manifest_exists = manifest_path.as_ref().is_some_and(|path| path.is_file());
         let chunks_exists = chunks_path.as_ref().is_some_and(|path| path.is_file());
 
@@ -12666,18 +12673,25 @@ async fn pipeline_status() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
                     entry.file_type().is_file() && source_filter::is_supported_path(entry.path())
                 })
                 .count()
-        } else { 0 };
+        } else {
+            0
+        };
 
         let catalog_root = knowledge_catalog_dir();
         let catalog_exists = catalog_root.is_dir();
         let generations_root = root.join("Generations");
         let generation_entries = std::fs::read_dir(&generations_root)
             .ok()
-            .map(|entries| entries.filter_map(Result::ok)
-                .filter(|entry| entry.path().is_dir()).collect::<Vec<_>>())
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter(|entry| entry.path().is_dir())
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default();
         let generation_count = generation_entries.len();
-        let latest_generation = generation_entries.iter()
+        let latest_generation = generation_entries
+            .iter()
             .filter_map(|entry| {
                 let path = entry.path();
                 let modified = entry.metadata().ok()?.modified().ok()?;
@@ -12700,27 +12714,43 @@ async fn pipeline_status() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
             });
 
         let checkpoint_model_hash = env::var("CRAI_EMBEDDING_MODEL")
-            .ok().map(|model| hex::encode(sha2::Sha256::digest(model.as_bytes())));
+            .ok()
+            .map(|model| hex::encode(sha2::Sha256::digest(model.as_bytes())));
         let checkpoint_dir = checkpoint_model_hash
             .map(|hash| root.join("State").join("EmbeddingCheckpoints").join(hash));
-        let checkpoint_files = checkpoint_dir.as_ref()
+        let checkpoint_files = checkpoint_dir
+            .as_ref()
             .and_then(|path| std::fs::read_dir(path).ok())
-            .map(|entries| entries.filter_map(Result::ok)
-                .filter(|entry| entry.path().is_file()
-                    && entry.path().extension().and_then(|ext| ext.to_str()) == Some("jsonl"))
-                .collect::<Vec<_>>())
+            .map(|entries| {
+                entries
+                    .filter_map(Result::ok)
+                    .filter(|entry| {
+                        entry.path().is_file()
+                            && entry.path().extension().and_then(|ext| ext.to_str())
+                                == Some("jsonl")
+                    })
+                    .collect::<Vec<_>>()
+            })
             .unwrap_or_default();
-        let checkpoint_bytes: u64 = checkpoint_files.iter()
-            .filter_map(|entry| entry.metadata().ok().map(|meta| meta.len())).sum();
-        let checkpoint_latest_write = checkpoint_files.iter()
+        let checkpoint_bytes: u64 = checkpoint_files
+            .iter()
+            .filter_map(|entry| entry.metadata().ok().map(|meta| meta.len()))
+            .sum();
+        let checkpoint_latest_write = checkpoint_files
+            .iter()
             .filter_map(|entry| entry.metadata().ok()?.modified().ok())
             .max()
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|duration| duration.as_secs());
 
-        let valid = active_generation.as_deref().map(|id| {
-            !id.is_empty() && !id.contains('/') && !id.contains('\\') && !id.contains("..")
-        }).unwrap_or(true) && manifest_exists && chunks_exists;
+        let valid = active_generation
+            .as_deref()
+            .map(|id| {
+                !id.is_empty() && !id.contains('/') && !id.contains('\\') && !id.contains("..")
+            })
+            .unwrap_or(true)
+            && manifest_exists
+            && chunks_exists;
 
         Ok(json!({
             "active_generation": active_generation,
@@ -12743,13 +12773,22 @@ async fn pipeline_status() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
                 "latest_write_unix": checkpoint_latest_write
             }
         }))
-    }).await.map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({"error":"Pipeline status snapshot task failed","details":error.to_string()}))
-    ))?.map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({"error":"Pipeline status snapshot failed","details":error}))
-    ))?;
+    })
+    .await
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(
+                json!({"error":"Pipeline status snapshot task failed","details":error.to_string()}),
+            ),
+        )
+    })?
+    .map_err(|error| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"Pipeline status snapshot failed","details":error})),
+        )
+    })?;
 
     *cached = Some((tokio::time::Instant::now(), snapshot.clone()));
     Ok(Json(snapshot))

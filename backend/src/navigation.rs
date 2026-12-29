@@ -2662,7 +2662,7 @@ pub async fn search_workspace(
 
 pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
     static GENERATION_SUMMARY: std::sync::OnceLock<
-        tokio::sync::Mutex<Option<(std::path::PathBuf, String, bool, usize, Option<String>)>>
+        tokio::sync::Mutex<Option<(std::path::PathBuf, String, bool, usize, Option<String>)>>,
     > = std::sync::OnceLock::new();
 
     let traces: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM navigation_traces")
@@ -2673,62 +2673,119 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
     // Read both catalog counters in one SQLite round trip.
     let (catalog, knowledge_items): (i64, i64) = sqlx::query_as(
         "SELECT COUNT(*), COALESCE(SUM(CASE WHEN source_kind='knowledge_item' THEN 1 ELSE 0 END),0)
-         FROM navigation_source_catalog"
+         FROM navigation_source_catalog",
     )
     .fetch_one(&state.agent_db)
     .await
     .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
-    let pointer_path = state.knowledge_root.join("State").join("active-generation.txt");
+    let pointer_path = state
+        .knowledge_root
+        .join("State")
+        .join("active-generation.txt");
     let pointer_result = tokio::fs::read_to_string(&pointer_path).await;
     let (generation_id, generation_manifest, generation_documents, generation_error) =
         match pointer_result {
             Ok(raw) => {
                 let id = raw.trim().to_string();
-                if id.is_empty() || id.contains('/') || id.contains('\\') || id == "." || id == ".." {
-                    (Some(id), false, 0usize, Some("active_generation_id_invalid".to_string()))
+                if id.is_empty() || id.contains('/') || id.contains('\\') || id == "." || id == ".."
+                {
+                    (
+                        Some(id),
+                        false,
+                        0usize,
+                        Some("active_generation_id_invalid".to_string()),
+                    )
                 } else {
                     let cache = GENERATION_SUMMARY.get_or_init(|| tokio::sync::Mutex::new(None));
                     let mut summary = cache.lock().await;
-                    if let Some((cached_root, cached_id, valid, documents, cached_error)) = summary.as_ref() {
+                    if let Some((cached_root, cached_id, valid, documents, cached_error)) =
+                        summary.as_ref()
+                    {
                         if cached_root == &state.knowledge_root && cached_id == &id {
                             (Some(id), *valid, *documents, cached_error.clone())
                         } else {
-                            let manifest_path = state.knowledge_root.join("Generations").join(&id).join("manifest.json");
+                            let manifest_path = state
+                                .knowledge_root
+                                .join("Generations")
+                                .join(&id)
+                                .join("manifest.json");
                             let result = match tokio::fs::read(&manifest_path).await {
                                 Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
                                     Ok(manifest) => {
-                                        let documents = manifest.get("documents")
-                                            .and_then(Value::as_object).map_or(0, serde_json::Map::len);
+                                        let documents = manifest
+                                            .get("documents")
+                                            .and_then(Value::as_object)
+                                            .map_or(0, serde_json::Map::len);
                                         (true, documents, None)
                                     }
-                                    Err(error) => (false, 0, Some(format!("active_generation_manifest_invalid: {error}"))),
+                                    Err(error) => (
+                                        false,
+                                        0,
+                                        Some(format!(
+                                            "active_generation_manifest_invalid: {error}"
+                                        )),
+                                    ),
                                 },
-                                Err(error) => (false, 0, Some(format!("active_generation_manifest_unavailable: {error}"))),
+                                Err(error) => (
+                                    false,
+                                    0,
+                                    Some(format!(
+                                        "active_generation_manifest_unavailable: {error}"
+                                    )),
+                                ),
                             };
-                            *summary = Some((state.knowledge_root.clone(), id.clone(), result.0, result.1, result.2.clone()));
+                            *summary = Some((
+                                state.knowledge_root.clone(),
+                                id.clone(),
+                                result.0,
+                                result.1,
+                                result.2.clone(),
+                            ));
                             (Some(id), result.0, result.1, result.2)
                         }
                     } else {
-                        let manifest_path = state.knowledge_root.join("Generations").join(&id).join("manifest.json");
+                        let manifest_path = state
+                            .knowledge_root
+                            .join("Generations")
+                            .join(&id)
+                            .join("manifest.json");
                         let result = match tokio::fs::read(&manifest_path).await {
                             Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
                                 Ok(manifest) => {
-                                    let documents = manifest.get("documents")
-                                        .and_then(Value::as_object).map_or(0, serde_json::Map::len);
+                                    let documents = manifest
+                                        .get("documents")
+                                        .and_then(Value::as_object)
+                                        .map_or(0, serde_json::Map::len);
                                     (true, documents, None)
                                 }
-                                Err(error) => (false, 0, Some(format!("active_generation_manifest_invalid: {error}"))),
+                                Err(error) => (
+                                    false,
+                                    0,
+                                    Some(format!("active_generation_manifest_invalid: {error}")),
+                                ),
                             },
-                            Err(error) => (false, 0, Some(format!("active_generation_manifest_unavailable: {error}"))),
+                            Err(error) => (
+                                false,
+                                0,
+                                Some(format!("active_generation_manifest_unavailable: {error}")),
+                            ),
                         };
-                        *summary = Some((state.knowledge_root.clone(), id.clone(), result.0, result.1, result.2.clone()));
+                        *summary = Some((
+                            state.knowledge_root.clone(),
+                            id.clone(),
+                            result.0,
+                            result.1,
+                            result.2.clone(),
+                        ));
                         (Some(id), result.0, result.1, result.2)
                     }
                 }
             }
             Err(error) => (
-                None, false, 0,
+                None,
+                false,
+                0,
                 Some(format!("active_generation_pointer_unavailable: {error}")),
             ),
         };
@@ -2740,7 +2797,11 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
     } else {
         "ready"
     };
-    let status = if knowledge_catalog_status == "ready" { "ready" } else { "degraded" };
+    let status = if knowledge_catalog_status == "ready" {
+        "ready"
+    } else {
+        "degraded"
+    };
 
     Ok(Json(json!({
         "status": status,
