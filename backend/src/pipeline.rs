@@ -443,12 +443,12 @@ fn load_active_manifest(root: &Path) -> Result<Option<(PathBuf, Manifest)>, Stri
     Ok(Some((generation_dir, manifest)))
 }
 
-fn ensure_document_offsets(path: &Path) -> Result<(), String> {
+fn ensure_document_offsets(path: &Path, expected_chunks: usize) -> Result<(), String> {
     let offsets_path = path.with_extension("offsets");
     let artifact_len = fs::metadata(path)
         .map_err(|error| format!("Artifact metadata failed: {error}"))?.len();
     if let Ok(metadata) = fs::metadata(&offsets_path) {
-        if metadata.len() % 8 == 0 {
+        if metadata.len() == (expected_chunks as u64).saturating_mul(8) {
             return Ok(());
         }
     }
@@ -1416,7 +1416,7 @@ fn process_source_document(
         };
         let checkpoint_artifact = generation_dir.join(&checkpoint.document.artifact);
         if checkpoint_artifact.is_file() {
-            ensure_document_offsets(&checkpoint_artifact)?;
+            ensure_document_offsets(&checkpoint_artifact, checkpoint.document.chunk_count)?;
         }
         return Ok((
             id,
@@ -1448,7 +1448,7 @@ fn process_source_document(
                     .and_then(|file| file.sync_all())
                     .map_err(|error| format!("Copied artifact durable flush failed: {error}"))?;
             }
-            ensure_document_offsets(&new_artifact)?;
+            ensure_document_offsets(&new_artifact, old.chunk_count)?;
             let mut reused = old.clone();
             reused.artifact_size_bytes = fs::metadata(&new_artifact)
                 .map_err(|error| format!("Reused artifact metadata failed: {error}"))?
