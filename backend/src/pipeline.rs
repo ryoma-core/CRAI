@@ -449,7 +449,28 @@ fn ensure_document_offsets(path: &Path, expected_chunks: usize) -> Result<(), St
         .map_err(|error| format!("Artifact metadata failed: {error}"))?.len();
     if let Ok(metadata) = fs::metadata(&offsets_path) {
         if metadata.len() == (expected_chunks as u64).saturating_mul(8) {
-            return Ok(());
+            // A matching byte length is not sufficient: a damaged sidecar can
+            // still contain duplicate, descending, or out-of-file offsets.
+            let valid = (|| -> Result<bool, String> {
+                let mut offsets = File::open(&offsets_path)
+                    .map_err(|error| format!("Offset validation open failed: {error}"))?;
+                let mut encoded = [0u8; 8];
+                let mut previous = None;
+                for index in 0..expected_chunks {
+                    offsets.read_exact(&mut encoded)
+                        .map_err(|error| format!("Offset validation read failed: {error}"))?;
+                    let current = u64::from_le_bytes(encoded);
+                    if current >= artifact_len || (index == 0 && current != 0)
+                        || previous.is_some_and(|value| current <= value) {
+                        return Ok(false);
+                    }
+                    previous = Some(current);
+                }
+                Ok(true)
+            })().unwrap_or(false);
+            if valid {
+                return Ok(());
+            }
         }
     }
     let file = File::open(path)
