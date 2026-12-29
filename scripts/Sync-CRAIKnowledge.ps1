@@ -12,7 +12,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'Continue'
 
 if ([string]::IsNullOrWhiteSpace($KnowledgeRoot)) {
-    $KnowledgeRoot = if ($env:CRAI_KNOWLEDGE_DIR) { $env:CRAI_KNOWLEDGE_DIR } else { 'D:\RYOMA-AI\Knowledge' }
+    $KnowledgeRoot = if ($env:CRAI_KNOWLEDGE_DIR) { $env:CRAI_KNOWLEDGE_DIR } else { 'C:\RYOMA-AI\Knowledge' }
 }
 $KnowledgeRoot = [IO.Path]::GetFullPath($KnowledgeRoot)
 if ([string]::IsNullOrWhiteSpace($SourceRoot)) {
