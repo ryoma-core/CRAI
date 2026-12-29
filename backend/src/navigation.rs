@@ -2881,6 +2881,15 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn navigation_path_terms_index_path_segments_and_korean_ngrams() {
+        let terms = navigation_path_terms(r"src\navigation\검색엔진.rs");
+        assert!(terms.iter().any(|term| term == "navigation"));
+        assert!(terms.iter().any(|term| term == "검색엔진"));
+        assert!(terms.iter().any(|term| term == "검색"));
+    }
+
     use sqlx::sqlite::SqlitePoolOptions;
 
     #[test]
