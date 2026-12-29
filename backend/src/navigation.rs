@@ -2925,6 +2925,23 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
     .await
     .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
+    let (indexed_term_documents, indexed_category_documents, indexed_document_count): (i64, i64, Option<i64>) =
+        sqlx::query_as(
+            "SELECT
+                (SELECT COUNT(DISTINCT document_id) FROM navigation_knowledge_terms
+                 WHERE generation_id=(SELECT namespace FROM navigation_source_catalog
+                   WHERE source_kind='knowledge_item' ORDER BY updated_at DESC LIMIT 1)),
+                (SELECT COUNT(DISTINCT document_id) FROM navigation_knowledge_categories
+                 WHERE generation_id=(SELECT namespace FROM navigation_source_catalog
+                   WHERE source_kind='knowledge_item' ORDER BY updated_at DESC LIMIT 1)),
+                (SELECT document_count FROM navigation_generation_index_state
+                 WHERE generation_id=(SELECT namespace FROM navigation_source_catalog
+                   WHERE source_kind='knowledge_item' ORDER BY updated_at DESC LIMIT 1))",
+        )
+        .fetch_one(&state.agent_db)
+        .await
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
     let pointer_path = state
         .knowledge_root
         .join("State")
@@ -3056,6 +3073,12 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
         "trace_count":traces,
         "catalog_reference_count":catalog,
         "knowledge_item_count":knowledge_items,
+        "knowledge_index_document_count":indexed_document_count,
+        "knowledge_keyword_index_document_count":indexed_term_documents,
+        "knowledge_category_index_document_count":indexed_category_documents,
+        "knowledge_indexes_complete":indexed_document_count == Some(generation_documents as i64)
+            && indexed_term_documents == generation_documents as i64
+            && indexed_category_documents == generation_documents as i64,
         "knowledge_catalog_status":knowledge_catalog_status,
         "knowledge_root":state.knowledge_root,
         "active_generation_id":generation_id,
