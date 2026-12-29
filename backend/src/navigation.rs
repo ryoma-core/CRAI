@@ -1256,11 +1256,15 @@ fn load_generation_chunks_by_indices(
     // Older generations remain readable through the bounded sequential fallback.
     let offset_file = fs::File::open(&offsets_path).ok();
     let highest_requested = *requested.iter().next_back().expect("non-empty requested set");
+    let artifact_len = artifact.metadata().map(|metadata| metadata.len()).unwrap_or(0);
     let valid_offsets = offset_file
         .as_ref()
         .and_then(|file| file.metadata().ok())
         .is_some_and(|metadata| {
-            metadata.len() % 8 == 0 && metadata.len() / 8 > highest_requested as u64
+            metadata.len() % 8 == 0
+                && metadata.len() / 8 > highest_requested as u64
+                && metadata.len() / 8 <= usize::MAX as u64
+                && artifact_len > 0
         });
     if valid_offsets {
         use std::io::{Read, Seek, SeekFrom};
@@ -1279,6 +1283,22 @@ fn load_generation_chunks_by_indices(
                 .read_exact(&mut encoded_offset)
                 .map_err(|error| format!("Chunk offset read failed: {error}"))?;
             let offset = u64::from_le_bytes(encoded_offset);
+            if offset >= artifact_len {
+                return Err("Knowledge Chunk offset is outside the artifact".into());
+            }
+            if *index > 0 {
+                offsets_file
+                    .seek(SeekFrom::Start(((*index as u64) - 1).saturating_mul(8)))
+                    .map_err(|error| format!("Previous Chunk offset lookup failed: {error}"))?;
+                let mut previous_encoded = [0u8; 8];
+                offsets_file
+                    .read_exact(&mut previous_encoded)
+                    .map_err(|error| format!("Previous Chunk offset read failed: {error}"))?;
+                let previous = u64::from_le_bytes(previous_encoded);
+                if offset <= previous {
+                    return Err("Knowledge Chunk offsets are not strictly increasing".into());
+                }
+            }
             artifact
                 .seek(SeekFrom::Start(offset))
                 .map_err(|error| format!("Chunk artifact seek failed: {error}"))?;
