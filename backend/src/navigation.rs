@@ -326,12 +326,14 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
             let mut document_terms = navigation_path_terms(source_path);
             let artifact_rel = document.get("artifact").and_then(Value::as_str).unwrap_or("");
             let expected_artifact = format!("documents/{document_id}.jsonl");
-            if artifact_rel == expected_artifact {
-                let artifact_path = generation_dir.join(&expected_artifact);
-                if artifact_path.is_file() {
-                    document_terms.extend(navigation_document_terms(&artifact_path)?);
-                }
+            if artifact_rel != expected_artifact {
+                return Err(format!("Knowledge Item artifact locator mismatch for {document_id}"));
             }
+            let artifact_path = generation_dir.join(&expected_artifact);
+            if !artifact_path.is_file() {
+                return Err(format!("Knowledge Item artifact is missing for {document_id}"));
+            }
+            document_terms.extend(navigation_document_terms(&artifact_path)?);
             document_terms.sort();
             document_terms.dedup();
             for term in document_terms {
