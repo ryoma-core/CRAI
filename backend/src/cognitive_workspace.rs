@@ -475,6 +475,8 @@ impl WorkspaceManager {
     }
 
     async fn send_bulk_batch(&self, url: &str, batch: &mut Vec<BulkItem>) -> Result<usize, String> {
+        let started = std::time::Instant::now();
+        let requested_items = batch.len();
         let pending = std::mem::take(batch);
         let (mut body, mut item_ranges) = bulk_body_from_items(pending);
         let mut pending_count = item_ranges.len();
@@ -585,11 +587,20 @@ impl WorkspaceManager {
             tokio::time::sleep(Duration::from_millis(100u64 << attempt)).await;
         }
 
+        eprintln!(
+            "CRAI workspace bulk: requested_items={}, indexed_items={}, retry_budget={}, elapsed_ms={}",
+            requested_items,
+            indexed,
+            MAX_BULK_RETRIES,
+            started.elapsed().as_millis()
+        );
         Ok(indexed)
     }
 
     pub(crate) async fn refresh_index(&self, kind: WorkspaceIndex) -> Result<(), String> {
-        let url = self.url(&format!("{}/_refresh", self.index_name(kind)))?;
+        let started = std::time::Instant::now();
+        let index_name = self.index_name(kind);
+        let url = self.url(&format!("{}/_refresh", index_name))?;
         let response = self
             .authenticated(self.client.post(&url))
             .send()
@@ -602,6 +613,11 @@ impl WorkspaceManager {
                 "Elasticsearch workspace refresh failed: HTTP {status}: {body}"
             ));
         }
+        eprintln!(
+            "CRAI workspace refresh: index={}, elapsed_ms={}",
+            index_name,
+            started.elapsed().as_millis()
+        );
         Ok(())
     }
 
@@ -612,6 +628,7 @@ impl WorkspaceManager {
         query: &str,
         limit: usize,
     ) -> Result<Vec<Value>, String> {
+        let started = std::time::Instant::now();
         if !self.is_enabled() || query.trim().is_empty() {
             return Ok(Vec::new());
         }
@@ -696,6 +713,13 @@ impl WorkspaceManager {
                     .collect()
             })
             .unwrap_or_default();
+        eprintln!(
+            "CRAI workspace search: index={}, requested_limit={}, result_count={}, elapsed_ms={}",
+            self.index_name(kind),
+            limit.clamp(1, MAX_SEARCH_SIZE),
+            hits.len(),
+            started.elapsed().as_millis()
+        );
         Ok(hits)
     }
 
