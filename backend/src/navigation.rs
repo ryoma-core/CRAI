@@ -1090,7 +1090,114 @@ fn parse_knowledge_chunk_reference(chunk_id: &str) -> Option<(String, usize)> {
     Some((document_id.to_string(), chunk_index.parse().ok()?))
 }
 
-pub async fn load_knowledge_chunk_batch_bounded(
+fn load_generation_chunks_by_indices(
+    knowledge_root: &std::path::Path,
+    generation_id: &str,
+    document_id: &str,
+    requested: &std::collections::BTreeSet<usize>,
+    max_source_bytes: usize,
+) -> Result<std::collections::BTreeMap<usize, Value>, String> {
+    if requested.is_empty() {
+        return Ok(std::collections::BTreeMap::new());
+    }
+    let generation_suffix = generation_id.strip_prefix("generation-")
+        .ok_or_else(|| "invalid generation_id".to_string())?;
+    if generation_suffix.len() != 64 || !generation_suffix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("invalid generation_id".into());
+    }
+    if document_id.len() != 64 || !document_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("invalid document namespace".into());
+    }
+    let artifact_path = knowledge_root.join("Generations").join(generation_id)
+        .join("documents").join(format!("{document_id}.jsonl"));
+    let file = fs::File::open(&artifact_path)
+        .map_err(|error| format!("Knowledge Item artifact open failed: {error}"))?;
+    let mut reader = BufReader::new(file);
+    let mut line = Vec::with_capacity(8192);
+    let mut found = std::collections::BTreeMap::new();
+    let last = *requested.iter().next_back().expect("non-empty requested set");
+    for current_index in 0..=last {
+        line.clear();
+        let bytes_read = reader.read_until(b'\\n', &mut line)
+            .map_err(|error| format!("Knowledge Item Chunk read failed: {error}"))?;
+        if bytes_read == 0 { break; }
+        if !requested.contains(&current_index) { continue; }
+        if bytes_read > max_source_bytes.min(MAX_CHUNK_LOCATOR_BYTES as usize) {
+            return Err("Knowledge Chunk exceeds the bounded read budget".into());
+        }
+        let chunk: Value = serde_json::from_slice(&line)
+            .map_err(|error| format!("Knowledge Chunk JSON parse failed: {error}"))?;
+        let expected_chunk_id = format!("{document_id}:{current_index}");
+        if chunk.get("chunk_id").and_then(Value::as_str) != Some(expected_chunk_id.as_str())
+            || chunk.get("document_id").and_then(Value::as_str) != Some(document_id)
+            || chunk.get("chunk_index").and_then(Value::as_u64) != Some(current_index as u64) {
+            return Err("Knowledge Chunk Item/index identity mismatch".into());
+        }
+        found.insert(current_index, chunk);
+    }
+    Ok(found)
+}
+
+    let root = knowledge_root.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        // Group selected Chunk locators by immutable Item artifact. The old
+        // per-reference reader reopened the same JSONL file and rescanned from
+        // line zero for every selected Chunk, making a same-document batch
+        // quadratic in the number of requested Chunk positions.
+        let mut groups = std::collections::BTreeMap::<
+            (String, String),
+            Vec<(usize, crate::retriever::RankedChunkRef)>,
+        >::new();
+        for (reference, document_id, generation_id, chunk_index) in selected {
+            groups
+                .entry((generation_id, document_id))
+                .or_default()
+                .push((chunk_index, reference));
+        }
+
+        let mut chunks = Vec::new();
+        for ((generation_id, document_id), mut references) in groups {
+            references.sort_by_key(|(chunk_index, _)| *chunk_index);
+            let indices = references
+                .iter()
+                .map(|(chunk_index, _)| *chunk_index)
+                .collect::<std::collections::BTreeSet<_>>();
+            let values = load_generation_chunks_by_indices(
+                &root,
+                &generation_id,
+                &document_id,
+                &indices,
+                max_source_bytes,
+            )?;
+            for (chunk_index, reference) in references {
+                let Some(value) = values.get(&chunk_index) else {
+                    continue;
+                };
+                let content = value
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                chunks.push(crate::retriever::RetrievedChunk {
+                    chunk_id: reference.chunk_id,
+                    document_id: document_id.clone(),
+                    source_path: value.get("source_path").and_then(Value::as_str).unwrap_or_default().to_string(),
+                    extension: value.get("extension").and_then(Value::as_str).unwrap_or_default().to_string(),
+                    category: value.get("category").and_then(Value::as_str).unwrap_or("General").to_string(),
+                    subcategory: value.get("subcategory").and_then(Value::as_str).unwrap_or("Unclassified").to_string(),
+                    source_size_bytes: value.get("source_size_bytes").and_then(Value::as_u64).unwrap_or(content.len() as u64),
+                    chunk_index: value.get("chunk_index").and_then(Value::as_u64).unwrap_or(0) as usize,
+                    content,
+                    score: reference.score,
+                    generation_id: Some(generation_id.clone()),
+                    source_sha256: value.get("source_sha256").and_then(Value::as_str).map(str::to_owned),
+                });
+            }
+        }
+        Ok::<_, String>(chunks)
+    })
+    .await
+    .map_err(|error| format!("Chunk batch reader task failed: {error}"))?
     pool: &SqlitePool,
     knowledge_root: &std::path::Path,
     refs: &[crate::retriever::RankedChunkRef],
