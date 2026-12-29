@@ -3048,7 +3048,7 @@ mod content_tests {
         let root = std::env::temp_dir().join(format!("crai-offset-rebuild-{}", Uuid::new_v4()));
         fs::create_dir_all(&root).unwrap();
         let artifact = root.join("document.jsonl");
-        fs::write(&artifact, b"{\\"chunk_index\\":0}\\n{\\"chunk_index\\":1}\\n").unwrap();
+        fs::write(&artifact, b"{\"chunk_index\":0}\n{\"chunk_index\":1}\n").unwrap();
         ensure_document_offsets(&artifact, 2).unwrap();
         let sidecar = artifact.with_extension("offsets");
         let first = fs::read(&sidecar).unwrap();
