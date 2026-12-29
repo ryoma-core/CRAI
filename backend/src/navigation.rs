@@ -3029,13 +3029,15 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
         };
 
     let active_generation_key = generation_id.as_deref().unwrap_or("");
-    let (indexed_term_documents, indexed_category_documents, indexed_document_count): (i64, i64, Option<i64>) =
+    let (indexed_term_documents, indexed_category_documents, indexed_document_count, indexed_chunk_count): (i64, i64, Option<i64>, Option<i64>) =
         sqlx::query_as(
             "SELECT
                 (SELECT COUNT(DISTINCT document_id) FROM navigation_knowledge_terms WHERE generation_id=?),
                 (SELECT COUNT(DISTINCT document_id) FROM navigation_knowledge_categories WHERE generation_id=?),
-                (SELECT document_count FROM navigation_generation_index_state WHERE generation_id=?)",
+                (SELECT document_count FROM navigation_generation_index_state WHERE generation_id=?),
+                (SELECT chunk_count FROM navigation_generation_chunk_index_state WHERE generation_id=?)",
         )
+        .bind(active_generation_key)
         .bind(active_generation_key)
         .bind(active_generation_key)
         .bind(active_generation_key)
@@ -3064,9 +3066,11 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
         "catalog_reference_count":catalog,
         "knowledge_item_count":knowledge_items,
         "knowledge_index_document_count":indexed_document_count,
+        "knowledge_chunk_index_count":indexed_chunk_count,
         "knowledge_keyword_index_document_count":indexed_term_documents,
         "knowledge_category_index_document_count":indexed_category_documents,
         "knowledge_indexes_complete":indexed_document_count == Some(generation_documents as i64)
+            && indexed_chunk_count.is_some()
             && indexed_term_documents == generation_documents as i64
             && indexed_category_documents == generation_documents as i64,
         "knowledge_catalog_status":knowledge_catalog_status,
