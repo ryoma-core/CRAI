@@ -850,6 +850,8 @@ pub struct SearchRequest {
     #[serde(default)]
     pub project_id: Option<String>,
     #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
     pub sources: Vec<String>,
     #[serde(default)]
     pub limit: Option<usize>,
@@ -1040,6 +1042,7 @@ pub async fn search_knowledge_chunk_refs(
     pool: &SqlitePool,
     knowledge_root: &std::path::Path,
     queries: Vec<String>,
+    category: Option<String>,
     limit: usize,
 ) -> Result<Vec<crate::retriever::RankedChunkRef>, String> {
     let terms = ordered_navigation_terms(&queries.iter().map(String::as_str).collect::<Vec<_>>());
@@ -1065,11 +1068,21 @@ pub async fn search_knowledge_chunk_refs(
         }
         sql.push('?');
     }
-    sql.push_str(") GROUP BY c.namespace,c.native_id,c.display_label,c.metadata_json
+    sql.push_str(")");
+    if category.as_deref().is_some_and(|value| !value.trim().is_empty()) {
+        sql.push_str(" AND EXISTS (
+            SELECT 1 FROM navigation_knowledge_categories k
+            WHERE k.generation_id=c.namespace AND k.document_id=c.native_id AND k.category=?
+        )");
+    }
+    sql.push_str(" GROUP BY c.namespace,c.native_id,c.display_label,c.metadata_json
                   ORDER BY matched_terms DESC,c.display_label,c.native_id LIMIT ?");
     let mut statement = sqlx::query(&sql);
     for term in &terms {
         statement = statement.bind(term);
+    }
+    if let Some(category) = category.as_deref().filter(|value| !value.trim().is_empty()) {
+        statement = statement.bind(category.trim());
     }
     let rows = statement
         .bind(MAX_ITEM_SEARCH_CANDIDATES)
@@ -1561,6 +1574,11 @@ pub async fn search(
     {
         return Err(error(StatusCode::BAD_REQUEST, "invalid project_id"));
     }
+    if request.category.as_deref().is_some_and(|category| {
+        category.trim().is_empty() || category.len() > 256
+    }) {
+        return Err(error(StatusCode::BAD_REQUEST, "invalid category"));
+    }
     if let Some(project_id) = request.project_id.as_deref() {
         crate::agent_control::require_permission(&state, project_id, "workspace.read", "project")
             .await?;
@@ -1744,6 +1762,7 @@ pub async fn search(
             &state.agent_db,
             &state.knowledge_root,
             vec![query.to_string()],
+            request.category.clone(),
             limit,
         )
         .await
@@ -3318,7 +3337,7 @@ mod tests {
         .unwrap();
         assert_eq!(legacy_chunk_rows, 0);
         let ranked =
-            search_knowledge_chunk_refs(&pool, &root, vec!["docs Navigation fixture".into()], 5)
+            search_knowledge_chunk_refs(&pool, &root, vec!["docs Navigation fixture".into()], None, 5)
                 .await
                 .unwrap();
         assert_eq!(ranked.len(), 1);
@@ -3499,6 +3518,7 @@ mod tests {
         let request = SearchRequest {
             query: "navigation".into(),
             project_id: None,
+            category: None,
             sources: Vec::new(),
             limit: None,
             include_archived: false,
@@ -3514,6 +3534,7 @@ mod tests {
         let request = SearchRequest {
             query: "asset research".into(),
             project_id: Some("project-1".into()),
+            category: None,
             sources: vec!["asset_research".into()],
             limit: None,
             include_archived: false,
