@@ -877,6 +877,26 @@ impl DiskBm25Index {
         self.search_filtered(query, top_k, None, None)
     }
 
+    /// Execute independent lexical queries concurrently, bounded by the
+    /// number of read-only SQLite connections. Results retain input order.
+    pub fn search_many(&self, queries: &[String], top_k: usize) -> Vec<Vec<SearchResult>> {
+        queries
+            .chunks(QUERY_CONNECTION_COUNT)
+            .flat_map(|batch| {
+                std::thread::scope(|scope| {
+                    let handles = batch
+                        .iter()
+                        .map(|query| scope.spawn(move || self.search(query, top_k)))
+                        .collect::<Vec<_>>();
+                    handles
+                        .into_iter()
+                        .map(|handle| handle.join().unwrap_or_default())
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect()
+    }
+
     pub fn search_in_category(
         &self,
         query: &str,
