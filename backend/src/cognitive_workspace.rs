@@ -704,7 +704,7 @@ impl WorkspaceManager {
                 "Elasticsearch workspace search failed: HTTP {status}: {payload}"
             ));
         }
-        let hits = payload
+        let hits: Vec<Value> = payload
             .pointer_mut("/hits/hits")
             .and_then(Value::as_array_mut)
             .map(|hits| {
