@@ -1,6 +1,8 @@
 [CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [string]$KnowledgeRoot = "C:\RYOMA-AI\Knowledge",
+    [string]$DataRoot = "C:\RYOMA-AI\Data",
+    [string]$RuntimeHome = "D:\RYOMA-AI",
     [switch]$RestartBackend
 )
 
@@ -23,6 +25,8 @@ if (-not (Test-Path -LiteralPath $parametersPath)) {
 $KnowledgeRoot = [IO.Path]::GetFullPath($KnowledgeRoot)
 $SourceRoot = Join-Path $KnowledgeRoot "Sources"
 $CatalogRoot = Join-Path $KnowledgeRoot "Catalog"
+$DataRoot = [IO.Path]::GetFullPath($DataRoot)
+$RuntimeHome = [IO.Path]::GetFullPath($RuntimeHome)
 if (-not (Test-Path -LiteralPath $KnowledgeRoot -PathType Container)) {
     throw "Knowledge root does not exist: $KnowledgeRoot"
 }
@@ -47,11 +51,19 @@ $entries = if ($null -eq $current) { @() } else { @($current) }
 $updated = @($entries | Where-Object {
     $_ -notmatch '^CRAI_KNOWLEDGE_DIR=' -and
     $_ -notmatch '^CRAI_KNOWLEDGE_SOURCE_DIR=' -and
-    $_ -notmatch '^CRAI_KNOWLEDGE_CATALOG_DIR='
+    $_ -notmatch '^CRAI_KNOWLEDGE_CATALOG_DIR=' -and
+    $_ -notmatch '^CRAI_DATA_DIR=' -and
+    $_ -notmatch '^CRAI_HOME='
 })
 $updated += "CRAI_KNOWLEDGE_DIR=$KnowledgeRoot"
 $updated += "CRAI_KNOWLEDGE_SOURCE_DIR=$SourceRoot"
+$updated = @($updated | Where-Object {
+    $_ -notmatch '^CRAI_DATA_DIR=' -and
+    $_ -notmatch '^CRAI_HOME='
+})
 $updated += "CRAI_KNOWLEDGE_CATALOG_DIR=$CatalogRoot"
+$updated += "CRAI_DATA_DIR=$DataRoot"
+$updated += "CRAI_HOME=$RuntimeHome"
 
 $backupRoot = Join-Path $env:ProgramData "CRAI\backups\knowledge-paths"
 $backupFile = Join-Path $backupRoot ("{0}-environment-{1}.json" -f $serviceName, (Get-Date -Format "yyyyMMdd-HHmmss"))
@@ -64,11 +76,15 @@ $backup = [ordered]@{
         CRAI_KNOWLEDGE_DIR = [Environment]::GetEnvironmentVariable("CRAI_KNOWLEDGE_DIR", "Machine")
         CRAI_KNOWLEDGE_SOURCE_DIR = [Environment]::GetEnvironmentVariable("CRAI_KNOWLEDGE_SOURCE_DIR", "Machine")
         CRAI_KNOWLEDGE_CATALOG_DIR = [Environment]::GetEnvironmentVariable("CRAI_KNOWLEDGE_CATALOG_DIR", "Machine")
+        CRAI_DATA_DIR = [Environment]::GetEnvironmentVariable("CRAI_DATA_DIR", "Machine")
+        CRAI_HOME = [Environment]::GetEnvironmentVariable("CRAI_HOME", "Machine")
     }
     target = @{
         CRAI_KNOWLEDGE_DIR = $KnowledgeRoot
         CRAI_KNOWLEDGE_SOURCE_DIR = $SourceRoot
         CRAI_KNOWLEDGE_CATALOG_DIR = $CatalogRoot
+        CRAI_DATA_DIR = $DataRoot
+        CRAI_HOME = $RuntimeHome
     }
 }
 
@@ -81,9 +97,13 @@ if ($PSCmdlet.ShouldProcess($serviceName, "Configure Knowledge paths in NSSM env
     [Environment]::SetEnvironmentVariable("CRAI_KNOWLEDGE_DIR", $KnowledgeRoot, "Machine")
     [Environment]::SetEnvironmentVariable("CRAI_KNOWLEDGE_SOURCE_DIR", $SourceRoot, "Machine")
     [Environment]::SetEnvironmentVariable("CRAI_KNOWLEDGE_CATALOG_DIR", $CatalogRoot, "Machine")
+    [Environment]::SetEnvironmentVariable("CRAI_DATA_DIR", $DataRoot, "Machine")
+    [Environment]::SetEnvironmentVariable("CRAI_HOME", $RuntimeHome, "Machine")
     Write-Host "CRAI_KNOWLEDGE_DIR=$KnowledgeRoot"
     Write-Host "CRAI_KNOWLEDGE_SOURCE_DIR=$SourceRoot"
     Write-Host "CRAI_KNOWLEDGE_CATALOG_DIR=$CatalogRoot"
+    Write-Host "CRAI_DATA_DIR=$DataRoot"
+    Write-Host "CRAI_HOME=$RuntimeHome"
     Write-Host "Validated supported source files: $($sourceFiles.Count)"
     Write-Host "Existing NSSM environment entries were preserved."
     Write-Host "Previous service and machine environment values backed up to: $backupFile"
