@@ -3358,6 +3358,17 @@ mod tests {
             item_metadata["artifact"],
             format!("documents/{document_id}.jsonl")
         );
+        assert_eq!(item_metadata["category"], "docs");
+        let category_rows: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM navigation_knowledge_categories
+             WHERE generation_id=? AND document_id=? AND category='docs'",
+        )
+        .bind(&generation_id)
+        .bind(&document_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(category_rows, 1);
         let legacy_chunk_rows: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM navigation_source_catalog WHERE source_kind='knowledge_chunk'",
         )
@@ -3371,6 +3382,18 @@ mod tests {
                 .unwrap();
         assert_eq!(ranked.len(), 1);
         assert_eq!(ranked[0].chunk_id, format!("{document_id}:0"));
+        let content_only = search_knowledge_chunk_refs(
+            &pool, &root, vec!["fixture".into()], None, 5
+        ).await.unwrap();
+        assert_eq!(content_only.len(), 1, "document body terms must find the item");
+        let category_filtered = search_knowledge_chunk_refs(
+            &pool, &root, vec!["fixture".into()], Some("docs".into()), 5
+        ).await.unwrap();
+        assert_eq!(category_filtered.len(), 1);
+        let category_miss = search_knowledge_chunk_refs(
+            &pool, &root, vec!["fixture".into()], Some("other".into()), 5
+        ).await.unwrap();
+        assert!(category_miss.is_empty());
         let loaded = load_knowledge_chunk_batch_bounded(
             &pool,
             &root,
