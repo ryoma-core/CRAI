@@ -1161,9 +1161,7 @@ fn load_generation_chunks_by_indices(
         .strip_prefix("generation-")
         .ok_or_else(|| "invalid generation_id".to_string())?;
     if generation_suffix.len() != 64
-        || !generation_suffix
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
+        || !generation_suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
     {
         return Err("invalid generation_id".into());
     }
@@ -1176,20 +1174,66 @@ fn load_generation_chunks_by_indices(
         .join(generation_id)
         .join("documents")
         .join(format!("{document_id}.jsonl"));
-    let file = fs::File::open(&artifact_path)
+    let offsets_path = artifact_path.with_extension("offsets");
+    let mut artifact = fs::File::open(&artifact_path)
         .map_err(|error| format!("Knowledge Item artifact open failed: {error}"))?;
-    let mut reader = BufReader::new(file);
-    let mut line = Vec::with_capacity(8192);
     let mut found = std::collections::BTreeMap::new();
-    let last = *requested
-        .iter()
-        .next_back()
-        .expect("non-empty requested set");
 
+    // New generations have an O(1) Chunk index -> byte offset sidecar.
+    // Older generations remain readable through the bounded sequential fallback.
+    let offset_file = fs::File::open(&offsets_path).ok();
+    let valid_offsets = offset_file
+        .as_ref()
+        .and_then(|file| file.metadata().ok())
+        .is_some_and(|metadata| metadata.len() % 8 == 0);
+    if valid_offsets {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut offsets_file = offset_file.expect("validated offset file");
+        let offset_count = offsets_file.metadata().map(|metadata| metadata.len() / 8).unwrap_or(0);
+        let mut line = Vec::with_capacity(8192);
+        for index in requested {
+            if *index as u64 >= offset_count {
+                continue;
+            }
+            offsets_file
+                .seek(SeekFrom::Start((*index as u64).saturating_mul(8)))
+                .map_err(|error| format!("Chunk offset lookup failed: {error}"))?;
+            let mut encoded_offset = [0u8; 8];
+            offsets_file
+                .read_exact(&mut encoded_offset)
+                .map_err(|error| format!("Chunk offset read failed: {error}"))?;
+            let offset = u64::from_le_bytes(encoded_offset);
+            artifact
+                .seek(SeekFrom::Start(offset))
+                .map_err(|error| format!("Chunk artifact seek failed: {error}"))?;
+            line.clear();
+            let bytes_read = BufReader::new(&mut artifact)
+                .read_until(b'\\n', &mut line)
+                .map_err(|error| format!("Knowledge Item Chunk read failed: {error}"))?;
+            if bytes_read == 0 || bytes_read > max_source_bytes.min(MAX_CHUNK_LOCATOR_BYTES as usize) {
+                return Err("Knowledge Chunk exceeds the bounded read budget".into());
+            }
+            let chunk: Value = serde_json::from_slice(&line)
+                .map_err(|error| format!("Knowledge Chunk JSON parse failed: {error}"))?;
+            let expected_chunk_id = format!("{document_id}:{index}");
+            if chunk.get("chunk_id").and_then(Value::as_str) != Some(expected_chunk_id.as_str())
+                || chunk.get("document_id").and_then(Value::as_str) != Some(document_id)
+                || chunk.get("chunk_index").and_then(Value::as_u64) != Some(*index as u64)
+            {
+                return Err("Knowledge Chunk Item/index identity mismatch".into());
+            }
+            found.insert(*index, chunk);
+        }
+        return Ok(found);
+    }
+
+    let mut reader = BufReader::new(artifact);
+    let mut line = Vec::with_capacity(8192);
+    let last = *requested.iter().next_back().expect("non-empty requested set");
     for current_index in 0..=last {
         line.clear();
         let bytes_read = reader
-            .read_until(b'\n', &mut line)
+            .read_until(b'\\n', &mut line)
             .map_err(|error| format!("Knowledge Item Chunk read failed: {error}"))?;
         if bytes_read == 0 {
             break;
