@@ -194,7 +194,7 @@ fn navigation_document_terms(artifact_path: &std::path::Path) -> Result<Vec<Stri
     let mut terms = std::collections::HashSet::<String>::new();
     loop {
         line.clear();
-        let read = reader.read_until(b'\\n', &mut line)
+        let read = reader.read_until(b'\n', &mut line)
             .map_err(|error| format!("Knowledge Item artifact read failed: {error}"))?;
         if read == 0 { break; }
         let chunk: Value = serde_json::from_slice(&line)
@@ -1348,7 +1348,7 @@ fn load_generation_chunks_by_indices(
                 .map_err(|error| format!("Chunk artifact seek failed: {error}"))?;
             line.clear();
             let bytes_read = BufReader::new(&mut artifact)
-                .read_until(b'\\n', &mut line)
+                .read_until(b'\n', &mut line)
                 .map_err(|error| format!("Knowledge Item Chunk read failed: {error}"))?;
             if bytes_read == 0 || bytes_read > max_source_bytes.min(MAX_CHUNK_LOCATOR_BYTES as usize) {
                 return Err("Knowledge Chunk exceeds the bounded read budget".into());
@@ -1373,7 +1373,7 @@ fn load_generation_chunks_by_indices(
     for current_index in 0..=last {
         line.clear();
         let bytes_read = reader
-            .read_until(b'\\n', &mut line)
+            .read_until(b'\n', &mut line)
             .map_err(|error| format!("Knowledge Item Chunk read failed: {error}"))?;
         if bytes_read == 0 {
             break;
