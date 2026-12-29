@@ -968,7 +968,6 @@ pub async fn search_knowledge_chunk_refs(
     }
 
     let root = knowledge_root.to_path_buf();
-    let reference_count = refs.len();
     tokio::task::spawn_blocking(move || {
         let normalized_queries = queries
             .iter()
@@ -1246,6 +1245,7 @@ pub async fn load_knowledge_chunk_batch_bounded(
     }
 
     let root = knowledge_root.to_path_buf();
+    let reference_count = refs.len();
     tokio::task::spawn_blocking(move || {
         // Group references by immutable Item artifact so each JSONL file is
         // opened and scanned only once for the requested Chunk positions.
