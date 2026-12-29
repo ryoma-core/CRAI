@@ -2603,15 +2603,15 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
 
     let knowledge_catalog_status = if !generation_manifest {
         "unavailable"
-    } else if knowledge_items == 0 && generation_documents > 0 {
-        "not_reconciled"
+    } else if knowledge_items != generation_documents as i64 {
+        "out_of_sync"
     } else {
         "ready"
     };
-    let status = if knowledge_catalog_status == "unavailable" {
-        "degraded"
-    } else {
+    let status = if knowledge_catalog_status == "ready" {
         "ready"
+    } else {
+        "degraded"
     };
 
     Ok(Json(json!({
