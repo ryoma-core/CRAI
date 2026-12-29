@@ -460,18 +460,27 @@ fn write_document_chunks(path: &Path, chunks: &[ChunkRecord]) -> Result<u64, Str
         .open(&temporary)
         .map_err(|e| format!("Artifact temporary create failed: {e}"))?;
     let mut writer = BufWriter::new(file);
+    let mut offsets = Vec::with_capacity(chunks.len());
+    let mut byte_offset = 0u64;
 
     for chunk in chunks {
-        if let Err(error) = serde_json::to_writer(&mut writer, chunk) {
-            drop(writer);
-            let _ = fs::remove_file(&temporary);
-            return Err(format!("Artifact serialization failed: {error}"));
-        }
-        if let Err(error) = writer.write_all(b"\n") {
+        let encoded = match serde_json::to_vec(chunk) {
+            Ok(encoded) => encoded,
+            Err(error) => {
+                drop(writer);
+                let _ = fs::remove_file(&temporary);
+                return Err(format!("Artifact serialization failed: {error}"));
+            }
+        };
+        offsets.push(byte_offset);
+        if let Err(error) = writer.write_all(&encoded).and_then(|_| writer.write_all(b"\n")) {
             drop(writer);
             let _ = fs::remove_file(&temporary);
             return Err(format!("Artifact write failed: {error}"));
         }
+        byte_offset = byte_offset
+            .checked_add(encoded.len() as u64 + 1)
+            .ok_or("Document artifact offset overflow")?;
     }
 
     if let Err(error) = writer.flush() {
@@ -495,6 +504,27 @@ fn write_document_chunks(path: &Path, chunks: &[ChunkRecord]) -> Result<u64, Str
     drop(writer);
     replace_file(&temporary, path)
         .map_err(|error| format!("Artifact atomic publication failed: {error}"))?;
+
+    // Sidecar stores one little-endian u64 byte offset per Chunk. It is derived
+    // from the immutable JSONL and can be rebuilt without touching source files.
+    let offsets_path = path.with_extension("offsets");
+    let offsets_temp = parent.join(format!(".offsets.{}.tmp", Uuid::new_v4()));
+    let mut offsets_file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&offsets_temp)
+        .map_err(|error| format!("Chunk offset index create failed: {error}"))?;
+    for offset in offsets {
+        offsets_file
+            .write_all(&offset.to_le_bytes())
+            .map_err(|error| format!("Chunk offset index write failed: {error}"))?;
+    }
+    offsets_file
+        .sync_all()
+        .map_err(|error| format!("Chunk offset index durable flush failed: {error}"))?;
+    drop(offsets_file);
+    replace_file(&offsets_temp, &offsets_path)
+        .map_err(|error| format!("Chunk offset index publication failed: {error}"))?;
     Ok(size_bytes)
 }
 
