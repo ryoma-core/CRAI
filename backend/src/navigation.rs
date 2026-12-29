@@ -165,7 +165,7 @@ fn navigation_path_terms(source_path: &str) -> Vec<String> {
     let normalized = source_path
         .chars()
         .map(|character| {
-            if matches!(character, '/' | '\\\\' | '.' | '_' | '-') {
+            if matches!(character, '/' | '\\' | '.' | '_' | '-') {
                 ' '
             } else {
                 character
