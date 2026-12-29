@@ -205,17 +205,15 @@ async fn flush_navigation_chunk_terms(
     Ok(())
 }
 
-fn navigation_artifact_terms(
+fn navigation_artifact_document_terms(
     artifact_path: &std::path::Path,
-) -> Result<(Vec<String>, Vec<(i64, String)>), String> {
+) -> Result<Vec<String>, String> {
     use std::io::BufRead;
     let file = fs::File::open(artifact_path)
         .map_err(|error| format!("Knowledge Item artifact open failed: {error}"))?;
     let mut reader = BufReader::new(file);
     let mut line = Vec::with_capacity(8192);
     let mut document_terms = std::collections::HashSet::<String>::new();
-    let mut chunk_terms = Vec::new();
-    let mut chunk_index = 0i64;
     loop {
         line.clear();
         let read = reader.read_until(b'\\n', &mut line)
@@ -224,16 +222,15 @@ fn navigation_artifact_terms(
         let chunk: Value = serde_json::from_slice(&line)
             .map_err(|error| format!("Knowledge Item artifact JSON is invalid: {error}"))?;
         let content = chunk.get("content").and_then(Value::as_str).unwrap_or("");
-        let terms = navigation_query_terms(content);
-        for term in terms.iter().take(16) {
-            document_terms.insert(term.clone());
-            chunk_terms.push((chunk_index, term.clone()));
+        for term in navigation_query_terms(content) {
+            document_terms.insert(term);
+            if document_terms.len() >= 4096 { break; }
         }
-        chunk_index = chunk_index.saturating_add(1);
+        if document_terms.len() >= 4096 { break; }
     }
     let mut document_terms = document_terms.into_iter().collect::<Vec<_>>();
     document_terms.sort();
-    Ok((document_terms, chunk_terms))
+    Ok(document_terms)
 }
 
 fn navigation_document_category(source_path: &str) -> String {
@@ -407,7 +404,11 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
             if !artifact_path.is_file() {
                 return Err(format!("Knowledge Item artifact is missing for {document_id}"));
             }
-            let (content_terms, chunk_terms) = navigation_artifact_terms(&artifact_path)?;
+            let content_terms = if rebuild_document_indexes {
+                navigation_artifact_document_terms(&artifact_path)?
+            } else {
+                Vec::new()
+            };
             if rebuild_document_indexes {
                 let mut document_terms = navigation_path_terms(source_path);
                 document_terms.extend(content_terms);
@@ -426,22 +427,37 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
             }
             if rebuild_chunk_indexes {
                 let path_terms = navigation_path_terms(source_path);
-                for (chunk_index, term) in chunk_terms {
-                    navigation_chunk_term_batch.push((generation_id.clone(), document_id.clone(), chunk_index, term));
-                    if navigation_chunk_term_batch.len() >= 200 {
-                        flush_navigation_chunk_terms(connection, &mut navigation_chunk_term_batch).await?;
+                let file = fs::File::open(&artifact_path)
+                    .map_err(|error| format!("Knowledge Item artifact open failed: {error}"))?;
+                let mut reader = BufReader::new(file);
+                let mut line = Vec::with_capacity(8192);
+                let mut chunk_index = 0i64;
+                loop {
+                    use std::io::BufRead;
+                    line.clear();
+                    let read = reader.read_until(b'\\n', &mut line)
+                        .map_err(|error| format!("Knowledge Chunk index read failed: {error}"))?;
+                    if read == 0 { break; }
+                    let chunk: Value = serde_json::from_slice(&line)
+                        .map_err(|error| format!("Knowledge Chunk index JSON is invalid: {error}"))?;
+                    let content = chunk.get("content").and_then(Value::as_str).unwrap_or("");
+                    for term in navigation_query_terms(content).iter().take(16) {
+                        navigation_chunk_term_batch.push((generation_id.clone(), document_id.clone(), chunk_index, term.clone()));
+                        if navigation_chunk_term_batch.len() >= 200 {
+                            flush_navigation_chunk_terms(connection, &mut navigation_chunk_term_batch).await?;
+                        }
                     }
-                }
-                // Preserve filename/category discovery while keeping payload
-                // terms scoped to the individual Chunk.
-                let chunk_count = document.get("chunk_count").and_then(Value::as_i64).unwrap_or(0);
-                for chunk_index in 0..chunk_count {
                     for term in &path_terms {
                         navigation_chunk_term_batch.push((generation_id.clone(), document_id.clone(), chunk_index, term.clone()));
                         if navigation_chunk_term_batch.len() >= 200 {
                             flush_navigation_chunk_terms(connection, &mut navigation_chunk_term_batch).await?;
                         }
                     }
+                    chunk_index = chunk_index.saturating_add(1);
+                }
+                let expected_chunks = document.get("chunk_count").and_then(Value::as_i64).unwrap_or(0);
+                if chunk_index != expected_chunks {
+                    return Err(format!("Knowledge Chunk index count mismatch for {document_id}"));
                 }
             }
         }
