@@ -78,3 +78,22 @@ These logs do not print query text, credentials, document contents, or user data
 
 ## Verification boundary
 The commits change GitHub `master` source only. No CI was run and no local Windows build, service restart, Elasticsearch query, or runtime behavior was verified in this work session.
+
+
+## Follow-up instrumentation committed
+
+The next implementation pass added request-stage and dependency timing:
+
+- Chat retrieval logs now distinguish hybrid candidate count, Navigation fallback usage, Navigation fallback duration, total initial retrieval duration, Generation, ANN policy, planned query count, and top-K.
+- Hybrid retrieval logs now include BM25 blocking-task duration and primary/secondary embedding duration. BM25 blocking-task join failures are no longer silently converted to an empty result; they are recorded as fallback reasons and emitted to the Backend log.
+- Elasticsearch logs now include Bulk item counts and elapsed time, refresh duration, and Workspace search result count and duration. Query text and document contents are not logged.
+- Chat Workspace summary logs report enablement/required state, lease availability, staging success, Evidence readiness, candidate counts, and total Workspace stage duration.
+- SQLite Writer logs slow durable-admission waits (50 ms threshold) with requester label, statement count, elapsed time, and whether a deadline was applied. It does not log SQL bind values or statement contents.
+
+## Measurement limitations
+
+- The SQLite Writer admission metric measures queue capacity plus durable journal-admission acknowledgement; it is not the SQL execution duration.
+- Existing SQLite pool telemetry reports active/idle/size snapshots every 30 seconds. It is not a per-query latency profiler.
+- Elasticsearch Bulk retry logging currently reports the configured retry budget, not the exact number of retries actually consumed. Individual failures still propagate to the caller and the Chat stage summary marks staging failure.
+- BM25 timing includes the blocking-task scheduling and join interval, not just SQLite's internal query execution.
+- Local service behavior is unverified until the updated Backend is built and restarted. No CI was run.
