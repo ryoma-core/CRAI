@@ -130,6 +130,27 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
         return;
     }
 
+    let elasticsearch_url = std::env::var("CRAI_ELASTICSEARCH_URL").unwrap();
+    let health_url = format!("{}/_cluster/health", elasticsearch_url.trim_end_matches('/'));
+    let elasticsearch_available = Client::builder()
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(3))
+        .build()
+        .expect("Elasticsearch probe client")
+        .get(&health_url)
+        .send()
+        .await
+        .is_ok();
+    if !elasticsearch_available {
+        if std::env::var("CRAI_ELASTICSEARCH_REQUIRED")
+            .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "TRUE"))
+        {
+            panic!("CRAI_ELASTICSEARCH_REQUIRED is enabled but Elasticsearch is unreachable at {health_url}.");
+        }
+        eprintln!("Skipping Full Chat HTTP E2E: Elasticsearch is unreachable at {health_url}.");
+        return;
+    }
+
     let root = std::env::temp_dir().join(format!("crai-full-chat-http-e2e-{}", Uuid::new_v4()));
     std::fs::create_dir_all(&root).unwrap();
     let user_db_path = root.join("user.db");
