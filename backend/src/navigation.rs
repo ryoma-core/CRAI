@@ -1104,7 +1104,9 @@ fn load_generation_chunks_by_indices(
         .strip_prefix("generation-")
         .ok_or_else(|| "invalid generation_id".to_string())?;
     if generation_suffix.len() != 64
-        || !generation_suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || !generation_suffix
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
     {
         return Err("invalid generation_id".into());
     }
@@ -1122,7 +1124,10 @@ fn load_generation_chunks_by_indices(
     let mut reader = BufReader::new(file);
     let mut line = Vec::with_capacity(8192);
     let mut found = std::collections::BTreeMap::new();
-    let last = *requested.iter().next_back().expect("non-empty requested set");
+    let last = *requested
+        .iter()
+        .next_back()
+        .expect("non-empty requested set");
 
     for current_index in 0..=last {
         line.clear();
@@ -1189,7 +1194,11 @@ pub async fn load_knowledge_chunk_batch_bounded(
             for document_id in batch {
                 query = query.bind(document_id);
             }
-            for row in query.fetch_all(pool).await.map_err(|error| error.to_string())? {
+            for row in query
+                .fetch_all(pool)
+                .await
+                .map_err(|error| error.to_string())?
+            {
                 let document_id: String = row
                     .try_get("native_id")
                     .map_err(|error| error.to_string())?;
@@ -1215,8 +1224,7 @@ pub async fn load_knowledge_chunk_batch_bounded(
                 continue;
             };
             let expected_artifact = format!("documents/{document_id}.jsonl");
-            if metadata.get("artifact").and_then(Value::as_str)
-                != Some(expected_artifact.as_str())
+            if metadata.get("artifact").and_then(Value::as_str) != Some(expected_artifact.as_str())
             {
                 continue;
             }
@@ -1321,7 +1329,6 @@ pub async fn load_knowledge_chunk_batch_bounded(
     .await
     .map_err(|error| format!("Chunk batch reader task failed: {error}"))?
 }
-
 
 pub async fn search_for_agent(
     state: Arc<AppState>,

@@ -985,8 +985,7 @@ impl Retriever {
             .as_ref()
             .map(|index| index.contains_chunk_ids(&ann_candidate_ids))
             .unwrap_or_default();
-        let candidate_validation_elapsed_ms =
-            candidate_validation_started.elapsed().as_millis();
+        let candidate_validation_elapsed_ms = candidate_validation_started.elapsed().as_millis();
 
         let embedding_elapsed_ms = embedding_started.elapsed().as_millis();
         let bm25_batches = match bm25_task {
