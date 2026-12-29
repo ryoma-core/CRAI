@@ -192,15 +192,24 @@ async fn flush_navigation_chunk_terms(
     connection: &mut sqlx::SqliteConnection,
     rows: &mut Vec<(String, String, i64, String)>,
 ) -> Result<(), String> {
-    if rows.is_empty() { return Ok(()); }
+    if rows.is_empty() {
+        return Ok(());
+    }
     let batch = std::mem::take(rows);
     let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
         "INSERT OR IGNORE INTO navigation_knowledge_chunk_terms (generation_id,document_id,chunk_index,term) ",
     );
     query.push_values(batch.iter(), |mut values, row| {
-        values.push_bind(&row.0).push_bind(&row.1).push_bind(row.2).push_bind(&row.3);
+        values
+            .push_bind(&row.0)
+            .push_bind(&row.1)
+            .push_bind(row.2)
+            .push_bind(&row.3);
     });
-    query.build().execute(&mut *connection).await
+    query
+        .build()
+        .execute(&mut *connection)
+        .await
         .map_err(|error| format!("Knowledge Chunk term index batch insert failed: {error}"))?;
     Ok(())
 }
@@ -216,17 +225,24 @@ fn navigation_artifact_document_terms(
     let mut document_terms = std::collections::HashSet::<String>::new();
     loop {
         line.clear();
-        let read = reader.read_until(b'\n', &mut line)
+        let read = reader
+            .read_until(b'\n', &mut line)
             .map_err(|error| format!("Knowledge Item artifact read failed: {error}"))?;
-        if read == 0 { break; }
+        if read == 0 {
+            break;
+        }
         let chunk: Value = serde_json::from_slice(&line)
             .map_err(|error| format!("Knowledge Item artifact JSON is invalid: {error}"))?;
         let content = chunk.get("content").and_then(Value::as_str).unwrap_or("");
         for term in navigation_query_terms(content) {
             document_terms.insert(term);
-            if document_terms.len() >= 4096 { break; }
+            if document_terms.len() >= 4096 {
+                break;
+            }
         }
-        if document_terms.len() >= 4096 { break; }
+        if document_terms.len() >= 4096 {
+            break;
+        }
     }
     let mut document_terms = document_terms.into_iter().collect::<Vec<_>>();
     document_terms.sort();
@@ -253,18 +269,25 @@ fn navigation_document_terms(artifact_path: &std::path::Path) -> Result<Vec<Stri
     let mut terms = std::collections::HashSet::<String>::new();
     loop {
         line.clear();
-        let read = reader.read_until(b'\n', &mut line)
+        let read = reader
+            .read_until(b'\n', &mut line)
             .map_err(|error| format!("Knowledge Item artifact read failed: {error}"))?;
-        if read == 0 { break; }
+        if read == 0 {
+            break;
+        }
         let chunk: Value = serde_json::from_slice(&line)
             .map_err(|error| format!("Knowledge Item artifact JSON is invalid: {error}"))?;
         if let Some(content) = chunk.get("content").and_then(Value::as_str) {
             for term in navigation_query_terms(content) {
                 terms.insert(term);
-                if terms.len() >= 4096 { break; }
+                if terms.len() >= 4096 {
+                    break;
+                }
             }
         }
-        if terms.len() >= 4096 { break; }
+        if terms.len() >= 4096 {
+            break;
+        }
     }
     let mut terms = terms.into_iter().collect::<Vec<_>>();
     terms.sort();
@@ -337,11 +360,20 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
     let rebuild_document_indexes = indexed_document_count != Some(document_count);
     let indexed_chunk_count: Option<i64> = sqlx::query_scalar(
         "SELECT chunk_count FROM navigation_generation_chunk_index_state WHERE generation_id=?",
-    ).bind(&generation_id).fetch_optional(&mut *connection).await
-      .map_err(|error| format!("Knowledge Chunk index state lookup failed: {error}"))?;
-    let manifest_chunk_count = documents.values().map(|document|
-        document.get("chunk_count").and_then(Value::as_i64).unwrap_or(0)
-    ).sum::<i64>();
+    )
+    .bind(&generation_id)
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(|error| format!("Knowledge Chunk index state lookup failed: {error}"))?;
+    let manifest_chunk_count = documents
+        .values()
+        .map(|document| {
+            document
+                .get("chunk_count")
+                .and_then(Value::as_i64)
+                .unwrap_or(0)
+        })
+        .sum::<i64>();
     let rebuild_chunk_indexes = indexed_chunk_count != Some(manifest_chunk_count);
     let rebuild_indexes = rebuild_document_indexes || rebuild_chunk_indexes;
     let mut navigation_term_batch = Vec::<(String, String, String)>::with_capacity(512);
@@ -353,7 +385,9 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
             .await
             .map_err(|error| format!("Active Generation term index reset failed: {error}"))?;
         sqlx::query("DELETE FROM navigation_knowledge_chunk_terms WHERE generation_id=?")
-            .bind(&generation_id).execute(&mut *connection).await
+            .bind(&generation_id)
+            .execute(&mut *connection)
+            .await
             .map_err(|error| format!("Active Generation Chunk term index reset failed: {error}"))?;
         sqlx::query("DELETE FROM navigation_knowledge_categories WHERE generation_id=?")
             .bind(&generation_id)
@@ -395,14 +429,21 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
         .await
         .map_err(|error| format!("Knowledge Item catalog upsert failed: {error}"))?;
         if rebuild_indexes {
-            let artifact_rel = document.get("artifact").and_then(Value::as_str).unwrap_or("");
+            let artifact_rel = document
+                .get("artifact")
+                .and_then(Value::as_str)
+                .unwrap_or("");
             let expected_artifact = format!("documents/{document_id}.jsonl");
             if artifact_rel != expected_artifact {
-                return Err(format!("Knowledge Item artifact locator mismatch for {document_id}"));
+                return Err(format!(
+                    "Knowledge Item artifact locator mismatch for {document_id}"
+                ));
             }
             let artifact_path = generation_dir.join(&expected_artifact);
             if !artifact_path.is_file() {
-                return Err(format!("Knowledge Item artifact is missing for {document_id}"));
+                return Err(format!(
+                    "Knowledge Item artifact is missing for {document_id}"
+                ));
             }
             let content_terms = if rebuild_document_indexes {
                 navigation_artifact_document_terms(&artifact_path)?
@@ -417,7 +458,8 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
                 for term in document_terms {
                     navigation_term_batch.push((generation_id.clone(), document_id.clone(), term));
                     if navigation_term_batch.len() >= 400 {
-                        flush_navigation_knowledge_terms(connection, &mut navigation_term_batch).await?;
+                        flush_navigation_knowledge_terms(connection, &mut navigation_term_batch)
+                            .await?;
                     }
                 }
                 sqlx::query("INSERT OR IGNORE INTO navigation_knowledge_categories (generation_id,document_id,category) VALUES (?,?,?)")
@@ -435,29 +477,56 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
                 loop {
                     use std::io::BufRead;
                     line.clear();
-                    let read = reader.read_until(b'\n', &mut line)
+                    let read = reader
+                        .read_until(b'\n', &mut line)
                         .map_err(|error| format!("Knowledge Chunk index read failed: {error}"))?;
-                    if read == 0 { break; }
-                    let chunk: Value = serde_json::from_slice(&line)
-                        .map_err(|error| format!("Knowledge Chunk index JSON is invalid: {error}"))?;
+                    if read == 0 {
+                        break;
+                    }
+                    let chunk: Value = serde_json::from_slice(&line).map_err(|error| {
+                        format!("Knowledge Chunk index JSON is invalid: {error}")
+                    })?;
                     let content = chunk.get("content").and_then(Value::as_str).unwrap_or("");
                     for term in navigation_query_terms(content).iter().take(16) {
-                        navigation_chunk_term_batch.push((generation_id.clone(), document_id.clone(), chunk_index, term.clone()));
+                        navigation_chunk_term_batch.push((
+                            generation_id.clone(),
+                            document_id.clone(),
+                            chunk_index,
+                            term.clone(),
+                        ));
                         if navigation_chunk_term_batch.len() >= 200 {
-                            flush_navigation_chunk_terms(connection, &mut navigation_chunk_term_batch).await?;
+                            flush_navigation_chunk_terms(
+                                connection,
+                                &mut navigation_chunk_term_batch,
+                            )
+                            .await?;
                         }
                     }
                     for term in &path_terms {
-                        navigation_chunk_term_batch.push((generation_id.clone(), document_id.clone(), chunk_index, term.clone()));
+                        navigation_chunk_term_batch.push((
+                            generation_id.clone(),
+                            document_id.clone(),
+                            chunk_index,
+                            term.clone(),
+                        ));
                         if navigation_chunk_term_batch.len() >= 200 {
-                            flush_navigation_chunk_terms(connection, &mut navigation_chunk_term_batch).await?;
+                            flush_navigation_chunk_terms(
+                                connection,
+                                &mut navigation_chunk_term_batch,
+                            )
+                            .await?;
                         }
                     }
                     chunk_index = chunk_index.saturating_add(1);
                 }
-                let expected_chunks = document.get("chunk_count").and_then(Value::as_i64).unwrap_or(0);
+                let expected_chunks = document
+                    .get("chunk_count")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
                 if chunk_index != expected_chunks {
-                    return Err(format!("Knowledge Chunk index count mismatch for {document_id}"));
+                    return Err(format!(
+                        "Knowledge Chunk index count mismatch for {document_id}"
+                    ));
                 }
             }
         }
@@ -473,8 +542,12 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
                 "INSERT INTO navigation_generation_chunk_index_state (generation_id,chunk_count)
                  VALUES (?,?) ON CONFLICT(generation_id) DO UPDATE SET
                  chunk_count=excluded.chunk_count,indexed_at=CURRENT_TIMESTAMP",
-            ).bind(&generation_id).bind(manifest_chunk_count).execute(&mut *connection).await
-             .map_err(|error| format!("Knowledge Chunk index state update failed: {error}"))?;
+            )
+            .bind(&generation_id)
+            .bind(manifest_chunk_count)
+            .execute(&mut *connection)
+            .await
+            .map_err(|error| format!("Knowledge Chunk index state update failed: {error}"))?;
         }
     }
     if rebuild_document_indexes {
@@ -495,10 +568,14 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
         .await
         .map_err(|error| format!("Stale Knowledge term index cleanup failed: {error}"))?;
     sqlx::query("DELETE FROM navigation_knowledge_chunk_terms WHERE generation_id<>?")
-        .bind(&generation_id).execute(&mut *connection).await
+        .bind(&generation_id)
+        .execute(&mut *connection)
+        .await
         .map_err(|error| format!("Stale Knowledge Chunk term index cleanup failed: {error}"))?;
     sqlx::query("DELETE FROM navigation_generation_chunk_index_state WHERE generation_id<>?")
-        .bind(&generation_id).execute(&mut *connection).await
+        .bind(&generation_id)
+        .execute(&mut *connection)
+        .await
         .map_err(|error| format!("Stale Knowledge Chunk index state cleanup failed: {error}"))?;
     sqlx::query("DELETE FROM navigation_knowledge_categories WHERE generation_id<>?")
         .bind(&generation_id)
@@ -1222,23 +1299,32 @@ pub async fn search_knowledge_chunk_refs(
          WHERE t.term IN (",
     );
     for index in 0..terms.len() {
-        if index > 0 { sql.push(','); }
+        if index > 0 {
+            sql.push(',');
+        }
         sql.push('?');
     }
     sql.push(')');
-    if category.as_deref().is_some_and(|value| !value.trim().is_empty()) {
-        sql.push_str(" AND EXISTS (
+    if category
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty())
+    {
+        sql.push_str(
+            " AND EXISTS (
             SELECT 1 FROM navigation_knowledge_categories k
             WHERE k.generation_id=t.generation_id
               AND k.document_id=t.document_id AND k.category=?
-        )");
+        )",
+        );
     }
     sql.push_str(
         " GROUP BY t.generation_id,t.document_id,t.chunk_index
           ORDER BY matched_terms DESC,t.document_id,t.chunk_index LIMIT ?",
     );
     let mut statement = sqlx::query(&sql);
-    for term in &terms { statement = statement.bind(term); }
+    for term in &terms {
+        statement = statement.bind(term);
+    }
     if let Some(category) = category.as_deref().filter(|value| !value.trim().is_empty()) {
         statement = statement.bind(category.trim());
     }
@@ -1250,11 +1336,19 @@ pub async fn search_knowledge_chunk_refs(
 
     let mut results = Vec::with_capacity(rows.len());
     for row in rows {
-        let document_id: String = row.try_get("document_id").map_err(|error| error.to_string())?;
-        let chunk_index: i64 = row.try_get("chunk_index").map_err(|error| error.to_string())?;
-        let matched_terms: i64 = row.try_get("matched_terms").map_err(|error| error.to_string())?;
-        if chunk_index < 0 || document_id.len() != 64
-            || !document_id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        let document_id: String = row
+            .try_get("document_id")
+            .map_err(|error| error.to_string())?;
+        let chunk_index: i64 = row
+            .try_get("chunk_index")
+            .map_err(|error| error.to_string())?;
+        let matched_terms: i64 = row
+            .try_get("matched_terms")
+            .map_err(|error| error.to_string())?;
+        if chunk_index < 0
+            || document_id.len() != 64
+            || !document_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        {
             continue;
         }
         let chunk_id = format!("{document_id}:{chunk_index}");
@@ -1287,7 +1381,9 @@ fn load_generation_chunks_by_indices(
         .strip_prefix("generation-")
         .ok_or_else(|| "invalid generation_id".to_string())?;
     if generation_suffix.len() != 64
-        || !generation_suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || !generation_suffix
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
     {
         return Err("invalid generation_id".into());
     }
@@ -1308,8 +1404,14 @@ fn load_generation_chunks_by_indices(
     // New generations have an O(1) Chunk index -> byte offset sidecar.
     // Older generations remain readable through the bounded sequential fallback.
     let offset_file = fs::File::open(&offsets_path).ok();
-    let highest_requested = *requested.iter().next_back().expect("non-empty requested set");
-    let artifact_len = artifact.metadata().map(|metadata| metadata.len()).unwrap_or(0);
+    let highest_requested = *requested
+        .iter()
+        .next_back()
+        .expect("non-empty requested set");
+    let artifact_len = artifact
+        .metadata()
+        .map(|metadata| metadata.len())
+        .unwrap_or(0);
     let valid_offsets = offset_file
         .as_ref()
         .and_then(|file| file.metadata().ok())
@@ -1322,7 +1424,10 @@ fn load_generation_chunks_by_indices(
     if valid_offsets {
         use std::io::{Read, Seek, SeekFrom};
         let mut offsets_file = offset_file.expect("validated offset file");
-        let offset_count = offsets_file.metadata().map(|metadata| metadata.len() / 8).unwrap_or(0);
+        let offset_count = offsets_file
+            .metadata()
+            .map(|metadata| metadata.len() / 8)
+            .unwrap_or(0);
         let mut line = Vec::with_capacity(8192);
         for index in requested {
             if *index as u64 >= offset_count {
@@ -1359,7 +1464,9 @@ fn load_generation_chunks_by_indices(
             let bytes_read = BufReader::new(&mut artifact)
                 .read_until(b'\n', &mut line)
                 .map_err(|error| format!("Knowledge Item Chunk read failed: {error}"))?;
-            if bytes_read == 0 || bytes_read > max_source_bytes.min(MAX_CHUNK_LOCATOR_BYTES as usize) {
+            if bytes_read == 0
+                || bytes_read > max_source_bytes.min(MAX_CHUNK_LOCATOR_BYTES as usize)
+            {
                 return Err("Knowledge Chunk exceeds the bounded read budget".into());
             }
             let chunk: Value = serde_json::from_slice(&line)
@@ -1378,7 +1485,10 @@ fn load_generation_chunks_by_indices(
 
     let mut reader = BufReader::new(artifact);
     let mut line = Vec::with_capacity(8192);
-    let last = *requested.iter().next_back().expect("non-empty requested set");
+    let last = *requested
+        .iter()
+        .next_back()
+        .expect("non-empty requested set");
     for current_index in 0..=last {
         line.clear();
         let bytes_read = reader
@@ -1616,9 +1726,11 @@ pub async fn search(
     {
         return Err(error(StatusCode::BAD_REQUEST, "invalid project_id"));
     }
-    if request.category.as_deref().is_some_and(|category| {
-        category.trim().is_empty() || category.len() > 256
-    }) {
+    if request
+        .category
+        .as_deref()
+        .is_some_and(|category| category.trim().is_empty() || category.len() > 256)
+    {
         return Err(error(StatusCode::BAD_REQUEST, "invalid category"));
     }
     if let Some(project_id) = request.project_id.as_deref() {
@@ -3414,23 +3526,45 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(legacy_chunk_rows, 0);
-        let ranked =
-            search_knowledge_chunk_refs(&pool, &root, vec!["docs Navigation fixture".into()], None, 5)
-                .await
-                .unwrap();
+        let ranked = search_knowledge_chunk_refs(
+            &pool,
+            &root,
+            vec!["docs Navigation fixture".into()],
+            None,
+            5,
+        )
+        .await
+        .unwrap();
         assert_eq!(ranked.len(), 1);
         assert_eq!(ranked[0].chunk_id, format!("{document_id}:0"));
-        let content_only = search_knowledge_chunk_refs(
-            &pool, &root, vec!["fixture".into()], None, 5
-        ).await.unwrap();
-        assert_eq!(content_only.len(), 1, "document body terms must find the item");
+        let content_only =
+            search_knowledge_chunk_refs(&pool, &root, vec!["fixture".into()], None, 5)
+                .await
+                .unwrap();
+        assert_eq!(
+            content_only.len(),
+            1,
+            "document body terms must find the item"
+        );
         let category_filtered = search_knowledge_chunk_refs(
-            &pool, &root, vec!["fixture".into()], Some("docs".into()), 5
-        ).await.unwrap();
+            &pool,
+            &root,
+            vec!["fixture".into()],
+            Some("docs".into()),
+            5,
+        )
+        .await
+        .unwrap();
         assert_eq!(category_filtered.len(), 1);
         let category_miss = search_knowledge_chunk_refs(
-            &pool, &root, vec!["fixture".into()], Some("other".into()), 5
-        ).await.unwrap();
+            &pool,
+            &root,
+            vec!["fixture".into()],
+            Some("other".into()),
+            5,
+        )
+        .await
+        .unwrap();
         assert!(category_miss.is_empty());
         let loaded = load_knowledge_chunk_batch_bounded(
             &pool,

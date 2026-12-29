@@ -446,7 +446,8 @@ fn load_active_manifest(root: &Path) -> Result<Option<(PathBuf, Manifest)>, Stri
 fn ensure_document_offsets(path: &Path, expected_chunks: usize) -> Result<(), String> {
     let offsets_path = path.with_extension("offsets");
     let artifact_len = fs::metadata(path)
-        .map_err(|error| format!("Artifact metadata failed: {error}"))?.len();
+        .map_err(|error| format!("Artifact metadata failed: {error}"))?
+        .len();
     if let Ok(metadata) = fs::metadata(&offsets_path) {
         if metadata.len() == (expected_chunks as u64).saturating_mul(8) {
             // A matching byte length is not sufficient: a damaged sidecar can
@@ -457,17 +458,21 @@ fn ensure_document_offsets(path: &Path, expected_chunks: usize) -> Result<(), St
                 let mut encoded = [0u8; 8];
                 let mut previous = None;
                 for index in 0..expected_chunks {
-                    offsets.read_exact(&mut encoded)
+                    offsets
+                        .read_exact(&mut encoded)
                         .map_err(|error| format!("Offset validation read failed: {error}"))?;
                     let current = u64::from_le_bytes(encoded);
-                    if current >= artifact_len || (index == 0 && current != 0)
-                        || previous.is_some_and(|value| current <= value) {
+                    if current >= artifact_len
+                        || (index == 0 && current != 0)
+                        || previous.is_some_and(|value| current <= value)
+                    {
                         return Ok(false);
                     }
                     previous = Some(current);
                 }
                 Ok(true)
-            })().unwrap_or(false);
+            })()
+            .unwrap_or(false);
             if valid {
                 return Ok(());
             }
@@ -478,26 +483,42 @@ fn ensure_document_offsets(path: &Path, expected_chunks: usize) -> Result<(), St
     let mut reader = BufReader::new(file);
     let temporary = offsets_path.with_file_name(format!(
         ".{}.{}.tmp",
-        offsets_path.file_name().and_then(|name| name.to_str()).unwrap_or("offsets"),
+        offsets_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("offsets"),
         Uuid::new_v4()
     ));
-    let output = OpenOptions::new().write(true).create_new(true).open(&temporary)
+    let output = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
         .map_err(|error| format!("Offset temporary create failed: {error}"))?;
     let mut writer = BufWriter::new(output);
     let mut line = Vec::with_capacity(8192);
     let mut offset = 0u64;
     loop {
         line.clear();
-        let read = reader.read_until(b'\n', &mut line)
+        let read = reader
+            .read_until(b'\n', &mut line)
             .map_err(|error| format!("Artifact offset scan failed: {error}"))?;
-        if read == 0 { break; }
-        writer.write_all(&offset.to_le_bytes())
+        if read == 0 {
+            break;
+        }
+        writer
+            .write_all(&offset.to_le_bytes())
             .map_err(|error| format!("Offset write failed: {error}"))?;
         offset = offset.saturating_add(read as u64);
     }
-    writer.flush().map_err(|error| format!("Offset flush failed: {error}"))?;
-    let output = writer.into_inner().map_err(|error| format!("Offset writer finalize failed: {}", error.error()))?;
-    output.sync_all().map_err(|error| format!("Offset durable flush failed: {error}"))?;
+    writer
+        .flush()
+        .map_err(|error| format!("Offset flush failed: {error}"))?;
+    let output = writer
+        .into_inner()
+        .map_err(|error| format!("Offset writer finalize failed: {}", error.error()))?;
+    output
+        .sync_all()
+        .map_err(|error| format!("Offset durable flush failed: {error}"))?;
     if offset != artifact_len {
         let _ = fs::remove_file(&temporary);
         return Err("Offset rebuild byte count does not match artifact size".into());
@@ -541,7 +562,10 @@ fn write_document_chunks(path: &Path, chunks: &[ChunkRecord]) -> Result<u64, Str
             }
         };
         offsets.push(byte_offset);
-        if let Err(error) = writer.write_all(&encoded).and_then(|_| writer.write_all(b"\n")) {
+        if let Err(error) = writer
+            .write_all(&encoded)
+            .and_then(|_| writer.write_all(b"\n"))
+        {
             drop(writer);
             let _ = fs::remove_file(&temporary);
             return Err(format!("Artifact write failed: {error}"));
@@ -3040,9 +3064,9 @@ mod content_tests {
         assert!(second > first);
         let bytes = fs::read(&path).unwrap();
         let second_line = &bytes[second as usize..];
-        let second_chunk: ChunkRecord = serde_json::from_slice(
-            second_line.split(|byte| *byte == b'\n').next().unwrap()
-        ).unwrap();
+        let second_chunk: ChunkRecord =
+            serde_json::from_slice(second_line.split(|byte| *byte == b'\n').next().unwrap())
+                .unwrap();
         assert_eq!(second_chunk.chunk_index, 1);
         let _ = fs::remove_dir_all(root);
     }
