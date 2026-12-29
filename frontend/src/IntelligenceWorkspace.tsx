@@ -261,7 +261,7 @@ export default function IntelligenceWorkspace({ projects, initialProjectId }: { 
         })
     }
     refresh()
-    const timer = window.setInterval(refresh, 15000)
+    const timer = window.setInterval(refresh, 30000)
     return () => {
       cancelled = true
       window.clearInterval(timer)
