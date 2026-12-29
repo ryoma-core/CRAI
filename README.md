@@ -390,19 +390,19 @@ Updater 로그는 로컬 `%LOCALAPPDATA%\CRAI\logs`에 보존한다. GitLab 로�
 
 ## Windows에서 Knowledge 데이터 드라이브 구성
 
-CRAI Home은 `D:\RYOMA-AI`로 통합되어 있습니다. Runtime Binary, GGUF Model, Configuration, Log, Application Data 및 Knowledge Library를 이 Root 아래에 유지하세요. 별도의 Data Drive가 명시적으로 필요한 경우 Knowledge 전용 Environment Variable을 계속 사용할 수 있습니다. Backend가 읽는 Service Environment Variable은 다음과 같습니다.
+CRAI_HOME은 Runtime Binary, GGUF Model, Configuration, Log 및 Application Data를 위해 `D:\RYOMA-AI`에 유지합니다. 대량 문서와 검색용 Knowledge Library만 SSD의 `C:\RYOMA-AI\Knowledge`로 분리합니다. Backend가 읽는 Service Environment Variable은 다음과 같습니다.
 
 - `CRAI_KNOWLEDGE_DIR`: Knowledge 저장소 Root. `Sources`, `Catalog`, `Chunks`, `Generations` 등을 포함합니다.
 - `CRAI_KNOWLEDGE_SOURCE_DIR`: 문서 Source Directory. 기본값은 `<CRAI_KNOWLEDGE_DIR>\Sources`입니다.
 
-현재 워크스테이션에서 확인된 Data Root는 `C:\RYOMA-AI\Knowledge`입니다. Repository를 Pull한 뒤 관리자 권한 PowerShell에서 다음 명령어를 실행하세요.
+Knowledge 데이터는 원본 HDD에 보존한 채 SSD로 복사하고, 파일 수/총 크기를 검증한 뒤 Backend 경로와 Navigation Catalog를 전환합니다. Repository를 Pull한 뒤 관리자 권한 PowerShell에서 실행하세요.
 
 ```powershell
 Set-Location D:\SaveProject\AI\CRAI
-.\scripts\Set-CraiKnowledgePaths.ps1 -KnowledgeRoot 'D:\RYOMA-AI\Knowledge' -RestartBackend
+.\scripts\Move-CraiKnowledgeToSsd.ps1
 ```
 
-Script는 Root를 검증하고 Backend NSSM Environment를 변경하기 전에 Sources Tree에 파일이 있는지 확인합니다. Root, Sources, Catalog 경로를 명시적으로 설정하므로 오래된 Catalog Override가 Scanner 출력을 다른 Drive로 돌리는 일을 방지합니다. 다른 NSSM Environment 항목은 보존하며 Knowledge Data를 복사, 이동 또는 삭제하지 않습니다. `-RestartBackend`를 지정한 경우에만 CRAI-Backend를 재시작합니다.
+Script는 Root를 검증하고 Backend NSSM Environment를 변경하기 전에 Sources Tree에 파일이 있는지 확인합니다. Root, Sources, Catalog 경로를 명시적으로 설정하므로 오래된 Catalog Override가 Scanner 출력을 다른 Drive로 돌리는 일을 방지합니다. 다른 NSSM Environment 항목은 보존합니다. Migration Script는 원본 HDD 데이터를 삭제하지 않으며, 복사 검증이 성공한 뒤에만 Backend 경로를 전환합니다. `-RestartBackend`를 지정한 경우에만 CRAI-Backend를 재시작합니다.
 
 다음 명령어로 실제 적용된 경로를 확인하세요.
 
