@@ -2537,9 +2537,96 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
         .fetch_one(&state.agent_db)
         .await
         .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let knowledge_items: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM navigation_source_catalog WHERE source_kind='knowledge_item'",
+    )
+    .fetch_one(&state.agent_db)
+    .await
+    .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+
+    // Report the on-disk Generation independently from the SQLite catalog.
+    // A healthy SQLite connection must not make an empty/stale Navigation
+    // catalog appear ready after a storage-root migration.
+    let pointer_path = state
+        .knowledge_root
+        .join("State")
+        .join("active-generation.txt");
+    let (generation_id, generation_manifest, generation_documents, generation_error) =
+        match tokio::fs::read_to_string(&pointer_path).await {
+            Ok(raw) => {
+                let id = raw.trim().to_string();
+                if id.is_empty()
+                    || id.contains('/')
+                    || id.contains('\\\\')
+                    || id == "."
+                    || id == ".."
+                {
+                    (Some(id), false, 0usize, Some("active_generation_id_invalid".to_string()))
+                } else {
+                    let manifest_path = state
+                        .knowledge_root
+                        .join("Generations")
+                        .join(&id)
+                        .join("manifest.json");
+                    match tokio::fs::read(&manifest_path).await {
+                        Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+                            Ok(manifest) => {
+                                let documents = manifest
+                                    .get("documents")
+                                    .and_then(Value::as_object)
+                                    .map_or(0, serde_json::Map::len);
+                                (Some(id), true, documents, None)
+                            }
+                            Err(error) => (
+                                Some(id),
+                                false,
+                                0,
+                                Some(format!("active_generation_manifest_invalid: {error}")),
+                            ),
+                        },
+                        Err(error) => (
+                            Some(id),
+                            false,
+                            0,
+                            Some(format!("active_generation_manifest_unavailable: {error}")),
+                        ),
+                    }
+                }
+            }
+            Err(error) => (
+                None,
+                false,
+                0,
+                Some(format!("active_generation_pointer_unavailable: {error}")),
+            ),
+        };
+
+    let knowledge_catalog_status = if !generation_manifest {
+        "unavailable"
+    } else if knowledge_items == 0 && generation_documents > 0 {
+        "not_reconciled"
+    } else {
+        "ready"
+    };
+    let status = if knowledge_catalog_status == "unavailable" {
+        "degraded"
+    } else {
+        "ready"
+    };
+
     Ok(Json(json!({
-        "status":"ready","catalog_database":"agent_db","source_databases":["user_db","agent_db"],
-        "trace_count":traces,"catalog_reference_count":catalog,
+        "status": status,
+        "catalog_database":"agent_db",
+        "source_databases":["user_db","agent_db"],
+        "trace_count":traces,
+        "catalog_reference_count":catalog,
+        "knowledge_item_count":knowledge_items,
+        "knowledge_catalog_status":knowledge_catalog_status,
+        "knowledge_root":state.knowledge_root,
+        "active_generation_id":generation_id,
+        "active_generation_manifest_valid":generation_manifest,
+        "active_generation_document_count":generation_documents,
+        "knowledge_catalog_error":generation_error,
         "available_adapters":["conversation","agent_run","project_catalog","knowledge_item_catalog","knowledge_bm25_ann","workspace_file","workspace_symbol","asset_work","asset_artifact","asset_research","cognitive_memory","cold_archive"],
         "deferred_adapters":[]
     })))
