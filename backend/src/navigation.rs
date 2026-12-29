@@ -1268,6 +1268,7 @@ fn load_generation_chunks_by_indices(
     generation_id: &str,
     document_id: &str,
     requested: &std::collections::BTreeSet<usize>,
+    expected_chunk_count: usize,
     max_source_bytes: usize,
 ) -> Result<std::collections::BTreeMap<usize, Value>, String> {
     if requested.is_empty() {
@@ -1305,8 +1306,8 @@ fn load_generation_chunks_by_indices(
         .and_then(|file| file.metadata().ok())
         .is_some_and(|metadata| {
             metadata.len() % 8 == 0
+                && metadata.len() / 8 == expected_chunk_count as u64
                 && metadata.len() / 8 > highest_requested as u64
-                && metadata.len() / 8 <= usize::MAX as u64
                 && artifact_len > 0
         });
     if valid_offsets {
@@ -1507,11 +1508,17 @@ pub async fn load_knowledge_chunk_batch_bounded(
                 .iter()
                 .map(|(chunk_index, _)| *chunk_index)
                 .collect::<std::collections::BTreeSet<_>>();
+            let expected_chunk_count = catalog
+                .get(&document_id)
+                .and_then(|(_, metadata)| metadata.get("chunk_count"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize;
             let values = load_generation_chunks_by_indices(
                 &root,
                 &generation_id,
                 &document_id,
                 &indices,
+                expected_chunk_count,
                 max_source_bytes,
             )?;
 
