@@ -279,9 +279,11 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
             .get("source_path")
             .and_then(Value::as_str)
             .unwrap_or("");
+        let category = navigation_document_category(source_path);
         let metadata = json!({
             "document_id": document_id,
             "source_path": source_path,
+            "category": category,
             "generation_id": generation_id,
             "chunk_count": document.get("chunk_count"),
             "source_version": document.get("source_version"),
@@ -305,7 +307,6 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
         .await
         .map_err(|error| format!("Knowledge Item catalog upsert failed: {error}"))?;
         let mut document_terms = navigation_path_terms(source_path);
-        let category = navigation_document_category(source_path);
         let artifact_rel = document.get("artifact").and_then(Value::as_str)
             .unwrap_or("");
         let expected_artifact = format!("documents/{document_id}.jsonl");
