@@ -2555,13 +2555,14 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
         match tokio::fs::read_to_string(&pointer_path).await {
             Ok(raw) => {
                 let id = raw.trim().to_string();
-                if id.is_empty()
-                    || id.contains('/')
-                    || id.contains('\\')
-                    || id == "."
-                    || id == ".."
+                if id.is_empty() || id.contains('/') || id.contains('\\') || id == "." || id == ".."
                 {
-                    (Some(id), false, 0usize, Some("active_generation_id_invalid".to_string()))
+                    (
+                        Some(id),
+                        false,
+                        0usize,
+                        Some("active_generation_id_invalid".to_string()),
+                    )
                 } else {
                     let manifest_path = state
                         .knowledge_root
