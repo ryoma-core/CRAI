@@ -8236,15 +8236,15 @@ async fn chat(
     // their correlation identity only after the persisted lease is validated.
     strip_untrusted_parent_execution_id(&mut payload);
     let chat_trace_started = std::time::Instant::now();
-    let mut chat_trace_pre_generation_ms = 0.0_f64;
-    let mut chat_trace_runtime_admission_ms = 0.0_f64;
-    let mut chat_trace_generation_ms = 0.0_f64;
-    let mut chat_trace_verification_ms = 0.0_f64;
-    let mut chat_trace_semantic_verification_ms = 0.0_f64;
-    let mut chat_trace_answer_gate_ms = 0.0_f64;
+    let chat_trace_pre_generation_ms: f64;
+    let chat_trace_runtime_admission_ms: f64;
+    let chat_trace_generation_ms: f64;
+    let chat_trace_verification_ms: f64;
+    let chat_trace_semantic_verification_ms: f64;
+    let chat_trace_answer_gate_ms: f64;
     let mut chat_trace_intent_analysis_ms = 0.0_f64;
-    let mut chat_trace_retrieval_ms = 0.0_f64;
-    let mut chat_trace_context_budget_ms = 0.0_f64;
+    let chat_trace_retrieval_ms: f64;
+    let chat_trace_context_budget_ms: f64;
     let mut chat_trace_agent_ms = 0.0_f64;
     let mut chat_trace_navigation_search_ms = 0.0_f64;
     let mut chat_trace_translation_fallback_ms = 0.0_f64;
