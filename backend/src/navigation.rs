@@ -58,6 +58,14 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
         );
         CREATE INDEX IF NOT EXISTS idx_navigation_knowledge_terms_lookup
             ON navigation_knowledge_terms(term, generation_id, document_id);
+        CREATE TABLE IF NOT EXISTS navigation_knowledge_categories (
+            generation_id TEXT NOT NULL,
+            document_id TEXT NOT NULL,
+            category TEXT NOT NULL,
+            PRIMARY KEY(generation_id, document_id, category)
+        );
+        CREATE INDEX IF NOT EXISTS idx_navigation_knowledge_categories_lookup
+            ON navigation_knowledge_categories(category, generation_id, document_id);
         CREATE TABLE IF NOT EXISTS navigation_query_links (
             trace_id TEXT PRIMARY KEY REFERENCES navigation_traces(id) ON DELETE CASCADE,
             query_execution_id TEXT NOT NULL,
@@ -161,6 +169,44 @@ async fn flush_navigation_knowledge_terms(
     Ok(())
 }
 
+fn navigation_document_category(source_path: &str) -> String {
+    std::path::Path::new(source_path)
+        .components()
+        .next()
+        .map(|component| component.as_os_str().to_string_lossy().to_string())
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "Unknown".to_string())
+}
+
+// Build a bounded document-level term set from the immutable per-document
+// artifact. Chunk bodies are streamed and never copied into SQLite.
+fn navigation_document_terms(artifact_path: &std::path::Path) -> Result<Vec<String>, String> {
+    use std::io::BufRead;
+    let file = fs::File::open(artifact_path)
+        .map_err(|error| format!("Knowledge Item artifact open failed: {error}"))?;
+    let mut reader = std::io::BufReader::new(file);
+    let mut line = Vec::with_capacity(8192);
+    let mut terms = std::collections::HashSet::<String>::new();
+    loop {
+        line.clear();
+        let read = reader.read_until(b'\\n', &mut line)
+            .map_err(|error| format!("Knowledge Item artifact read failed: {error}"))?;
+        if read == 0 { break; }
+        let chunk: Value = serde_json::from_slice(&line)
+            .map_err(|error| format!("Knowledge Item artifact JSON is invalid: {error}"))?;
+        if let Some(content) = chunk.get("content").and_then(Value::as_str) {
+            for term in navigation_query_terms(content) {
+                terms.insert(term);
+                if terms.len() >= 4096 { break; }
+            }
+        }
+        if terms.len() >= 4096 { break; }
+    }
+    let mut terms = terms.into_iter().collect::<Vec<_>>();
+    terms.sort();
+    Ok(terms)
+}
+
 fn navigation_path_terms(source_path: &str) -> Vec<String> {
     let normalized = source_path
         .chars()
@@ -222,6 +268,11 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
         .execute(&mut *connection)
         .await
         .map_err(|error| format!("Active Generation term index reset failed: {error}"))?;
+    sqlx::query("DELETE FROM navigation_knowledge_categories WHERE generation_id=?")
+        .bind(&generation_id)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| format!("Active Generation category index reset failed: {error}"))?;
 
     for (document_id, document) in documents {
         let source_path = document
@@ -253,12 +304,29 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
         .execute(&mut *connection)
         .await
         .map_err(|error| format!("Knowledge Item catalog upsert failed: {error}"))?;
-        for term in navigation_path_terms(source_path) {
+        let mut document_terms = navigation_path_terms(source_path);
+        let category = navigation_document_category(source_path);
+        let artifact_rel = document.get("artifact").and_then(Value::as_str)
+            .unwrap_or("");
+        let expected_artifact = format!("documents/{document_id}.jsonl");
+        if artifact_rel == expected_artifact {
+            let artifact_path = generation_dir.join(&expected_artifact);
+            if artifact_path.is_file() {
+                document_terms.extend(navigation_document_terms(&artifact_path)?);
+            }
+        }
+        document_terms.sort();
+        document_terms.dedup();
+        for term in document_terms {
             navigation_term_batch.push((generation_id.clone(), document_id.clone(), term));
             if navigation_term_batch.len() >= 400 {
                 flush_navigation_knowledge_terms(connection, &mut navigation_term_batch).await?;
             }
         }
+        sqlx::query("INSERT OR IGNORE INTO navigation_knowledge_categories (generation_id,document_id,category) VALUES (?,?,?)")
+            .bind(&generation_id).bind(document_id).bind(&category)
+            .execute(&mut *connection).await
+            .map_err(|error| format!("Knowledge category index insert failed: {error}"))?;
         items_indexed += 1;
     }
     flush_navigation_knowledge_terms(connection, &mut navigation_term_batch).await?;
@@ -267,6 +335,11 @@ pub(crate) async fn synchronize_navigation_catalog_in_writer_transaction(
         .execute(&mut *connection)
         .await
         .map_err(|error| format!("Stale Knowledge term index cleanup failed: {error}"))?;
+    sqlx::query("DELETE FROM navigation_knowledge_categories WHERE generation_id<>?")
+        .bind(&generation_id)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| format!("Stale Knowledge category index cleanup failed: {error}"))?;
 
     // Knowledge is cataloged at Item granularity. Chunk bodies and per-Item
     // chunk numbers remain in immutable documents/{document_id}.jsonl files.
