@@ -1182,10 +1182,13 @@ fn load_generation_chunks_by_indices(
     // New generations have an O(1) Chunk index -> byte offset sidecar.
     // Older generations remain readable through the bounded sequential fallback.
     let offset_file = fs::File::open(&offsets_path).ok();
+    let highest_requested = *requested.iter().next_back().expect("non-empty requested set");
     let valid_offsets = offset_file
         .as_ref()
         .and_then(|file| file.metadata().ok())
-        .is_some_and(|metadata| metadata.len() % 8 == 0);
+        .is_some_and(|metadata| {
+            metadata.len() % 8 == 0 && metadata.len() / 8 > highest_requested as u64
+        });
     if valid_offsets {
         use std::io::{Read, Seek, SeekFrom};
         let mut offsets_file = offset_file.expect("validated offset file");
