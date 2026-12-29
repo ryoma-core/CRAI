@@ -1395,23 +1395,26 @@ enum DocumentProcessStatus {
     Unchanged,
 }
 
+fn knowledge_worker_count_from(available: usize, configured: Option<&str>) -> usize {
+    const MAX_KNOWLEDGE_WORKERS: usize = 32;
+    let available = available.max(1);
+    // Knowledge extraction is a dedicated batch workload. Use the available
+    // logical CPUs by default instead of an arbitrary 16-worker ceiling, while
+    // retaining an explicit operator override and a hard upper bound.
+    configured
+        .and_then(|value| value.trim().parse::<usize>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(available)
+        .min(available)
+        .min(MAX_KNOWLEDGE_WORKERS)
+}
+
 fn knowledge_worker_count() -> usize {
     let available = std::thread::available_parallelism()
         .map(|value| value.get())
         .unwrap_or(4);
-
-    // The dedicated Sync run is allowed to use the workstation aggressively.
-    // Keep concurrency bounded to the machine's logical CPU count, while using
-    // a high default for large corpora and allowing an explicit operator override.
-    const DEFAULT_KNOWLEDGE_WORKERS: usize = 16;
-    const MAX_KNOWLEDGE_WORKERS: usize = 32;
-    std::env::var("CRAI_KNOWLEDGE_WORKERS")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .filter(|value| *value > 0)
-        .unwrap_or(DEFAULT_KNOWLEDGE_WORKERS)
-        .min(available)
-        .min(MAX_KNOWLEDGE_WORKERS)
+    let configured = std::env::var("CRAI_KNOWLEDGE_WORKERS").ok();
+    knowledge_worker_count_from(available, configured.as_deref())
 }
 
 struct ProcessSourceDocumentRequest<'a> {
@@ -2162,6 +2165,22 @@ fn replace_file(source: &Path, target: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn knowledge_workers_default_to_available_parallelism_with_a_hard_cap() {
+        assert_eq!(knowledge_worker_count_from(32, None), 32);
+        assert_eq!(knowledge_worker_count_from(16, None), 16);
+        assert_eq!(knowledge_worker_count_from(64, None), 32);
+        assert_eq!(knowledge_worker_count_from(0, None), 1);
+    }
+
+    #[test]
+    fn knowledge_workers_respect_valid_operator_overrides() {
+        assert_eq!(knowledge_worker_count_from(32, Some("24")), 24);
+        assert_eq!(knowledge_worker_count_from(16, Some("24")), 16);
+        assert_eq!(knowledge_worker_count_from(32, Some("0")), 32);
+        assert_eq!(knowledge_worker_count_from(32, Some("invalid")), 32);
+    }
     #[test]
     fn atomic_file_publication_replaces_existing_destination() {
         let workspace = TestWorkspace::new();
