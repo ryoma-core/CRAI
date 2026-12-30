@@ -163,6 +163,11 @@ pub fn build_artifact(
 /// must hold while building. This is a lower bound only; graph overhead is extra.
 /// Set CRAI_MAX_HNSW_BUILD_VECTOR_BYTES to a positive byte limit to reject larger
 /// builds before allocating the HNSW graph. Zero/unset means no configured cap.
+/// Rejects builds whose raw vector payload alone exceeds the configured budget.
+/// The HNSW graph and allocator overhead are additional, so this is deliberately
+/// a conservative admission gate rather than a peak-RSS prediction.
+/// Default: 8 GiB. Set the value to 0 only when an operator explicitly accepts
+/// an unbounded build; use a measured host-specific budget for production builds.
 fn check_hnsw_build_vector_budget(vector_count: usize, dimensions: usize) -> Result<u64, String> {
     let bytes = (vector_count as u128)
         .checked_mul(dimensions as u128)
@@ -178,10 +183,29 @@ fn check_hnsw_build_vector_budget(vector_count: usize, dimensions: usize) -> Res
                 .map_err(|error| format!("CRAI_MAX_HNSW_BUILD_VECTOR_BYTES is invalid: {error}"))
         })
         .transpose()?
-        .unwrap_or(0);
+        .unwrap_or(8 * 1024 * 1024 * 1024);
     if configured > 0 && bytes > configured {
         return Err(format!(
-            "HNSW build rejected by CRAI_MAX_HNSW_BUILD_VECTOR_BYTES: raw vector payload lower bound {bytes} exceeds configured limit {configured}; graph overhead is additional"
+            "HNSW build rejected by CRAI_MAX_HNSW_BUILD_VECTOR_BYTES: raw vector payload lower bound {bytes} exceeds configured limit {configured}; HNSW graph and allocator overhead are additional. Increase the limit only after checking available RAM and pagefile capacity, or set it to 0 to explicitly disable this guard"
+        ));
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+fn check_hnsw_build_vector_budget_with_limit(
+    vector_count: usize,
+    dimensions: usize,
+    configured: u64,
+) -> Result<u64, String> {
+    let bytes = (vector_count as u128)
+        .checked_mul(dimensions as u128)
+        .and_then(|count| count.checked_mul(std::mem::size_of::<f32>() as u128))
+        .ok_or("HNSW raw vector payload estimate overflow")?;
+    let bytes = u64::try_from(bytes).map_err(|_| "HNSW raw vector payload exceeds u64")?;
+    if configured > 0 && bytes > configured {
+        return Err(format!(
+            "HNSW raw vector payload lower bound {bytes} exceeds configured limit {configured}"
         ));
     }
     Ok(bytes)
