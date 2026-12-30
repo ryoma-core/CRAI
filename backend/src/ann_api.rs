@@ -186,15 +186,19 @@ pub async fn elasticsearch_status(State(state): State<Arc<AppState>>) -> Json<Va
         return Json(json!({"configured":false,"ready":false,"reason":"embedding_provider_unconfigured"}));
     };
     match crate::elasticsearch_vector::ElasticsearchVectorStore::from_env() {
-        Ok(Some(store)) => Json(json!({
-            "configured":true,
-            "ready":true,
-            "generation_id":active_generation(&state.knowledge_root).ok().map(|value| value.0),
-            "model_id":provider.model_id(),
-            "index_prefix":std::env::var("CRAI_ELASTICSEARCH_VECTOR_INDEX_PREFIX").unwrap_or_else(|_| "crai-knowledge-v1".into()),
-            "build_policy":"explicit_endpoint_only",
-            "default_retrieval_unchanged":true
-        })),
+        Ok(Some(store)) => {
+            let alias_available = store.alias_available(provider.model_id()).await;
+            Json(json!({
+                "configured":true,
+                "ready":true,
+                "alias_available":alias_available,
+                "generation_id":active_generation(&state.knowledge_root).ok().map(|value| value.0),
+                "model_id":provider.model_id(),
+                "index_prefix":std::env::var("CRAI_ELASTICSEARCH_VECTOR_INDEX_PREFIX").unwrap_or_else(|_| "crai-knowledge-v1".into()),
+                "build_policy":"explicit_endpoint_only",
+                "default_retrieval_unchanged":true
+            }))
+        },
         Ok(None) => Json(json!({"configured":false,"ready":false,"reason":"CRAI_ELASTICSEARCH_URL_unset"})),
         Err(error) => Json(json!({"configured":false,"ready":false,"error":error})),
     }
@@ -207,12 +211,21 @@ pub async fn build_elasticsearch_vectors(State(state): State<Arc<AppState>>) -> 
     let provider = state.embedding_provider.as_ref().ok_or_else(|| error(
         StatusCode::SERVICE_UNAVAILABLE, "Embedding provider is not configured"
     ))?;
-    let (generation, _chunks, embeddings) =
+    let (generation, chunks, embeddings) =
         active_generation(&state.knowledge_root).map_err(|e| error(StatusCode::CONFLICT, e))?;
+    let expected_ids = available_chunk_ids(&chunks).map_err(|e| error(StatusCode::CONFLICT, e))?;
+    let model = provider.model_id().to_owned();
+    let embedding_ids = ann_hnsw::read_source_chunk_ids(&embeddings, &model)
+        .map_err(|e| error(StatusCode::CONFLICT, e))?;
+    if embedding_ids != expected_ids {
+        return Err(error(StatusCode::CONFLICT, format!(
+            "Embedding/Chunk ID set mismatch: {} embedding IDs vs {} Chunk IDs; vector index was not built",
+            embedding_ids.len(), expected_ids.len()
+        )));
+    }
     let store = crate::elasticsearch_vector::ElasticsearchVectorStore::from_env()
         .map_err(|e| error(StatusCode::BAD_REQUEST, e))?
         .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "CRAI_ELASTICSEARCH_URL is not configured"))?;
-    let model = provider.model_id().to_owned();
     let report = store.build_generation(&embeddings, &generation, &model).await
         .map_err(|e| error(StatusCode::BAD_GATEWAY, e))?;
     Ok(Json(json!({
