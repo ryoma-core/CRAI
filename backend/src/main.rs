@@ -11635,20 +11635,24 @@ async fn chat(
         runtime_lease
             .as_ref()
             .and_then(|lease| lease.model_id())
-            .ok_or_else(|| (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error":"RuntimeManager lease did not identify a model"})),
-            ))?,
+            .ok_or_else(|| {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"error":"RuntimeManager lease did not identify a model"})),
+                )
+            })?,
     )
     .await
-    .map_err(|error| (
-        StatusCode::SERVICE_UNAVAILABLE,
-        Json(json!({
-            "error": "RuntimeCore model identity resolution failed",
-            "details": error,
-            "endpoint": chat_runtime_url
-        })),
-    ))?;
+    .map_err(|error| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error": "RuntimeCore model identity resolution failed",
+                "details": error,
+                "endpoint": chat_runtime_url
+            })),
+        )
+    })?;
     if let Some(model_id) = runtime_lease.as_ref().and_then(|lease| lease.model_id()) {
         payload["model"] = json!(model_id);
     }
@@ -11803,14 +11807,16 @@ async fn chat(
             runtime_lease,
         )
         .await
-        .map_err(|error| (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({
-                "error": "RuntimeCore streaming chat generation failed",
-                "details": error,
-                "request_id": chat_request_id
-            })),
-        ));
+        .map_err(|error| {
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({
+                    "error": "RuntimeCore streaming chat generation failed",
+                    "details": error,
+                    "request_id": chat_request_id
+                })),
+            )
+        });
     }
     let use_runtime_core = selected_runtime_core.is_some();
     let runtime_core_body = if use_runtime_core {
