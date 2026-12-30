@@ -187,9 +187,7 @@ impl Retriever {
                     None
                 }
                 Err(error) => {
-                    eprintln!(
-                        "CRAI Elasticsearch vector provider configuration failed: {error}"
-                    );
+                    eprintln!("CRAI Elasticsearch vector provider configuration failed: {error}");
                     None
                 }
             },
