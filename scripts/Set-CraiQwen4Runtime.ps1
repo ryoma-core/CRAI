@@ -47,6 +47,9 @@ $runtime = Get-CimInstance Win32_Service -Filter "Name='$RuntimeService'" -Error
 $backend = Get-CimInstance Win32_Service -Filter "Name='$BackendService'" -ErrorAction Stop
 if (-not $runtime -or -not $backend) { throw 'Required CRAI NSSM services were not found.' }
 
+# Keep generation and batch CPU thread pools explicitly aligned.
+# threads-batch controls prompt/batch evaluation; it does not guarantee
+# parallel execution of each single-token decode step.
 $runtimeParameters = @(
     '--model', $modelPath,
     '--host', '127.0.0.1',
@@ -54,6 +57,7 @@ $runtimeParameters = @(
     '--ctx-size', '8192',
     '--n-gpu-layers', '99',
     '--threads', '20',
+    '--threads-batch', '20',
     '--device', 'Vulkan1',
     '--cpu-moe',
     '--moe-cache-mib', '512',
