@@ -81,6 +81,14 @@ pub struct TypedRetrievalResult {
     pub results: Vec<RetrievedChunk>,
 }
 
+fn all_vector_channels_empty(
+    local_hnsw_hits: usize,
+    elasticsearch_knn_hits: usize,
+    secondary_hnsw_hits: usize,
+) -> bool {
+    local_hnsw_hits == 0 && elasticsearch_knn_hits == 0 && secondary_hnsw_hits == 0
+}
+
 fn summarize_channel_hits(
     hits: &[RetrievalChannelHit],
     query_count: usize,
@@ -1188,9 +1196,11 @@ impl Retriever {
 
             if capture_trace
                 && query_vectors.is_some()
-                && ann_ids.is_empty()
-                && elasticsearch_ids.is_empty()
-                && secondary_ann_ids.is_empty()
+                && all_vector_channels_empty(
+                    ann_ids.len(),
+                    elasticsearch_ids.len(),
+                    secondary_ann_ids.len(),
+                )
             {
                 trace.fallback_reasons.push(format!(
                     "No valid candidates returned by any vector channel for query {query_index}; lexical retrieval is the remaining channel"
@@ -2217,6 +2227,14 @@ mod tests {
             .unwrap();
         assert_eq!(ann.hit_count, 1);
         assert_eq!(ann.mean_reciprocal_rank, 0.25);
+    }
+
+    #[test]
+    fn elasticsearch_knn_hits_prevent_false_all_ann_channels_fallback() {
+        assert!(all_vector_channels_empty(0, 0, 0));
+        assert!(!all_vector_channels_empty(0, 12, 0));
+        assert!(!all_vector_channels_empty(4, 0, 0));
+        assert!(!all_vector_channels_empty(0, 0, 3));
     }
 
     #[tokio::test]
