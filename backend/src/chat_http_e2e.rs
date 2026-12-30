@@ -29,7 +29,7 @@ async fn mock_tokenize(Json(_request): Json<Value>) -> Json<Value> {
 async fn mock_chat_completion(
     State(calls): State<RuntimeCalls>,
     Json(request): Json<Value>,
-) -> Json<Value> {
+) -> Response {
     calls.lock().await.push(request.clone());
     let messages = request
         .get("messages")
@@ -84,18 +84,47 @@ async fn mock_chat_completion(
         "Kerberos 설정 문제는 시간 동기화, SPN 중복, DNS 및 도메인 컨트롤러 연결 상태를 확인해야 합니다. [K1]".to_string()
     };
 
-    Json(json!({
-        "id": "chatcmpl-crai-e2e",
-        "object": "chat.completion",
-        "created": 1,
-        "model": request.get("model").and_then(Value::as_str).unwrap_or("mock-model"),
-        "choices": [{
-            "index": 0,
-            "message": { "role": "assistant", "content": content },
-            "finish_reason": "stop"
-        }],
-        "usage": { "prompt_tokens": 12, "completion_tokens": 24, "total_tokens": 36 }
-    }))
+    let model = request.get("model").and_then(Value::as_str).unwrap_or("mock-model");
+    let chunks = [
+        json!({
+            "id": "chatcmpl-crai-e2e",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": model,
+            "choices": [{
+                "index": 0,
+                "delta": { "role": "assistant", "content": content },
+                "finish_reason": null
+            }]
+        }),
+        json!({
+            "id": "chatcmpl-crai-e2e",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": model,
+            "choices": [{ "index": 0, "delta": {}, "finish_reason": "stop" }]
+        }),
+        json!({
+            "id": "chatcmpl-crai-e2e",
+            "object": "chat.completion.chunk",
+            "created": 1,
+            "model": model,
+            "choices": [],
+            "usage": { "prompt_tokens": 12, "completion_tokens": 24, "total_tokens": 36 }
+        })
+    ];
+    let mut body = String::new();
+    for chunk in chunks {
+        body.push_str("data: ");
+        body.push_str(&chunk.to_string());
+        body.push_str("\\n\\n");
+    }
+    body.push_str("data: [DONE]\\n\\n");
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "text/event-stream")
+        .body(Body::from(body))
+        .expect("mock SSE response") 
 }
 
 async fn send_json(
