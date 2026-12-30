@@ -283,11 +283,7 @@ pub fn validate_incremental_prefix(
     embedding_model_id: &str,
 ) -> Result<usize, String> {
     let manifest = read_manifest(base_artifact)?;
-    let base_count = validate_artifact(
-        base_artifact,
-        &manifest.generation_id,
-        embedding_model_id,
-    )?;
+    let base_count = validate_artifact(base_artifact, &manifest.generation_id, embedding_model_id)?;
     let ids_file = File::open(base_artifact.join("chunk_ids.jsonl"))
         .map_err(|error| format!("Incremental base Chunk ID map open failed: {error}"))?;
     let mut base_ids = BufReader::new(ids_file).lines();
@@ -314,8 +310,12 @@ pub fn validate_incremental_prefix(
                 index + 1
             ));
         }
-        let record: EmbeddingRecord = serde_json::from_str(&line)
-            .map_err(|error| format!("Incremental source JSON invalid at vector {}: {error}", index + 1))?;
+        let record: EmbeddingRecord = serde_json::from_str(&line).map_err(|error| {
+            format!(
+                "Incremental source JSON invalid at vector {}: {error}",
+                index + 1
+            )
+        })?;
         if record.model_id != embedding_model_id
             || record.dimensions != manifest.dimensions
             || record.embedding.len() != manifest.dimensions
@@ -1733,8 +1733,9 @@ mod tests {
             super::check_hnsw_build_vector_budget_with_limit(100, 4, 0).unwrap(),
             1_600
         );
-        assert!(super::check_hnsw_build_vector_budget_with_limit(usize::MAX, usize::MAX, 0)
-            .is_err());
+        assert!(
+            super::check_hnsw_build_vector_budget_with_limit(usize::MAX, usize::MAX, 0).is_err()
+        );
     }
 
     #[test]
@@ -1906,12 +1907,10 @@ mod tests {
             delta[1].clone(),
         ];
         fs::write(&reordered_source, encode(&reordered_records)).unwrap();
-        assert!(validate_incremental_prefix(
-            &base_path,
-            &reordered_source,
-            "incremental-model"
-        )
-        .is_err());
+        assert!(
+            validate_incremental_prefix(&base_path, &reordered_source, "incremental-model")
+                .is_err()
+        );
 
         let incremental = build_incremental_artifact(
             &base_path,
