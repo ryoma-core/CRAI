@@ -1299,7 +1299,7 @@ impl Retriever {
                 .collect::<Vec<_>>()
                 .join(";");
             eprintln!(
-                "CRAI retrieval trace: generation={}, queries={}, top_k={}, query_top_k={}, channel_top_k={}, bm25_index={}, bm25_elapsed_ms={}, bm25_wall_elapsed_ms={}, embedding_elapsed_ms={}, ann_search_elapsed_ms={}, candidate_validation_elapsed_ms={}, elasticsearch_search_elapsed_ms={}, fusion_elapsed_ms={}, ann_state={}, ann_vectors={}, secondary_ann_state={}, secondary_ann_vectors={}, ann_candidates={}, valid_ann_candidates={}, fused_results={}, channels=[{}], fallback_reasons={:?}",
+                "CRAI retrieval trace: generation={}, queries={}, top_k={}, query_top_k={}, channel_top_k={}, bm25_index={}, bm25_elapsed_ms={}, bm25_wall_elapsed_ms={}, embedding_elapsed_ms={}, ann_search_elapsed_ms={}, candidate_validation_elapsed_ms={}, elasticsearch_search_elapsed_ms={}, fusion_elapsed_ms={}, ann_state={}, ann_vectors={}, elasticsearch_knn_available={}, secondary_ann_state={}, secondary_ann_vectors={}, ann_candidates={}, valid_ann_candidates={}, fused_results={}, channels=[{}], fallback_reasons={:?}",
                 self.generation_id.as_deref().unwrap_or("unknown"),
                 queries.len(),
                 top_k,
@@ -1315,6 +1315,7 @@ impl Retriever {
                 fusion_elapsed_ms,
                 self.vector_index_state(),
                 self.ann_vector_count,
+                elasticsearch_usable,
                 self.secondary_vector_index_state,
                 self.secondary_ann_vector_count,
                 ann_candidate_ids.len(),
