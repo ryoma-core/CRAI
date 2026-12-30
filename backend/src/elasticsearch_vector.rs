@@ -152,11 +152,9 @@ impl ElasticsearchVectorStore {
         let mut batch = Vec::<(String, Vec<f32>)>::with_capacity(self.batch_records);
         let mut batch_bytes = 0usize;
         let mut count = 0usize;
-        let mut seen = std::collections::HashSet::<String>::new();
         let mut process_record = |value: Value, batch: &mut Vec<(String, Vec<f32>)>, batch_bytes: &mut usize, count: &mut usize| -> Result<(), String> {
             let id = value.get("chunk_id").and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty())
                 .ok_or_else(|| format!("Embedding record {} has no chunk_id", *count + 1))?.to_owned();
-            if !seen.insert(id.clone()) { return Err(format!("Duplicate embedding chunk_id: {id}")); }
             if value.get("model_id").and_then(Value::as_str) != Some(model) { return Err(format!("Embedding model mismatch for {id}")); }
             if value.get("dimensions").and_then(Value::as_u64) != Some(dimensions as u64) { return Err(format!("Embedding metadata dimension mismatch for {id}")); }
             let values = value.get("embedding").and_then(Value::as_array).ok_or_else(|| format!("Embedding for {id} is missing"))?;
@@ -211,20 +209,36 @@ impl ElasticsearchVectorStore {
             body.push_str(&serde_json::to_string(&json!({"chunk_id":id,"generation_id":generation,"model_id":model,"dimensions":vector.len(),"embedding":vector})).map_err(|e| e.to_string())?);
             body.push('\n');
         }
-        let response = self.request(self.client.post(format!("{}/_bulk?refresh=false", self.endpoint)))
-            .header("Content-Type","application/x-ndjson").body(body).send().await
-            .map_err(|e| format!("Elasticsearch vector Bulk request failed: {e}"))?;
-        let status = response.status();
-        let bytes = response.bytes().await.map_err(|e| format!("Read vector Bulk response failed: {e}"))?;
-        if bytes.len() > MAX_RESPONSE_BYTES { return Err("Elasticsearch vector Bulk response exceeded size limit".into()); }
-        if !status.is_success() { return Err(format!("Elasticsearch vector Bulk returned HTTP {status}")); }
-        let payload: Value = serde_json::from_slice(&bytes).map_err(|e| format!("Invalid vector Bulk response: {e}"))?;
-        if payload.get("errors").and_then(Value::as_bool) == Some(true) {
-            let failed = payload.get("items").and_then(Value::as_array).into_iter().flatten()
-                .filter(|item| item.get("index").and_then(|v| v.get("error")).is_some()).count();
-            return Err(format!("Elasticsearch vector Bulk reported {failed} failed items; index remains unpublished"));
+        let mut last_error = String::new();
+        for attempt in 0..3 {
+            let response = self.request(self.client.post(format!("{}/_bulk?refresh=false", self.endpoint)))
+                .header("Content-Type","application/x-ndjson").body(body.clone()).send().await;
+            let response = match response {
+                Ok(response) => response,
+                Err(error) => {
+                    last_error = error.to_string();
+                    if attempt < 2 { tokio::time::sleep(Duration::from_millis(200 * (attempt + 1) as u64)).await; continue; }
+                    return Err(format!("Elasticsearch vector Bulk transport failed after 3 attempts: {last_error}"));
+                }
+            };
+            let status = response.status();
+            if matches!(status.as_u16(), 429 | 502 | 503 | 504) && attempt < 2 {
+                last_error = format!("HTTP {status}");
+                tokio::time::sleep(Duration::from_millis(200 * (attempt + 1) as u64)).await;
+                continue;
+            }
+            let bytes = response.bytes().await.map_err(|e| format!("Read vector Bulk response failed: {e}"))?;
+            if bytes.len() > MAX_RESPONSE_BYTES { return Err("Elasticsearch vector Bulk response exceeded size limit".into()); }
+            if !status.is_success() { return Err(format!("Elasticsearch vector Bulk returned HTTP {status}")); }
+            let payload: Value = serde_json::from_slice(&bytes).map_err(|e| format!("Invalid vector Bulk response: {e}"))?;
+            if payload.get("errors").and_then(Value::as_bool) == Some(true) {
+                let failed = payload.get("items").and_then(Value::as_array).into_iter().flatten()
+                    .filter(|item| item.get("index").and_then(|v| v.get("error")).is_some()).count();
+                return Err(format!("Elasticsearch vector Bulk reported {failed} failed items; index remains unpublished"));
+            }
+            return Ok(());
         }
-        Ok(())
+        Err(format!("Elasticsearch vector Bulk failed: {last_error}"))
     }
 
     async fn publish_alias(&self, alias: &str, index: &str) -> Result<(), String> {
@@ -247,7 +261,7 @@ impl ElasticsearchVectorStore {
         let alias = self.alias_name(model);
         let response = self.request(self.client.post(format!("{}/{}/_search", self.endpoint, alias))).json(&json!({
             "size":top_k, "_source":["chunk_id"],
-            "query":{"knn":{"embedding":{"vector":vector,"k":top_k,"filter":{"term":{"generation_id":generation}}}}}
+            "query":{"knn":{"field":"embedding","query_vector":vector,"k":top_k,"num_candidates":top_k.saturating_mul(4).max(top_k),"filter":{"term":{"generation_id":generation}}}}
         })).send().await.map_err(|e| format!("Elasticsearch kNN request failed: {e}"))?;
         let status=response.status();
         let bytes=response.bytes().await.map_err(|e| format!("Read Elasticsearch kNN response failed: {e}"))?;
