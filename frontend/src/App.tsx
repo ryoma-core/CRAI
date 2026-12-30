@@ -2781,6 +2781,45 @@ ${fileContext}`
                         ? <MarkdownContent content={message.content} />
                         : message.content}
                     </div>
+                    {message.evidenceEnvelope?.pipeline_stages && (
+                      <section className="evidence-flow-panel" aria-label="CRAI 근거 처리 단계">
+                        <div className="evidence-flow-heading">
+                          <strong>CRAI EVIDENCE PIPELINE</strong>
+                          <span>실행 추적</span>
+                        </div>
+                        <div className="evidence-flow-grid">
+                          <div className="evidence-flow-stage">
+                            <strong>Retrieval</strong>
+                            <span>{evidencePipelineStatusLabel(message.evidenceEnvelope.pipeline_stages.retrieval?.status)}</span>
+                            <small>{message.evidenceEnvelope.pipeline_stages.retrieval?.persisted ? 'RetrievalRun 저장 완료' : 'RetrievalRun 저장 확인 불가'}</small>
+                          </div>
+                          <div className="evidence-flow-stage">
+                            <strong>Evidence</strong>
+                            <span>{evidencePipelineStatusLabel(message.evidenceEnvelope.pipeline_stages.evidence?.status)}</span>
+                            <small>Evidence {message.evidenceEnvelope.pipeline_stages.evidence?.evidence_count ?? 0}개 · Citation {message.evidenceEnvelope.pipeline_stages.evidence?.citation_count ?? 0}개</small>
+                          </div>
+                          <div className="evidence-flow-stage">
+                            <strong>Verification</strong>
+                            <span>{evidencePipelineStatusLabel(message.evidenceEnvelope.pipeline_stages.verification?.status)}</span>
+                            <small>실행 {message.evidenceEnvelope.pipeline_stages.verification?.reviewer_calls ?? 0}회</small>
+                          </div>
+                          <div className="evidence-flow-stage">
+                            <strong>CrossCheck</strong>
+                            <span>{evidencePipelineStatusLabel(message.evidenceEnvelope.pipeline_stages.cross_check?.status)}</span>
+                            <small>
+                              {message.evidenceEnvelope.pipeline_stages.cross_check?.performed
+                                ? `모순 ${message.evidenceEnvelope.pipeline_stages.cross_check.contradiction_count ?? 0}건 · Semantic Reviewer 내부 검사`
+                                : '별도 CrossCheck 미수행'}
+                            </small>
+                          </div>
+                          <div className="evidence-flow-stage">
+                            <strong>Answer Gate</strong>
+                            <span>{evidencePipelineStatusLabel(message.evidenceEnvelope.pipeline_stages.answer_gate?.status)}</span>
+                            <small>최종 응답 승인 상태</small>
+                          </div>
+                        </div>
+                      </section>
+                    )}
                     {message.projectEvidence && (
                       <section className="project-evidence-panel" aria-label="프로젝트 근거 상태">
                         <div className="project-evidence-heading">
