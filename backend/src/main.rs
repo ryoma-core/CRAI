@@ -10481,7 +10481,8 @@ async fn chat(
         let local_ann_hit_count = channel_hit_count("ann_hnsw");
         let elasticsearch_ann_hit_count = channel_hit_count("ann_elasticsearch");
         let secondary_ann_hit_count = channel_hit_count("ann_hnsw_secondary");
-        let primary_ann_hit_count = local_ann_hit_count.saturating_add(elasticsearch_ann_hit_count);
+        let primary_ann_hit_count =
+            local_ann_hit_count.saturating_add(elasticsearch_ann_hit_count);
         let bm25_channel_usable = bm25_hit_count > 0;
         let primary_vector_usable = primary_ann_hit_count > 0;
         let secondary_vector_usable = secondary_ann_hit_count > 0;
@@ -10544,7 +10545,11 @@ async fn chat(
             json!({
                 "candidate_count": retrieval_candidate_count,
                 "vector_channel_available": vector_usable,
-                "retrieval_strategy": "sqlite_item_navigation_on_demand",
+                "retrieval_strategy": if navigation_fallback_used {
+                    "sqlite_item_navigation_on_demand"
+                } else {
+                    "multi_query_hybrid_rrf"
+                },
                 "retrieval_route_plan": retrieval_route_plan.as_json()
             }),
         );
