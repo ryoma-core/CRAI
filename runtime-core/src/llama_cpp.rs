@@ -1,6 +1,6 @@
 use crate::backend::{
-    BackendCapabilities, BackendError, BackendFuture, BackendKind, ExecutionStats,
-    GenerationEvent, GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
+    BackendCapabilities, BackendError, BackendFuture, BackendKind, ExecutionStats, GenerationEvent,
+    GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
 };
 use futures_util::StreamExt;
 use reqwest::Client;
@@ -29,12 +29,18 @@ impl LlamaCppHttpBackend {
         let base_url = base_url.into().trim_end_matches('/').to_owned();
         let model_id = model_id.into();
         if !(base_url.starts_with("http://") || base_url.starts_with("https://")) {
-            return Err(BackendError::new("llama.cpp base URL must use HTTP or HTTPS"));
+            return Err(BackendError::new(
+                "llama.cpp base URL must use HTTP or HTTPS",
+            ));
         }
         if model_id.trim().is_empty() {
             return Err(BackendError::new("llama.cpp model ID must not be empty"));
         }
-        Ok(Self { client, base_url, model_id })
+        Ok(Self {
+            client,
+            base_url,
+            model_id,
+        })
     }
 
     async fn verify_loaded(&self, model: &ModelSpec) -> Result<(), BackendError> {
@@ -44,25 +50,34 @@ impl LlamaCppHttpBackend {
                 self.model_id, model.model_id
             )));
         }
-        let response = self.client
+        let response = self
+            .client
             .get(format!("{}/v1/models", self.base_url))
-            .send().await
+            .send()
+            .await
             .map_err(|error| BackendError::new(format!("llama.cpp model probe failed: {error}")))?;
         if !response.status().is_success() {
             return Err(BackendError::new(format!(
-                "llama.cpp model probe returned HTTP {}", response.status()
+                "llama.cpp model probe returned HTTP {}",
+                response.status()
             )));
         }
-        let body: Value = response.json().await
-            .map_err(|error| BackendError::new(format!("invalid llama.cpp /v1/models response: {error}")))?;
-        let models = body.get("data").and_then(Value::as_array)
+        let body: Value = response.json().await.map_err(|error| {
+            BackendError::new(format!("invalid llama.cpp /v1/models response: {error}"))
+        })?;
+        let models = body
+            .get("data")
+            .and_then(Value::as_array)
             .ok_or_else(|| BackendError::new("llama.cpp /v1/models response has no data array"))?;
-        let found = models.iter().any(|entry| {
-            entry.get("id").and_then(Value::as_str) == Some(self.model_id.as_str())
-        });
-        if found { Ok(()) } else {
+        let found = models
+            .iter()
+            .any(|entry| entry.get("id").and_then(Value::as_str) == Some(self.model_id.as_str()));
+        if found {
+            Ok(())
+        } else {
             Err(BackendError::new(format!(
-                "configured llama.cpp model '{}' is not present in /v1/models", self.model_id
+                "configured llama.cpp model '{}' is not present in /v1/models",
+                self.model_id
             )))
         }
     }
@@ -71,14 +86,19 @@ impl LlamaCppHttpBackend {
         let mut body = if request.messages.is_empty() {
             json!({"messages":[{"role":"user","content":request.prompt}]})
         } else {
-            let messages = request.messages.iter().map(|message| {
-                if !message.raw_json.trim().is_empty() {
-                    serde_json::from_str::<Value>(&message.raw_json)
-                        .map_err(|error| BackendError::new(format!("invalid raw chat message JSON: {error}")))
-                } else {
-                    Ok(json!({"role":message.role,"content":message.content}))
-                }
-            }).collect::<Result<Vec<_>, _>>()?;
+            let messages = request
+                .messages
+                .iter()
+                .map(|message| {
+                    if !message.raw_json.trim().is_empty() {
+                        serde_json::from_str::<Value>(&message.raw_json).map_err(|error| {
+                            BackendError::new(format!("invalid raw chat message JSON: {error}"))
+                        })
+                    } else {
+                        Ok(json!({"role":message.role,"content":message.content}))
+                    }
+                })
+                .collect::<Result<Vec<_>, _>>()?;
             json!({"messages":messages})
         };
         let object = body.as_object_mut().expect("constructed JSON object");
@@ -86,16 +106,22 @@ impl LlamaCppHttpBackend {
         object.insert("max_tokens".into(), json!(request.max_new_tokens));
         object.insert("temperature".into(), json!(request.temperature));
         object.insert("stream".into(), Value::Bool(true));
-        let extra: Value = serde_json::from_str(&request.extra_json)
-            .map_err(|error| BackendError::new(format!("invalid generation options JSON: {error}")))?;
+        let extra: Value = serde_json::from_str(&request.extra_json).map_err(|error| {
+            BackendError::new(format!("invalid generation options JSON: {error}"))
+        })?;
         if let Some(extra) = extra.as_object() {
             for (key, value) in extra {
-                if !matches!(key.as_str(), "model" | "messages" | "max_tokens" | "temperature" | "stream") {
+                if !matches!(
+                    key.as_str(),
+                    "model" | "messages" | "max_tokens" | "temperature" | "stream"
+                ) {
                     object.insert(key.clone(), value.clone());
                 }
             }
         } else if !extra.is_null() {
-            return Err(BackendError::new("generation options must be a JSON object"));
+            return Err(BackendError::new(
+                "generation options must be a JSON object",
+            ));
         }
         Ok(body)
     }
@@ -108,7 +134,9 @@ async fn wait_for_cancellation(cancellation: &crate::backend::CancellationFlag) 
 }
 
 impl InferenceBackend for LlamaCppHttpBackend {
-    fn kind(&self) -> BackendKind { BackendKind::LlamaCpp }
+    fn kind(&self) -> BackendKind {
+        BackendKind::LlamaCpp
+    }
 
     fn capabilities(&self) -> BackendCapabilities {
         BackendCapabilities {
@@ -129,7 +157,9 @@ impl InferenceBackend for LlamaCppHttpBackend {
     fn unload<'a>(&'a self, model_id: &'a str) -> BackendFuture<'a, ()> {
         Box::pin(async move {
             if model_id != self.model_id {
-                return Err(BackendError::new("model ID does not match llama.cpp adapter"));
+                return Err(BackendError::new(
+                    "model ID does not match llama.cpp adapter",
+                ));
             }
             Err(BackendError::new(
                 "llama.cpp static HTTP server does not expose safe model unload; stop the service externally"
@@ -168,7 +198,8 @@ impl InferenceBackend for LlamaCppHttpBackend {
                 let status = response.status();
                 let detail = response.text().await.unwrap_or_default();
                 return Err(BackendError::new(format!(
-                    "llama.cpp completion returned HTTP {status}: {}", detail.chars().take(2048).collect::<String>()
+                    "llama.cpp completion returned HTTP {status}: {}",
+                    detail.chars().take(2048).collect::<String>()
                 )));
             }
             let mut stream = response.bytes_stream();
@@ -186,18 +217,23 @@ impl InferenceBackend for LlamaCppHttpBackend {
                     item = stream.next() => item,
                 };
                 let Some(item) = item else { break };
-                let bytes = item.map_err(|error| BackendError::new(format!("llama.cpp stream failed: {error}")))?;
+                let bytes = item.map_err(|error| {
+                    BackendError::new(format!("llama.cpp stream failed: {error}"))
+                })?;
                 buffer.extend_from_slice(&bytes);
                 while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
                     let line = buffer.drain(..=end).collect::<Vec<_>>();
                     let line = String::from_utf8_lossy(&line);
                     let line = line.trim();
-                    let Some(payload) = line.strip_prefix("data:") else { continue };
+                    let Some(payload) = line.strip_prefix("data:") else {
+                        continue;
+                    };
                     let payload = payload.trim();
                     if payload == "[DONE]" {
                         sink.push(GenerationEvent::Finished)?;
                         stats.total_duration = started.elapsed();
-                        stats.time_to_first_token = first_token_at.map(|at: Instant| at.duration_since(started));
+                        stats.time_to_first_token =
+                            first_token_at.map(|at: Instant| at.duration_since(started));
                         return Ok(stats);
                     }
                     let value: Value = match serde_json::from_str(payload) {
@@ -205,12 +241,15 @@ impl InferenceBackend for LlamaCppHttpBackend {
                         Err(_) => continue,
                     };
                     if let Some(error) = value.get("error") {
-                        return Err(BackendError::new(format!("llama.cpp stream error: {error}")));
+                        return Err(BackendError::new(format!(
+                            "llama.cpp stream error: {error}"
+                        )));
                     }
                     // Preserve the complete OpenAI chunk. Extracting only delta.content
                     // loses tool_calls, refusal, audio/multimodal deltas, finish_reason,
                     // and provider usage metadata required by CRAI's existing Chat contract.
-                    if value.pointer("/choices/0/delta/content")
+                    if value
+                        .pointer("/choices/0/delta/content")
                         .and_then(Value::as_str)
                         .is_some_and(|text| !text.is_empty())
                     {
@@ -219,8 +258,14 @@ impl InferenceBackend for LlamaCppHttpBackend {
                     }
                     sink.push(GenerationEvent::OpenAiChunk(payload.to_owned()))?;
                     if let Some(usage) = value.get("usage") {
-                        stats.prompt_tokens = usage.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(stats.prompt_tokens);
-                        stats.generated_tokens = usage.get("completion_tokens").and_then(Value::as_u64).unwrap_or(stats.generated_tokens);
+                        stats.prompt_tokens = usage
+                            .get("prompt_tokens")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(stats.prompt_tokens);
+                        stats.generated_tokens = usage
+                            .get("completion_tokens")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(stats.generated_tokens);
                     }
                 }
             }
@@ -231,21 +276,35 @@ impl InferenceBackend for LlamaCppHttpBackend {
                 if let Some(payload) = final_line.trim().strip_prefix("data:").map(str::trim) {
                     if payload == "[DONE]" {
                         stats.total_duration = started.elapsed();
-                        stats.time_to_first_token = first_token_at.map(|at| at.duration_since(started));
+                        stats.time_to_first_token =
+                            first_token_at.map(|at| at.duration_since(started));
                         sink.push(GenerationEvent::Finished)?;
                         return Ok(stats);
                     }
                     if let Ok(value) = serde_json::from_str::<Value>(payload) {
                         if value.get("error").is_some() {
-                            return Err(BackendError::new(format!("llama.cpp stream error: {}", value["error"])));
+                            return Err(BackendError::new(format!(
+                                "llama.cpp stream error: {}",
+                                value["error"]
+                            )));
                         }
-                        if value.pointer("/choices/0/delta/content").and_then(Value::as_str).is_some_and(|text| !text.is_empty()) {
+                        if value
+                            .pointer("/choices/0/delta/content")
+                            .and_then(Value::as_str)
+                            .is_some_and(|text| !text.is_empty())
+                        {
                             first_token_at.get_or_insert_with(Instant::now);
                             stats.generated_tokens += 1;
                         }
                         if let Some(usage) = value.get("usage") {
-                            stats.prompt_tokens = usage.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(stats.prompt_tokens);
-                            stats.generated_tokens = usage.get("completion_tokens").and_then(Value::as_u64).unwrap_or(stats.generated_tokens);
+                            stats.prompt_tokens = usage
+                                .get("prompt_tokens")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(stats.prompt_tokens);
+                            stats.generated_tokens = usage
+                                .get("completion_tokens")
+                                .and_then(Value::as_u64)
+                                .unwrap_or(stats.generated_tokens);
                         }
                         sink.push(GenerationEvent::OpenAiChunk(payload.to_owned()))?;
                     }
@@ -265,7 +324,8 @@ mod tests {
 
     #[test]
     fn adapter_only_advertises_verified_http_capabilities() {
-        let backend = LlamaCppHttpBackend::new(Client::new(), "http://127.0.0.1:8081", "model").unwrap();
+        let backend =
+            LlamaCppHttpBackend::new(Client::new(), "http://127.0.0.1:8081", "model").unwrap();
         let caps = backend.capabilities();
         assert!(caps.streaming);
         assert!(caps.cancellation);
@@ -276,7 +336,8 @@ mod tests {
 
     #[test]
     fn request_options_cannot_override_runtime_owned_fields() {
-        let backend = LlamaCppHttpBackend::new(Client::new(), "http://127.0.0.1:8081", "model").unwrap();
+        let backend =
+            LlamaCppHttpBackend::new(Client::new(), "http://127.0.0.1:8081", "model").unwrap();
         let request = GenerationRequest {
             request_id: "r1".into(),
             prompt: "hello".into(),

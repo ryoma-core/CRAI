@@ -45,7 +45,10 @@ impl RuntimeCoreRegistry {
         key: RuntimeInstanceKey,
         runtime: Arc<RuntimeCore>,
     ) -> Result<Option<Arc<RuntimeCore>>, String> {
-        let mut instances = self.instances.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut instances = self
+            .instances
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         Ok(instances.insert(key, runtime))
     }
 
@@ -71,10 +74,14 @@ impl RuntimeCoreRegistry {
     /// Returns all registered targets for diagnostics without exposing mutable
     /// access to the registry internals.
     pub fn registered_targets(&self) -> Vec<RuntimeInstanceKey> {
-        let instances = self.instances.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let instances = self
+            .instances
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut targets = instances.keys().cloned().collect::<Vec<_>>();
         targets.sort_by(|left, right| {
-            left.endpoint.cmp(&right.endpoint)
+            left.endpoint
+                .cmp(&right.endpoint)
                 .then_with(|| left.model_id.cmp(&right.model_id))
         });
         targets
@@ -88,20 +95,28 @@ impl RuntimeCoreRegistry {
     }
 
     pub fn snapshots(&self) -> Vec<(RuntimeInstanceKey, RuntimeSnapshot)> {
-        let instances = self.instances.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let instances = self
+            .instances
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut snapshots = instances
             .iter()
             .map(|(key, runtime)| (key.clone(), runtime.snapshot()))
             .collect::<Vec<_>>();
         snapshots.sort_by(|left, right| {
-            left.0.endpoint.cmp(&right.0.endpoint)
+            left.0
+                .endpoint
+                .cmp(&right.0.endpoint)
                 .then_with(|| left.0.model_id.cmp(&right.0.model_id))
         });
         snapshots
     }
 
     pub fn len(&self) -> usize {
-        self.instances.read().unwrap_or_else(|poisoned| poisoned.into_inner()).len()
+        self.instances
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .len()
     }
 
     pub fn is_empty(&self) -> bool {

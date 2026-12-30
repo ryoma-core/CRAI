@@ -92,13 +92,6 @@ mod workspace_planning;
 mod workspace_scanner;
 
 use crate::embedding::{EmbeddingProvider, OpenAiCompatibleEmbeddingProvider};
-use crazy_ai_runtime_core::{
-    ChatMessage as RuntimeChatMessage, GenerationEvent as RuntimeGenerationEvent,
-    GenerationRequest as RuntimeGenerationRequest, LlamaCppHttpBackend,
-    ModelSpec as RuntimeModelSpec, RequestClass as RuntimeRequestClass,
-    ResourceBudget, RuntimeCore, RuntimeCoreRegistry, RuntimeInstanceKey, SchedulerConfig,
-    TokenSink as RuntimeTokenSink,
-};
 use axum::{
     body::Body,
     extract::{DefaultBodyLimit, State},
@@ -106,6 +99,13 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post, put},
     Json, Router,
+};
+use crazy_ai_runtime_core::{
+    ChatMessage as RuntimeChatMessage, GenerationEvent as RuntimeGenerationEvent,
+    GenerationRequest as RuntimeGenerationRequest, LlamaCppHttpBackend,
+    ModelSpec as RuntimeModelSpec, RequestClass as RuntimeRequestClass, ResourceBudget,
+    RuntimeCore, RuntimeCoreRegistry, RuntimeInstanceKey, SchedulerConfig,
+    TokenSink as RuntimeTokenSink,
 };
 use futures_util::StreamExt;
 use reqwest::Client;
@@ -202,7 +202,10 @@ struct RuntimeBufferedTokenSink {
     finished: bool,
 }
 impl RuntimeTokenSink for RuntimeBufferedTokenSink {
-    fn push(&mut self, event: RuntimeGenerationEvent) -> Result<(), crazy_ai_runtime_core::BackendError> {
+    fn push(
+        &mut self,
+        event: RuntimeGenerationEvent,
+    ) -> Result<(), crazy_ai_runtime_core::BackendError> {
         match event {
             RuntimeGenerationEvent::Token(token) => self.text.push_str(&token),
             RuntimeGenerationEvent::OpenAiChunk(chunk) => self.openai_chunks.push(chunk),
@@ -227,12 +230,11 @@ async fn runtime_core_for_lease(
     if let Some(core) = registry.get_for_target(lease.base_url(), model_id)? {
         return Ok(core);
     }
-    let backend = LlamaCppHttpBackend::new(
-        client,
-        lease.base_url().to_owned(),
-        model_id.to_owned(),
-    )
-    .map_err(|error| format!("RuntimeCore failover backend configuration failed: {error}"))?;
+    let backend =
+        LlamaCppHttpBackend::new(client, lease.base_url().to_owned(), model_id.to_owned())
+            .map_err(|error| {
+                format!("RuntimeCore failover backend configuration failed: {error}")
+            })?;
     let core = RuntimeCore::new(
         Arc::new(backend),
         SchedulerConfig::default(),
@@ -277,21 +279,30 @@ struct RuntimeChannelTokenSink {
     sender: tokio::sync::mpsc::Sender<Result<bytes::Bytes, std::io::Error>>,
 }
 impl RuntimeTokenSink for RuntimeChannelTokenSink {
-    fn push(&mut self, event: RuntimeGenerationEvent) -> Result<(), crazy_ai_runtime_core::BackendError> {
+    fn push(
+        &mut self,
+        event: RuntimeGenerationEvent,
+    ) -> Result<(), crazy_ai_runtime_core::BackendError> {
         let payload = match event {
             RuntimeGenerationEvent::Token(token) => {
-                format!("data: {}\n\n", serde_json::to_string(&json!({
-                    "choices":[{"index":0,"delta":{"content":token},"finish_reason":null}]
-                })).unwrap_or_else(|_| "{}".to_owned()))
+                format!(
+                    "data: {}\n\n",
+                    serde_json::to_string(&json!({
+                        "choices":[{"index":0,"delta":{"content":token},"finish_reason":null}]
+                    }))
+                    .unwrap_or_else(|_| "{}".to_owned())
+                )
             }
             RuntimeGenerationEvent::OpenAiChunk(chunk) => format!("data: {chunk}\n\n"),
             RuntimeGenerationEvent::Finished => "data: [DONE]\n\n".to_owned(),
         };
         self.sender
             .try_send(Ok(bytes::Bytes::from(payload)))
-            .map_err(|error| crazy_ai_runtime_core::BackendError::new(format!(
-                "chat stream receiver unavailable or backpressured: {error}"
-            )))?;
+            .map_err(|error| {
+                crazy_ai_runtime_core::BackendError::new(format!(
+                    "chat stream receiver unavailable or backpressured: {error}"
+                ))
+            })?;
         Ok(())
     }
 }
@@ -315,9 +326,8 @@ async fn runtime_core_chat_stream_response(
     let ticket = core
         .submit(model_id.to_owned(), request, class)
         .map_err(|error| format!("RuntimeCore submit failed: {error}"))?;
-    let (sender, mut receiver) = tokio::sync::mpsc::channel::<
-        Result<bytes::Bytes, std::io::Error>,
-    >(128);
+    let (sender, mut receiver) =
+        tokio::sync::mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(128);
     let worker_core = core.clone();
     let cancellation_core = core.clone();
     let cancellation_sender = sender.clone();
@@ -358,7 +368,9 @@ async fn runtime_core_chat_stream_response(
             }
             Err(error) => {
                 let _ = worker_core.cancel(ticket);
-                eprintln!("CRAI RuntimeCore streaming worker failed: ticket={ticket:?}, error={error}");
+                eprintln!(
+                    "CRAI RuntimeCore streaming worker failed: ticket={ticket:?}, error={error}"
+                );
                 let payload = json!({
                     "error": {
                         "message": error.to_string(),
@@ -376,7 +388,10 @@ async fn runtime_core_chat_stream_response(
     let stream = futures_util::stream::unfold(
         (receiver, lease_guard),
         |(mut receiver, lease_guard)| async move {
-            receiver.recv().await.map(|item| (item, (receiver, lease_guard)))
+            receiver
+                .recv()
+                .await
+                .map(|item| (item, (receiver, lease_guard)))
         },
     );
     Ok(Response::builder()
@@ -413,7 +428,9 @@ async fn runtime_core_chat_completion(
         .run_ticket(ticket, &mut sink)
         .await
         .map_err(|error| format!("RuntimeCore run_ticket failed: {error}"))?
-        .ok_or_else(|| "RuntimeCore worker returned without executing the submitted ticket".to_owned())?;
+        .ok_or_else(|| {
+            "RuntimeCore worker returned without executing the submitted ticket".to_owned()
+        })?;
     cancellation_guard.completed = true;
     if !sink.finished {
         return Err("RuntimeCore completed without a Finished event".to_owned());
@@ -440,8 +457,14 @@ async fn runtime_core_chat_completion(
                 message["content"] = json!(format!("{current}{content}"));
             }
             for field in ["reasoning_content", "refusal"] {
-                if let Some(fragment) = choice.pointer(&format!("/delta/{field}")).and_then(Value::as_str) {
-                    let current = message.get(field).and_then(Value::as_str).unwrap_or_default();
+                if let Some(fragment) = choice
+                    .pointer(&format!("/delta/{field}"))
+                    .and_then(Value::as_str)
+                {
+                    let current = message
+                        .get(field)
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
                     message[field] = json!(format!("{current}{fragment}"));
                 }
             }
@@ -450,7 +473,10 @@ async fn runtime_core_chat_completion(
             }
             if let Some(delta) = choice.get("delta").and_then(Value::as_object) {
                 for (field, fragment) in delta {
-                    if matches!(field.as_str(), "content" | "role" | "tool_calls" | "reasoning_content" | "refusal") {
+                    if matches!(
+                        field.as_str(),
+                        "content" | "role" | "tool_calls" | "reasoning_content" | "refusal"
+                    ) {
                         continue;
                     }
                     let message_object = message
@@ -472,26 +498,43 @@ async fn runtime_core_chat_completion(
                     }
                 }
             }
-            if let Some(tool_calls) = choice.pointer("/delta/tool_calls").and_then(Value::as_array) {
+            if let Some(tool_calls) = choice
+                .pointer("/delta/tool_calls")
+                .and_then(Value::as_array)
+            {
                 let existing = message["tool_calls"].as_array_mut();
                 if existing.is_none() {
                     message["tool_calls"] = json!([]);
                 }
-                let output = message["tool_calls"].as_array_mut().expect("initialized tool_calls");
+                let output = message["tool_calls"]
+                    .as_array_mut()
+                    .expect("initialized tool_calls");
                 for call in tool_calls {
                     let index = call.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
                     while output.len() <= index {
                         output.push(json!({"id":"","type":"function","function":{"name":"","arguments":""}}));
                     }
                     let item = &mut output[index];
-                    if let Some(id) = call.get("id").and_then(Value::as_str) { item["id"] = json!(id); }
-                    if let Some(kind) = call.get("type").and_then(Value::as_str) { item["type"] = json!(kind); }
+                    if let Some(id) = call.get("id").and_then(Value::as_str) {
+                        item["id"] = json!(id);
+                    }
+                    if let Some(kind) = call.get("type").and_then(Value::as_str) {
+                        item["type"] = json!(kind);
+                    }
                     if let Some(name) = call.pointer("/function/name").and_then(Value::as_str) {
-                        let current = item.pointer("/function/name").and_then(Value::as_str).unwrap_or_default();
+                        let current = item
+                            .pointer("/function/name")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
                         item["function"]["name"] = json!(format!("{current}{name}"));
                     }
-                    if let Some(arguments) = call.pointer("/function/arguments").and_then(Value::as_str) {
-                        let current = item.pointer("/function/arguments").and_then(Value::as_str).unwrap_or_default();
+                    if let Some(arguments) =
+                        call.pointer("/function/arguments").and_then(Value::as_str)
+                    {
+                        let current = item
+                            .pointer("/function/arguments")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default();
                         item["function"]["arguments"] = json!(format!("{current}{arguments}"));
                     }
                 }
@@ -501,10 +544,13 @@ async fn runtime_core_chat_completion(
             }
         }
         if let Some(usage) = value.get("usage") {
-            if let Some(target) = response.as_mut() { target["usage"] = usage.clone(); }
+            if let Some(target) = response.as_mut() {
+                target["usage"] = usage.clone();
+            }
         }
     }
-    let mut response = response.ok_or_else(|| "RuntimeCore emitted no OpenAI completion choices".to_owned())?;
+    let mut response =
+        response.ok_or_else(|| "RuntimeCore emitted no OpenAI completion choices".to_owned())?;
     if response.get("usage").is_none() {
         response["usage"] = json!({
             "prompt_tokens": execution.1.prompt_tokens,
@@ -580,8 +626,9 @@ mod retrieval_feature_flag_tests {
 
     #[test]
     fn runtime_request_conversion_rejects_missing_messages() {
-        let error = runtime_generation_request_from_payload(&json!({"prompt":"hello"}), "request-2")
-            .unwrap_err();
+        let error =
+            runtime_generation_request_from_payload(&json!({"prompt":"hello"}), "request-2")
+                .unwrap_err();
         assert!(error.contains("messages array"));
     }
 
@@ -1283,11 +1330,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         eprintln!("RuntimeCore adoption skipped: no primary model identity is available");
         None
     } else {
-        match LlamaCppHttpBackend::new(
-            Client::new(),
-            runtime_url.clone(),
-            primary_model_id.clone(),
-        ) {
+        match LlamaCppHttpBackend::new(Client::new(), runtime_url.clone(), primary_model_id.clone())
+        {
             Ok(backend) => match RuntimeCore::new(
                 Arc::new(backend),
                 SchedulerConfig::default(),
@@ -1311,7 +1355,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                             let key = RuntimeInstanceKey::new(
                                 runtime_url.clone(),
                                 primary_model_id.clone(),
-                            ).map_err(std::io::Error::other)?;
+                            )
+                            .map_err(std::io::Error::other)?;
                             runtime_core_registry
                                 .register(key, core.clone())
                                 .map_err(std::io::Error::other)?;
@@ -11621,7 +11666,10 @@ async fn chat(
     let use_runtime_core = selected_runtime_core.is_some()
         && payload.get("stream").and_then(Value::as_bool) != Some(true);
     let runtime_core_body = if use_runtime_core {
-        let core = selected_runtime_core.as_ref().expect("checked above").clone();
+        let core = selected_runtime_core
+            .as_ref()
+            .expect("checked above")
+            .clone();
         let class = if payload.get("project_id").and_then(Value::as_str).is_some() {
             RuntimeRequestClass::AgentExecution
         } else {
@@ -11669,8 +11717,8 @@ async fn chat(
         None
     };
     let status = StatusCode::OK;
-    let (mut runtime_body, runtime_execution_stats) = runtime_core_body
-        .expect("RuntimeManager lease guarantees a RuntimeCore completion");
+    let (mut runtime_body, runtime_execution_stats) =
+        runtime_core_body.expect("RuntimeManager lease guarantees a RuntimeCore completion");
     let prefill_ms = runtime_execution_stats.prefill_duration.as_secs_f64() * 1000.0;
     let decode_ms = runtime_execution_stats.decode_duration.as_secs_f64() * 1000.0;
     runtime_body["timings"] = json!({
@@ -11683,13 +11731,15 @@ async fn chat(
             runtime_execution_stats.generated_tokens as f64 / (decode_ms / 1000.0)
         } else { 0.0 }
     });
-    let response_text = serde_json::to_string(&runtime_body).map_err(|error| (
-        StatusCode::BAD_GATEWAY,
-        Json(json!({
-            "error": "Failed to serialize RuntimeCore completion",
-            "details": error.to_string()
-        })),
-    ))?;
+    let response_text = serde_json::to_string(&runtime_body).map_err(|error| {
+        (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "error": "Failed to serialize RuntimeCore completion",
+                "details": error.to_string()
+            })),
+        )
+    })?;
 
     if !status.is_success() {
         if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) =
@@ -14715,7 +14765,6 @@ mod generation_continuation_tests {
         assert_eq!(output, "Configurationconfiguration is valid");
     }
 }
-
 
 #[cfg(test)]
 mod runtime_core_chat_adapter_tests {

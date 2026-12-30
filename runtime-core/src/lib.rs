@@ -19,14 +19,14 @@ pub mod gguf;
 #[cfg(windows)]
 pub mod host_staging;
 pub mod kv_cache;
-pub mod llama_cpp;
 pub mod lifecycle;
+pub mod llama_cpp;
 pub mod mapping;
 pub mod pinned_memory;
 pub mod placement;
 pub mod prefix_cache;
-pub mod runtime;
 pub mod registry;
+pub mod runtime;
 pub mod scheduler;
 pub mod slots;
 pub mod telemetry;
@@ -99,8 +99,8 @@ pub use placement::{
     MemoryTier, PlacementEntry, PlacementError, PlacementRequest,
 };
 pub use prefix_cache::{KvPrefixCache, KvPrefixCacheSnapshot};
-pub use runtime::{RuntimeCore, RuntimeError, RuntimeSnapshot};
 pub use registry::{RuntimeCoreRegistry, RuntimeInstanceKey};
+pub use runtime::{RuntimeCore, RuntimeError, RuntimeSnapshot};
 pub use scheduler::{
     RequestClass, RequestScheduler, RequestTicket, ScheduledRequest, SchedulerConfig,
     SchedulerError, SchedulerSnapshot,
