@@ -62,7 +62,10 @@ $safeEnvironmentNames = @(
     'CRAI_AGENT_REVIEWER_MODEL_SHA256', 'CRAI_AGENT_TESTER_MODEL_SHA256',
     'CRAI_AGENT_CITATION_REVIEWER_MODEL_SHA256',
     'CRAI_ELASTICSEARCH_URL', 'CRAI_ELASTICSEARCH_REQUIRED',
-    'CRAI_ELASTICSEARCH_INDEX_PREFIX', 'CRAI_CHAT_HYBRID_RETRIEVAL_ENABLED',
+    'CRAI_ELASTICSEARCH_INDEX_PREFIX',
+    'CRAI_KNOWLEDGE_DIR', 'CRAI_KNOWLEDGE_SOURCE_DIR',
+    'CRAI_KNOWLEDGE_CATALOG_DIR', 'CRAI_DATA_DIR', 'CRAI_CONFIG_DIR',
+    'CRAI_CHAT_HYBRID_RETRIEVAL_ENABLED',
     'CRAI_HYBRID_RETRIEVAL_ENABLED', 'CRAI_KNOWLEDGE_ANN_ENABLED',
     'CRAI_KOREAN_QUERY_TRANSLATION', 'CRAI_TEXT_MODEL_ID'
 )
@@ -77,10 +80,20 @@ $services = foreach ($name in $serviceNames) {
     $service = Get-CimInstance Win32_Service -Filter ("Name='{0}'" -f $name.Replace("'", "''")) -ErrorAction SilentlyContinue
     if ($service) {
         $serviceEnvironment = $null
+        $nssmEnvironmentExtra = $null
         $registryPath = "HKLM:\SYSTEM\CurrentControlSet\Services\$name"
         if (Test-Path -LiteralPath $registryPath) {
             try {
                 $serviceEnvironment = (Get-ItemProperty -LiteralPath $registryPath -Name Environment -ErrorAction Stop).Environment
+            } catch { }
+        }
+        $nssmParametersPath = Join-Path $registryPath 'Parameters'
+        if (Test-Path -LiteralPath $nssmParametersPath) {
+            try {
+                $nssmEnvironmentExtra = @(
+                    (Get-ItemProperty -LiteralPath $nssmParametersPath -Name AppEnvironmentExtra -ErrorAction Stop).AppEnvironmentExtra |
+                        Where-Object { $_ -match '^(?i:CRAI_(HOME|KNOWLEDGE_DIR|KNOWLEDGE_SOURCE_DIR|KNOWLEDGE_CATALOG_DIR|DATA_DIR|CONFIG_DIR))=' }
+                )
             } catch { }
         }
         [pscustomobject]@{
@@ -91,6 +104,7 @@ $services = foreach ($name in $serviceNames) {
             process_id = $service.ProcessId
             path_name = Protect-CommandLine $service.PathName
             service_environment = $serviceEnvironment
+            nssm_app_environment_extra_storage_paths = @($nssmEnvironmentExtra)
         }
     } else {
         [pscustomobject]@{ name = $name; installed = $false }
