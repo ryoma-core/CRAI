@@ -60,7 +60,7 @@ $runtimeParameters = @(
     '--threads-batch', '20',
     '--device', 'Vulkan1',
     '--cpu-moe',
-    '--moe-cache-mib', '512',
+    '--moe-cache-mib', '3072',
     '--reasoning-budget', '4096'
 ) -join ' '
 $runtimeRegistry = "HKLM:\SYSTEM\CurrentControlSet\Services\$RuntimeService\Parameters"
