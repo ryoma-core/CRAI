@@ -15,6 +15,9 @@ type EvidencePipelineStage = {
   performed?: boolean
   persisted?: boolean
   reviewer_calls?: number
+  channel_hits_total_count?: number
+  channel_hits_persisted_count?: number
+  channel_hits_truncated_count?: number
   evidence_count?: number
   citation_count?: number
   contradiction_count?: number
@@ -2791,7 +2794,14 @@ ${fileContext}`
                           <div className="evidence-flow-stage">
                             <strong>Retrieval</strong>
                             <span>{evidencePipelineStatusLabel(message.evidenceEnvelope.pipeline_stages.retrieval?.status)}</span>
-                            <small>{message.evidenceEnvelope.pipeline_stages.retrieval?.persisted ? 'RetrievalRun 저장 완료' : 'RetrievalRun 저장 확인 불가'}</small>
+                            <small>
+                              {message.evidenceEnvelope.pipeline_stages.retrieval?.persisted ? 'RetrievalRun 저장 완료' : 'RetrievalRun 저장 확인 불가'}
+                              {' · 채널 상세 기록 '}
+                              {(message.evidenceEnvelope.pipeline_stages.retrieval?.channel_hits_persisted_count ?? 0).toLocaleString()}
+                              {' / '}
+                              {(message.evidenceEnvelope.pipeline_stages.retrieval?.channel_hits_total_count ?? 0).toLocaleString()}
+                              {'개 저장'}
+                            </small>
                           </div>
                           <div className="evidence-flow-stage">
                             <strong>Evidence</strong>
