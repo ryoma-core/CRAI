@@ -80,6 +80,26 @@ try {
     if (-not $finished -and $job.State -eq 'Running') { Stop-Job $job -ErrorAction SilentlyContinue }
     Remove-Job $job -Force -ErrorAction SilentlyContinue
 }
+# Capture the final bytes written between the last polling pass and HTTP completion.
+foreach ($logPath in $logPaths) {
+    if (-not (Test-Path -LiteralPath $logPath -PathType Leaf)) { continue }
+    $stream=$null; $reader=$null
+    try {
+        $stream=[IO.File]::Open($logPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete))
+        $offset=[int64]$offsets[$logPath]
+        if ($stream.Length -lt $offset) { $offset=0 }
+        [void]$stream.Seek($offset,[IO.SeekOrigin]::Begin)
+        $reader=[IO.StreamReader]::new($stream,[Text.Encoding]::UTF8,$true,4096,$true)
+        $newText=$reader.ReadToEnd()
+        foreach ($line in ($newText -split '[\r\n]+' | Where-Object { $_ -match $pattern })) {
+            if ($captured.Count -lt 10000) { $captured.Add("[$([IO.Path]::GetFileName($logPath))] $line") }
+        }
+    } finally {
+        if ($null -ne $reader) {$reader.Dispose()}
+        if ($null -ne $stream) {$stream.Dispose()}
+    }
+}
+
 $answer=$null; $requestError=$null; $parentId=$null
 if ($finished -and $null -ne $jobResult) {
     if ($jobResult.ok) { $answer=$jobResult.result; $parentId=$answer.crai_parent_execution_id }
