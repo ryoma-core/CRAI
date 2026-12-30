@@ -330,9 +330,15 @@ async fn ensure_asset_job_revision_schema(pool: &SqlitePool) -> Result<(), sqlx:
         .fetch_all(pool)
         .await?;
     for (column, definition) in [
-        ("priority", "INTEGER NOT NULL DEFAULT 50 CHECK(priority BETWEEN 0 AND 100)"),
+        (
+            "priority",
+            "INTEGER NOT NULL DEFAULT 50 CHECK(priority BETWEEN 0 AND 100)",
+        ),
         ("parent_job_id", "TEXT"),
-        ("revision_number", "INTEGER NOT NULL DEFAULT 0 CHECK(revision_number >= 0)"),
+        (
+            "revision_number",
+            "INTEGER NOT NULL DEFAULT 0 CHECK(revision_number >= 0)",
+        ),
     ] {
         if !columns
             .iter()
