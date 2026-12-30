@@ -315,9 +315,13 @@ async fn runtime_core_chat_stream_response(
         }
     });
     let stream = futures_util::stream::unfold(receiver, |receiver| async move {
-        let next = tokio::task::spawn_blocking(move || receiver.recv()).await;
-        match next {
-            Ok(Ok(item)) => Some((item, receiver)),
+        let received = tokio::task::spawn_blocking(move || {
+            let item = receiver.recv();
+            (receiver, item)
+        })
+        .await;
+        match received {
+            Ok((receiver, Ok(item))) => Some((item, receiver)),
             _ => None,
         }
     });
