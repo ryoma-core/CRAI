@@ -1428,7 +1428,7 @@ pub fn inspect_source(
 /// Reads only canonical Chunk IDs for Query Set validation. Keeping the
 /// embedding vectors out of this pass avoids materializing the full corpus
 /// twice when an ef_search sweep subsequently builds its exact baseline.
-fn read_source_chunk_ids(
+pub(crate) fn read_source_chunk_ids(
     path: &Path,
     expected_model: &str,
 ) -> Result<std::collections::HashSet<String>, String> {
