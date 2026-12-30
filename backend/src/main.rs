@@ -11861,53 +11861,79 @@ async fn chat(
             continuation_stop_reason = "continuation_deadline_exceeded".into();
             break;
         }
-        let continuation_response = match state
-            .chat_client
-            .post(&url)
-            .timeout(remaining_continuation_time.min(MAX_CONTINUATION_REQUEST_DURATION))
-            .json(&continuation_payload)
-            .send()
-            .await
-        {
-            Ok(response) => response,
-            Err(error) => {
-                let transport_kind = if error.is_timeout() {
-                    "timeout"
-                } else if error.is_connect() {
-                    "connection"
-                } else if error.is_request() {
-                    "request"
-                } else if error.is_body() {
-                    "request_body"
-                } else if error.is_decode() {
-                    "response_decode"
+        let continuation_body = if let Some(core) = selected_runtime_core.as_ref() {
+            match runtime_core_chat_completion(
+                core.clone(),
+                &continuation_payload,
+                runtime_model,
+                format!("{chat_request_id}-continuation-{continuation_rounds}"),
+                if payload.get("project_id").and_then(Value::as_str).is_some() {
+                    RuntimeRequestClass::AgentExecution
                 } else {
-                    "other"
-                };
-                let endpoint = error
-                    .url()
-                    .map(|url| url.as_str().to_string())
-                    .unwrap_or_else(|| url.clone());
-                continuation_stop_reason = format!(
-                    "transport_error: kind={transport_kind}; endpoint={endpoint}; source={error}"
-                );
-                eprintln!(
-                    "CRAI Runtime continuation transport failure: {}",
-                    continuation_stop_reason
-                );
+                    RuntimeRequestClass::InteractiveChat
+                },
+            )
+            .await
+            {
+                Ok((body, _stats)) => body,
+                Err(error) => {
+                    continuation_stop_reason = format!("runtime_core_error: {error}");
+                    eprintln!(
+                        "CRAI RuntimeCore continuation failed: request_id={}, round={}, error={}",
+                        chat_request_id, continuation_rounds, error
+                    );
+                    break;
+                }
+            }
+        } else {
+            let continuation_response = match state
+                .chat_client
+                .post(&url)
+                .timeout(remaining_continuation_time.min(MAX_CONTINUATION_REQUEST_DURATION))
+                .json(&continuation_payload)
+                .send()
+                .await
+            {
+                Ok(response) => response,
+                Err(error) => {
+                    let transport_kind = if error.is_timeout() {
+                        "timeout"
+                    } else if error.is_connect() {
+                        "connection"
+                    } else if error.is_request() {
+                        "request"
+                    } else if error.is_body() {
+                        "request_body"
+                    } else if error.is_decode() {
+                        "response_decode"
+                    } else {
+                        "other"
+                    };
+                    let endpoint = error
+                        .url()
+                        .map(|url| url.as_str().to_string())
+                        .unwrap_or_else(|| url.clone());
+                    continuation_stop_reason = format!(
+                        "transport_error: kind={transport_kind}; endpoint={endpoint}; source={error}"
+                    );
+                    eprintln!(
+                        "CRAI Runtime continuation transport failure: {}",
+                        continuation_stop_reason
+                    );
+                    break;
+                }
+            };
+            if !continuation_response.status().is_success() {
+                continuation_stop_reason =
+                    format!("runtime_http_{}", continuation_response.status().as_u16());
                 break;
             }
-        };
-        if !continuation_response.status().is_success() {
-            continuation_stop_reason =
-                format!("runtime_http_{}", continuation_response.status().as_u16());
-            break;
-        }
-        let continuation_body = match continuation_response.json::<Value>().await {
-            Ok(body) => body,
-            Err(error) => {
-                continuation_stop_reason = format!("invalid_runtime_json: {error}");
-                break;
+            match continuation_response.json::<Value>().await {
+                Ok(body) => body,
+                Err(error) => {
+                    continuation_stop_reason = format!("invalid_runtime_json: {error}");
+                    break;
+                }
             }
         };
         let next_content = continuation_body
