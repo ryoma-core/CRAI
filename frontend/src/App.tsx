@@ -301,15 +301,33 @@ function isAmbiguousApiCompletion(message: string): boolean {
 }
 
 function describeApiError(body: unknown, fallback: string): string {
-  if (typeof body === 'string' && body.trim()) return body.trim().slice(0, 500)
+  if (typeof body === 'string' && body.trim()) return body.trim().slice(0, 1000)
   if (body && typeof body === 'object') {
-    const value = body as ApiErrorBody
-    for (const candidate of [value.error, value.details, value.message]) {
-      if (typeof candidate === 'string' && candidate.trim()) return candidate.trim()
-      if (candidate && typeof candidate === 'object') {
-        try { return JSON.stringify(candidate) ?? fallback } catch { /* use fallback */ }
-      }
+    const value = body as ApiErrorBody & {
+      stage?: unknown
+      request_id?: unknown
+      query_execution_id?: unknown
+      retrieval_run_id?: unknown
     }
+    const describe = (candidate: unknown): string => {
+      if (typeof candidate === 'string') return candidate.trim()
+      if (candidate && typeof candidate === 'object') {
+        try { return JSON.stringify(candidate) ?? '' } catch { return '' }
+      }
+      return ''
+    }
+    const error = describe(value.error)
+    const details = describe(value.details)
+    const message = describe(value.message)
+    const context = [
+      typeof value.stage === 'string' ? `stage=${value.stage}` : '',
+      typeof value.request_id === 'string' ? `request_id=${value.request_id}` : '',
+      typeof value.query_execution_id === 'string' ? `query_execution_id=${value.query_execution_id}` : '',
+      typeof value.retrieval_run_id === 'string' ? `retrieval_run_id=${value.retrieval_run_id}` : '',
+    ].filter(Boolean)
+    const parts = [error, details && details !== error ? details : '', message && message !== error ? message : '', ...context]
+      .filter(Boolean)
+    if (parts.length) return parts.join(' | ').slice(0, 1000)
   }
   return fallback
 }
