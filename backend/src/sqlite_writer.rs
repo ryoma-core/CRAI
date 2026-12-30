@@ -533,7 +533,6 @@ fn writer_lane_name(requester: &str) -> &'static str {
 
 #[derive(Clone)]
 pub struct SqliteWriteQueue {
-    sender: mpsc::Sender<Enqueue>,
     critical_sender: mpsc::Sender<Enqueue>,
     interactive_sender: mpsc::Sender<Enqueue>,
     background_sender: mpsc::Sender<Enqueue>,
@@ -661,8 +660,7 @@ impl SqliteWriteQueue {
         let (interactive_sender, mut interactive_receiver) = mpsc::channel::<Enqueue>(interactive_capacity);
         let (background_sender, mut background_receiver) = mpsc::channel::<Enqueue>(background_capacity);
         let (bulk_sender, mut bulk_receiver) = mpsc::channel::<Enqueue>(bulk_capacity);
-        let sender = background_sender.clone();
-        let (shutdown_signal, mut shutdown_receiver) = watch::channel(false);
+         let (shutdown_signal, mut shutdown_receiver) = watch::channel(false);
         let worker_pool = pool.clone();
         let write_lock = Arc::new(Mutex::new(()));
         let worker_write_lock = write_lock.clone();
@@ -936,7 +934,6 @@ impl SqliteWriteQueue {
         });
 
         Ok(Self {
-            sender,
             critical_sender,
             interactive_sender,
             background_sender,
