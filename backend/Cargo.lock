@@ -394,6 +394,7 @@ dependencies = [
  "axum",
  "bytes",
  "csv",
+ "crazy-ai-runtime-core",
  "futures-util",
  "hex",
  "hnsw_rs",
@@ -423,6 +424,16 @@ dependencies = [
  "uuid",
  "walkdir",
  "zstd",
+]
+
+[[package]]
+name = "crazy-ai-runtime-core"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "reqwest",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
