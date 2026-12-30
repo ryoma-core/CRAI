@@ -2905,20 +2905,22 @@ mod tests {
                 .expect("initialize User DB writer");
 
         let planned = vec!["Rust ownership".to_string(), "borrow checker".to_string()];
-        let fencing_token = create_query_execution(
-            databases.user.clone(),
-            "qe-1".to_owned(),
-            "parent-chat-1".to_owned(),
-            "Explain Rust ownership".to_owned(),
-            "query-planner/1".to_owned(),
-            true,
-            planned.clone(),
-            None,
-            "backend-test-instance".to_owned(),
-            "execution-owner-1".to_owned(),
+        let fencing_token = create_query_execution_queued(
+            user_writer.clone(),
+            CreateQueryExecutionInput {
+                id: "qe-1".to_owned(),
+                parent_execution_id: "parent-chat-1".to_owned(),
+                query_text: "Explain Rust ownership".to_owned(),
+                planner_version: "query-planner/1".to_owned(),
+                decomposed: true,
+                planned_queries: planned.clone(),
+                project_id: None,
+                backend_instance_id: "backend-test-instance".to_owned(),
+                owner_instance_id: "execution-owner-1".to_owned(),
+            },
         )
         .await
-        .expect("persist QueryExecution");
+        .expect("persist QueryExecution through the production User DB writer");
         let normalized_query: String =
             sqlx::query_scalar("SELECT normalized_query FROM query_executions WHERE id='qe-1'")
                 .fetch_one(&databases.user)
