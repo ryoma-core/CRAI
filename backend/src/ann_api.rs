@@ -381,6 +381,14 @@ pub async fn build_incremental_artifact(State(state): State<Arc<AppState>>) -> A
             for (base_count, base_path) in candidates {
                 let delta_path = root.join(format!(".delta-{}.jsonl", uuid::Uuid::new_v4()));
                 let attempt = (|| {
+                    let verified_base_count = ann_hnsw::validate_incremental_prefix(
+                        &base_path,
+                        &embeddings,
+                        &model,
+                    )?;
+                    if verified_base_count != base_count {
+                        return Err("Incremental base vector count changed during prefix validation".into());
+                    }
                     write_embedding_suffix(&embeddings, &delta_path, base_count)?;
                     ann_hnsw::build_incremental_artifact(
                         &base_path,
