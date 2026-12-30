@@ -537,18 +537,39 @@ const INTERACTIVE_WRITER_BURST: usize = 4;
 const BACKGROUND_WRITER_BURST: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WriterLane { Critical, Interactive, Background, Bulk }
+enum WriterLane {
+    Critical,
+    Interactive,
+    Background,
+    Bulk,
+}
 
 fn writer_lane(requester: &str) -> WriterLane {
-    if matches!(requester, "query-execution-heartbeat" | "retrieval-run-persist" | "query-execution-failure")
-        || requester.contains("lease-fencing") {
+    if matches!(
+        requester,
+        "query-execution-heartbeat" | "retrieval-run-persist" | "query-execution-failure"
+    ) || requester.contains("lease-fencing")
+    {
         WriterLane::Critical
-    } else if ["bulk", "batch", "import", "rebuild", "generation", "index", "sync"]
-        .iter().any(|part| requester.contains(part)) {
+    } else if [
+        "bulk",
+        "batch",
+        "import",
+        "rebuild",
+        "generation",
+        "index",
+        "sync",
+    ]
+    .iter()
+    .any(|part| requester.contains(part))
+    {
         WriterLane::Bulk
-    } else if requester.starts_with("chat-") || requester.starts_with("message-")
-        || requester.starts_with("conversation-") || requester.starts_with("user-")
-        || requester == "agent-message-publish" {
+    } else if requester.starts_with("chat-")
+        || requester.starts_with("message-")
+        || requester.starts_with("conversation-")
+        || requester.starts_with("user-")
+        || requester == "agent-message-publish"
+    {
         WriterLane::Interactive
     } else {
         WriterLane::Background
@@ -569,7 +590,12 @@ fn writer_lane_capacities(configured: usize) -> [usize; 4] {
     let critical = (capacity / 8).max(1);
     let interactive = (capacity / 4).max(1);
     let background = (capacity * 3 / 8).max(1);
-    [critical, interactive, background, capacity - critical - interactive - background]
+    [
+        critical,
+        interactive,
+        background,
+        capacity - critical - interactive - background,
+    ]
 }
 
 fn writer_transaction_warning_threshold() -> std::time::Duration {
@@ -705,10 +731,12 @@ impl SqliteWriteQueue {
         let [critical_capacity, interactive_capacity, background_capacity, bulk_capacity] =
             writer_lane_capacities(capacity);
         let (critical_sender, mut critical_receiver) = mpsc::channel::<Enqueue>(critical_capacity);
-        let (interactive_sender, mut interactive_receiver) = mpsc::channel::<Enqueue>(interactive_capacity);
-        let (background_sender, mut background_receiver) = mpsc::channel::<Enqueue>(background_capacity);
+        let (interactive_sender, mut interactive_receiver) =
+            mpsc::channel::<Enqueue>(interactive_capacity);
+        let (background_sender, mut background_receiver) =
+            mpsc::channel::<Enqueue>(background_capacity);
         let (bulk_sender, mut bulk_receiver) = mpsc::channel::<Enqueue>(bulk_capacity);
-         let (shutdown_signal, mut shutdown_receiver) = watch::channel(false);
+        let (shutdown_signal, mut shutdown_receiver) = watch::channel(false);
         let worker_pool = pool.clone();
         let write_lock = Arc::new(Mutex::new(()));
         let worker_write_lock = write_lock.clone();
@@ -795,20 +823,33 @@ impl SqliteWriteQueue {
                     }
                 };
                 let Some(envelope) = envelope else {
-                    if shutting_down && critical_receiver.is_empty() && interactive_receiver.is_empty()
-                        && background_receiver.is_empty() && bulk_receiver.is_empty() { break; }
-                    if !shutting_down && critical_receiver.is_closed() && interactive_receiver.is_closed()
-                        && background_receiver.is_closed() && bulk_receiver.is_closed() { break; }
+                    if shutting_down
+                        && critical_receiver.is_empty()
+                        && interactive_receiver.is_empty()
+                        && background_receiver.is_empty()
+                        && bulk_receiver.is_empty()
+                    {
+                        break;
+                    }
+                    if !shutting_down
+                        && critical_receiver.is_closed()
+                        && interactive_receiver.is_closed()
+                        && background_receiver.is_closed()
+                        && bulk_receiver.is_closed()
+                    {
+                        break;
+                    }
                     continue;
                 };
-
 
                 // Collect a small burst from all lanes. The first request has
                 // already been selected by the weighted scheduler; try_recv
                 // never waits and therefore cannot stall shutdown or admission.
                 let mut envelopes = vec![envelope];
                 while envelopes.len() < WRITER_ADMISSION_BATCH_MAX {
-                    let next = critical_receiver.try_recv().ok()
+                    let next = critical_receiver
+                        .try_recv()
+                        .ok()
                         .or_else(|| interactive_receiver.try_recv().ok())
                         .or_else(|| background_receiver.try_recv().ok())
                         .or_else(|| bulk_receiver.try_recv().ok());
@@ -833,13 +874,15 @@ impl SqliteWriteQueue {
                     let encoded = match serde_json::to_string(&envelope.request) {
                         Ok(value) if value.len() <= MAX_REQUEST_BYTES => value,
                         Ok(_) => {
-                            let message = "SQLite write request exceeds the 1 MiB limit".to_string();
+                            let message =
+                                "SQLite write request exceeds the 1 MiB limit".to_string();
                             let _ = envelope.accepted.send(Err(message.clone()));
                             let _ = envelope.completed.send(Err(message));
                             continue;
                         }
                         Err(error) => {
-                            let message = format!("SQLite write request serialization failed: {error}");
+                            let message =
+                                format!("SQLite write request serialization failed: {error}");
                             let _ = envelope.accepted.send(Err(message.clone()));
                             let _ = envelope.completed.send(Err(message));
                             continue;
@@ -852,15 +895,22 @@ impl SqliteWriteQueue {
                     continue;
                 }
 
-                let admission_rows = prepared.iter().map(|(envelope, encoded, intent)| (
-                    envelope.request.request_id.clone(),
-                    envelope.request.requester.clone(),
-                    encoded.clone(),
-                    intent.clone(),
-                )).collect::<Vec<_>>();
+                let admission_rows = prepared
+                    .iter()
+                    .map(|(envelope, encoded, intent)| {
+                        (
+                            envelope.request.request_id.clone(),
+                            envelope.request.requester.clone(),
+                            encoded.clone(),
+                            intent.clone(),
+                        )
+                    })
+                    .collect::<Vec<_>>();
                 let mut admission_attempt = 0usize;
                 let inserted = loop {
-                    match persist_admission_batch(&worker_pool, &admission_rows, &worker_timing).await {
+                    match persist_admission_batch(&worker_pool, &admission_rows, &worker_timing)
+                        .await
+                    {
                         Ok(rows) => break Ok(rows),
                         Err(error) => {
                             worker_timing.record_failure(&error);
@@ -871,9 +921,11 @@ impl SqliteWriteQueue {
                                     | SqliteFailureClass::SqliteLocked
                             );
                             if retryable && admission_attempt < SQLITE_CONTENTION_RETRY_LIMIT {
-                                let delay_ms = 20u64.saturating_mul(1u64 << admission_attempt.min(4));
+                                let delay_ms =
+                                    20u64.saturating_mul(1u64 << admission_attempt.min(4));
                                 admission_attempt += 1;
-                                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                                tokio::time::sleep(std::time::Duration::from_millis(delay_ms))
+                                    .await;
                                 continue;
                             }
                             break Err(error);
@@ -896,7 +948,9 @@ impl SqliteWriteQueue {
                     }
                 };
 
-                for ((envelope, encoded, intent_sha256), was_inserted) in prepared.into_iter().zip(inserted) {
+                for ((envelope, encoded, intent_sha256), was_inserted) in
+                    prepared.into_iter().zip(inserted)
+                {
                     if !was_inserted {
                         // A duplicate durable ID is never re-executed. Resolve
                         // the previously recorded terminal result exactly as in
@@ -909,18 +963,25 @@ impl SqliteWriteQueue {
                         .await;
                         let duplicate_result = match existing {
                             Ok(Some(row)) => {
-                                let existing_requester: String = row.try_get("requester").unwrap_or_default();
-                                let existing_statements: String = row.try_get("statements_json").unwrap_or_default();
-                                let existing_intent: Option<String> = row.try_get("intent_sha256").unwrap_or(None);
+                                let existing_requester: String =
+                                    row.try_get("requester").unwrap_or_default();
+                                let existing_statements: String =
+                                    row.try_get("statements_json").unwrap_or_default();
+                                let existing_intent: Option<String> =
+                                    row.try_get("intent_sha256").unwrap_or(None);
                                 if existing_requester != envelope.request.requester
-                                    || existing_intent.as_deref().is_some_and(|value| value != intent_sha256.as_str())
+                                    || existing_intent
+                                        .as_deref()
+                                        .is_some_and(|value| value != intent_sha256.as_str())
                                     || (existing_intent.is_none() && existing_statements != encoded)
                                 {
                                     Err("SQLite request ID is already bound to a different write intent".into())
                                 } else {
                                     let status: String = row.try_get("status").unwrap_or_default();
-                                    let result_json: Option<String> = row.try_get("result_json").unwrap_or(None);
-                                    let error_text: Option<String> = row.try_get("error_text").unwrap_or(None);
+                                    let result_json: Option<String> =
+                                        row.try_get("result_json").unwrap_or(None);
+                                    let error_text: Option<String> =
+                                        row.try_get("error_text").unwrap_or(None);
                                     match status.as_str() {
                                         "completed" => result_json
                                             .ok_or_else(|| "Completed SQLite request has no result payload".to_string())
@@ -930,8 +991,13 @@ impl SqliteWriteQueue {
                                     }
                                 }
                             }
-                            Ok(None) => Err("SQLite duplicate request record disappeared during lookup".into()),
-                            Err(error) => Err(format!("SQLite duplicate request lookup failed: {error}")),
+                            Ok(None) => {
+                                Err("SQLite duplicate request record disappeared during lookup"
+                                    .into())
+                            }
+                            Err(error) => {
+                                Err(format!("SQLite duplicate request lookup failed: {error}"))
+                            }
                         };
                         let _ = envelope.accepted.send(Ok(()));
                         let _ = envelope.completed.send(duplicate_result);
@@ -943,7 +1009,8 @@ impl SqliteWriteQueue {
                     let _write_guard = worker_write_lock.clone().lock_owned().await;
                     let write_lock_wait = lock_wait_started.elapsed();
                     let execution_started = Instant::now();
-                    let result = process_request(&worker_pool, &envelope.request, &worker_timing).await;
+                    let result =
+                        process_request(&worker_pool, &envelope.request, &worker_timing).await;
                     let execution_elapsed = execution_started.elapsed();
                     let transaction_warning_threshold = writer_transaction_warning_threshold();
                     if write_lock_wait >= std::time::Duration::from_millis(50)
@@ -965,7 +1032,9 @@ impl SqliteWriteQueue {
                     writes_since_prune = writes_since_prune.saturating_add(1);
                     if writes_since_prune >= 128 {
                         if let Err(error) = prune_terminal_requests(&worker_pool).await {
-                            eprintln!("SQLite writer could not prune terminal request history: {error}");
+                            eprintln!(
+                                "SQLite writer could not prune terminal request history: {error}"
+                            );
                         }
                         writes_since_prune = 0;
                     }
@@ -1073,10 +1142,14 @@ impl SqliteWriteQueue {
         let idle = self.pool.num_idle();
         Ok(SqliteWriterMetrics {
             database_name: self.database_name.to_string(),
-            queue_capacity: self.critical_sender.max_capacity() + self.interactive_sender.max_capacity()
-                + self.background_sender.max_capacity() + self.bulk_sender.max_capacity(),
-            queue_available_slots: self.critical_sender.capacity() + self.interactive_sender.capacity()
-                + self.background_sender.capacity() + self.bulk_sender.capacity(),
+            queue_capacity: self.critical_sender.max_capacity()
+                + self.interactive_sender.max_capacity()
+                + self.background_sender.max_capacity()
+                + self.bulk_sender.max_capacity(),
+            queue_available_slots: self.critical_sender.capacity()
+                + self.interactive_sender.capacity()
+                + self.background_sender.capacity()
+                + self.bulk_sender.capacity(),
             queued_requests: row.try_get("queued").map_err(|error| error.to_string())?,
             completed_requests: row
                 .try_get("completed")
@@ -3505,12 +3578,24 @@ mod tests {
 
     #[test]
     fn writer_lanes_classify_operations_by_priority() {
-        assert_eq!(writer_lane("query-execution-heartbeat"), WriterLane::Critical);
+        assert_eq!(
+            writer_lane("query-execution-heartbeat"),
+            WriterLane::Critical
+        );
         assert_eq!(writer_lane("retrieval-run-persist"), WriterLane::Critical);
         assert_eq!(writer_lane("query-execution-failure"), WriterLane::Critical);
-        assert_eq!(writer_lane("working-memory-reconcile"), WriterLane::Background);
-        assert_eq!(writer_lane("dag-worker-deactivate-idle-schedulers"), WriterLane::Background);
-        assert_eq!(writer_lane("agent-message-publish"), WriterLane::Interactive);
+        assert_eq!(
+            writer_lane("working-memory-reconcile"),
+            WriterLane::Background
+        );
+        assert_eq!(
+            writer_lane("dag-worker-deactivate-idle-schedulers"),
+            WriterLane::Background
+        );
+        assert_eq!(
+            writer_lane("agent-message-publish"),
+            WriterLane::Interactive
+        );
         assert_eq!(writer_lane("knowledge-bulk-import"), WriterLane::Bulk);
     }
 
