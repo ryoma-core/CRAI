@@ -231,11 +231,12 @@ async fn runtime_core_for_lease(
     }
     let backend_model_id =
         resolve_runtime_core_model_id(&client, lease.base_url(), model_id).await?;
-    let backend =
-        LlamaCppHttpBackend::new(client, lease.base_url().to_owned(), backend_model_id.clone())
-            .map_err(|error| {
-                format!("RuntimeCore failover backend configuration failed: {error}")
-            })?;
+    let backend = LlamaCppHttpBackend::new(
+        client,
+        lease.base_url().to_owned(),
+        backend_model_id.clone(),
+    )
+    .map_err(|error| format!("RuntimeCore failover backend configuration failed: {error}"))?;
     let core = RuntimeCore::new(
         Arc::new(backend),
         SchedulerConfig::default(),
@@ -1339,12 +1340,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let retry_delay = Duration::from_secs(2);
         for attempt in 1..=max_attempts {
             let result = async {
-                let backend_model_id = resolve_runtime_core_model_id(
-                    &Client::new(),
-                    &runtime_url,
-                    &primary_model_id,
-                )
-                .await?;
+                let backend_model_id =
+                    resolve_runtime_core_model_id(&Client::new(), &runtime_url, &primary_model_id)
+                        .await?;
                 let backend = LlamaCppHttpBackend::new(
                     Client::new(),
                     runtime_url.clone(),
@@ -6111,7 +6109,9 @@ async fn resolve_runtime_core_model_id(
             .and_then(Value::as_array)
             .is_some_and(|aliases| {
                 aliases.iter().any(|alias| {
-                    alias.as_str().is_some_and(|alias| alias == configured_model_id)
+                    alias
+                        .as_str()
+                        .is_some_and(|alias| alias == configured_model_id)
                 })
             });
         id_matches || alias_matches
