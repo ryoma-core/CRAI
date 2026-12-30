@@ -2934,17 +2934,29 @@ mod tests {
                 .unwrap();
         assert_eq!(normalizer_version, "whitespace-v1");
 
+        let channel_hits = (0..12usize)
+            .flat_map(|query_index| {
+                ["bm25", "ann_hnsw", "ann_elasticsearch", "ann_hnsw_secondary"]
+                    .into_iter()
+                    .enumerate()
+                    .flat_map(move |(channel_index, channel)| {
+                        (1..=32usize).map(move |rank| {
+                            serde_json::json!({
+                                "query_index": query_index,
+                                "channel": channel,
+                                "chunk_id": format!("{:064x}", query_index * 10_000 + channel_index * 100 + rank),
+                                "rank": rank,
+                                "score": rank as f64,
+                                "distance": null
+                            })
+                        })
+                    })
+            })
+            .collect::<Vec<_>>();
         let metadata = serde_json::json!({
             "schema": "cr-retrieval-run/1.0.0",
             "strategy": "multi_query_hybrid_rrf",
-            "channel_hits": [{
-                "query_index": 0,
-                "channel": "bm25",
-                "chunk_id": "chunk-1",
-                "rank": 1,
-                "score": 2.5,
-                "distance": null
-            }],
+            "channel_hits": channel_hits,
             "fallback_reasons": ["ANN unavailable"]
         });
         persist_retrieval_run_queued(
@@ -3110,7 +3122,8 @@ mod tests {
         .unwrap();
         assert_eq!(
             (qe_count, rr_count, hit_count, fallback_count),
-            (1, 1, 1, 1)
+            (1, 1, 1_536, 1),
+            "the production writer must accept a bounded multi-query, multi-channel trace below its 1 MiB request limit"
         );
 
         sqlx::query("DELETE FROM messages WHERE id='message-1'")
