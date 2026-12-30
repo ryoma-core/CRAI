@@ -89,6 +89,29 @@ fn all_vector_channels_empty(
     local_hnsw_hits == 0 && elasticsearch_knn_hits == 0 && secondary_hnsw_hits == 0
 }
 
+/// Bound persisted channel detail while retaining complete aggregate metrics.
+/// The User DB writer intentionally caps each durable request at 1 MiB.
+pub const MAX_PERSISTED_CHANNEL_HITS_PER_QUERY_CHANNEL: usize = 32;
+
+pub fn bounded_channel_hits(
+    hits: &[RetrievalChannelHit],
+    per_query_channel_limit: usize,
+) -> Vec<RetrievalChannelHit> {
+    let mut counts = HashMap::<(usize, String), usize>::new();
+    hits.iter()
+        .filter_map(|hit| {
+            let count = counts
+                .entry((hit.query_index, hit.channel.clone()))
+                .or_default();
+            if *count >= per_query_channel_limit {
+                return None;
+            }
+            *count += 1;
+            Some(hit.clone())
+        })
+        .collect()
+}
+
 fn summarize_channel_hits(
     hits: &[RetrievalChannelHit],
     query_count: usize,
@@ -2234,6 +2257,27 @@ mod tests {
             .unwrap();
         assert_eq!(ann.hit_count, 1);
         assert_eq!(ann.mean_reciprocal_rank, 0.25);
+    }
+
+    #[test]
+    fn persisted_channel_hits_are_bounded_per_query_and_channel() {
+        let hits = (0..3)
+            .flat_map(|query_index| {
+                ["bm25", "ann_elasticsearch"].into_iter().flat_map(move |channel| {
+                    (1..=40).map(move |rank| RetrievalChannelHit {
+                        query_index,
+                        channel: channel.to_string(),
+                        chunk_id: format!("{channel}-{query_index}-{rank}"),
+                        rank,
+                        score: Some(rank as f64),
+                        distance: None,
+                    })
+                })
+            })
+            .collect::<Vec<_>>();
+        let bounded = bounded_channel_hits(&hits, 8);
+        assert_eq!(bounded.len(), 3 * 2 * 8);
+        assert!(bounded.iter().all(|hit| hit.rank <= 8));
     }
 
     #[test]
