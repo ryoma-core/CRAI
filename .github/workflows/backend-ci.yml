@@ -49,14 +49,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if (git diff --quiet -- backend/src) {
-            Write-Host 'Backend Rust sources already match rustfmt.'
+          if (git diff --quiet -- backend/src runtime-core/src) {
+            Write-Host 'Backend and RuntimeCore Rust sources already match rustfmt.'
             exit 0
           }
 
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git add backend/src
+          git add backend/src runtime-core/src
           git commit -m 'style: format backend Rust sources [skip ci]'
 
           git fetch origin master
