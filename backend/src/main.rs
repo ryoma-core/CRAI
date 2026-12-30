@@ -92,6 +92,10 @@ mod workspace_planning;
 mod workspace_scanner;
 
 use crate::embedding::{EmbeddingProvider, OpenAiCompatibleEmbeddingProvider};
+use crazy_ai_runtime_core::{
+    LlamaCppHttpBackend, ModelSpec as RuntimeModelSpec, ResourceBudget, RuntimeCore,
+    SchedulerConfig,
+};
 use axum::{
     body::Body,
     extract::{DefaultBodyLimit, State},
@@ -350,6 +354,9 @@ pub struct AppState {
     pub(crate) knowledge_root: PathBuf,
     pub(crate) archive_root: PathBuf,
     pub(crate) runtime_manager: Arc<runtime_manager::RuntimeManager>,
+    /// RuntimeCore owns model lifecycle and scheduling policy. RuntimeManager
+    /// remains the distributed admission/failover authority during migration.
+    pub(crate) runtime_core: Option<Arc<RuntimeCore>>,
     pub(crate) client: Client,
     // Dedicated Reqwest client for local model generation. Reqwest's async
     // ClientBuilder has no total request timeout unless one is configured.
@@ -840,8 +847,64 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         configured_model_id.trim().to_string()
     };
+    // Adopt the already-running llama.cpp server into RuntimeCore. This is a
+    // lifecycle integration step only: legacy RuntimeManager still owns shared
+    // admission and failover, and existing HTTP chat dispatch is unchanged.
+    let runtime_core = if primary_model_id.trim().is_empty() {
+        eprintln!("RuntimeCore adoption skipped: no primary model identity is available");
+        None
+    } else {
+        match LlamaCppHttpBackend::new(
+            Client::new(),
+            runtime_url.clone(),
+            primary_model_id.clone(),
+        ) {
+            Ok(backend) => match RuntimeCore::new(
+                Arc::new(backend),
+                SchedulerConfig::default(),
+                ResourceBudget::new(0, 0, 0),
+            ) {
+                Ok(core) => {
+                    let model = RuntimeModelSpec {
+                        model_id: primary_model_id.clone(),
+                        // llama.cpp /v1/models exposes the loaded model identity.
+                        // Static-server adapter verifies residency via that endpoint.
+                        model_path: primary_model_id.clone(),
+                        context_tokens: env::var("CRAI_RUNTIME_CONTEXT_TOKENS")
+                            .ok()
+                            .and_then(|value| value.parse::<u32>().ok())
+                            .filter(|value| *value > 0)
+                            .unwrap_or(8192),
+                    };
+                    match core.load_model(model).await {
+                        Ok(snapshot) => {
+                            println!(
+                                "CRAI RuntimeCore adopted primary model: model_id={}, backend={:?}",
+                                primary_model_id,
+                                snapshot.state
+                            );
+                            Some(Arc::new(core))
+                        }
+                        Err(error) => {
+                            eprintln!("CRAI RuntimeCore model adoption failed; legacy RuntimeManager remains active: {error}");
+                            None
+                        }
+                    }
+                }
+                Err(error) => {
+                    eprintln!("CRAI RuntimeCore initialization failed; legacy RuntimeManager remains active: {error}");
+                    None
+                }
+            },
+            Err(error) => {
+                eprintln!("CRAI RuntimeCore backend configuration failed; legacy RuntimeManager remains active: {error}");
+                None
+            }
+        }
+    };
     let state = Arc::new(AppState {
         backend_instance_id: backend_instance_id.clone(),
+        runtime_core,
         runtime_manager: Arc::new(runtime_manager::RuntimeManager::new_with_admission_store(
             Client::builder()
                 .timeout(Duration::from_secs(190))
