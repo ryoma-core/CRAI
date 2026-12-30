@@ -171,7 +171,6 @@ impl ElasticsearchVectorStore {
             batch.push((id, vector)); *count += 1; Ok(())
         };
         process_record(first, &mut batch, &mut batch_bytes, &mut count)?;
-        let mut pending = Vec::new();
         loop {
             line.clear();
             let read = reader.read_line(&mut line).map_err(|e| format!("Read embedding source failed: {e}"))?;
