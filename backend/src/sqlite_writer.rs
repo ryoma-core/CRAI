@@ -499,6 +499,39 @@ struct Enqueue {
     completed: oneshot::Sender<Result<WriteResult, String>>,
 }
 
+const WRITER_ADMISSION_BATCH_MAX: usize = 8;
+
+/// Persist several durable admission records in one short transaction. Business
+/// requests are still executed independently, so a failed request cannot roll
+/// back or contaminate another request's business transaction.
+async fn persist_admission_batch(
+    pool: &SqlitePool,
+    batch: &[(String, String, String, String)],
+    timing: &WriterTiming,
+) -> Result<Vec<bool>, sqlx::Error> {
+    let acquire_started = Instant::now();
+    let mut connection = pool.acquire().await?;
+    timing.record_acquire(acquire_started.elapsed());
+    let mut transaction = connection.begin().await?;
+    let mut inserted = Vec::with_capacity(batch.len());
+    for (request_id, requester, encoded, intent_sha256) in batch {
+        let query_started = Instant::now();
+        let result = sqlx::query(
+            "INSERT OR IGNORE INTO crai_write_requests(request_id,requester,statements_json,intent_sha256,status) VALUES(?,?,?,?, 'queued')",
+        )
+        .bind(request_id)
+        .bind(requester)
+        .bind(encoded)
+        .bind(intent_sha256)
+        .execute(&mut *transaction)
+        .await;
+        timing.record_query(query_started.elapsed());
+        inserted.push(result?.rows_affected() > 0);
+    }
+    transaction.commit().await?;
+    Ok(inserted)
+}
+
 const CRITICAL_WRITER_BURST: usize = 8;
 const INTERACTIVE_WRITER_BURST: usize = 4;
 const BACKGROUND_WRITER_BURST: usize = 2;
@@ -769,64 +802,66 @@ impl SqliteWriteQueue {
                     continue;
                 };
 
-                let queue_wait = envelope.enqueued_at.elapsed();
-                if queue_wait >= std::time::Duration::from_millis(50) {
-                    eprintln!(
-                        "CRAI SQLite writer queue wait: lane={}, requester={}, request_id={}, queue_wait_ms={}",
-                        writer_lane_name(&envelope.request.requester),
-                        envelope.request.requester,
-                        envelope.request.request_id,
-                        queue_wait.as_millis()
-                    );
+
+                // Collect a small burst from all lanes. The first request has
+                // already been selected by the weighted scheduler; try_recv
+                // never waits and therefore cannot stall shutdown or admission.
+                let mut envelopes = vec![envelope];
+                while envelopes.len() < WRITER_ADMISSION_BATCH_MAX {
+                    let next = critical_receiver.try_recv().ok()
+                        .or_else(|| interactive_receiver.try_recv().ok())
+                        .or_else(|| background_receiver.try_recv().ok())
+                        .or_else(|| bulk_receiver.try_recv().ok());
+                    match next {
+                        Some(next) => envelopes.push(next),
+                        None => break,
+                    }
                 }
 
-                let encoded = match serde_json::to_string(&envelope.request) {
-                    Ok(value) if value.len() <= MAX_REQUEST_BYTES => value,
-                    Ok(_) => {
-                        let _ = envelope
-                            .accepted
-                            .send(Err("SQLite write request exceeds the 1 MiB limit".into()));
-                        let _ = envelope
-                            .completed
-                            .send(Err("SQLite write request exceeds the 1 MiB limit".into()));
-                        continue;
+                let mut prepared = Vec::with_capacity(envelopes.len());
+                for envelope in envelopes {
+                    let queue_wait = envelope.enqueued_at.elapsed();
+                    if queue_wait >= std::time::Duration::from_millis(50) {
+                        eprintln!(
+                            "CRAI SQLite writer queue wait: lane={}, requester={}, request_id={}, queue_wait_ms={}",
+                            writer_lane_name(&envelope.request.requester),
+                            envelope.request.requester,
+                            envelope.request.request_id,
+                            queue_wait.as_millis()
+                        );
                     }
-                    Err(error) => {
-                        let message = format!("SQLite write request serialization failed: {error}");
-                        let _ = envelope.accepted.send(Err(message.clone()));
-                        let _ = envelope.completed.send(Err(message));
-                        continue;
-                    }
-                };
+                    let encoded = match serde_json::to_string(&envelope.request) {
+                        Ok(value) if value.len() <= MAX_REQUEST_BYTES => value,
+                        Ok(_) => {
+                            let message = "SQLite write request exceeds the 1 MiB limit".to_string();
+                            let _ = envelope.accepted.send(Err(message.clone()));
+                            let _ = envelope.completed.send(Err(message));
+                            continue;
+                        }
+                        Err(error) => {
+                            let message = format!("SQLite write request serialization failed: {error}");
+                            let _ = envelope.accepted.send(Err(message.clone()));
+                            let _ = envelope.completed.send(Err(message));
+                            continue;
+                        }
+                    };
+                    let intent_sha256 = hex::encode(Sha256::digest(encoded.as_bytes()));
+                    prepared.push((envelope, encoded, intent_sha256));
+                }
+                if prepared.is_empty() {
+                    continue;
+                }
 
-                let intent_sha256 = hex::encode(Sha256::digest(encoded.as_bytes()));
-
-                // Persist the request journal before acknowledging admission. This
-                // write is shared by independent Backend processes, so it must
-                // tolerate the same transient file-lock contention as business writes.
+                let admission_rows = prepared.iter().map(|(envelope, encoded, intent)| (
+                    envelope.request.request_id.clone(),
+                    envelope.request.requester.clone(),
+                    encoded.clone(),
+                    intent.clone(),
+                )).collect::<Vec<_>>();
                 let mut admission_attempt = 0usize;
                 let inserted = loop {
-                    let attempt_result = async {
-                        let acquire_started = Instant::now();
-                        let mut connection = worker_pool.acquire().await?;
-                        worker_timing.record_acquire(acquire_started.elapsed());
-                        let query_started = Instant::now();
-                        let result = sqlx::query(
-                            "INSERT OR IGNORE INTO crai_write_requests(request_id,requester,statements_json,intent_sha256,status) VALUES(?,?,?,?, 'queued')",
-                        )
-                        .bind(&envelope.request.request_id)
-                        .bind(&envelope.request.requester)
-                        .bind(encoded.clone())
-                        .bind(intent_sha256.clone())
-                        .execute(&mut *connection)
-                        .await;
-                        worker_timing.record_query(query_started.elapsed());
-                        result
-                    }
-                    .await;
-
-                    match attempt_result {
-                        Ok(result) => break Ok(result),
+                    match persist_admission_batch(&worker_pool, &admission_rows, &worker_timing).await {
+                        Ok(rows) => break Ok(rows),
                         Err(error) => {
                             worker_timing.record_failure(&error);
                             let retryable = matches!(
@@ -836,11 +871,9 @@ impl SqliteWriteQueue {
                                     | SqliteFailureClass::SqliteLocked
                             );
                             if retryable && admission_attempt < SQLITE_CONTENTION_RETRY_LIMIT {
-                                let delay_ms =
-                                    20u64.saturating_mul(1u64 << admission_attempt.min(4));
+                                let delay_ms = 20u64.saturating_mul(1u64 << admission_attempt.min(4));
                                 admission_attempt += 1;
-                                tokio::time::sleep(std::time::Duration::from_millis(delay_ms))
-                                    .await;
+                                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
                                 continue;
                             }
                             break Err(error);
@@ -849,105 +882,95 @@ impl SqliteWriteQueue {
                 };
 
                 let inserted = match inserted {
-                    Ok(result) => result,
+                    Ok(rows) => rows,
                     Err(error) => {
                         let message = format!(
-                            "SQLite write request admission failed after {} contention retries: {error}",
-                            admission_attempt
+                            "SQLite write batch admission failed after {} contention retries (batch_size={}): {error}",
+                            admission_attempt, prepared.len()
                         );
-                        let _ = envelope.accepted.send(Err(message.clone()));
-                        let _ = envelope.completed.send(Err(message));
+                        for (envelope, _, _) in prepared {
+                            let _ = envelope.accepted.send(Err(message.clone()));
+                            let _ = envelope.completed.send(Err(message.clone()));
+                        }
                         continue;
                     }
                 };
 
-                if inserted.rows_affected() == 0 {
-                    // A retry with the same durable request ID must never execute
-                    // the write statements a second time. Return the recorded
-                    // terminal outcome, or report that another writer still owns
-                    // the pending request.
-                    let existing = sqlx::query(
-                        "SELECT requester,statements_json,intent_sha256,status,result_json,error_text FROM crai_write_requests WHERE request_id=?",
-                    )
-                    .bind(&envelope.request.request_id)
-                    .fetch_optional(&worker_pool)
-                    .await;
-                    let duplicate_result = match existing {
-                        Ok(Some(row)) => {
-                            let existing_requester: String =
-                                row.try_get("requester").unwrap_or_default();
-                            let existing_statements: String =
-                                row.try_get("statements_json").unwrap_or_default();
-                            let existing_intent: Option<String> =
-                                row.try_get("intent_sha256").unwrap_or(None);
-                            if existing_requester != envelope.request.requester
-                                || existing_intent
-                                    .as_deref()
-                                    .is_some_and(|value| value != intent_sha256.as_str())
-                                || (existing_intent.is_none() && existing_statements != encoded)
-                            {
-                                Err("SQLite request ID is already bound to a different write intent".into())
-                            } else {
-                                let status: String = row.try_get("status").unwrap_or_default();
-                                let result_json: Option<String> =
-                                    row.try_get("result_json").unwrap_or(None);
-                                let error_text: Option<String> =
-                                    row.try_get("error_text").unwrap_or(None);
-                                match status.as_str() {
-                                    "completed" => result_json
-                                        .ok_or_else(|| "Completed SQLite request has no result payload".to_string())
-                                        .and_then(|value| serde_json::from_str::<WriteResult>(&value).map_err(|error| error.to_string())),
-                                    "failed" => Err(error_text.unwrap_or_else(|| "Previous SQLite request failed".into())),
-                                    _ => Err("SQLite request with this ID is already pending in another writer".into()),
+                for ((envelope, encoded, intent_sha256), was_inserted) in prepared.into_iter().zip(inserted) {
+                    if !was_inserted {
+                        // A duplicate durable ID is never re-executed. Resolve
+                        // the previously recorded terminal result exactly as in
+                        // the single-request path.
+                        let existing = sqlx::query(
+                            "SELECT requester,statements_json,intent_sha256,status,result_json,error_text FROM crai_write_requests WHERE request_id=?",
+                        )
+                        .bind(&envelope.request.request_id)
+                        .fetch_optional(&worker_pool)
+                        .await;
+                        let duplicate_result = match existing {
+                            Ok(Some(row)) => {
+                                let existing_requester: String = row.try_get("requester").unwrap_or_default();
+                                let existing_statements: String = row.try_get("statements_json").unwrap_or_default();
+                                let existing_intent: Option<String> = row.try_get("intent_sha256").unwrap_or(None);
+                                if existing_requester != envelope.request.requester
+                                    || existing_intent.as_deref().is_some_and(|value| value != intent_sha256.as_str())
+                                    || (existing_intent.is_none() && existing_statements != encoded)
+                                {
+                                    Err("SQLite request ID is already bound to a different write intent".into())
+                                } else {
+                                    let status: String = row.try_get("status").unwrap_or_default();
+                                    let result_json: Option<String> = row.try_get("result_json").unwrap_or(None);
+                                    let error_text: Option<String> = row.try_get("error_text").unwrap_or(None);
+                                    match status.as_str() {
+                                        "completed" => result_json
+                                            .ok_or_else(|| "Completed SQLite request has no result payload".to_string())
+                                            .and_then(|value| serde_json::from_str::<WriteResult>(&value).map_err(|error| error.to_string())),
+                                        "failed" => Err(error_text.unwrap_or_else(|| "Previous SQLite request failed".into())),
+                                        _ => Err("SQLite request with this ID is already pending in another writer".into()),
+                                    }
                                 }
                             }
-                        }
-                        Ok(None) => {
-                            Err("SQLite duplicate request record disappeared during lookup".into())
-                        }
-                        Err(error) => {
-                            Err(format!("SQLite duplicate request lookup failed: {error}"))
-                        }
-                    };
-                    let _ = envelope.accepted.send(Ok(()));
-                    let _ = envelope.completed.send(duplicate_result);
-                    continue;
-                }
+                            Ok(None) => Err("SQLite duplicate request record disappeared during lookup".into()),
+                            Err(error) => Err(format!("SQLite duplicate request lookup failed: {error}")),
+                        };
+                        let _ = envelope.accepted.send(Ok(()));
+                        let _ = envelope.completed.send(duplicate_result);
+                        continue;
+                    }
 
-                let _ = envelope.accepted.send(Ok(()));
-                let lock_wait_started = Instant::now();
-                let _write_guard = worker_write_lock.clone().lock_owned().await;
-                let write_lock_wait = lock_wait_started.elapsed();
-                let execution_started = Instant::now();
-                let result = process_request(&worker_pool, &envelope.request, &worker_timing).await;
-                let execution_elapsed = execution_started.elapsed();
-                let transaction_warning_threshold = writer_transaction_warning_threshold();
-                if write_lock_wait >= std::time::Duration::from_millis(50)
-                    || execution_elapsed >= transaction_warning_threshold
-                {
-                    eprintln!(
-                        "CRAI SQLite writer execution: lane={}, requester={}, request_id={}, statements={}, payload_bytes={}, lock_wait_ms={}, execution_ms={}, transaction_budget_ms={}, outcome={}",
-                        writer_lane_name(&envelope.request.requester),
-                        envelope.request.requester,
-                        envelope.request.request_id,
-                        envelope.request.statements.len(),
-                        encoded.len(),
-                        write_lock_wait.as_millis(),
-                        execution_elapsed.as_millis(),
-                        transaction_warning_threshold.as_millis(),
-                        if result.is_ok() { "completed" } else { "failed" }
-                    );
-                }
-                writes_since_prune = writes_since_prune.saturating_add(1);
-                if writes_since_prune >= 128 {
-                    if let Err(error) = prune_terminal_requests(&worker_pool).await {
+                    let _ = envelope.accepted.send(Ok(()));
+                    let lock_wait_started = Instant::now();
+                    let _write_guard = worker_write_lock.clone().lock_owned().await;
+                    let write_lock_wait = lock_wait_started.elapsed();
+                    let execution_started = Instant::now();
+                    let result = process_request(&worker_pool, &envelope.request, &worker_timing).await;
+                    let execution_elapsed = execution_started.elapsed();
+                    let transaction_warning_threshold = writer_transaction_warning_threshold();
+                    if write_lock_wait >= std::time::Duration::from_millis(50)
+                        || execution_elapsed >= transaction_warning_threshold
+                    {
                         eprintln!(
-                            "SQLite writer could not prune terminal request history: {error}"
+                            "CRAI SQLite writer execution: lane={}, requester={}, request_id={}, statements={}, payload_bytes={}, lock_wait_ms={}, execution_ms={}, transaction_budget_ms={}, outcome={}",
+                            writer_lane_name(&envelope.request.requester),
+                            envelope.request.requester,
+                            envelope.request.request_id,
+                            envelope.request.statements.len(),
+                            encoded.len(),
+                            write_lock_wait.as_millis(),
+                            execution_elapsed.as_millis(),
+                            transaction_warning_threshold.as_millis(),
+                            if result.is_ok() { "completed" } else { "failed" }
                         );
                     }
-                    writes_since_prune = 0;
+                    writes_since_prune = writes_since_prune.saturating_add(1);
+                    if writes_since_prune >= 128 {
+                        if let Err(error) = prune_terminal_requests(&worker_pool).await {
+                            eprintln!("SQLite writer could not prune terminal request history: {error}");
+                        }
+                        writes_since_prune = 0;
+                    }
+                    let _ = envelope.completed.send(result);
                 }
-                let _ = envelope.completed.send(result);
             }
         });
 
