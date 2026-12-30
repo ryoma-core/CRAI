@@ -229,8 +229,10 @@ async fn runtime_core_for_lease(
     if let Some(core) = registry.get_for_target(lease.base_url(), model_id)? {
         return Ok(core);
     }
+    let backend_model_id =
+        resolve_runtime_core_model_id(&client, lease.base_url(), model_id).await?;
     let backend =
-        LlamaCppHttpBackend::new(client, lease.base_url().to_owned(), model_id.to_owned())
+        LlamaCppHttpBackend::new(client, lease.base_url().to_owned(), backend_model_id.clone())
             .map_err(|error| {
                 format!("RuntimeCore failover backend configuration failed: {error}")
             })?;
@@ -241,8 +243,8 @@ async fn runtime_core_for_lease(
     )
     .map_err(|error| format!("RuntimeCore failover initialization failed: {error}"))?;
     let model = RuntimeModelSpec {
-        model_id: model_id.to_owned(),
-        model_path: model_id.to_owned(),
+        model_id: backend_model_id.clone(),
+        model_path: backend_model_id,
         context_tokens: env::var("CRAI_RUNTIME_CONTEXT_TOKENS")
             .ok()
             .and_then(|value| value.parse::<u32>().ok())
@@ -1337,10 +1339,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let retry_delay = Duration::from_secs(2);
         for attempt in 1..=max_attempts {
             let result = async {
+                let backend_model_id = resolve_runtime_core_model_id(
+                    &Client::new(),
+                    &runtime_url,
+                    &primary_model_id,
+                )
+                .await?;
                 let backend = LlamaCppHttpBackend::new(
                     Client::new(),
                     runtime_url.clone(),
-                    primary_model_id.clone(),
+                    backend_model_id.clone(),
                 )
                 .map_err(|error| format!("backend configuration failed: {error}"))?;
                 let core = RuntimeCore::new(
@@ -1350,9 +1358,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 )
                 .map_err(|error| format!("initialization failed: {error}"))?;
                 let model = RuntimeModelSpec {
-                    model_id: primary_model_id.clone(),
-                    // llama.cpp /v1/models exposes the loaded model identity.
-                    model_path: primary_model_id.clone(),
+                    model_id: backend_model_id.clone(),
+                    model_path: backend_model_id,
                     context_tokens: env::var("CRAI_RUNTIME_CONTEXT_TOKENS")
                         .ok()
                         .and_then(|value| value.parse::<u32>().ok())
@@ -6061,6 +6068,72 @@ async fn discover_runtime_model_id(client: &reqwest::Client, runtime_url: &str) 
                 .filter(|id| !id.is_empty())
                 .map(str::to_string)
         })
+}
+
+/// Resolve a RuntimeManager's logical model name to the exact model ID
+/// advertised by llama.cpp. Static llama-server commonly reports the GGUF
+/// path as `data[].id`, while CRAI configuration uses a friendly model name.
+/// A single-model endpoint is unambiguous; multi-model endpoints require an
+/// exact id or alias match.
+async fn resolve_runtime_core_model_id(
+    client: &reqwest::Client,
+    runtime_url: &str,
+    configured_model_id: &str,
+) -> Result<String, String> {
+    let url = format!("{}/v1/models", runtime_url.trim_end_matches('/'));
+    let response = client
+        .get(&url)
+        .timeout(Duration::from_secs(5))
+        .send()
+        .await
+        .map_err(|error| format!("llama.cpp model discovery failed: {error}"))?;
+    if !response.status().is_success() {
+        return Err(format!(
+            "llama.cpp model discovery returned HTTP {}",
+            response.status()
+        ));
+    }
+    let body = response
+        .json::<Value>()
+        .await
+        .map_err(|error| format!("invalid llama.cpp model discovery response: {error}"))?;
+    let models = body
+        .get("data")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "llama.cpp /v1/models response has no data array".to_owned())?;
+    if let Some(model) = models.iter().find(|entry| {
+        let id_matches = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id == configured_model_id);
+        let alias_matches = entry
+            .get("aliases")
+            .and_then(Value::as_array)
+            .is_some_and(|aliases| {
+                aliases.iter().any(|alias| {
+                    alias.as_str().is_some_and(|alias| alias == configured_model_id)
+                })
+            });
+        id_matches || alias_matches
+    }) {
+        return model
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| "matched llama.cpp model has no string id".to_owned());
+    }
+    if models.len() == 1 {
+        return models[0]
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| "llama.cpp model entry has no string id".to_owned());
+    }
+    Err(format!(
+        "configured model '{}' did not match any of {} llama.cpp models",
+        configured_model_id,
+        models.len()
+    ))
 }
 
 // Runtime Status
