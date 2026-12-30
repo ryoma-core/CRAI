@@ -278,6 +278,8 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
         backend_instance_id: Uuid::new_v4().to_string(),
         knowledge_root: knowledge_root.clone(),
         archive_root: root.join("Archives").join("Cold"),
+        runtime_core: None,
+        runtime_core_registry: Arc::new(RuntimeCoreRegistry::new()),
         runtime_manager: Arc::new(runtime_manager::RuntimeManager::new(
             Client::new(),
             runtime_url.clone(),
