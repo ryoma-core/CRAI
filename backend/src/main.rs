@@ -334,9 +334,16 @@ async fn runtime_core_chat_stream_response(
         }
     });
     tokio::spawn(async move {
+        let mut cancellation_guard = RuntimeTicketCancellationGuard {
+            core: worker_core.clone(),
+            ticket,
+            completed: false,
+        };
         let mut sink = RuntimeChannelTokenSink { sender };
         match worker_core.run_ticket(ticket, &mut sink).await {
-            Ok(Some(_)) => {}
+            Ok(Some(_)) => {
+                cancellation_guard.completed = true;
+            }
             Ok(None) => {
                 let payload = json!({
                     "error": {
