@@ -181,11 +181,17 @@ impl ElasticsearchVectorStore {
             let value: Value = serde_json::from_str(&line).map_err(|e| format!("Invalid embedding JSON at line {line_number}: {e}"))?;
             process_record(value, &mut batch, &mut batch_bytes, &mut count)?;
             if batch.len() >= self.batch_records {
+                let flushed = batch.len();
                 self.send_batch(&index, generation, model, &batch).await?;
+                eprintln!("CRAI Elasticsearch vector indexing: generation={generation}, model={model}, batch_records={flushed}, indexed_records={count}, elapsed_ms={}", started.elapsed().as_millis());
                 batch.clear(); batch_bytes = 0;
             }
         }
-        if !batch.is_empty() { self.send_batch(&index, generation, model, &batch).await?; }
+        if !batch.is_empty() {
+            let flushed = batch.len();
+            self.send_batch(&index, generation, model, &batch).await?;
+            eprintln!("CRAI Elasticsearch vector indexing: generation={generation}, model={model}, batch_records={flushed}, indexed_records={count}, elapsed_ms={}", started.elapsed().as_millis());
+        }
         if count == 0 { return Err("No embedding records were indexed".into()); }
         let settings_url = format!("{}/{}/_settings", self.endpoint, index);
         let settings = self.request(self.client.put(&settings_url)).json(&json!({"index":{"refresh_interval":"5s"}}))
