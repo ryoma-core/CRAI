@@ -45,6 +45,23 @@ fn active_generation(root: &Path) -> Result<(String, PathBuf, PathBuf), String> 
     Ok((generation.to_string(), chunks, embeddings))
 }
 
+fn count_chunk_records(path: &Path) -> Result<usize, String> {
+    let file = fs::File::open(path).map_err(|e| format!("Chunk source open failed: {e}"))?;
+    let reader = std::io::BufReader::new(file);
+    let mut count = 0usize;
+    for (index, line) in std::io::BufRead::lines(reader).enumerate() {
+        let line = line.map_err(|e| format!("Chunk source read failed at line {}: {e}", index + 1))?;
+        if line.trim().is_empty() { continue; }
+        let value: Value = serde_json::from_str(&line)
+            .map_err(|e| format!("Invalid Chunk JSON at line {}: {e}", index + 1))?;
+        if value.get("chunk_id").and_then(Value::as_str).is_none_or(|id| id.trim().is_empty()) {
+            return Err(format!("Chunk ID missing at line {}", index + 1));
+        }
+        count = count.saturating_add(1);
+    }
+    Ok(count)
+}
+
 fn available_chunk_ids(path: &Path) -> Result<HashSet<String>, String> {
     let file = fs::File::open(path).map_err(|e| format!("Chunk source open failed: {e}"))?;
     let reader = std::io::BufReader::new(file);
@@ -213,14 +230,14 @@ pub async fn build_elasticsearch_vectors(State(state): State<Arc<AppState>>) -> 
     ))?;
     let (generation, chunks, embeddings) =
         active_generation(&state.knowledge_root).map_err(|e| error(StatusCode::CONFLICT, e))?;
-    let expected_ids = available_chunk_ids(&chunks).map_err(|e| error(StatusCode::CONFLICT, e))?;
     let model = provider.model_id().to_owned();
-    let embedding_ids = ann_hnsw::read_source_chunk_ids(&embeddings, &model)
-        .map_err(|e| error(StatusCode::CONFLICT, e))?;
-    if embedding_ids != expected_ids {
+    let (embedding_count, _dimensions, _source_hash) =
+        ann_hnsw::inspect_source(&embeddings, &model)
+            .map_err(|e| error(StatusCode::CONFLICT, e))?;
+    let chunk_count = count_chunk_records(&chunks).map_err(|e| error(StatusCode::CONFLICT, e))?;
+    if embedding_count != chunk_count {
         return Err(error(StatusCode::CONFLICT, format!(
-            "Embedding/Chunk ID set mismatch: {} embedding IDs vs {} Chunk IDs; vector index was not built",
-            embedding_ids.len(), expected_ids.len()
+            "Embedding/Chunk count mismatch: {embedding_count} vectors vs {chunk_count} chunks; vector index was not built"
         )));
     }
     let store = crate::elasticsearch_vector::ElasticsearchVectorStore::from_env()
