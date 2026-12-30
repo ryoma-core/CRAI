@@ -10592,7 +10592,10 @@ async fn chat(
             "per_query_channel_candidate_limit": retrieval_top_k.saturating_mul(16),
             "retrieval_configuration": {
                 "hybrid_retrieval_enabled": hybrid_retrieval_enabled,
-                "ann_enabled": ann_enabled
+                "ann_enabled": ann_enabled,
+                "local_hnsw_enabled": ann_enabled,
+                "primary_vector_channel_available": primary_vector_usable,
+                "secondary_vector_channel_available": secondary_vector_usable
             },
             "channels": {
                 "sqlite_item_navigation": {
