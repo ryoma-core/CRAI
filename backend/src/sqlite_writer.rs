@@ -532,10 +532,6 @@ async fn persist_admission_batch(
     Ok(inserted)
 }
 
-const CRITICAL_WRITER_BURST: usize = 8;
-const INTERACTIVE_WRITER_BURST: usize = 4;
-const BACKGROUND_WRITER_BURST: usize = 2;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WriterLane {
     Critical,
