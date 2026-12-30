@@ -12717,6 +12717,21 @@ async fn chat(
             .and_then(|metadata| metadata.get("status"))
             .and_then(Value::as_str)
             .unwrap_or("unknown");
+        let channel_hits_total_count = retrieval_run_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("channel_hits_total_count"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let channel_hits_persisted_count = retrieval_run_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("channel_hits_persisted_count"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let channel_hits_truncated_count = retrieval_run_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("channel_hits_truncated_count"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
         let verification_status = semantic_verification
             .get("status")
             .and_then(Value::as_str)
@@ -12760,7 +12775,10 @@ async fn chat(
                 "retrieval": {
                     "status": retrieval_stage_status,
                     "persisted": true,
-                    "retrieval_run_id": retrieval_run_id
+                    "retrieval_run_id": retrieval_run_id,
+                    "channel_hits_total_count": channel_hits_total_count,
+                    "channel_hits_persisted_count": channel_hits_persisted_count,
+                    "channel_hits_truncated_count": channel_hits_truncated_count
                 },
                 "evidence": {
                     "status": retrieval_status,
