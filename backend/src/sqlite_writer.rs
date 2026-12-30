@@ -3233,7 +3233,7 @@ async fn process_request_once(
     let mut returned_integer_value = None;
     let mut returned_text_value: Option<String> = None;
 
-    for statement in &request.statements {
+    for (statement_index, statement) in request.statements.iter().enumerate() {
         let mut query = sqlx::query(&statement.sql);
         for value in &statement.binds {
             query = match value {
@@ -3312,8 +3312,11 @@ async fn process_request_once(
         {
             let expected = statement.expected_rows_affected.unwrap_or_default();
             let message = format!(
-                "SQLite write request {} expected {expected} affected row(s), received {}",
-                request.request_id, affected
+                "SQLite write request {} from requester '{}' statement_index={} expected {expected} affected row(s), received {}; transaction rolled back",
+                request.request_id,
+                request.requester,
+                statement_index,
+                affected
             );
             transaction
                 .rollback()
