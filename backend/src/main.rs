@@ -37,6 +37,7 @@ pub mod disk_io_pressure;
 mod domain_intelligence;
 pub mod embedding;
 pub mod embedding_pipeline;
+mod elasticsearch_vector;
 mod engineering_intelligence;
 mod evaluation;
 mod evidence_envelope;
@@ -1132,6 +1133,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             post(run_intent_top_k_evaluation),
         )
         .route("/api/evaluation/ann/status", get(ann_api::status))
+        .route("/api/evaluation/ann/elasticsearch/status", get(ann_api::elasticsearch_status))
+        .route("/api/evaluation/ann/elasticsearch/build", post(ann_api::build_elasticsearch_vectors))
         .route(
             "/api/evaluation/ann/bootstrap-query-set",
             post(ann_api::bootstrap_query_set),
