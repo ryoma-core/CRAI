@@ -1592,6 +1592,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn resolves_logical_request_to_the_only_ready_model_identity() {
+        let runtime = runtime();
+        block_on(runtime.load_model(model())).unwrap();
+
+        assert_eq!(
+            runtime.resolve_ready_model_id("logical-model-name").unwrap(),
+            "test-model"
+        );
+        assert_eq!(
+            runtime.resolve_ready_model_id("test-model").unwrap(),
+            "test-model"
+        );
+    }
+
+    #[test]
+    fn rejects_ambiguous_ready_model_identity_in_multi_model_runtime() {
+        let runtime = runtime();
+        block_on(runtime.load_model(model())).unwrap();
+        block_on(runtime.load_model(ModelSpec {
+            model_id: "second-model".into(),
+            model_path: "second.gguf".into(),
+            context_tokens: 4096,
+        }))
+        .unwrap();
+
+        assert!(matches!(
+            runtime.resolve_ready_model_id("logical-model-name"),
+            Err(RuntimeError::Backend(_))
+        ));
+    }
+
     fn request(id: &str) -> GenerationRequest {
         GenerationRequest {
             request_id: id.into(),
