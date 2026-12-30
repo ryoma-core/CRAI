@@ -2644,8 +2644,20 @@ fn validate_typed_writer_task(
 }
 
 async fn load_pending(pool: &SqlitePool) -> Result<Vec<PersistedRequest>, sqlx::Error> {
+    // Restore lease-sensitive operations before background work after a crash.
+    // FIFO ordering is preserved within each priority class.
     let rows: Vec<SqliteRow> = sqlx::query(
-        "SELECT request_id,requester,statements_json FROM crai_write_requests WHERE status='queued' ORDER BY sequence",
+        "SELECT request_id,requester,statements_json
+         FROM crai_write_requests
+         WHERE status='queued'
+         ORDER BY CASE
+             WHEN requester IN (
+                 'query-execution-heartbeat',
+                 'retrieval-run-persist',
+                 'query-execution-failure'
+             ) OR requester LIKE '%lease-fencing%' THEN 0
+             ELSE 1
+         END, sequence",
     )
     .fetch_all(pool)
     .await?;
