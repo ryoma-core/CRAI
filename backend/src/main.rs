@@ -322,9 +322,34 @@ async fn runtime_core_chat_stream_response(
     });
     tokio::spawn(async move {
         let mut sink = RuntimeChannelTokenSink { sender };
-        if let Err(error) = worker_core.run_ticket(ticket, &mut sink).await {
-            let _ = worker_core.cancel(ticket);
-            eprintln!("CRAI RuntimeCore streaming worker failed: ticket={ticket:?}, error={error}");
+        match worker_core.run_ticket(ticket, &mut sink).await {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                let payload = json!({
+                    "error": {
+                        "message": "RuntimeCore did not execute the submitted streaming ticket",
+                        "type": "runtime_error"
+                    }
+                });
+                let _ = sink.sender.try_send(Ok(bytes::Bytes::from(format!(
+                    "data: {}\\n\\n",
+                    serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_owned())
+                ))));
+            }
+            Err(error) => {
+                let _ = worker_core.cancel(ticket);
+                eprintln!("CRAI RuntimeCore streaming worker failed: ticket={ticket:?}, error={error}");
+                let payload = json!({
+                    "error": {
+                        "message": error.to_string(),
+                        "type": "runtime_error"
+                    }
+                });
+                let _ = sink.sender.try_send(Ok(bytes::Bytes::from(format!(
+                    "data: {}\\n\\n",
+                    serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_owned())
+                ))));
+            }
         }
         cancellation_task.abort();
     });
