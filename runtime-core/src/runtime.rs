@@ -180,7 +180,10 @@ struct RuntimeBatchPhaseSink<'a> {
 
 impl BatchTokenSink for RuntimeBatchPhaseSink<'_> {
     fn push(&self, request_id: &str, event: GenerationEvent) -> Result<(), BackendError> {
-        if matches!(event, GenerationEvent::Token(_) | GenerationEvent::OpenAiChunk(_)) {
+        if matches!(
+            event,
+            GenerationEvent::Token(_) | GenerationEvent::OpenAiChunk(_)
+        ) {
             let mut state = self
                 .state
                 .lock()
