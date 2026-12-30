@@ -1757,8 +1757,11 @@ mod tests {
 
     #[test]
     fn hnsw_build_vector_budget_uses_checked_raw_payload_estimate() {
-        assert_eq!(check_hnsw_build_vector_budget(10, 4).unwrap(), 160);
-        assert!(check_hnsw_build_vector_budget(usize::MAX, usize::MAX).is_err());
+        assert_eq!(
+            check_hnsw_build_vector_budget_with_limit(10, 4, 1_024).unwrap(),
+            160
+        );
+        assert!(check_hnsw_build_vector_budget_with_limit(usize::MAX, usize::MAX, 0).is_err());
     }
 
     #[test]
