@@ -112,8 +112,7 @@ impl ExpertCachePlanner {
                 last_seen: 0,
             },
         );
-        self.ranked
-            .insert((Reverse(0), Reverse(0), expert));
+        self.ranked.insert((Reverse(0), Reverse(0), expert));
         Ok(())
     }
     pub fn record_access(&mut self, expert: ExpertId) -> Result<(), ExpertCacheError> {
@@ -352,7 +351,11 @@ mod tests {
         assert_eq!(snapshot[0].observations, 1);
         assert_eq!(snapshot[1].observations, 1);
         assert_eq!(
-            c.plan().placements.iter().map(|p| p.expert).collect::<Vec<_>>(),
+            c.plan()
+                .placements
+                .iter()
+                .map(|p| p.expert)
+                .collect::<Vec<_>>(),
             vec![earlier_id, later_id]
         );
     }
