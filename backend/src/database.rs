@@ -2271,7 +2271,7 @@ pub async fn create_query_execution(
                 owner_instance_id, owner_fencing_token, lease_expires_at, retrieval_started_at)
                VALUES (?, ?, 'cr-query-execution/1.0.0', ?, ?, ?, 'whitespace-v1', ?, ?, ?, 'planned', ?, ?,
                  (SELECT COALESCE(MAX(owner_fencing_token), 0) + 1 FROM query_executions),
-                 datetime('now', '+60 seconds'), CURRENT_TIMESTAMP)"#,
+                 datetime('now', '+300 seconds'), CURRENT_TIMESTAMP)"#,
         )
         .bind(id.clone())
         .bind(parent_execution_id.clone())
@@ -2332,7 +2332,7 @@ pub async fn create_query_execution_queued(
             owner_instance_id, owner_fencing_token, lease_expires_at, retrieval_started_at)
            VALUES (?, ?, 'cr-query-execution/1.0.0', ?, ?, ?, 'whitespace-v1', ?, ?, ?, 'planned', ?, ?,
              (SELECT COALESCE(MAX(owner_fencing_token), 0) + 1 FROM query_executions),
-             datetime('now', '+60 seconds'), CURRENT_TIMESTAMP)
+             datetime('now', '+300 seconds'), CURRENT_TIMESTAMP)
            RETURNING owner_fencing_token"#,
         vec![
             V::Text(id),
@@ -2428,7 +2428,7 @@ pub async fn persist_retrieval_run(
         }
     }
     let transitioned = sqlx::query(
-            "UPDATE query_executions SET status='retrieved', retrieval_completed_at=CURRENT_TIMESTAMP, generation_started_at=CURRENT_TIMESTAMP, lease_expires_at=datetime('now', '+60 seconds') WHERE id=? AND parent_execution_id=? AND status='planned' AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND lease_expires_at > CURRENT_TIMESTAMP",
+            "UPDATE query_executions SET status='retrieved', retrieval_completed_at=CURRENT_TIMESTAMP, generation_started_at=CURRENT_TIMESTAMP, lease_expires_at=datetime('now', '+300 seconds') WHERE id=? AND parent_execution_id=? AND status='planned' AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND lease_expires_at > CURRENT_TIMESTAMP",
         )
         .bind(query_execution_id.clone())
         .bind(parent_execution_id.clone())
@@ -2523,7 +2523,7 @@ pub async fn persist_retrieval_run_queued(
             ],
         ),
         S::new(
-            "UPDATE query_executions SET status='retrieved', retrieval_completed_at=CURRENT_TIMESTAMP, generation_started_at=CURRENT_TIMESTAMP, lease_expires_at=datetime('now', '+60 seconds') WHERE id=? AND parent_execution_id=? AND status='planned' AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND lease_expires_at > CURRENT_TIMESTAMP",
+            "UPDATE query_executions SET status='retrieved', retrieval_completed_at=CURRENT_TIMESTAMP, generation_started_at=CURRENT_TIMESTAMP, lease_expires_at=datetime('now', '+300 seconds') WHERE id=? AND parent_execution_id=? AND status='planned' AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND lease_expires_at > CURRENT_TIMESTAMP",
             vec![
                 V::Text(query_execution_id.clone()),
                 V::Text(parent_execution_id),
@@ -2668,7 +2668,7 @@ impl QueryExecutionGuard {
                         "query-execution-heartbeat",
                         vec![crate::sqlite_writer::WriteStatement::new(
                             "UPDATE query_executions
-                             SET lease_expires_at=datetime('now', '+60 seconds')
+                             SET lease_expires_at=datetime('now', '+300 seconds')
                              WHERE id=? AND backend_instance_id=? AND owner_instance_id=?
                                AND owner_fencing_token=? AND status IN ('planned','retrieved')
                                AND lease_expires_at > CURRENT_TIMESTAMP",
