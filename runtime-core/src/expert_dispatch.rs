@@ -252,7 +252,7 @@ impl ExpertDispatchCoordinator {
         Ok(ExpertDispatchSnapshot {
             observed_route_count: state.observed_route_count,
             distinct_experts: state.planner.access_snapshot().len(),
-            latest_plan: state.latest_plan.clone(),
+            latest_plan: state.latest_plan.as_ref().clone(),
         })
     }
 }
