@@ -116,6 +116,16 @@ Chat Hybrid Retrieval은 별도 설정이 없으면 활성화됩니다. 기존 �
 - `CRAI_HYBRID_RETRIEVAL_ENABLED`: 이전 설정 이름과의 호환 Alias
 - 두 값이 모두 없으면 Hybrid Retrieval을 활성화합니다.
 - `CRAI_KNOWLEDGE_ANN_ENABLED`는 ANN Artifact 사용 여부만 제어하며, 기본값은 비활성화입니다. 유효한 Generation/Model fingerprint가 있는 ANN Artifact를 준비한 뒤 활성화하세요.
+
+#### ANN Artifact Build 안전 정책
+
+- `POST /api/evaluation/ann/build`와 `POST /api/evaluation/ann/build-incremental`은 Backend 프로세스 안에서 동시에 실행되지 않습니다. 이미 Build가 진행 중이면 두 번째 요청은 Conflict로 거절됩니다.
+- Build 전 Active Generation의 Chunk ID 집합과 Embedding ID 집합을 비교합니다. 하나라도 다르면 Artifact를 생성하지 않습니다.
+- Incremental Build는 기존 Artifact의 Chunk ID 순서가 현재 Embedding JSONL의 정확한 Prefix인지 확인합니다. 단순한 Vector Count 비교만으로 Incremental Build를 수행하지 않습니다. Prefix가 다르면 전체 Build로 안전하게 Fallback합니다.
+- HNSW Build의 raw vector payload 하한은 기본 8 GiB로 제한됩니다. Graph와 allocator overhead는 이 값에 포함되지 않으므로 실제 Peak Memory는 더 클 수 있습니다.
+- 호스트의 RAM/Pagefile을 확인한 뒤에만 `CRAI_MAX_HNSW_BUILD_VECTOR_BYTES`를 조정하세요. 값은 Byte 단위이며, `0`은 제한을 명시적으로 해제합니다. 제한을 높이는 것은 메모리 안전을 보장하지 않습니다.
+- 현재 Build는 원본 Embedding JSONL을 수정하지 않고 별도 immutable Artifact를 생성합니다. Build 완료 및 Artifact 검증 전까지 기본 Retrieval 경로는 변경되지 않습니다.
+
 - `CRAI_REASONING_RUNTIME_URL`이 Primary와 다른 Runtime Origin을 가리킬 때만 Korean Query Translation을 실행합니다. 전용 Runtime이 없으면 Primary 추론 부하를 늘리지 않고 번역 Fallback을 건너뜁니다. 필요하면 `CRAI_REASONING_MODEL`로 해당 Runtime의 Model ID를 지정하세요.
 
 Backend 시작 로그의 `CRAI Retrieval configuration`과 각 Retrieval Run의 `retrieval_configuration`, `channel_metrics`, `fallback_reasons`를 함께 확인하세요. `retrieval_channel_hits=0`만으로 SQLite Writer 장애를 판정하지 마세요. 실제 채널 실행 여부와 Fallback 사유를 먼저 확인해야 합니다.
