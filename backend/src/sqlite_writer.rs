@@ -499,9 +499,22 @@ struct Enqueue {
     completed: oneshot::Sender<Result<WriteResult, String>>,
 }
 
+const CRITICAL_WRITER_BURST: usize = 8;
+const CRITICAL_WRITER_CAPACITY: usize = 64;
+
+fn is_critical_writer_requester(requester: &str) -> bool {
+    matches!(
+        requester,
+        "query-execution-heartbeat"
+            | "retrieval-run-persist"
+            | "query-execution-failure"
+    ) || requester.contains("lease-fencing")
+}
+
 #[derive(Clone)]
 pub struct SqliteWriteQueue {
     sender: mpsc::Sender<Enqueue>,
+    critical_sender: mpsc::Sender<Enqueue>,
     database_name: Arc<str>,
     pool: SqlitePool,
     write_lock: Arc<Mutex<()>>,
@@ -617,6 +630,8 @@ impl SqliteWriteQueue {
         }
 
         let (sender, mut receiver) = mpsc::channel::<Enqueue>(capacity);
+        let (critical_sender, mut critical_receiver) =
+            mpsc::channel::<Enqueue>(capacity.min(CRITICAL_WRITER_CAPACITY));
         let (shutdown_signal, mut shutdown_receiver) = watch::channel(false);
         let worker_pool = pool.clone();
         let write_lock = Arc::new(Mutex::new(()));
@@ -646,27 +661,51 @@ impl SqliteWriteQueue {
             // Terminal journal pruning is maintenance work, not part of every
             // user write. Batch it to avoid an extra DELETE transaction per request.
             let mut writes_since_prune = 0usize;
+            let mut critical_streak = 0usize;
             let mut shutting_down = false;
             loop {
                 let envelope = if shutting_down {
-                    receiver.recv().await
+                    tokio::select! {
+                        biased;
+                        envelope = critical_receiver.recv() => envelope,
+                        envelope = receiver.recv() => envelope,
+                    }
                 } else {
                     tokio::select! {
                         biased;
                         changed = shutdown_receiver.changed() => {
                             if changed.is_err() || *shutdown_receiver.borrow() {
+                                critical_receiver.close();
                                 receiver.close();
                                 shutting_down = true;
                             }
                             None
                         }
-                        envelope = receiver.recv() => envelope,
+                        envelope = critical_receiver.recv(), if critical_streak < CRITICAL_WRITER_BURST => {
+                            if envelope.is_some() {
+                                critical_streak = critical_streak.saturating_add(1);
+                            }
+                            envelope
+                        }
+                        envelope = receiver.recv() => {
+                            if envelope.is_some() {
+                                critical_streak = 0;
+                            }
+                            envelope
+                        }
+                        envelope = critical_receiver.recv() => {
+                            if envelope.is_some() {
+                                critical_streak = 1;
+                            }
+                            envelope
+                        }
                     }
                 };
                 let Some(envelope) = envelope else {
-                    if (shutting_down && receiver.is_empty())
-                        || (!shutting_down && receiver.is_closed())
-                    {
+                    if shutting_down && receiver.is_empty() && critical_receiver.is_empty() {
+                        break;
+                    }
+                    if !shutting_down && receiver.is_closed() && critical_receiver.is_closed() {
                         break;
                     }
                     continue;
@@ -850,6 +889,7 @@ impl SqliteWriteQueue {
 
         Ok(Self {
             sender,
+            critical_sender,
             database_name: database_name.into(),
             pool,
             write_lock,
@@ -944,8 +984,8 @@ impl SqliteWriteQueue {
         let idle = self.pool.num_idle();
         Ok(SqliteWriterMetrics {
             database_name: self.database_name.to_string(),
-            queue_capacity: self.sender.max_capacity(),
-            queue_available_slots: self.sender.capacity(),
+            queue_capacity: self.sender.max_capacity() + self.critical_sender.max_capacity(),
+            queue_available_slots: self.sender.capacity() + self.critical_sender.capacity(),
             queued_requests: row.try_get("queued").map_err(|error| error.to_string())?,
             completed_requests: row
                 .try_get("completed")
@@ -1035,12 +1075,17 @@ impl SqliteWriteQueue {
         }
         let (accepted_tx, accepted_rx) = oneshot::channel();
         let (completed_tx, completed_rx) = oneshot::channel();
-        let enqueue = self.sender.send(Enqueue {
+        let envelope = Enqueue {
             request,
             enqueued_at: Instant::now(),
             accepted: accepted_tx,
             completed: completed_tx,
-        });
+        };
+        let enqueue = if is_critical_writer_requester(&requester) {
+            self.critical_sender.send(envelope).await
+        } else {
+            self.sender.send(envelope).await
+        };
         if let Some(deadline) = deadline {
             tokio::time::timeout_at(deadline, enqueue)
                 .await
