@@ -172,7 +172,9 @@ impl InferenceBackend for LlamaCppHttpBackend {
                 )));
             }
             let mut stream = response.bytes_stream();
-            let mut buffer = String::new();
+            // SSE chunks may split UTF-8 code points. Buffer raw bytes until
+            // a complete line is available, then decode once per line.
+            let mut buffer = Vec::<u8>::new();
             let mut stats = ExecutionStats::default();
             let mut first_token_at = None;
             loop {
@@ -185,9 +187,10 @@ impl InferenceBackend for LlamaCppHttpBackend {
                 };
                 let Some(item) = item else { break };
                 let bytes = item.map_err(|error| BackendError::new(format!("llama.cpp stream failed: {error}")))?;
-                buffer.push_str(&String::from_utf8_lossy(&bytes));
-                while let Some(end) = buffer.find('\n') {
-                    let line = buffer.drain(..=end).collect::<String>();
+                buffer.extend_from_slice(&bytes);
+                while let Some(end) = buffer.iter().position(|byte| *byte == b'\n') {
+                    let line = buffer.drain(..=end).collect::<Vec<_>>();
+                    let line = String::from_utf8_lossy(&line);
                     let line = line.trim();
                     let Some(payload) = line.strip_prefix("data:") else { continue };
                     let payload = payload.trim();
@@ -223,8 +226,9 @@ impl InferenceBackend for LlamaCppHttpBackend {
             }
             // Process a final SSE data line even when the provider closes
             // without a trailing newline.
-            if !buffer.trim().is_empty() {
-                if let Some(payload) = buffer.trim().strip_prefix("data:").map(str::trim) {
+            if !buffer.is_empty() {
+                let final_line = String::from_utf8_lossy(&buffer);
+                if let Some(payload) = final_line.trim().strip_prefix("data:").map(str::trim) {
                     if payload == "[DONE]" {
                         stats.total_duration = started.elapsed();
                         stats.time_to_first_token = first_token_at.map(|at| at.duration_since(started));
