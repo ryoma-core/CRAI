@@ -293,7 +293,11 @@ async fn runtime_core_chat_stream_response(
     model_id: &str,
     request_id: String,
     class: RuntimeRequestClass,
+    lease_guard: Option<runtime_manager::RuntimeLease>,
 ) -> Result<Response, String> {
+    if let Some(lease) = lease_guard.as_ref() {
+        lease.ensure_admission_valid()?;
+    }
     let request = runtime_generation_request_from_payload(payload, request_id)?;
     let ticket = core
         .submit(model_id.to_owned(), request, class)
@@ -324,9 +328,12 @@ async fn runtime_core_chat_stream_response(
         }
         cancellation_task.abort();
     });
-    let stream = futures_util::stream::unfold(receiver, |mut receiver| async move {
-        receiver.recv().await.map(|item| (item, receiver))
-    });
+    let stream = futures_util::stream::unfold(
+        (receiver, lease_guard),
+        |(mut receiver, lease_guard)| async move {
+            receiver.recv().await.map(|item| (item, (receiver, lease_guard)))
+        },
+    );
     Ok(Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/event-stream")
@@ -11549,6 +11556,7 @@ async fn chat(
                 runtime_model,
                 chat_request_id.clone(),
                 class,
+                runtime_lease,
             )
             .await
             .map_err(|error| {
