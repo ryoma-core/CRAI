@@ -405,15 +405,22 @@ async fn runtime_core_chat_completion(
                     if matches!(field.as_str(), "content" | "role" | "tool_calls" | "reasoning_content" | "refusal") {
                         continue;
                     }
-                    if let Some(existing) = message.get_mut(field) {
-                        if let (Some(existing), Some(fragment)) = (existing.as_str(), fragment.as_str()) {
-                            *message.get_mut(field).expect("field exists") =
-                                json!(format!("{existing}{fragment}"));
-                        } else {
-                            *message.get_mut(field).expect("field exists") = fragment.clone();
+                    let message_object = message
+                        .as_object_mut()
+                        .expect("assistant message is a JSON object");
+                    match message_object.get_mut(field) {
+                        Some(existing) => {
+                            if let (Some(existing_text), Some(fragment_text)) =
+                                (existing.as_str(), fragment.as_str())
+                            {
+                                *existing = json!(format!("{existing_text}{fragment_text}"));
+                            } else {
+                                *existing = fragment.clone();
+                            }
                         }
-                    } else {
-                        message[field] = fragment.clone();
+                        None => {
+                            message_object.insert(field.clone(), fragment.clone());
+                        }
                     }
                 }
             }
