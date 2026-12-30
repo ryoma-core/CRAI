@@ -151,6 +151,8 @@ impl ElasticsearchVectorStore {
             let id = value.get("chunk_id").and_then(Value::as_str).map(str::trim).filter(|v| !v.is_empty())
                 .ok_or_else(|| format!("Embedding record {} has no chunk_id", *count + 1))?.to_owned();
             if !seen.insert(id.clone()) { return Err(format!("Duplicate embedding chunk_id: {id}")); }
+            if value.get("model_id").and_then(Value::as_str) != Some(model) { return Err(format!("Embedding model mismatch for {id}")); }
+            if value.get("dimensions").and_then(Value::as_u64) != Some(dimensions as u64) { return Err(format!("Embedding metadata dimension mismatch for {id}")); }
             let values = value.get("embedding").and_then(Value::as_array).ok_or_else(|| format!("Embedding for {id} is missing"))?;
             if values.len() != dimensions { return Err(format!("Embedding dimension mismatch for {id}: expected {dimensions}, got {}", values.len())); }
             let vector = values.iter().map(|v| v.as_f64().filter(|n| n.is_finite()).map(|n| n as f32)
