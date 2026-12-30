@@ -1078,10 +1078,7 @@ impl RuntimeCore {
                     None
                 };
                 let cancellation = CancellationFlag::default();
-                request_tickets.insert(
-                    queued.request.request_id.clone(),
-                    scheduled.ticket,
-                );
+                request_tickets.insert(queued.request.request_id.clone(), scheduled.ticket);
                 state.in_flight.insert(
                     scheduled.ticket,
                     InFlightRequest {
@@ -1833,10 +1830,7 @@ mod tests {
         let downstream = BatchEventCapture::default();
         let sink = RuntimeBatchPhaseSink {
             state: runtime.gate.clone(),
-            request_tickets: HashMap::from([(
-                "phase-transition".to_owned(),
-                ticket,
-            )]),
+            request_tickets: HashMap::from([("phase-transition".to_owned(), ticket)]),
             downstream: &downstream,
         };
         // llama.cpp preserves OpenAI SSE payloads as OpenAiChunk events.
