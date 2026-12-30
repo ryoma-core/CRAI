@@ -11794,7 +11794,7 @@ async fn chat(
             &runtime_core_model_id,
             chat_request_id.clone(),
             class,
-            runtime_lease.clone(),
+            runtime_lease,
         )
         .await
         .map_err(|error| (
