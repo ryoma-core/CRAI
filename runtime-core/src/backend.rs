@@ -144,7 +144,11 @@ impl GenerationRequest {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum GenerationEvent {
+    /// Plain text token for native/token-oriented backends.
     Token(String),
+    /// Original OpenAI-compatible SSE data payload, preserved losslessly for
+    /// callers that need tool calls, finish reasons, usage, or multimodal deltas.
+    OpenAiChunk(String),
     Finished,
 }
 
