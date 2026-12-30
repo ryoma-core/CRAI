@@ -842,6 +842,37 @@ impl Retriever {
             None => None,
         };
 
+        // Elasticsearch dense-vector retrieval is an independent ANN channel.
+        // It is usable even when the local HNSW artifact is disabled or absent.
+        let elasticsearch_started = std::time::Instant::now();
+        let elasticsearch_batches = if let (
+            Some(store), Some(provider), Some(generation), Some(vectors)
+        ) = (
+            self.elasticsearch_vector_store.as_ref(),
+            self.elasticsearch_embedding_provider.as_ref(),
+            self.generation_id.as_deref(),
+            query_vectors.as_ref(),
+        ) {
+            let mut batches = Vec::with_capacity(vectors.len());
+            for (query_index, vector) in vectors.iter().enumerate() {
+                match store.search(generation, provider.model_id(), vector, channel_top_k).await {
+                    Ok(hits) => batches.push(hits),
+                    Err(error) => {
+                        if capture_trace {
+                            trace.fallback_reasons.push(format!(
+                                "Elasticsearch kNN failed for query {query_index}: {error}"
+                            ));
+                        }
+                        batches.push(Vec::new());
+                    }
+                }
+            }
+            Some(batches)
+        } else {
+            None
+        };
+        let elasticsearch_search_elapsed_ms = elasticsearch_started.elapsed().as_millis();
+
         // Load the mmap-backed HNSW graph once for the entire planned-query batch.
         // If batch validation fails, retry each vector independently so one bad
         // query does not suppress valid ANN results for its siblings.
@@ -979,6 +1010,13 @@ impl Retriever {
                 }
             }
         }
+        if let Some(batches) = elasticsearch_batches.as_ref() {
+            for hit in batches.iter().flatten() {
+                if seen_ann_candidate_ids.insert(hit.0.as_str()) {
+                    ann_candidate_ids.push(hit.0.as_str());
+                }
+            }
+        }
         let candidate_validation_started = std::time::Instant::now();
         let valid_ann_candidate_ids = self
             .index
@@ -1058,6 +1096,24 @@ impl Retriever {
                 }
             }
 
+            let mut elasticsearch_ids = Vec::new();
+            if let Some(hits) = elasticsearch_batches.as_ref().and_then(|batches| batches.get(query_index)) {
+                let mut seen = HashSet::with_capacity(hits.len());
+                for (chunk_id, score) in hits {
+                    if !seen.insert(chunk_id.as_str()) || !valid_ann_candidate_ids.contains(chunk_id.as_str()) {
+                        continue;
+                    }
+                    let rank = elasticsearch_ids.len() + 1;
+                    if capture_trace && rank <= channel_top_k {
+                        trace.channel_hits.push(RetrievalChannelHit {
+                            query_index, channel: "ann_elasticsearch".to_string(),
+                            chunk_id: chunk_id.clone(), rank, score: Some(*score as f64), distance: None,
+                        });
+                    }
+                    elasticsearch_ids.push(chunk_id.clone());
+                }
+            }
+
             let mut secondary_ann_ids = Vec::new();
             if let Some(hits) = secondary_ann_batches
                 .as_ref()
@@ -1096,6 +1152,9 @@ impl Retriever {
             }
             if !secondary_ann_ids.is_empty() {
                 channels.push(secondary_ann_ids);
+            }
+            if !elasticsearch_ids.is_empty() {
+                channels.push(elasticsearch_ids);
             }
             let fused_ids = if channels.len() == 1 {
                 channels
@@ -1151,7 +1210,7 @@ impl Retriever {
                 .collect::<Vec<_>>()
                 .join(";");
             eprintln!(
-                "CRAI retrieval trace: generation={}, queries={}, top_k={}, query_top_k={}, channel_top_k={}, bm25_index={}, bm25_elapsed_ms={}, embedding_elapsed_ms={}, ann_search_elapsed_ms={}, candidate_validation_elapsed_ms={}, fusion_elapsed_ms={}, ann_state={}, ann_vectors={}, secondary_ann_state={}, secondary_ann_vectors={}, ann_candidates={}, valid_ann_candidates={}, fused_results={}, channels=[{}], fallback_reasons={:?}",
+                "CRAI retrieval trace: generation={}, queries={}, top_k={}, query_top_k={}, channel_top_k={}, bm25_index={}, bm25_elapsed_ms={}, embedding_elapsed_ms={}, ann_search_elapsed_ms={}, candidate_validation_elapsed_ms={}, elasticsearch_search_elapsed_ms={}, fusion_elapsed_ms={}, ann_state={}, ann_vectors={}, secondary_ann_state={}, secondary_ann_vectors={}, ann_candidates={}, valid_ann_candidates={}, fused_results={}, channels=[{}], fallback_reasons={:?}",
                 self.generation_id.as_deref().unwrap_or("unknown"),
                 queries.len(),
                 top_k,
@@ -1162,6 +1221,7 @@ impl Retriever {
                 embedding_elapsed_ms,
                 ann_search_elapsed_ms,
                 candidate_validation_elapsed_ms,
+                elasticsearch_search_elapsed_ms,
                 fusion_elapsed_ms,
                 self.vector_index_state(),
                 self.ann_vector_count,
