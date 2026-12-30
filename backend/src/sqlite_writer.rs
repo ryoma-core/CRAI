@@ -3358,6 +3358,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn critical_writer_lane_classifies_deadline_sensitive_operations() {
+        assert!(is_critical_writer_requester("query-execution-heartbeat"));
+        assert!(is_critical_writer_requester("retrieval-run-persist"));
+        assert!(is_critical_writer_requester("query-execution-failure"));
+        assert!(!is_critical_writer_requester("working-memory-reconcile"));
+        assert!(!is_critical_writer_requester("dag-worker-deactivate-idle-schedulers"));
+        assert!(!is_critical_writer_requester("agent-message-publish"));
+    }
+
     #[tokio::test]
     async fn typed_ledger_writer_operation_is_atomic_and_idempotent() {
         let (pool, writer) = queue().await;
