@@ -2264,16 +2264,18 @@ mod tests {
     fn persisted_channel_hits_are_bounded_per_query_and_channel() {
         let hits = (0..3)
             .flat_map(|query_index| {
-                ["bm25", "ann_elasticsearch"].into_iter().flat_map(move |channel| {
-                    (1..=40).map(move |rank| RetrievalChannelHit {
-                        query_index,
-                        channel: channel.to_string(),
-                        chunk_id: format!("{channel}-{query_index}-{rank}"),
-                        rank,
-                        score: Some(rank as f64),
-                        distance: None,
+                ["bm25", "ann_elasticsearch"]
+                    .into_iter()
+                    .flat_map(move |channel| {
+                        (1..=40).map(move |rank| RetrievalChannelHit {
+                            query_index,
+                            channel: channel.to_string(),
+                            chunk_id: format!("{channel}-{query_index}-{rank}"),
+                            rank,
+                            score: Some(rank as f64),
+                            distance: None,
+                        })
                     })
-                })
             })
             .collect::<Vec<_>>();
         let bounded = bounded_channel_hits(&hits, 8);

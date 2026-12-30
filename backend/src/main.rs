@@ -10481,8 +10481,7 @@ async fn chat(
         let local_ann_hit_count = channel_hit_count("ann_hnsw");
         let elasticsearch_ann_hit_count = channel_hit_count("ann_elasticsearch");
         let secondary_ann_hit_count = channel_hit_count("ann_hnsw_secondary");
-        let primary_ann_hit_count =
-            local_ann_hit_count.saturating_add(elasticsearch_ann_hit_count);
+        let primary_ann_hit_count = local_ann_hit_count.saturating_add(elasticsearch_ann_hit_count);
         let bm25_channel_usable = bm25_hit_count > 0;
         let primary_vector_usable = primary_ann_hit_count > 0;
         let secondary_vector_usable = secondary_ann_hit_count > 0;
