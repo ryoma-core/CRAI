@@ -83,7 +83,10 @@ impl HostStagingBuffer {
         // Extend directly from the mapped tensor. Unlike allocate()+copy_from_slice(),
         // this avoids zero-filling the entire staging region before overwriting it.
         data.extend_from_slice(tensor.as_bytes());
-        Ok(Arc::new(Self { bytes: data, _budget: lease }))
+        Ok(Arc::new(Self {
+            bytes: data,
+            _budget: lease,
+        }))
     }
 
     /// Reserves a Host-to-Device transfer and retains this staging allocation until

@@ -133,8 +133,12 @@ impl ExpertCachePlanner {
                 return Err(ExpertCacheError::UnknownExpert(*expert));
             }
         }
-        let count = u64::try_from(distinct.len()).map_err(|_| ExpertCacheError::CounterExhausted)?;
-        let final_clock = self.clock.checked_add(count).ok_or(ExpertCacheError::CounterExhausted)?;
+        let count =
+            u64::try_from(distinct.len()).map_err(|_| ExpertCacheError::CounterExhausted)?;
+        let final_clock = self
+            .clock
+            .checked_add(count)
+            .ok_or(ExpertCacheError::CounterExhausted)?;
         let mut next_clock = self.clock;
         for expert in distinct {
             next_clock += 1;
