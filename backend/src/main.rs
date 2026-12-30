@@ -1370,11 +1370,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             match result {
                 Ok((core, snapshot)) => {
                     let core = Arc::new(core);
-                    let key = RuntimeInstanceKey::new(
-                        runtime_url.clone(),
-                        primary_model_id.clone(),
-                    )
-                    .map_err(std::io::Error::other)?;
+                    let key =
+                        RuntimeInstanceKey::new(runtime_url.clone(), primary_model_id.clone())
+                            .map_err(std::io::Error::other)?;
                     runtime_core_registry
                         .register(key, core.clone())
                         .map_err(std::io::Error::other)?;
