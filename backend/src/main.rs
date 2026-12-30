@@ -11640,7 +11640,45 @@ async fn chat(
         if use_runtime_core { "runtime_core" } else { "http_compatibility" }
     );
 
-    // Streaming is still served by the legacy transport in this migration step.
+    // RuntimeCore owns streaming generation for adopted lease targets. The
+    // bounded channel propagates client disconnects back to ticket cancellation.
+    if payload.get("stream").and_then(Value::as_bool) == Some(true) {
+        if let Some(core) = selected_runtime_core.as_ref() {
+            let class = if payload.get("project_id").and_then(Value::as_str).is_some() {
+                RuntimeRequestClass::AgentExecution
+            } else {
+                RuntimeRequestClass::InteractiveChat
+            };
+            let runtime_response = runtime_core_chat_stream_response(
+                core.clone(),
+                &payload,
+                runtime_model,
+                chat_request_id.clone(),
+                class,
+            )
+            .await
+            .map_err(|error| {
+                eprintln!(
+                    "CRAI RuntimeCore streaming setup failed: request_id={}, endpoint={}, model={}, error={}",
+                    chat_request_id, url, runtime_model, error
+                );
+                (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({
+                        "error": "RuntimeCore streaming setup failed",
+                        "details": error,
+                        "endpoint": url,
+                        "model": runtime_model
+                    })),
+                )
+            })?;
+            return Ok(runtime_response);
+        }
+    }
+
+    // Compatibility transport remains only for requests without a RuntimeCore
+    // lease target. Once all RuntimeManager targets are adopted this path is
+    // unreachable for normal local inference.
     if status.is_success() && payload.get("stream").and_then(Value::as_bool) == Some(true) {
         let upstream = response.expect("streaming compatibility response").bytes_stream();
         let metrics_guard = StreamingLlmMetricsGuard {
