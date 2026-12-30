@@ -302,12 +302,27 @@ async fn runtime_core_chat_stream_response(
         Result<bytes::Bytes, std::io::Error>,
     >(128);
     let worker_core = core.clone();
+    let cancellation_core = core.clone();
+    let cancellation_sender = sender.clone();
+    let cancellation_task = tokio::spawn(async move {
+        loop {
+            if cancellation_sender.is_closed() {
+                let _ = cancellation_core.cancel(ticket);
+                break;
+            }
+            if !cancellation_core.has_ticket(ticket) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    });
     tokio::spawn(async move {
         let mut sink = RuntimeChannelTokenSink { sender };
         if let Err(error) = worker_core.run_ticket(ticket, &mut sink).await {
             let _ = worker_core.cancel(ticket);
             eprintln!("CRAI RuntimeCore streaming worker failed: ticket={ticket:?}, error={error}");
         }
+        cancellation_task.abort();
     });
     let stream = futures_util::stream::unfold(receiver, |mut receiver| async move {
         receiver.recv().await.map(|item| (item, receiver))
