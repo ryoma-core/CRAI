@@ -794,7 +794,11 @@ impl Retriever {
         let bm25_task = self.index.as_ref().map(|index| {
             let index = Arc::clone(index);
             let bm25_queries = queries.clone();
-            tokio::task::spawn_blocking(move || index.search_many(&bm25_queries, channel_top_k))
+            tokio::task::spawn_blocking(move || {
+                let started = std::time::Instant::now();
+                let batches = index.search_many(&bm25_queries, channel_top_k);
+                (batches, started.elapsed().as_millis())
+            })
         });
         let vector_usable = self.vector_index_usable();
         let elasticsearch_usable = match (
@@ -1070,9 +1074,9 @@ impl Retriever {
         let candidate_validation_elapsed_ms = candidate_validation_started.elapsed().as_millis();
 
         let embedding_elapsed_ms = embedding_started.elapsed().as_millis();
-        let bm25_batches = match bm25_task {
+        let (bm25_batches, bm25_elapsed_ms) = match bm25_task {
             Some(task) => match task.await {
-                Ok(batches) => batches,
+                Ok((batches, elapsed_ms)) => (batches, elapsed_ms),
                 Err(error) => {
                     if capture_trace {
                         trace
@@ -1080,17 +1084,19 @@ impl Retriever {
                             .push(format!("BM25 blocking task failed: {error}"));
                     }
                     eprintln!("CRAI retrieval BM25 task failed: {error}");
-                    Vec::new()
+                    (Vec::new(), 0)
                 }
             },
             None => {
                 if capture_trace {
                     trace.fallback_reasons.push("BM25 index unavailable".into());
                 }
-                Vec::new()
+                (Vec::new(), 0)
             }
         };
-        let bm25_elapsed_ms = bm25_started.elapsed().as_millis();
+        // This wall time includes concurrent embedding/ANN work. Keep it
+        // separate from the BM25 worker's measured execution time.
+        let bm25_wall_elapsed_ms = bm25_started.elapsed().as_millis();
         let fusion_started = std::time::Instant::now();
         let mut ranked_lists = Vec::with_capacity(queries.len());
         for (query_index, _query) in queries.iter().enumerate() {
@@ -1270,7 +1276,7 @@ impl Retriever {
                 .collect::<Vec<_>>()
                 .join(";");
             eprintln!(
-                "CRAI retrieval trace: generation={}, queries={}, top_k={}, query_top_k={}, channel_top_k={}, bm25_index={}, bm25_elapsed_ms={}, embedding_elapsed_ms={}, ann_search_elapsed_ms={}, candidate_validation_elapsed_ms={}, elasticsearch_search_elapsed_ms={}, fusion_elapsed_ms={}, ann_state={}, ann_vectors={}, secondary_ann_state={}, secondary_ann_vectors={}, ann_candidates={}, valid_ann_candidates={}, fused_results={}, channels=[{}], fallback_reasons={:?}",
+                "CRAI retrieval trace: generation={}, queries={}, top_k={}, query_top_k={}, channel_top_k={}, bm25_index={}, bm25_elapsed_ms={}, bm25_wall_elapsed_ms={}, embedding_elapsed_ms={}, ann_search_elapsed_ms={}, candidate_validation_elapsed_ms={}, elasticsearch_search_elapsed_ms={}, fusion_elapsed_ms={}, ann_state={}, ann_vectors={}, secondary_ann_state={}, secondary_ann_vectors={}, ann_candidates={}, valid_ann_candidates={}, fused_results={}, channels=[{}], fallback_reasons={:?}",
                 self.generation_id.as_deref().unwrap_or("unknown"),
                 queries.len(),
                 top_k,
@@ -1278,6 +1284,7 @@ impl Retriever {
                 channel_top_k,
                 self.index.is_some(),
                 bm25_elapsed_ms,
+                bm25_wall_elapsed_ms,
                 embedding_elapsed_ms,
                 ann_search_elapsed_ms,
                 candidate_validation_elapsed_ms,
