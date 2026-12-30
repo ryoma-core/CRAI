@@ -11272,6 +11272,48 @@ async fn chat(
             }
         }
     }
+    // Resolve the exact endpoint/model selected by RuntimeManager now, while
+    // the admission lease is alive. This also lazily adopts a failover target.
+    // Chat dispatch remains on the compatibility transport until the response
+    // lifecycle adapter can preserve all downstream verification/continuation work.
+    let selected_runtime_core = if let Some(lease) = runtime_lease.as_ref() {
+        Some(
+            runtime_core_for_lease(
+                &state.runtime_core_registry,
+                state.chat_client.clone(),
+                lease,
+            )
+            .await
+            .map_err(|error| {
+                eprintln!(
+                    "CRAI RuntimeCore target resolution failed: endpoint={}, model={:?}, error={}",
+                    lease.base_url(),
+                    lease.model_id(),
+                    error
+                );
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({
+                        "error": "RuntimeCore target is unavailable",
+                        "details": error,
+                        "endpoint": lease.base_url(),
+                        "model": lease.model_id()
+                    })),
+                )
+            })?,
+        )
+    } else {
+        None
+    };
+    if let Some(core) = selected_runtime_core.as_ref() {
+        eprintln!(
+            "CRAI RuntimeCore target resolved: endpoint={}, model={}, registry_instances={}, state={:?}",
+            runtime_lease.as_ref().map(|lease| lease.base_url()).unwrap_or_default(),
+            runtime_lease.as_ref().and_then(|lease| lease.model_id()).unwrap_or_default(),
+            state.runtime_core_registry.len(),
+            core.snapshot().state
+        );
+    }
     if let Some(model_id) = runtime_lease.as_ref().and_then(|lease| lease.model_id()) {
         payload["model"] = json!(model_id);
     }
