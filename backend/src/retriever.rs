@@ -175,10 +175,24 @@ impl Retriever {
             secondary_embedding_provider: None,
             secondary_vector_index_state: "provider_unconfigured",
             secondary_vector_index_error: None,
-            elasticsearch_vector_store: ElasticsearchVectorStore::from_env()
-                .ok()
-                .flatten()
-                .map(Arc::new),
+            elasticsearch_vector_store: match ElasticsearchVectorStore::from_env() {
+                Ok(Some(store)) => {
+                    eprintln!("CRAI Elasticsearch vector provider configured.");
+                    Some(Arc::new(store))
+                }
+                Ok(None) => {
+                    eprintln!(
+                        "CRAI Elasticsearch vector provider is not configured: CRAI_ELASTICSEARCH_URL is unset."
+                    );
+                    None
+                }
+                Err(error) => {
+                    eprintln!(
+                        "CRAI Elasticsearch vector provider configuration failed: {error}"
+                    );
+                    None
+                }
+            },
             elasticsearch_embedding_provider: None,
         }
     }
