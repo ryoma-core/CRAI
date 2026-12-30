@@ -233,9 +233,9 @@ impl ElasticsearchVectorStore {
         let mut batch_bytes = 0usize;
         let mut count = 0usize;
         let process_record = |value: Value,
-                                  batch: &mut Vec<(String, Vec<f32>)>,
-                                  batch_bytes: &mut usize,
-                                  count: &mut usize|
+                              batch: &mut Vec<(String, Vec<f32>)>,
+                              batch_bytes: &mut usize,
+                              count: &mut usize|
          -> Result<(), String> {
             let id = value
                 .get("chunk_id")
