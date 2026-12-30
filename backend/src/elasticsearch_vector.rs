@@ -279,3 +279,23 @@ impl ElasticsearchVectorStore {
         }).collect())
     }
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn model_key_is_stable_and_separates_models() {
+        assert_eq!(ElasticsearchVectorStore::model_key("model-a"), ElasticsearchVectorStore::model_key("model-a"));
+        assert_ne!(ElasticsearchVectorStore::model_key("model-a"), ElasticsearchVectorStore::model_key("model-b"));
+        assert_eq!(ElasticsearchVectorStore::model_key("model-a").len(), 16);
+    }
+
+    #[test]
+    fn generation_component_is_safe_for_elasticsearch_index_names() {
+        let value = ElasticsearchVectorStore::safe_component("Generation/2026:ABC");
+        assert_eq!(value, "generation-2026-abc");
+        assert!(value.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-' || byte == b'_'));
+    }
+}
