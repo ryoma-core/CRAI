@@ -19,6 +19,7 @@ pub mod gguf;
 #[cfg(windows)]
 pub mod host_staging;
 pub mod kv_cache;
+pub mod llama_cpp;
 pub mod lifecycle;
 pub mod mapping;
 pub mod pinned_memory;
@@ -127,3 +128,5 @@ pub use working_set::{
 };
 
 pub use backend_router::BackendRouter;
+
+pub use llama_cpp::LlamaCppHttpBackend;
