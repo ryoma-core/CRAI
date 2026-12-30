@@ -2476,3 +2476,59 @@ body { background-image: none; }
   .markdown-content .md-table th,
   .markdown-content .md-table td { min-width: 95px; padding: 8px 9px; }
 }
+
+.evidence-flow-panel {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-color, rgba(128, 128, 128, 0.24));
+  border-radius: 10px;
+  background: var(--panel-background, rgba(128, 128, 128, 0.045));
+}
+
+.evidence-flow-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+}
+
+.evidence-flow-heading span {
+  color: var(--muted-foreground, #888);
+  font-size: 0.68rem;
+  letter-spacing: 0;
+}
+
+.evidence-flow-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(135px, 1fr));
+  gap: 8px;
+}
+
+.evidence-flow-stage {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 4px;
+  padding: 9px 10px;
+  border: 1px solid var(--border-color, rgba(128, 128, 128, 0.18));
+  border-radius: 8px;
+  background: var(--surface-background, rgba(128, 128, 128, 0.035));
+}
+
+.evidence-flow-stage strong {
+  font-size: 0.72rem;
+}
+
+.evidence-flow-stage span {
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.evidence-flow-stage small {
+  color: var(--muted-foreground, #888);
+  font-size: 0.66rem;
+  line-height: 1.4;
+}
