@@ -181,6 +181,48 @@ fn query_set_expectation<'a>(
     }
 }
 
+pub async fn elasticsearch_status(State(state): State<Arc<AppState>>) -> Json<Value> {
+    let Some(provider) = state.embedding_provider.as_ref() else {
+        return Json(json!({"configured":false,"ready":false,"reason":"embedding_provider_unconfigured"}));
+    };
+    match crate::elasticsearch_vector::ElasticsearchVectorStore::from_env() {
+        Ok(Some(store)) => Json(json!({
+            "configured":true,
+            "ready":true,
+            "generation_id":active_generation(&state.knowledge_root).ok().map(|value| value.0),
+            "model_id":provider.model_id(),
+            "index_prefix":std::env::var("CRAI_ELASTICSEARCH_VECTOR_INDEX_PREFIX").unwrap_or_else(|_| "crai-knowledge-v1".into()),
+            "build_policy":"explicit_endpoint_only",
+            "default_retrieval_unchanged":true
+        })),
+        Ok(None) => Json(json!({"configured":false,"ready":false,"reason":"CRAI_ELASTICSEARCH_URL_unset"})),
+        Err(error) => Json(json!({"configured":false,"ready":false,"error":error})),
+    }
+}
+
+/// Explicitly streams the active Generation's embedding JSONL into a new
+/// immutable Elasticsearch dense_vector index. Existing aliases are switched
+/// only after bulk indexing and exact document-count validation succeed.
+pub async fn build_elasticsearch_vectors(State(state): State<Arc<AppState>>) -> ApiResult {
+    let provider = state.embedding_provider.as_ref().ok_or_else(|| error(
+        StatusCode::SERVICE_UNAVAILABLE, "Embedding provider is not configured"
+    ))?;
+    let (generation, _chunks, embeddings) =
+        active_generation(&state.knowledge_root).map_err(|e| error(StatusCode::CONFLICT, e))?;
+    let store = crate::elasticsearch_vector::ElasticsearchVectorStore::from_env()
+        .map_err(|e| error(StatusCode::BAD_REQUEST, e))?
+        .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "CRAI_ELASTICSEARCH_URL is not configured"))?;
+    let model = provider.model_id().to_owned();
+    let report = store.build_generation(&embeddings, &generation, &model).await
+        .map_err(|e| error(StatusCode::BAD_GATEWAY, e))?;
+    Ok(Json(json!({
+        "success":true,
+        "report":report,
+        "default_retrieval_unchanged":true,
+        "note":"The generation-scoped vector index was validated and published. Existing HNSW and BM25 artifacts were not modified."
+    })))
+}
+
 pub async fn status(State(state): State<Arc<AppState>>) -> Json<Value> {
     let provider = state.embedding_provider.as_ref();
     let active = active_generation(&state.knowledge_root);
