@@ -531,6 +531,14 @@ fn writer_lane_name(requester: &str) -> &'static str {
     }
 }
 
+fn writer_lane_capacities(configured: usize) -> [usize; 4] {
+    let capacity = configured.clamp(4, 4096);
+    let critical = (capacity / 8).max(1);
+    let interactive = (capacity / 4).max(1);
+    let background = (capacity * 3 / 8).max(1);
+    [critical, interactive, background, capacity - critical - interactive - background]
+}
+
 fn writer_transaction_warning_threshold() -> std::time::Duration {
     let millis = std::env::var("CRAI_SQLITE_WRITER_WARN_TRANSACTION_MS")
         .ok()
@@ -661,10 +669,8 @@ impl SqliteWriteQueue {
             ).bind(fingerprint).bind(request_id).execute(&pool).await?;
         }
 
-        let critical_capacity = (capacity / 8).max(1);
-        let interactive_capacity = (capacity / 4).max(1);
-        let background_capacity = (capacity * 3 / 8).max(1);
-        let bulk_capacity = capacity - critical_capacity - interactive_capacity - background_capacity;
+        let [critical_capacity, interactive_capacity, background_capacity, bulk_capacity] =
+            writer_lane_capacities(capacity);
         let (critical_sender, mut critical_receiver) = mpsc::channel::<Enqueue>(critical_capacity);
         let (interactive_sender, mut interactive_receiver) = mpsc::channel::<Enqueue>(interactive_capacity);
         let (background_sender, mut background_receiver) = mpsc::channel::<Enqueue>(background_capacity);
@@ -3442,6 +3448,16 @@ mod tests {
         assert_eq!(writer_lane("dag-worker-deactivate-idle-schedulers"), WriterLane::Background);
         assert_eq!(writer_lane("agent-message-publish"), WriterLane::Interactive);
         assert_eq!(writer_lane("knowledge-bulk-import"), WriterLane::Bulk);
+    }
+
+    #[test]
+    fn writer_lane_capacities_preserve_configured_aggregate() {
+        for configured in [0, 1, 2, 3, 4, 5, 8, 64, 256, 4096, 8192] {
+            let lanes = writer_lane_capacities(configured);
+            let expected = configured.clamp(4, 4096);
+            assert!(lanes.iter().all(|capacity| *capacity > 0));
+            assert_eq!(lanes.iter().sum::<usize>(), expected);
+        }
     }
 
     #[tokio::test]
