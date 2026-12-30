@@ -6035,7 +6035,13 @@ async fn runtime_model_memory_telemetry(
         Ok(body) => body,
         Err(_) => return json!({ "status": "invalid_response" }),
     };
-    runtime_model_memory_from_response(&body, model_id)
+    // RuntimeManager exposes a friendly logical ID, while llama.cpp may
+    // advertise the GGUF path as the canonical ID. Resolve before matching
+    // memory telemetry so a healthy loaded model is not reported as missing.
+    let canonical_model_id = resolve_runtime_core_model_id(client, runtime_url, model_id)
+        .await
+        .unwrap_or_else(|_| model_id.to_owned());
+    runtime_model_memory_from_response(&body, &canonical_model_id)
 }
 
 // Resolve the default llama.cpp model when CRAI_TEXT_MODEL_ID is not configured.
