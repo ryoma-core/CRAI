@@ -10,6 +10,29 @@ import AssetWorkspace from './AssetWorkspace'
 import IntelligenceWorkspace from './IntelligenceWorkspace'
 import './CraiStreetTheme.css'
 
+type EvidencePipelineStage = {
+  status?: string
+  performed?: boolean
+  persisted?: boolean
+  reviewer_calls?: number
+  evidence_count?: number
+  citation_count?: number
+  contradiction_count?: number
+  retrieval_run_id?: string
+  execution_mode?: string
+  selection_mode?: string
+}
+
+type EvidenceEnvelope = {
+  pipeline_stages?: {
+    retrieval?: EvidencePipelineStage
+    evidence?: EvidencePipelineStage
+    verification?: EvidencePipelineStage
+    cross_check?: EvidencePipelineStage
+    answer_gate?: EvidencePipelineStage
+  }
+}
+
 type Message = {
   id: number
   persistenceId: string
@@ -43,7 +66,7 @@ type Message = {
     semantic_grounding?: string
     weak_evidence_claims?: { claim: string; citation_ids: string[]; lexical_overlap: number; status: string }[]
   }
-  evidenceEnvelope?: unknown
+  evidenceEnvelope?: EvidenceEnvelope
 }
 
 type WorkspaceView = 'general' | 'archives' | 'projects' | 'assets' | 'knowledge' | 'evaluation' | 'intelligence'
