@@ -500,20 +500,34 @@ struct Enqueue {
 }
 
 const CRITICAL_WRITER_BURST: usize = 8;
-const CRITICAL_WRITER_CAPACITY: usize = 64;
+const INTERACTIVE_WRITER_BURST: usize = 4;
+const BACKGROUND_WRITER_BURST: usize = 2;
 
-fn is_critical_writer_requester(requester: &str) -> bool {
-    matches!(
-        requester,
-        "query-execution-heartbeat" | "retrieval-run-persist" | "query-execution-failure"
-    ) || requester.contains("lease-fencing")
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriterLane { Critical, Interactive, Background, Bulk }
+
+fn writer_lane(requester: &str) -> WriterLane {
+    if matches!(requester, "query-execution-heartbeat" | "retrieval-run-persist" | "query-execution-failure")
+        || requester.contains("lease-fencing") {
+        WriterLane::Critical
+    } else if ["bulk", "batch", "import", "rebuild", "generation", "index", "sync"]
+        .iter().any(|part| requester.contains(part)) {
+        WriterLane::Bulk
+    } else if requester.starts_with("chat-") || requester.starts_with("message-")
+        || requester.starts_with("conversation-") || requester.starts_with("user-")
+        || requester == "agent-message-publish" {
+        WriterLane::Interactive
+    } else {
+        WriterLane::Background
+    }
 }
 
 fn writer_lane_name(requester: &str) -> &'static str {
-    if is_critical_writer_requester(requester) {
-        "critical"
-    } else {
-        "standard"
+    match writer_lane(requester) {
+        WriterLane::Critical => "critical",
+        WriterLane::Interactive => "interactive",
+        WriterLane::Background => "background",
+        WriterLane::Bulk => "bulk",
     }
 }
 
@@ -521,6 +535,9 @@ fn writer_lane_name(requester: &str) -> &'static str {
 pub struct SqliteWriteQueue {
     sender: mpsc::Sender<Enqueue>,
     critical_sender: mpsc::Sender<Enqueue>,
+    interactive_sender: mpsc::Sender<Enqueue>,
+    background_sender: mpsc::Sender<Enqueue>,
+    bulk_sender: mpsc::Sender<Enqueue>,
     database_name: Arc<str>,
     pool: SqlitePool,
     write_lock: Arc<Mutex<()>>,
@@ -581,9 +598,8 @@ impl SqliteWriteQueue {
         database_name: impl Into<Arc<str>>,
         capacity: usize,
     ) -> Result<Self, sqlx::Error> {
-        // Two independently bounded lanes must each retain at least one slot.
-        // Keep the aggregate capacity equal to the configured value whenever it is >= 2.
-        let capacity = capacity.clamp(2, 4096);
+        // Four bounded lanes share one aggregate capacity.
+        let capacity = capacity.clamp(4, 4096);
         sqlx::raw_sql(
             r#"
             CREATE TABLE IF NOT EXISTS crai_write_requests (
@@ -637,10 +653,15 @@ impl SqliteWriteQueue {
             ).bind(fingerprint).bind(request_id).execute(&pool).await?;
         }
 
-        let critical_capacity = (capacity / 4).clamp(1, CRITICAL_WRITER_CAPACITY);
-        let standard_capacity = capacity.saturating_sub(critical_capacity).max(1);
-        let (sender, mut receiver) = mpsc::channel::<Enqueue>(standard_capacity);
+        let critical_capacity = (capacity / 8).max(1);
+        let interactive_capacity = (capacity / 4).max(1);
+        let background_capacity = (capacity * 3 / 8).max(1);
+        let bulk_capacity = capacity - critical_capacity - interactive_capacity - background_capacity;
         let (critical_sender, mut critical_receiver) = mpsc::channel::<Enqueue>(critical_capacity);
+        let (interactive_sender, mut interactive_receiver) = mpsc::channel::<Enqueue>(interactive_capacity);
+        let (background_sender, mut background_receiver) = mpsc::channel::<Enqueue>(background_capacity);
+        let (bulk_sender, mut bulk_receiver) = mpsc::channel::<Enqueue>(bulk_capacity);
+        let sender = background_sender.clone();
         let (shutdown_signal, mut shutdown_receiver) = watch::channel(false);
         let worker_pool = pool.clone();
         let write_lock = Arc::new(Mutex::new(()));
@@ -671,13 +692,17 @@ impl SqliteWriteQueue {
             // user write. Batch it to avoid an extra DELETE transaction per request.
             let mut writes_since_prune = 0usize;
             let mut critical_streak = 0usize;
+            let mut interactive_streak = 0usize;
+            let mut background_streak = 0usize;
             let mut shutting_down = false;
             loop {
                 let envelope = if shutting_down {
                     tokio::select! {
                         biased;
                         envelope = critical_receiver.recv(), if !critical_receiver.is_empty() => envelope,
-                        envelope = receiver.recv(), if !receiver.is_empty() => envelope,
+                        envelope = interactive_receiver.recv(), if !interactive_receiver.is_empty() => envelope,
+                        envelope = background_receiver.recv(), if !background_receiver.is_empty() => envelope,
+                        envelope = bulk_receiver.recv(), if !bulk_receiver.is_empty() => envelope,
                         else => None,
                     }
                 } else {
@@ -686,38 +711,48 @@ impl SqliteWriteQueue {
                         changed = shutdown_receiver.changed() => {
                             if changed.is_err() || *shutdown_receiver.borrow() {
                                 critical_receiver.close();
-                                receiver.close();
+                                interactive_receiver.close();
+                                background_receiver.close();
+                                bulk_receiver.close();
                                 shutting_down = true;
                             }
                             None
                         }
                         envelope = critical_receiver.recv(), if critical_streak < CRITICAL_WRITER_BURST => {
-                            if envelope.is_some() {
-                                critical_streak = critical_streak.saturating_add(1);
-                            }
+                            if envelope.is_some() { critical_streak += 1; }
                             envelope
                         }
-                        envelope = receiver.recv() => {
-                            if envelope.is_some() {
-                                critical_streak = 0;
-                            }
+                        envelope = interactive_receiver.recv(), if interactive_streak < INTERACTIVE_WRITER_BURST => {
+                            if envelope.is_some() { critical_streak = 0; interactive_streak += 1; }
+                            envelope
+                        }
+                        envelope = background_receiver.recv(), if background_streak < BACKGROUND_WRITER_BURST => {
+                            if envelope.is_some() { critical_streak = 0; interactive_streak = 0; background_streak += 1; }
+                            envelope
+                        }
+                        envelope = bulk_receiver.recv() => {
+                            if envelope.is_some() { critical_streak = 0; interactive_streak = 0; background_streak = 0; }
                             envelope
                         }
                         envelope = critical_receiver.recv() => {
-                            if envelope.is_some() {
-                                critical_streak = 1;
-                            }
+                            if envelope.is_some() { critical_streak = 1; }
+                            envelope
+                        }
+                        envelope = interactive_receiver.recv() => {
+                            if envelope.is_some() { critical_streak = 0; interactive_streak = 1; }
+                            envelope
+                        }
+                        envelope = background_receiver.recv() => {
+                            if envelope.is_some() { critical_streak = 0; interactive_streak = 0; background_streak = 1; }
                             envelope
                         }
                     }
                 };
                 let Some(envelope) = envelope else {
-                    if shutting_down && receiver.is_empty() && critical_receiver.is_empty() {
-                        break;
-                    }
-                    if !shutting_down && receiver.is_closed() && critical_receiver.is_closed() {
-                        break;
-                    }
+                    if shutting_down && critical_receiver.is_empty() && interactive_receiver.is_empty()
+                        && background_receiver.is_empty() && bulk_receiver.is_empty() { break; }
+                    if !shutting_down && critical_receiver.is_closed() && interactive_receiver.is_closed()
+                        && background_receiver.is_closed() && bulk_receiver.is_closed() { break; }
                     continue;
                 };
 
@@ -903,6 +938,9 @@ impl SqliteWriteQueue {
         Ok(Self {
             sender,
             critical_sender,
+            interactive_sender,
+            background_sender,
+            bulk_sender,
             database_name: database_name.into(),
             pool,
             write_lock,
@@ -997,8 +1035,10 @@ impl SqliteWriteQueue {
         let idle = self.pool.num_idle();
         Ok(SqliteWriterMetrics {
             database_name: self.database_name.to_string(),
-            queue_capacity: self.sender.max_capacity() + self.critical_sender.max_capacity(),
-            queue_available_slots: self.sender.capacity() + self.critical_sender.capacity(),
+            queue_capacity: self.critical_sender.max_capacity() + self.interactive_sender.max_capacity()
+                + self.background_sender.max_capacity() + self.bulk_sender.max_capacity(),
+            queue_available_slots: self.critical_sender.capacity() + self.interactive_sender.capacity()
+                + self.background_sender.capacity() + self.bulk_sender.capacity(),
             queued_requests: row.try_get("queued").map_err(|error| error.to_string())?,
             completed_requests: row
                 .try_get("completed")
@@ -1094,10 +1134,11 @@ impl SqliteWriteQueue {
             accepted: accepted_tx,
             completed: completed_tx,
         };
-        let enqueue = if is_critical_writer_requester(&requester) {
-            self.critical_sender.send(envelope)
-        } else {
-            self.sender.send(envelope)
+        let enqueue = match writer_lane(&requester) {
+            WriterLane::Critical => self.critical_sender.send(envelope),
+            WriterLane::Interactive => self.interactive_sender.send(envelope),
+            WriterLane::Background => self.background_sender.send(envelope),
+            WriterLane::Bulk => self.bulk_sender.send(envelope),
         };
         if let Some(deadline) = deadline {
             tokio::time::timeout_at(deadline, enqueue)
@@ -3384,15 +3425,14 @@ mod tests {
     }
 
     #[test]
-    fn critical_writer_lane_classifies_deadline_sensitive_operations() {
-        assert!(is_critical_writer_requester("query-execution-heartbeat"));
-        assert!(is_critical_writer_requester("retrieval-run-persist"));
-        assert!(is_critical_writer_requester("query-execution-failure"));
-        assert!(!is_critical_writer_requester("working-memory-reconcile"));
-        assert!(!is_critical_writer_requester(
-            "dag-worker-deactivate-idle-schedulers"
-        ));
-        assert!(!is_critical_writer_requester("agent-message-publish"));
+    fn writer_lanes_classify_operations_by_priority() {
+        assert_eq!(writer_lane("query-execution-heartbeat"), WriterLane::Critical);
+        assert_eq!(writer_lane("retrieval-run-persist"), WriterLane::Critical);
+        assert_eq!(writer_lane("query-execution-failure"), WriterLane::Critical);
+        assert_eq!(writer_lane("working-memory-reconcile"), WriterLane::Background);
+        assert_eq!(writer_lane("dag-worker-deactivate-idle-schedulers"), WriterLane::Background);
+        assert_eq!(writer_lane("agent-message-publish"), WriterLane::Interactive);
+        assert_eq!(writer_lane("knowledge-bulk-import"), WriterLane::Bulk);
     }
 
     #[tokio::test]
