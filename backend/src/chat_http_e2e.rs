@@ -283,8 +283,8 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
         runtime_manager: Arc::new(runtime_manager::RuntimeManager::new(
             Client::new(),
             runtime_url.clone(),
-            String::new(),
-            String::new(),
+            "mock-model".to_owned(),
+            "mock-model".to_owned(),
         )),
         client: Client::builder()
             .timeout(Duration::from_secs(30))
