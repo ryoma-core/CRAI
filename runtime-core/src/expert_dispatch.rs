@@ -76,8 +76,8 @@ pub struct ExpertDispatchSnapshot {
 /// externally, so mapping is restricted to a plan produced by this coordinator.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExpertDispatchPlan {
-    inner: ExpertCachePlan,
-    routed_experts: HashSet<ExpertId>,
+    inner: Arc<ExpertCachePlan>,
+    routed_experts: Arc<HashSet<ExpertId>>,
 }
 
 impl ExpertDispatchPlan {
@@ -115,8 +115,8 @@ impl ExpertDispatchPlan {
 struct DispatchState {
     planner: ExpertCachePlanner,
     observed_route_count: u64,
-    latest_plan: ExpertCachePlan,
-    latest_routed_experts: HashSet<ExpertId>,
+    latest_plan: Arc<ExpertCachePlan>,
+    latest_routed_experts: Arc<HashSet<ExpertId>>,
 }
 
 /// Connects actual backend-provided route decisions to residency planning and exact
@@ -146,14 +146,14 @@ impl ExpertDispatchCoordinator {
             let descriptor = reader.manifest().expert(expert)?;
             planner.register(expert, descriptor.total_bytes)?;
         }
-        let latest_plan = planner.plan();
+        let latest_plan = Arc::new(planner.plan());
         Ok(Self {
             reader,
             state: Mutex::new(DispatchState {
                 planner,
                 observed_route_count: 0,
                 latest_plan,
-                latest_routed_experts: HashSet::new(),
+                latest_routed_experts: Arc::new(HashSet::new()),
             }),
         })
     }
@@ -185,8 +185,8 @@ impl ExpertDispatchCoordinator {
         state.planner.record_access_batch(&distinct)?;
         let next_plan = state.planner.plan();
         state.observed_route_count = next_route_count;
-        state.latest_plan = next_plan;
-        state.latest_routed_experts = distinct.into_iter().collect();
+        state.latest_plan = Arc::new(next_plan);
+        state.latest_routed_experts = Arc::new(distinct.into_iter().collect());
         Ok(ExpertDispatchPlan {
             inner: state.latest_plan.clone(),
             routed_experts: state.latest_routed_experts.clone(),
@@ -199,7 +199,7 @@ impl ExpertDispatchCoordinator {
             .state
             .lock()
             .map_err(|_| ExpertDispatchError::Poisoned)?;
-        state.latest_plan = state.planner.plan();
+        state.latest_plan = Arc::new(state.planner.plan());
         Ok(ExpertDispatchPlan {
             inner: state.latest_plan.clone(),
             routed_experts: state.latest_routed_experts.clone(),

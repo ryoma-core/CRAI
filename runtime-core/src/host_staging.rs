@@ -35,11 +35,17 @@ impl From<BudgetError> for StagingError {
     }
 }
 
-/// Owns a pageable Host RAM copy and its budget reservation. The allocation remains
-/// alive while an Arc clone is retained by a transfer lease.
+/// Owns either pageable bytes or a retained file-mapped Expert tensor view.
+/// The backing allocation/mapping stays alive while a transfer lease retains this buffer.
+#[derive(Debug)]
+enum HostStagingStorage {
+    Owned(Vec<u8>),
+    Mapped(MappedExpertTensor),
+}
+
 #[derive(Debug)]
 pub struct HostStagingBuffer {
-    bytes: Vec<u8>,
+    storage: HostStagingStorage,
     _budget: BudgetLease,
 }
 
@@ -59,7 +65,7 @@ impl HostStagingBuffer {
         }
         data.resize(len, 0);
         Ok(Arc::new(Self {
-            bytes: data,
+            storage: HostStagingStorage::Owned(data),
             _budget: lease,
         }))
     }
@@ -71,20 +77,12 @@ impl HostStagingBuffer {
         if tensor.is_empty() {
             return Err(StagingError::AllocationFailed { requested_bytes: 0 });
         }
-        let bytes = tensor.len() as u64;
+        let bytes = u64::try_from(tensor.len()).map_err(|_| StagingError::SizeOverflow)?;
         let lease = budget.reserve(BudgetKind::HostRam, bytes)?;
-        let mut data = Vec::new();
-        if data.try_reserve_exact(tensor.len()).is_err() {
-            drop(lease);
-            return Err(StagingError::AllocationFailed {
-                requested_bytes: tensor.len(),
-            });
-        }
-        // Extend directly from the mapped tensor. Unlike allocate()+copy_from_slice(),
-        // this avoids zero-filling the entire staging region before overwriting it.
-        data.extend_from_slice(tensor.as_bytes());
+        // Retain the original memory-mapped view. Copying it into a second Vec
+        // doubles host-memory traffic and creates another full-size allocation.
         Ok(Arc::new(Self {
-            bytes: data,
+            storage: HostStagingStorage::Mapped(tensor.clone()),
             _budget: lease,
         }))
     }
@@ -97,19 +95,22 @@ impl HostStagingBuffer {
     ) -> Result<TransferLease, TransferError> {
         transfers.begin(
             TransferDirection::HostToDevice,
-            buffer.bytes.len() as u64,
+            buffer.len() as u64,
             buffer,
         )
     }
 
     pub fn as_bytes(&self) -> &[u8] {
-        &self.bytes
+        match &self.storage {
+            HostStagingStorage::Owned(bytes) => bytes,
+            HostStagingStorage::Mapped(tensor) => tensor.as_bytes(),
+        }
     }
     pub fn len(&self) -> usize {
-        self.bytes.len()
+        self.as_bytes().len()
     }
     pub fn is_empty(&self) -> bool {
-        self.bytes.is_empty()
+        self.as_bytes().is_empty()
     }
 }
 

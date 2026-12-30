@@ -344,7 +344,8 @@ pub trait InferenceBackend: Send + Sync {
 
     /// Executes a dynamically assembled group of independent requests.
     /// Backends with native batching should override this method. The compatibility
-    /// default preserves correctness but executes requests serially.
+    /// fallback deliberately executes requests serially: it must not assume that an
+    /// arbitrary single-request adapter is re-entrant or safe for concurrent access.
     fn generate_batch<'a>(
         &'a self,
         requests: Vec<BatchGenerationRequest>,
@@ -430,6 +431,20 @@ pub trait InferenceBackend: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cancellation_waiter_observes_notification_without_timer_polling() {
+        use std::future::Future;
+        use std::task::{Context, Poll, Waker};
+
+        let flag = CancellationFlag::default();
+        let waiter = flag.clone();
+        let mut waiting = Box::pin(waiter.cancelled());
+        let mut context = Context::from_waker(Waker::noop());
+        assert!(matches!(waiting.as_mut().poll(&mut context), Poll::Pending));
+        flag.cancel();
+        assert!(matches!(waiting.as_mut().poll(&mut context), Poll::Ready(())));
+    }
+
     #[test]
     fn cancellation_is_shared_between_clones() {
         let flag = CancellationFlag::default();

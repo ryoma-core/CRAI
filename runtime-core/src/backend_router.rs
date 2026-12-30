@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::{Arc, RwLock},
 };
 
@@ -130,59 +130,84 @@ impl InferenceBackend for BackendRouter {
         sink: &'a dyn BatchTokenSink,
     ) -> BackendFuture<'a, Vec<BatchGenerationResult>> {
         Box::pin(async move {
-            let mut results = Vec::with_capacity(requests.len());
+            // Preserve input order while grouping requests by the exact backend
+            // instance. Native adapters can now receive their whole model batch.
+            let mut request_order = Vec::with_capacity(requests.len());
+            let mut seen_ids = HashSet::with_capacity(requests.len());
+            let mut groups: Vec<(Arc<dyn InferenceBackend>, Vec<BatchGenerationRequest>)> =
+                Vec::new();
+
             for item in requests {
-                let backend = self.backend_for_model(&item.model_id);
                 let request_id = item.request.request_id.clone();
-                struct RoutedSink<'a> {
-                    request_id: &'a str,
-                    downstream: &'a dyn BatchTokenSink,
+                if !seen_ids.insert(request_id.clone()) {
+                    return Err(BackendError::new(format!(
+                        "duplicate request ID in routed batch: {request_id}"
+                    )));
                 }
-                impl BatchTokenSink for RoutedSink<'_> {
-                    fn push(
-                        &self,
-                        _request_id: &str,
-                        event: crate::backend::GenerationEvent,
-                    ) -> Result<(), BackendError> {
-                        self.downstream.push(self.request_id, event)
-                    }
+                request_order.push(request_id);
+                let backend = self.backend_for_model(&item.model_id);
+                if let Some((_, grouped)) = groups
+                    .iter_mut()
+                    .find(|(candidate, _)| Arc::ptr_eq(candidate, &backend))
+                {
+                    grouped.push(item);
+                } else {
+                    groups.push((backend, vec![item]));
                 }
-                let bridge = RoutedSink {
-                    request_id: &request_id,
+            }
+
+            let mut results_by_id = HashMap::with_capacity(request_order.len());
+            for (backend, grouped_requests) in groups {
+                let expected_ids: Vec<_> = grouped_requests
+                    .iter()
+                    .map(|item| item.request.request_id.clone())
+                    .collect();
+                let routed_sink = RoutedBatchSink {
+                    request_ids: expected_ids.iter().cloned().collect(),
                     downstream: sink,
                 };
-                let result = match item.context {
-                    Some(context) => {
-                        backend
-                            .generate_with_context_for_model(
-                                &item.model_id,
-                                item.request,
-                                context,
-                                item.cancellation,
-                                &mut BatchTokenBridge {
-                                    request_id: &request_id,
-                                    sink: &bridge,
-                                },
-                            )
-                            .await
+                let group_results = backend
+                    .generate_batch(grouped_requests, &routed_sink)
+                    .await?;
+                let mut group_results_by_id = HashMap::with_capacity(group_results.len());
+                for result in group_results {
+                    if !routed_sink.request_ids.contains(&result.request_id) {
+                        return Err(BackendError::new(format!(
+                            "backend returned a result for unknown request ID: {}",
+                            result.request_id
+                        )));
                     }
-                    None => {
-                        backend
-                            .generate_for_model(
-                                &item.model_id,
-                                item.request,
-                                item.cancellation,
-                                &mut BatchTokenBridge {
-                                    request_id: &request_id,
-                                    sink: &bridge,
-                                },
-                            )
-                            .await
+                    if group_results_by_id
+                        .insert(result.request_id.clone(), result.result)
+                        .is_some()
+                    {
+                        return Err(BackendError::new(format!(
+                            "backend returned duplicate result for request ID: {}",
+                            result.request_id
+                        )));
                     }
-                };
-                results.push(BatchGenerationResult { request_id, result });
+                }
+                for request_id in expected_ids {
+                    let result = group_results_by_id.remove(&request_id).unwrap_or_else(|| {
+                        Err(BackendError::new(format!(
+                            "backend batch omitted result for request '{request_id}'"
+                        )))
+                    });
+                    results_by_id.insert(request_id, result);
+                }
             }
-            Ok(results)
+
+            Ok(request_order
+                .into_iter()
+                .map(|request_id| BatchGenerationResult {
+                    result: results_by_id.remove(&request_id).unwrap_or_else(|| {
+                        Err(BackendError::new(format!(
+                            "router lost result for request '{request_id}'"
+                        )))
+                    }),
+                    request_id,
+                })
+                .collect())
         })
     }
 
@@ -204,6 +229,25 @@ impl InferenceBackend for BackendRouter {
     }
 }
 
+struct RoutedBatchSink<'a> {
+    request_ids: HashSet<String>,
+    downstream: &'a dyn BatchTokenSink,
+}
+impl BatchTokenSink for RoutedBatchSink<'_> {
+    fn push(
+        &self,
+        request_id: &str,
+        event: crate::backend::GenerationEvent,
+    ) -> Result<(), BackendError> {
+        if !self.request_ids.contains(request_id) {
+            return Err(BackendError::new(format!(
+                "backend emitted an event for unknown batch request ID: {request_id}"
+            )));
+        }
+        self.downstream.push(request_id, event)
+    }
+}
+
 struct BatchTokenBridge<'a> {
     request_id: &'a str,
     sink: &'a dyn BatchTokenSink,
@@ -222,7 +266,12 @@ mod tests {
         BatchGenerationRequest, BatchGenerationResult, BatchTokenSink, CancellationFlag,
         ExecutionStats, GenerationRequest, ModelSpec, TokenSink,
     };
-    use std::time::Duration;
+    use std::{
+        future::Future,
+        sync::atomic::{AtomicUsize, Ordering},
+        task::{Context, Poll, Waker},
+        time::Duration,
+    };
 
     struct TestBackend {
         kind: BackendKind,
@@ -268,6 +317,121 @@ mod tests {
         ) -> BackendFuture<'a, Option<BackendKvCacheSnapshot>> {
             Box::pin(async { Ok(None) })
         }
+    }
+
+    struct BatchSpyBackend {
+        batch_calls: Arc<AtomicUsize>,
+        single_calls: Arc<AtomicUsize>,
+    }
+    impl InferenceBackend for BatchSpyBackend {
+        fn kind(&self) -> BackendKind { BackendKind::Custom }
+        fn capabilities(&self) -> BackendCapabilities { BackendCapabilities::default() }
+        fn load<'a>(&'a self, _model: &'a ModelSpec) -> BackendFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn unload<'a>(&'a self, _model_id: &'a str) -> BackendFuture<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn generate<'a>(
+            &'a self,
+            _request: GenerationRequest,
+            _cancellation: CancellationFlag,
+            sink: &'a mut dyn TokenSink,
+        ) -> BackendFuture<'a, ExecutionStats> {
+            self.single_calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                sink.push(crate::backend::GenerationEvent::Finished)?;
+                Ok(ExecutionStats::default())
+            })
+        }
+        fn generate_batch<'a>(
+            &'a self,
+            requests: Vec<BatchGenerationRequest>,
+            sink: &'a dyn BatchTokenSink,
+        ) -> BackendFuture<'a, Vec<BatchGenerationResult>> {
+            self.batch_calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move {
+                let mut results = Vec::with_capacity(requests.len());
+                for item in requests {
+                    let request_id = item.request.request_id.clone();
+                    sink.push(&request_id, crate::backend::GenerationEvent::Token("batch".into()))?;
+                    results.push(BatchGenerationResult {
+                        request_id,
+                        result: Ok(ExecutionStats::default()),
+                    });
+                }
+                Ok(results)
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct EventCollector;
+    impl BatchTokenSink for EventCollector {
+        fn push(
+            &self,
+            _request_id: &str,
+            _event: crate::backend::GenerationEvent,
+        ) -> Result<(), BackendError> {
+            Ok(())
+        }
+    }
+
+    fn block_on_ready<F: Future>(future: F) -> F::Output {
+        let mut future = Box::pin(future);
+        let mut context = Context::from_waker(Waker::noop());
+        loop {
+            match future.as_mut().poll(&mut context) {
+                Poll::Ready(value) => return value,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    #[test]
+    fn router_delegates_grouped_requests_to_native_backend_batch() {
+        let batch_calls = Arc::new(AtomicUsize::new(0));
+        let single_calls = Arc::new(AtomicUsize::new(0));
+        let backend: Arc<dyn InferenceBackend> = Arc::new(BatchSpyBackend {
+            batch_calls: batch_calls.clone(),
+            single_calls: single_calls.clone(),
+        });
+        let router = BackendRouter::new(backend.clone());
+        router.register_model_backend("model-a", backend.clone()).unwrap();
+        router.register_model_backend("model-b", backend).unwrap();
+
+        let make_request = |model_id: &str, request_id: &str| BatchGenerationRequest {
+            model_id: model_id.into(),
+            request: GenerationRequest {
+                request_id: request_id.into(),
+                prompt: "test".into(),
+                messages: Vec::new(),
+                extra_json: "{}".into(),
+                max_new_tokens: 1,
+                temperature: 0.0,
+            },
+            cancellation: CancellationFlag::default(),
+            phase: crate::batching::WorkPhase::Prefill,
+            token_budget: 1,
+            context: None,
+        };
+        let sink = EventCollector;
+        let results = block_on_ready(router.generate_batch(
+            vec![
+                make_request("model-b", "second"),
+                make_request("model-a", "first"),
+            ],
+            &sink,
+        ))
+        .unwrap();
+
+        assert_eq!(batch_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(single_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            results.iter().map(|item| item.request_id.as_str()).collect::<Vec<_>>(),
+            vec!["second", "first"]
+        );
+        assert!(results.iter().all(|item| item.result.is_ok()));
     }
 
     #[test]

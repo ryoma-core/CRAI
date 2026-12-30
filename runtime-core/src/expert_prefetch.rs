@@ -119,6 +119,15 @@ impl PartialOrd for QueueEntry {
     }
 }
 
+fn compact_queue_if_needed(state: &mut State) {
+    // Priority promotion and cancellation leave obsolete heap nodes behind.
+    // Keep lazy cleanup cheap, but bound churn from repeated enqueue/cancel cycles.
+    let threshold = state.queued.len().saturating_mul(2).saturating_add(32);
+    if state.queue.len() > threshold {
+        state.queue = state.queued.values().copied().collect();
+    }
+}
+
 #[derive(Default)]
 struct State {
     next_id: u64,
@@ -195,6 +204,7 @@ impl ExpertPrefetchScheduler {
             };
             state.queued.insert(expert, replacement);
             state.queue.push(replacement);
+            compact_queue_if_needed(&mut state);
             return Ok(existing.request.id);
         }
         if state.queued.len() >= self.config.max_queued_items {
@@ -236,6 +246,7 @@ impl ExpertPrefetchScheduler {
         state.queued_bytes = next_bytes;
         state.queued.insert(expert, entry);
         state.queue.push(entry);
+        compact_queue_if_needed(&mut state);
         Ok(id)
     }
 
@@ -305,6 +316,7 @@ impl ExpertPrefetchScheduler {
                 state
                     .in_flight_experts
                     .insert(candidate.request.expert, candidate.request.id);
+                compact_queue_if_needed(&mut state);
                 return Ok(Some(PrefetchLease {
                     scheduler: self.clone(),
                     request: candidate.request,
@@ -320,6 +332,7 @@ impl ExpertPrefetchScheduler {
             state
                 .in_flight_experts
                 .insert(entry.request.expert, entry.request.id);
+            compact_queue_if_needed(&mut state);
             return Ok(Some(PrefetchLease {
                 scheduler: self.clone(),
                 request: entry.request,
@@ -336,6 +349,7 @@ impl ExpertPrefetchScheduler {
         state.queued_bytes = state
             .queued_bytes
             .saturating_sub(entry.request.estimated_bytes);
+        compact_queue_if_needed(&mut state);
         Ok(true)
     }
 
@@ -522,6 +536,21 @@ mod tests {
 
     fn first_id() -> ExpertId {
         ExpertId::new(1, 7)
+    }
+
+    #[test]
+    fn repeated_enqueue_cancel_cycles_keep_heap_tombstones_bounded() {
+        let s = scheduler();
+        for index in 0..1_000 {
+            let expert = ExpertId::new(9, index);
+            s.enqueue(expert, 8, PrefetchPriority::Predicted).unwrap();
+            assert!(s.cancel_queued(expert).unwrap());
+        }
+        let state = s.state.lock().unwrap();
+        assert!(state.queue.len() <= 32);
+        assert_eq!(state.queued.len(), 0);
+        drop(state);
+        assert!(s.take_next().unwrap().is_none());
     }
 
     #[test]

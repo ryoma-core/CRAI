@@ -1,6 +1,9 @@
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
 };
 
 use crate::{
@@ -43,7 +46,17 @@ struct InFlightRequest {
     model_id: String,
     request_id: String,
     cancellation: CancellationFlag,
-    phase: WorkPhase,
+    decode_started: Arc<AtomicBool>,
+}
+
+impl InFlightRequest {
+    fn phase(&self) -> WorkPhase {
+        if self.decode_started.load(Ordering::Acquire) {
+            WorkPhase::Decode
+        } else {
+            WorkPhase::Prefill
+        }
+    }
 }
 
 #[derive(Default)]
@@ -174,8 +187,7 @@ pub struct RuntimeSnapshot {
 }
 
 struct RuntimeBatchPhaseSink<'a> {
-    state: Arc<Mutex<RuntimeState>>,
-    request_tickets: HashMap<String, RequestTicket>,
+    decode_flags: HashMap<String, Arc<AtomicBool>>,
     downstream: &'a dyn BatchTokenSink,
 }
 
@@ -185,14 +197,8 @@ impl BatchTokenSink for RuntimeBatchPhaseSink<'_> {
             event,
             GenerationEvent::Token(_) | GenerationEvent::OpenAiChunk(_)
         ) {
-            if let Some(ticket) = self.request_tickets.get(request_id) {
-                let mut state = self
-                    .state
-                    .lock()
-                    .unwrap_or_else(|poison| poison.into_inner());
-                if let Some(request) = state.in_flight.get_mut(ticket) {
-                    request.phase = WorkPhase::Decode;
-                }
+            if let Some(decode_started) = self.decode_flags.get(request_id) {
+                decode_started.store(true, Ordering::Release);
             }
         }
         self.downstream.push(request_id, event)
@@ -1006,7 +1012,7 @@ impl RuntimeCore {
                 .in_flight
                 .iter()
                 .filter(|(_, request)| {
-                    request.model_id == model_id && request.phase == WorkPhase::Decode
+                    request.model_id == model_id && request.phase() == WorkPhase::Decode
                 })
                 .map(|(ticket, request)| BatchCandidate {
                     request_id: request.request_id.clone(),
@@ -1037,7 +1043,7 @@ impl RuntimeCore {
 
         let mut dispatch = Vec::with_capacity(assignments.len());
         let mut guards = Vec::with_capacity(assignments.len());
-        let mut request_tickets = HashMap::with_capacity(assignments.len());
+        let mut decode_flags = HashMap::with_capacity(assignments.len());
         let mut session_guards = HashMap::new();
         let mut scheduled_by_id = HashMap::new();
         {
@@ -1078,14 +1084,15 @@ impl RuntimeCore {
                     None
                 };
                 let cancellation = CancellationFlag::default();
-                request_tickets.insert(queued.request.request_id.clone(), scheduled.ticket);
+                let decode_started = Arc::new(AtomicBool::new(false));
+                decode_flags.insert(queued.request.request_id.clone(), decode_started.clone());
                 state.in_flight.insert(
                     scheduled.ticket,
                     InFlightRequest {
                         model_id: queued.model_id.clone(),
                         request_id: queued.request.request_id.clone(),
                         cancellation: cancellation.clone(),
-                        phase: WorkPhase::Prefill,
+                        decode_started,
                     },
                 );
                 guards.push(InFlightGuard {
@@ -1115,8 +1122,7 @@ impl RuntimeCore {
         }
 
         let phase_sink = RuntimeBatchPhaseSink {
-            state: self.gate.clone(),
-            request_tickets,
+            decode_flags,
             downstream: sink,
         };
         let backend_results = self.backend.generate_batch(dispatch, &phase_sink).await;
@@ -1260,7 +1266,7 @@ impl RuntimeCore {
                     model_id: queued.model_id.clone(),
                     request_id: queued.request.request_id.clone(),
                     cancellation: cancellation.clone(),
-                    phase: WorkPhase::Prefill,
+                    decode_started: Arc::new(AtomicBool::new(false)),
                 },
             );
             (scheduled, queued, cancellation, slot_lease)
@@ -1785,7 +1791,7 @@ mod tests {
             assert!(state
                 .in_flight
                 .values()
-                .all(|request| request.phase == WorkPhase::Decode));
+                .all(|request| request.phase() == WorkPhase::Decode));
         }
         assert!(block_on(runtime.run_batch(&sink)).unwrap().is_empty());
         assert!(runtime.cancel(first).unwrap());
@@ -1812,6 +1818,7 @@ mod tests {
             )
             .unwrap();
         let cancellation = CancellationFlag::default();
+        let decode_started = Arc::new(AtomicBool::new(false));
         runtime
             .gate
             .lock()
@@ -1823,14 +1830,13 @@ mod tests {
                     model_id: "test-model".into(),
                     request_id: "phase-transition".into(),
                     cancellation,
-                    phase: WorkPhase::Prefill,
+                    decode_started: decode_started.clone(),
                 },
             );
 
         let downstream = BatchEventCapture::default();
         let sink = RuntimeBatchPhaseSink {
-            state: runtime.gate.clone(),
-            request_tickets: HashMap::from([("phase-transition".to_owned(), ticket)]),
+            decode_flags: HashMap::from([("phase-transition".to_owned(), decode_started)]),
             downstream: &downstream,
         };
         // llama.cpp preserves OpenAI SSE payloads as OpenAiChunk events.
@@ -1847,7 +1853,7 @@ mod tests {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         assert_eq!(
-            state.in_flight.get(&ticket).unwrap().phase,
+            state.in_flight.get(&ticket).unwrap().phase(),
             WorkPhase::Decode
         );
         drop(state);
@@ -1903,7 +1909,7 @@ mod tests {
             assert!(state
                 .in_flight
                 .values()
-                .all(|request| request.phase == WorkPhase::Decode));
+                .all(|request| request.phase() == WorkPhase::Decode));
         }
 
         for id in ["new-prefill-a", "new-prefill-b"] {
