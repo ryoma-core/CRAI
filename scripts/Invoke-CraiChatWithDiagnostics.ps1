@@ -38,7 +38,33 @@ $job = Start-Job -ArgumentList $BaseUrl, $body, $TimeoutSeconds -ScriptBlock {
         $result = Invoke-RestMethod -Method Post -Uri "$Url/api/chat" -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($JsonBody)) -TimeoutSec $Timeout
         [pscustomobject]@{ ok=$true; result=$result; error=$null }
     } catch {
-        [pscustomobject]@{ ok=$false; result=$null; error=$_.Exception.Message }
+        $message = $_.Exception.Message
+        $statusCode = $null
+        $statusDescription = $null
+        $responseBody = $null
+        $response = $_.Exception.Response
+        if ($null -ne $response) {
+            try {
+                $statusCode = [int]$response.StatusCode
+                $statusDescription = [string]$response.StatusDescription
+                $responseStream = $response.GetResponseStream()
+                if ($null -ne $responseStream) {
+                    $streamReader = [IO.StreamReader]::new($responseStream)
+                    try { $responseBody = $streamReader.ReadToEnd() }
+                    finally { $streamReader.Dispose() }
+                }
+            } catch {
+                $responseBody = "Unable to read HTTP error response: $($_.Exception.Message)"
+            }
+        }
+        [pscustomobject]@{
+            ok=$false
+            result=$null
+            error=$message
+            status_code=$statusCode
+            status_description=$statusDescription
+            response_body=$responseBody
+        }
     }
 }
 $captured = [Collections.Generic.List[string]]::new()
@@ -108,10 +134,10 @@ foreach ($logPath in $logPaths) {
     }
 }
 
-$answer=$null; $requestError=$null; $parentId=$null
+$answer=$null; $requestError=$null; $parentId=$null; $httpStatusCode=$null; $httpStatusDescription=$null; $httpResponseBody=$null
 if ($finished -and $null -ne $jobResult) {
     if ($jobResult.ok) { $answer=$jobResult.result; $parentId=$answer.crai_parent_execution_id }
-    else {$requestError=$jobResult.error}
+    else {$requestError=$jobResult.error; $httpStatusCode=$jobResult.status_code; $httpStatusDescription=$jobResult.status_description; $httpResponseBody=$jobResult.response_body}
 } elseif (-not $finished) {$requestError="Timed out after $TimeoutSeconds seconds; backend may still complete the request."}
 else {$requestError='No response object returned from the chat job.'}
 
@@ -134,6 +160,9 @@ $report=[ordered]@{
     parent_execution_id=$parentId
     success=($null -ne $answer)
     error=$requestError
+    http_status_code=$httpStatusCode
+    http_status_description=$httpStatusDescription
+    http_response_body=$httpResponseBody
     question=$Question
     ann_status=$ann
     elasticsearch_vector_status=$es
@@ -141,7 +170,7 @@ $report=[ordered]@{
     note='Request sent to the same POST /api/chat endpoint used by CRAI Web; logs captured incrementally during execution.'
 }
 $report | ConvertTo-Json -Depth 30 | Set-Content (Join-Path $bundle 'diagnostics.json') -Encoding UTF8
-@('CRAI Chat Diagnostics',"Started: $($startedAt.ToString('o'))","Finished: $($ended.ToString('o'))","Success: $($null -ne $answer)","Parent execution ID: $parentId","Error: $requestError","Captured log lines: $($captured.Count)",'','Files:',(Get-ChildItem $bundle -File | ForEach-Object {" - $($_.Name)"})) | Set-Content (Join-Path $bundle 'README.txt') -Encoding UTF8
+@('CRAI Chat Diagnostics',"Started: $($startedAt.ToString('o'))","Finished: $($ended.ToString('o'))","Success: $($null -ne $answer)","Parent execution ID: $parentId","Error: $requestError","HTTP status: $httpStatusCode $httpStatusDescription","HTTP response body: $httpResponseBody","Captured log lines: $($captured.Count)",'','Files:',(Get-ChildItem $bundle -File | ForEach-Object {" - $($_.Name)"})) | Set-Content (Join-Path $bundle 'README.txt') -Encoding UTF8
 Write-Progress -Activity 'CRAI Chat request' -Completed
 if ($null -ne $answer) {Write-Host "Chat completed. Parent execution: $parentId" -ForegroundColor Green}
 else {Write-Warning $requestError}
