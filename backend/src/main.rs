@@ -10996,6 +10996,19 @@ async fn chat(
     }
     let url = format!("{chat_runtime_url}/v1/chat/completions");
     let llm_request_started = std::time::Instant::now();
+    let chat_request_id = Uuid::new_v4().to_string();
+    let prompt_message_count = payload.get("messages").and_then(Value::as_array).map_or(0, Vec::len);
+    let prompt_bytes = serde_json::to_vec(&payload).map_or(0, |bytes| bytes.len());
+    let prompt_tokens = context_budget.get("prompt_tokens_estimated").cloned().unwrap_or(Value::Null);
+    let effective_max_tokens = payload.get("max_tokens").cloned().unwrap_or(Value::Null);
+    let runtime_model = payload.get("model").and_then(Value::as_str).unwrap_or("runtime-default");
+    eprintln!(
+        "CRAI Chat completion request: request_id={}, parent_execution_id={}, endpoint={}, model={}, stream={}, messages={}, payload_bytes={}, prompt_tokens={}, max_tokens={}, context_budget_ms={:.1}",
+        chat_request_id, parent_execution_id, url, runtime_model,
+        payload.get("stream").and_then(Value::as_bool).unwrap_or(false),
+        prompt_message_count, prompt_bytes, prompt_tokens, effective_max_tokens,
+        chat_trace_context_budget_ms
+    );
 
     // Local inference duration is model- and prompt-dependent. Use the dedicated
     // no-total-timeout client so healthy long generations are never cut off by
@@ -11029,7 +11042,10 @@ async fn chat(
             let details = format!(
                 "kind={transport_kind}; endpoint={endpoint}; elapsed_ms={elapsed_ms}; source={error}"
             );
-            eprintln!("CRAI Runtime transport failure: {details}");
+            eprintln!(
+                "CRAI Chat completion failed: request_id={}, stage=runtime_transport, parent_execution_id={}, endpoint={}, model={}, elapsed_ms={}, kind={}, error={}",
+                chat_request_id, parent_execution_id, endpoint, runtime_model, elapsed_ms, transport_kind, error
+            );
             let lifecycle_event = hook_system::dispatch_engine_event(
                 &parent_execution_id,
                 "generation_failed",
@@ -11056,6 +11072,11 @@ async fn chat(
         })?;
 
     let status = response.status();
+    eprintln!(
+        "CRAI Chat completion response headers: request_id={}, status={}, elapsed_ms={}, content_length={:?}, content_type={:?}",
+        chat_request_id, status.as_u16(), llm_request_started.elapsed().as_millis(),
+        response.content_length(), response.headers().get(header::CONTENT_TYPE)
+    );
 
     // Streaming is explicitly opt-in. The existing non-streaming response
     // contract remains unchanged for all callers that omit stream=true.
@@ -11174,10 +11195,8 @@ async fn chat(
     let response_text = response.text().await.map_err(|error| {
         let elapsed_ms = llm_request_started.elapsed().as_millis();
         eprintln!(
-            "CRAI Runtime response body read failed: status={}, elapsed_ms={}, error={}",
-            status.as_u16(),
-            elapsed_ms,
-            error
+            "CRAI Chat completion failed: request_id={}, stage=runtime_response_read, parent_execution_id={}, status={}, elapsed_ms={}, error={}",
+            chat_request_id, parent_execution_id, status.as_u16(), elapsed_ms, error
         );
         let lifecycle_event = hook_system::dispatch_engine_event(
             &parent_execution_id,
@@ -11220,11 +11239,8 @@ async fn chat(
         let elapsed_ms = llm_request_started.elapsed().as_millis();
         let details = response_text.chars().take(4096).collect::<String>();
         eprintln!(
-            "CRAI Runtime HTTP failure: status={}, endpoint={}, elapsed_ms={}, response_body={}",
-            status.as_u16(),
-            url,
-            elapsed_ms,
-            details
+            "CRAI Chat completion failed: request_id={}, stage=runtime_http, parent_execution_id={}, status={}, endpoint={}, elapsed_ms={}, response_body_bytes={}, response_body={}",
+            chat_request_id, parent_execution_id, status.as_u16(), url, elapsed_ms, response_text.len(), details
         );
         let lifecycle_event = hook_system::dispatch_engine_event(
             &parent_execution_id,
@@ -11249,14 +11265,16 @@ async fn chat(
         ));
     }
 
+    eprintln!(
+        "CRAI Chat completion body received: request_id={}, status={}, elapsed_ms={}, body_bytes={}",
+        chat_request_id, status.as_u16(), llm_request_started.elapsed().as_millis(), response_text.len()
+    );
     let mut body: Value = serde_json::from_str(&response_text).map_err(|error| {
         let elapsed_ms = llm_request_started.elapsed().as_millis();
         eprintln!(
-            "CRAI Runtime response decode failure: status={}, elapsed_ms={}, error={}, body_prefix={}",
-            status.as_u16(),
-            elapsed_ms,
-            error,
-            response_text.chars().take(1024).collect::<String>()
+            "CRAI Chat completion failed: request_id={}, stage=runtime_response_decode, parent_execution_id={}, status={}, elapsed_ms={}, body_bytes={}, error={}, body_prefix={}",
+            chat_request_id, parent_execution_id, status.as_u16(), elapsed_ms, response_text.len(),
+            error, response_text.chars().take(2048).collect::<String>()
         );
         let lifecycle_event = hook_system::dispatch_engine_event(
             &parent_execution_id,
@@ -11290,6 +11308,15 @@ async fn chat(
     const MAX_CONTINUATION_REQUEST_DURATION: Duration = Duration::from_secs(240);
     let mut continuation_rounds = 0_u32;
     let mut continuation_stop_reason = "not_required".to_string();
+    eprintln!(
+        "CRAI Chat completion decoded: request_id={}, choices={}, finish_reason={}, content_present={}, usage_present={}, elapsed_ms={}",
+        chat_request_id,
+        body.get("choices").and_then(Value::as_array).map_or(0, Vec::len),
+        body.pointer("/choices/0/finish_reason").and_then(Value::as_str).unwrap_or("missing"),
+        body.pointer("/choices/0/message/content").and_then(Value::as_str).is_some(),
+        body.get("usage").is_some(),
+        llm_request_started.elapsed().as_millis()
+    );
     let mut accumulated_content = body
         .pointer("/choices/0/message/content")
         .and_then(Value::as_str)
