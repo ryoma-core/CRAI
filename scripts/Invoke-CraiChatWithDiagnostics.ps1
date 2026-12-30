@@ -48,6 +48,8 @@ $finished = $false
 $jobResult = $null
 Write-Host "Sending one question to $BaseUrl/api/chat" -ForegroundColor Cyan
 Write-Host "Capturing new Backend log lines into $bundle"
+Write-Host "Live progress is enabled; matching Backend log lines will appear below." -ForegroundColor Yellow
+$lastProgressAt = Get-Date
 try {
     while ((Get-Date) -lt $deadline) {
         foreach ($logPath in $logPaths) {
@@ -62,7 +64,7 @@ try {
                 $newText=$reader.ReadToEnd()
                 $offsets[$logPath]=$stream.Position
                 foreach ($line in ($newText -split '[\r\n]+' | Where-Object { $_ -match $pattern })) {
-                    if ($captured.Count -lt 10000) { $captured.Add("[$([IO.Path]::GetFileName($logPath))] $line") }
+                    if ($captured.Count -lt 10000) { $formatted = "[$([IO.Path]::GetFileName($logPath))] $line"; $captured.Add($formatted); Write-Host $formatted -ForegroundColor DarkGray }
                 }
             } finally {
                 if ($null -ne $reader) {$reader.Dispose()}
@@ -73,6 +75,12 @@ try {
             $finished=$true
             $jobResult=Receive-Job -Job $job -ErrorAction SilentlyContinue | Select-Object -Last 1
             break
+        }
+        if (((Get-Date) - $lastProgressAt).TotalSeconds -ge 10) {
+            $elapsed = [math]::Round(((Get-Date) - $startedAt).TotalSeconds, 0)
+            Write-Progress -Activity 'CRAI Chat request' -Status "Waiting for Backend: ${elapsed}s elapsed, $($captured.Count) matching log lines" -PercentComplete ($elapsed % 100)
+            Write-Host "[CRAI] Still waiting: elapsed=${elapsed}s, captured_logs=$($captured.Count), job=$($job.State)" -ForegroundColor Cyan
+            $lastProgressAt = Get-Date
         }
         Start-Sleep -Seconds $PollIntervalSeconds
     }
@@ -92,7 +100,7 @@ foreach ($logPath in $logPaths) {
         $reader=[IO.StreamReader]::new($stream,[Text.Encoding]::UTF8,$true,4096,$true)
         $newText=$reader.ReadToEnd()
         foreach ($line in ($newText -split '[\r\n]+' | Where-Object { $_ -match $pattern })) {
-            if ($captured.Count -lt 10000) { $captured.Add("[$([IO.Path]::GetFileName($logPath))] $line") }
+            if ($captured.Count -lt 10000) { $formatted = "[$([IO.Path]::GetFileName($logPath))] $line"; $captured.Add($formatted); Write-Host $formatted -ForegroundColor DarkGray }
         }
     } finally {
         if ($null -ne $reader) {$reader.Dispose()}
@@ -134,6 +142,7 @@ $report=[ordered]@{
 }
 $report | ConvertTo-Json -Depth 30 | Set-Content (Join-Path $bundle 'diagnostics.json') -Encoding UTF8
 @('CRAI Chat Diagnostics',"Started: $($startedAt.ToString('o'))","Finished: $($ended.ToString('o'))","Success: $($null -ne $answer)","Parent execution ID: $parentId","Error: $requestError","Captured log lines: $($captured.Count)",'','Files:',(Get-ChildItem $bundle -File | ForEach-Object {" - $($_.Name)"})) | Set-Content (Join-Path $bundle 'README.txt') -Encoding UTF8
+Write-Progress -Activity 'CRAI Chat request' -Completed
 if ($null -ne $answer) {Write-Host "Chat completed. Parent execution: $parentId" -ForegroundColor Green}
 else {Write-Warning $requestError}
 Write-Host "Diagnostics bundle: $bundle"
