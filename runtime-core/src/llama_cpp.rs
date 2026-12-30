@@ -101,6 +101,12 @@ impl LlamaCppHttpBackend {
     }
 }
 
+async fn wait_for_cancellation(cancellation: &crate::backend::CancellationFlag) {
+    while !cancellation.is_cancelled() {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
 impl InferenceBackend for LlamaCppHttpBackend {
     fn kind(&self) -> BackendKind { BackendKind::LlamaCpp }
 
@@ -144,10 +150,20 @@ impl InferenceBackend for LlamaCppHttpBackend {
             }
             let body = self.request_body(&request)?;
             let started = Instant::now();
-            let response = self.client
-                .post(format!("{}/v1/chat/completions", self.base_url))
-                .json(&body).send().await
-                .map_err(|error| BackendError::new(format!("llama.cpp completion request failed: {error}")))?;
+            // Cancellation must also cover connection establishment and response
+            // headers. Checking only while consuming the body leaves queued or
+            // stalled HTTP handshakes alive after a client disconnect.
+            let response = tokio::select! {
+                biased;
+                _ = wait_for_cancellation(&cancellation) => {
+                    return Err(BackendError::new("generation cancelled while waiting for llama.cpp response headers"));
+                }
+                result = self.client
+                    .post(format!("{}/v1/chat/completions", self.base_url))
+                    .json(&body)
+                    .send() => result
+                    .map_err(|error| BackendError::new(format!("llama.cpp completion request failed: {error}")))?,
+            };
             if !response.status().is_success() {
                 let status = response.status();
                 let detail = response.text().await.unwrap_or_default();
