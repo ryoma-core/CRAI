@@ -223,7 +223,7 @@ async fn runtime_core_chat_completion(
     request_id: String,
     class: RuntimeRequestClass,
 ) -> Result<(Value, crazy_ai_runtime_core::ExecutionStats), String> {
-    let request = runtime_generation_request_from_payload(payload, request_id)?;
+    let request = runtime_generation_request_from_payload(payload, request_id.clone())?;
     let ticket = core
         .submit(model_id.to_owned(), request, class)
         .map_err(|error| format!("RuntimeCore submit failed: {error}"))?;
