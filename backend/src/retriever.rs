@@ -1,6 +1,6 @@
 use crate::{
     bm25::SearchResult, disk_bm25::DiskBm25Index, embedding::EmbeddingProvider,
-    vector_search::reciprocal_rank_fusion,
+    elasticsearch_vector::ElasticsearchVectorStore, vector_search::reciprocal_rank_fusion,
 };
 use serde::Serialize;
 use std::{
@@ -145,6 +145,8 @@ pub struct Retriever {
     secondary_embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     secondary_vector_index_state: &'static str,
     secondary_vector_index_error: Option<String>,
+    elasticsearch_vector_store: Option<Arc<ElasticsearchVectorStore>>,
+    elasticsearch_embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
 }
 
 impl Retriever {
@@ -173,6 +175,8 @@ impl Retriever {
             secondary_embedding_provider: None,
             secondary_vector_index_state: "provider_unconfigured",
             secondary_vector_index_error: None,
+            elasticsearch_vector_store: ElasticsearchVectorStore::from_env().ok().flatten().map(Arc::new),
+            elasticsearch_embedding_provider: None,
         }
     }
 
@@ -389,6 +393,7 @@ impl Retriever {
         let mut retriever = Self::new();
         retriever.load(chunks_path)?;
 
+        retriever.elasticsearch_embedding_provider = provider.clone();
         let Some(provider) = provider else {
             return Ok(retriever);
         };
