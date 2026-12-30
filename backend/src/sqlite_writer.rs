@@ -3465,6 +3465,44 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn durable_admission_batch_is_atomic_and_idempotent() {
+        let (pool, writer) = queue().await;
+        let first = (
+            "batch-first".to_string(),
+            "batch-test".to_string(),
+            r#"{"request_id":"batch-first","value":"one"}"#.to_string(),
+            "intent-one".to_string(),
+        );
+        let second = (
+            "batch-second".to_string(),
+            "batch-test".to_string(),
+            r#"{"request_id":"batch-second","value":"two"}"#.to_string(),
+            "intent-two".to_string(),
+        );
+        let batch = vec![first.clone(), second.clone()];
+        let inserted = persist_admission_batch(&pool, &batch, &WriterTiming::default())
+            .await
+            .unwrap();
+        assert_eq!(inserted, vec![true, true]);
+
+        let repeated = persist_admission_batch(&pool, &batch, &WriterTiming::default())
+            .await
+            .unwrap();
+        assert_eq!(repeated, vec![false, false]);
+
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM crai_write_requests WHERE request_id IN ('batch-first','batch-second')",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 2);
+
+        writer.shutdown().await.unwrap();
+        pool.close().await;
+    }
+
     #[test]
     fn writer_lanes_classify_operations_by_priority() {
         assert_eq!(writer_lane("query-execution-heartbeat"), WriterLane::Critical);
