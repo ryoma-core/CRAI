@@ -135,7 +135,7 @@ type ConversationApiResponse = {
     id: string
     role: 'user' | 'assistant' | 'system'
     content: string
-    evidence_envelope?: unknown | null
+    evidence_envelope?: EvidenceEnvelope | null
     created_at: string
   }[]
 }
