@@ -774,14 +774,19 @@ impl Retriever {
             tokio::task::spawn_blocking(move || index.search_many(&bm25_queries, channel_top_k))
         });
         let vector_usable = self.vector_index_usable();
+        let elasticsearch_usable = self.elasticsearch_vector_store.is_some()
+            && self.elasticsearch_embedding_provider.is_some()
+            && self.generation_id.is_some();
         let vector_provider = if vector_usable {
             self.embedding_provider.as_ref()
+        } else if elasticsearch_usable {
+            self.elasticsearch_embedding_provider.as_ref()
         } else {
             if capture_trace {
                 trace.fallback_reasons.push(format!(
-                    "ANN channel unavailable: {}",
-                    self.vector_index_error()
-                        .unwrap_or_else(|| self.vector_index_state())
+                    "ANN channels unavailable: local_hnsw={}, elasticsearch={}",
+                    self.vector_index_error().unwrap_or_else(|| self.vector_index_state()),
+                    self.elasticsearch_vector_store.is_some()
                 ));
             }
             None
