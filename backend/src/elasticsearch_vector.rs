@@ -246,9 +246,11 @@ impl ElasticsearchVectorStore {
     }
 
     async fn publish_alias(&self, alias: &str, index: &str) -> Result<(), String> {
+        // Keep prior immutable generation indices attached. In-flight queries
+        // may still hold an older Generation snapshot while a new one publishes;
+        // the generation filter selects exactly one index's records.
         let response = self.request(self.client.post(format!("{}/_aliases", self.endpoint))).json(&json!({
-            "actions":[{"remove":{"index":format!("{alias}-*"),"alias":alias,"must_exist":false}},
-                       {"add":{"index":index,"alias":alias,"is_write_index":true}}]
+            "actions":[{"add":{"index":index,"alias":alias}}]
         })).send().await.map_err(|e| format!("Publish vector alias failed: {e}"))?;
         if !response.status().is_success() { return Err(format!("Publish vector alias returned HTTP {}", response.status())); }
         Ok(())
