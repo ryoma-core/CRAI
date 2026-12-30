@@ -11171,20 +11171,31 @@ async fn chat(
             .expect("valid streaming response"));
     }
 
-    let mut body: Value = response.json().await.map_err(|error| {
+    let response_text = response.text().await.map_err(|error| {
+        let elapsed_ms = llm_request_started.elapsed().as_millis();
+        eprintln!(
+            "CRAI Runtime response body read failed: status={}, elapsed_ms={}, error={}",
+            status.as_u16(),
+            elapsed_ms,
+            error
+        );
         let lifecycle_event = hook_system::dispatch_engine_event(
             &parent_execution_id,
             "generation_failed",
             cognitive_plan.intent.as_str(),
             json!({
-                "failure_stage": "runtime_response_decode",
+                "failure_stage": "runtime_response_read",
+                "runtime_status": status.as_u16(),
+                "elapsed_ms": elapsed_ms,
                 "error": error.to_string()
             }),
         );
         (
             StatusCode::BAD_GATEWAY,
             Json(json!({
-                "error": "Invalid response from llama.cpp",
+                "error": "Failed to read response from llama.cpp",
+                "runtime_status": status.as_u16(),
+                "elapsed_ms": elapsed_ms,
                 "details": error.to_string(),
                 "crai_hook_lifecycle": lifecycle_event
             })),
@@ -11206,13 +11217,24 @@ async fn chat(
             )
             .await;
         }
+        let elapsed_ms = llm_request_started.elapsed().as_millis();
+        let details = response_text.chars().take(4096).collect::<String>();
+        eprintln!(
+            "CRAI Runtime HTTP failure: status={}, endpoint={}, elapsed_ms={}, response_body={}",
+            status.as_u16(),
+            url,
+            elapsed_ms,
+            details
+        );
         let lifecycle_event = hook_system::dispatch_engine_event(
             &parent_execution_id,
             "generation_failed",
             cognitive_plan.intent.as_str(),
             json!({
                 "failure_stage": "runtime_http",
-                "runtime_status": status.as_u16()
+                "runtime_status": status.as_u16(),
+                "elapsed_ms": elapsed_ms,
+                "response_body": details
             }),
         );
         return Err((
@@ -11220,11 +11242,44 @@ async fn chat(
             Json(json!({
                 "error": "llama.cpp returned an error",
                 "runtime_status": status.as_u16(),
-                "details": body,
+                "elapsed_ms": elapsed_ms,
+                "details": details,
                 "crai_hook_lifecycle": lifecycle_event
             })),
         ));
     }
+
+    let mut body: Value = serde_json::from_str(&response_text).map_err(|error| {
+        let elapsed_ms = llm_request_started.elapsed().as_millis();
+        eprintln!(
+            "CRAI Runtime response decode failure: status={}, elapsed_ms={}, error={}, body_prefix={}",
+            status.as_u16(),
+            elapsed_ms,
+            error,
+            response_text.chars().take(1024).collect::<String>()
+        );
+        let lifecycle_event = hook_system::dispatch_engine_event(
+            &parent_execution_id,
+            "generation_failed",
+            cognitive_plan.intent.as_str(),
+            json!({
+                "failure_stage": "runtime_response_decode",
+                "runtime_status": status.as_u16(),
+                "elapsed_ms": elapsed_ms,
+                "error": error.to_string()
+            }),
+        );
+        (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "error": "Invalid response from llama.cpp",
+                "runtime_status": status.as_u16(),
+                "elapsed_ms": elapsed_ms,
+                "details": error.to_string(),
+                "crai_hook_lifecycle": lifecycle_event
+            })),
+        )
+    })?;
 
     // A runtime length stop is not a completed answer. Continue internally
     // with the accumulated assistant text and a fresh context-aware allowance;
