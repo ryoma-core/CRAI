@@ -26,6 +26,7 @@ pub mod pinned_memory;
 pub mod placement;
 pub mod prefix_cache;
 pub mod runtime;
+pub mod registry;
 pub mod scheduler;
 pub mod slots;
 pub mod telemetry;
@@ -99,6 +100,7 @@ pub use placement::{
 };
 pub use prefix_cache::{KvPrefixCache, KvPrefixCacheSnapshot};
 pub use runtime::{RuntimeCore, RuntimeError, RuntimeSnapshot};
+pub use registry::{RuntimeCoreRegistry, RuntimeInstanceKey};
 pub use scheduler::{
     RequestClass, RequestScheduler, RequestTicket, ScheduledRequest, SchedulerConfig,
     SchedulerError, SchedulerSnapshot,
