@@ -260,6 +260,76 @@ async fn runtime_core_for_lease(
     Ok(registry.get(&key).unwrap_or(core))
 }
 
+struct RuntimeChannelTokenSink {
+    sender: std::sync::mpsc::SyncSender<Result<bytes::Bytes, std::io::Error>>,
+}
+impl RuntimeTokenSink for RuntimeChannelTokenSink {
+    fn push(&mut self, event: RuntimeGenerationEvent) -> Result<(), crazy_ai_runtime_core::BackendError> {
+        let payload = match event {
+            RuntimeGenerationEvent::Token(token) => {
+                format!("data: {}\\n\\n", serde_json::to_string(&json!({
+                    "choices":[{"index":0,"delta":{"content":token},"finish_reason":null}]
+                })).unwrap_or_else(|_| "{}".to_owned()))
+            }
+            RuntimeGenerationEvent::OpenAiChunk(chunk) => format!("data: {chunk}\\n\\n"),
+            RuntimeGenerationEvent::Finished => "data: [DONE]\\n\\n".to_owned(),
+        };
+        self.sender
+            .send(Ok(bytes::Bytes::from(payload)))
+            .map_err(|_| crazy_ai_runtime_core::BackendError::new("chat client disconnected"))?;
+        Ok(())
+    }
+}
+
+/// Starts a bounded, back-pressured SSE stream. Dropping the response body
+/// closes the receiver; the sink then fails and the RuntimeCore ticket is
+/// cancelled instead of continuing generation for a disconnected client.
+async fn runtime_core_chat_stream_response(
+    core: Arc<RuntimeCore>,
+    payload: &Value,
+    model_id: &str,
+    request_id: String,
+    class: RuntimeRequestClass,
+) -> Result<Response, String> {
+    let request = runtime_generation_request_from_payload(payload, request_id)?;
+    let ticket = core
+        .submit(model_id.to_owned(), request, class)
+        .map_err(|error| format!("RuntimeCore submit failed: {error}"))?;
+    let (sender, receiver) = std::sync::mpsc::sync_channel::<
+        Result<bytes::Bytes, std::io::Error>,
+    >(16);
+    let worker_core = core.clone();
+    tokio::spawn(async move {
+        let mut sink = RuntimeChannelTokenSink { sender };
+        match worker_core.run_ticket(ticket, &mut sink).await {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                let _ = sink.sender.send(Err(std::io::Error::other(
+                    "RuntimeCore worker did not execute the submitted ticket",
+                )));
+            }
+            Err(error) => {
+                let _ = worker_core.cancel(ticket);
+                let _ = sink.sender.send(Err(std::io::Error::other(error.to_string())));
+            }
+        }
+    });
+    let stream = futures_util::stream::unfold(receiver, |receiver| async move {
+        let next = tokio::task::spawn_blocking(move || receiver.recv()).await;
+        match next {
+            Ok(Ok(item)) => Some((item, receiver)),
+            _ => None,
+        }
+    });
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/event-stream")
+        .header(header::CACHE_CONTROL, "no-cache, no-transform")
+        .header("x-accel-buffering", "no")
+        .body(Body::from_stream(stream))
+        .map_err(|error| format!("failed to construct RuntimeCore SSE response: {error}"))?)
+}
+
 /// Executes one non-streaming chat completion through an already-adopted
 /// RuntimeCore instance and reconstructs the OpenAI response from preserved SSE
 /// chunks. The caller remains responsible for RuntimeManager admission and for
