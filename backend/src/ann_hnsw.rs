@@ -1890,6 +1890,26 @@ mod tests {
         )
         .unwrap();
         let base_path = PathBuf::from(&base_report.artifact_path);
+        assert_eq!(
+            validate_incremental_prefix(&base_path, &current_source, "incremental-model").unwrap(),
+            3
+        );
+        let reordered_source = root.join("reordered.jsonl");
+        let reordered_records = vec![
+            base[1].clone(),
+            base[0].clone(),
+            base[2].clone(),
+            delta[0].clone(),
+            delta[1].clone(),
+        ];
+        fs::write(&reordered_source, encode(&reordered_records)).unwrap();
+        assert!(validate_incremental_prefix(
+            &base_path,
+            &reordered_source,
+            "incremental-model"
+        )
+        .is_err());
+
         let incremental = build_incremental_artifact(
             &base_path,
             &current_source,
