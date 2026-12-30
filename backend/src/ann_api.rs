@@ -319,17 +319,6 @@ pub async fn build_incremental_artifact(State(state): State<Arc<AppState>>) -> A
     })?;
     let (generation, chunks, embeddings) =
         active_generation(&state.knowledge_root).map_err(|e| error(StatusCode::CONFLICT, e))?;
-    let ids = available_chunk_ids(&chunks).map_err(|e| error(StatusCode::CONFLICT, e))?;
-    let embedding_ids = ann_hnsw::read_source_chunk_ids(&embeddings, provider.model_id())
-        .map_err(|e| error(StatusCode::CONFLICT, e))?;
-    if embedding_ids != ids {
-        return Err(error(
-            StatusCode::CONFLICT,
-            "Embedding and Chunk ID sets do not match; ANN build was not started",
-        ));
-    }
-    let current_count = embedding_ids.len();
-
     let root = state.knowledge_root.join("ANNArtifacts");
     let model = provider.model_id().to_string();
     let generation_for_build = generation.clone();
@@ -338,6 +327,14 @@ pub async fn build_incremental_artifact(State(state): State<Arc<AppState>>) -> A
             let _build_guard = ANN_BUILD_MUTEX
                 .try_lock()
                 .map_err(|_| "Another ANN build is already running in this backend process; retry after it completes".to_string())?;
+            let ids = available_chunk_ids(&chunks)?;
+            let embedding_ids = ann_hnsw::read_source_chunk_ids(&embeddings, &model)?;
+            if embedding_ids != ids {
+                return Err(
+                    "Embedding and Chunk ID sets do not match; ANN build was not started".into(),
+                );
+            }
+            let current_count = embedding_ids.len();
             use std::cmp::Reverse;
             fs::create_dir_all(&root).map_err(|e| format!("Create ANN artifact root: {e}"))?;
             let mut candidates = Vec::<(usize, PathBuf)>::new();
