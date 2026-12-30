@@ -1082,9 +1082,9 @@ impl SqliteWriteQueue {
             completed: completed_tx,
         };
         let enqueue = if is_critical_writer_requester(&requester) {
-            self.critical_sender.send(envelope).await
+            self.critical_sender.send(envelope)
         } else {
-            self.sender.send(envelope).await
+            self.sender.send(envelope)
         };
         if let Some(deadline) = deadline {
             tokio::time::timeout_at(deadline, enqueue)
