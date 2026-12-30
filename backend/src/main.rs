@@ -5600,6 +5600,41 @@ async fn runtime_status(
     let runtime_profile = state
         .runtime_manager
         .status_json(active_profile, live_free_vram_mib);
+    // Expose RuntimeCore's in-process control-plane state alongside the
+    // legacy RuntimeManager telemetry so rollout can be verified without
+    // implying that Chat dispatch has already migrated.
+    let runtime_core_status = state.runtime_core.as_ref().map(|core| {
+        let snapshot = core.snapshot();
+        json!({
+            "status": "initialized",
+            "backend": format!("{:?}", snapshot.backend),
+            "capabilities": {
+                "streaming": snapshot.capabilities.streaming,
+                "cancellation": snapshot.capabilities.cancellation,
+                "continuous_batching": snapshot.capabilities.continuous_batching,
+                "paged_kv_cache": snapshot.capabilities.paged_kv_cache,
+                "prefix_cache": snapshot.capabilities.prefix_cache,
+                "kv_cache_telemetry": snapshot.capabilities.kv_cache_telemetry
+            },
+            "loaded_models": snapshot.loaded_models,
+            "pending_requests": snapshot.pending_requests,
+            "in_flight_requests": snapshot.in_flight_requests,
+            "scheduler": {
+                "capacity": snapshot.scheduler.capacity,
+                "queued": snapshot.scheduler.queued,
+                "interactive_chat": snapshot.scheduler.interactive_chat,
+                "agent_execution": snapshot.scheduler.agent_execution,
+                "asset_analysis": snapshot.scheduler.asset_analysis,
+                "knowledge_processing": snapshot.scheduler.knowledge_processing,
+                "oldest_wait_ms": snapshot.scheduler.oldest_wait.as_millis()
+            },
+            "dispatch_integrated": false,
+            "note": "RuntimeCore is initialized and owns model lifecycle; Chat dispatch remains on the legacy RuntimeManager path."
+        })
+    }).unwrap_or_else(|| json!({
+        "status": "unavailable",
+        "dispatch_integrated": false
+    }));
     let failover_active = runtime_profile
         .get("failover_active")
         .and_then(Value::as_bool)
@@ -5658,7 +5693,8 @@ async fn runtime_status(
                 "model_memory": model_memory,
                 "active_sequences": active_sequences,
                 "gpu_telemetry": gpu_telemetry,
-                "runtime_profile": runtime_profile
+                "runtime_profile": runtime_profile,
+                "runtime_core": runtime_core_status
             })))
         }
         Ok(response) => Err((
@@ -5668,6 +5704,7 @@ async fn runtime_status(
                 "runtime_url": effective_url,
                 "primary_runtime_url": state.runtime_url,
                 "runtime_profile": runtime_profile,
+                "runtime_core": runtime_core_status,
                 "error": format!("Runtime health returned HTTP {}", response.status())
             })),
         )),
@@ -5678,6 +5715,7 @@ async fn runtime_status(
                 "runtime_url": effective_url,
                 "primary_runtime_url": state.runtime_url,
                 "runtime_profile": runtime_profile,
+                "runtime_core": runtime_core_status,
                 "error": error.to_string()
             })),
         )),
