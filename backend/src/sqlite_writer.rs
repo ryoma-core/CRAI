@@ -511,6 +511,14 @@ fn is_critical_writer_requester(requester: &str) -> bool {
     ) || requester.contains("lease-fencing")
 }
 
+fn writer_lane_name(requester: &str) -> &'static str {
+    if is_critical_writer_requester(requester) {
+        "critical"
+    } else {
+        "standard"
+    }
+}
+
 #[derive(Clone)]
 pub struct SqliteWriteQueue {
     sender: mpsc::Sender<Enqueue>,
@@ -715,7 +723,8 @@ impl SqliteWriteQueue {
                 let queue_wait = envelope.enqueued_at.elapsed();
                 if queue_wait >= std::time::Duration::from_millis(50) {
                     eprintln!(
-                        "CRAI SQLite writer queue wait: requester={}, request_id={}, queue_wait_ms={}",
+                        "CRAI SQLite writer queue wait: lane={}, requester={}, request_id={}, queue_wait_ms={}",
+                        writer_lane_name(&envelope.request.requester),
                         envelope.request.requester,
                         envelope.request.request_id,
                         queue_wait.as_millis()
@@ -1107,7 +1116,8 @@ impl SqliteWriteQueue {
         let admission_elapsed_ms = admission_started.elapsed().as_millis();
         if admission_elapsed_ms >= 50 {
             eprintln!(
-                "CRAI SQLite writer admission: requester={}, statements={}, admission_elapsed_ms={}, deadline_bounded={}",
+                "CRAI SQLite writer admission: lane={}, requester={}, statements={}, admission_elapsed_ms={}, deadline_bounded={}",
+                writer_lane_name(&requester),
                 requester,
                 statement_count,
                 admission_elapsed_ms,
