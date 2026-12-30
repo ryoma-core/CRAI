@@ -11646,10 +11646,21 @@ async fn chat(
         None
     };
     let status = StatusCode::OK;
-    let response_text = serde_json::to_string(
-        &runtime_core_body.expect("RuntimeManager lease guarantees a RuntimeCore completion"),
-    )
-    .map_err(|error| (
+    let (mut runtime_body, runtime_execution_stats) = runtime_core_body
+        .expect("RuntimeManager lease guarantees a RuntimeCore completion");
+    let prefill_ms = runtime_execution_stats.prefill_duration.as_secs_f64() * 1000.0;
+    let decode_ms = runtime_execution_stats.decode_duration.as_secs_f64() * 1000.0;
+    runtime_body["timings"] = json!({
+        "prompt_ms": prefill_ms,
+        "predicted_ms": decode_ms,
+        "prompt_per_second": if prefill_ms > 0.0 {
+            runtime_execution_stats.prompt_tokens as f64 / (prefill_ms / 1000.0)
+        } else { 0.0 },
+        "predicted_per_second": if decode_ms > 0.0 {
+            runtime_execution_stats.generated_tokens as f64 / (decode_ms / 1000.0)
+        } else { 0.0 }
+    });
+    let response_text = serde_json::to_string(&runtime_body).map_err(|error| (
         StatusCode::BAD_GATEWAY,
         Json(json!({
             "error": "Failed to serialize RuntimeCore completion",
