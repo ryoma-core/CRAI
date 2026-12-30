@@ -11695,7 +11695,84 @@ async fn chat(
                     })),
                 )
             })?;
-            return Ok(runtime_response);
+            let status = runtime_response.status();
+            let upstream = runtime_response.into_body().into_data_stream();
+            let metrics_guard = StreamingLlmMetricsGuard {
+                writer: state.agent_writer.clone(),
+                project_id: payload
+                    .get("project_id")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                model_id: payload
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                started_at: llm_request_started,
+                ttft_ms: None,
+                completion_tokens: None,
+                queue_wait_ms: runtime_lease
+                    .as_ref()
+                    .map(|lease| lease.queue_wait_ms() as f64),
+                agent_role: active_agent_role.clone(),
+                task_id: active_task_id.clone(),
+                dispatch_id: task_dispatch_binding.as_ref().map(|(id, _, _)| id.clone()),
+                finalized: false,
+            };
+            let span_guard = execution_span_binding
+                .clone()
+                .map(|binding| StreamingAgentSpanGuard {
+                    writer: state.agent_writer.clone(),
+                    binding: Some(binding),
+                    finalized: false,
+                });
+            let stream = futures_util::stream::unfold(
+                (upstream, Vec::<u8>::new(), span_guard, metrics_guard, false),
+                |(mut upstream, mut buffer, mut span_guard, mut metrics_guard, finished)| async move {
+                    if finished {
+                        return None;
+                    }
+                    match upstream.next().await {
+                        Some(Ok(chunk)) => {
+                            let telemetry = parse_sse_telemetry(&mut buffer, &chunk);
+                            if metrics_guard.ttft_ms.is_none() && telemetry.first_content_delta {
+                                metrics_guard.ttft_ms =
+                                    Some(metrics_guard.started_at.elapsed().as_secs_f64() * 1000.0);
+                            }
+                            if telemetry.completion_tokens.is_some() {
+                                metrics_guard.completion_tokens = telemetry.completion_tokens;
+                            }
+                            Some((
+                                Ok::<_, std::io::Error>(chunk),
+                                (upstream, buffer, span_guard, metrics_guard, false),
+                            ))
+                        }
+                        Some(Err(error)) => {
+                            metrics_guard.finish().await;
+                            if let Some(guard) = span_guard.as_mut() {
+                                guard.finish("failed", Some("runtime_core_stream")).await;
+                            }
+                            Some((
+                                Err(std::io::Error::other(error.to_string())),
+                                (upstream, buffer, span_guard, metrics_guard, true),
+                            ))
+                        }
+                        None => {
+                            metrics_guard.finish().await;
+                            if let Some(guard) = span_guard.as_mut() {
+                                guard.finish("completed", None).await;
+                            }
+                            None
+                        }
+                    }
+                },
+            );
+            return Ok(Response::builder()
+                .status(status)
+                .header(header::CONTENT_TYPE, "text/event-stream")
+                .header(header::CACHE_CONTROL, "no-cache, no-transform")
+                .header("x-accel-buffering", "no")
+                .body(Body::from_stream(stream))
+                .expect("valid RuntimeCore streaming response"));
         }
     }
 
