@@ -175,10 +175,15 @@ impl InferenceBackend for LlamaCppHttpBackend {
             let mut buffer = String::new();
             let mut stats = ExecutionStats::default();
             let mut first_token_at = None;
-            while let Some(item) = stream.next().await {
-                if cancellation.is_cancelled() {
-                    return Err(BackendError::new("generation cancelled while streaming"));
-                }
+            loop {
+                let item = tokio::select! {
+                    biased;
+                    _ = wait_for_cancellation(&cancellation) => {
+                        return Err(BackendError::new("generation cancelled while waiting for the next llama.cpp chunk"));
+                    }
+                    item = stream.next() => item,
+                };
+                let Some(item) = item else { break };
                 let bytes = item.map_err(|error| BackendError::new(format!("llama.cpp stream failed: {error}")))?;
                 buffer.push_str(&String::from_utf8_lossy(&bytes));
                 while let Some(end) = buffer.find('\n') {
@@ -213,6 +218,32 @@ impl InferenceBackend for LlamaCppHttpBackend {
                     if let Some(usage) = value.get("usage") {
                         stats.prompt_tokens = usage.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(stats.prompt_tokens);
                         stats.generated_tokens = usage.get("completion_tokens").and_then(Value::as_u64).unwrap_or(stats.generated_tokens);
+                    }
+                }
+            }
+            // Process a final SSE data line even when the provider closes
+            // without a trailing newline.
+            if !buffer.trim().is_empty() {
+                if let Some(payload) = buffer.trim().strip_prefix("data:").map(str::trim) {
+                    if payload == "[DONE]" {
+                        stats.total_duration = started.elapsed();
+                        stats.time_to_first_token = first_token_at.map(|at| at.duration_since(started));
+                        sink.push(GenerationEvent::Finished)?;
+                        return Ok(stats);
+                    }
+                    if let Ok(value) = serde_json::from_str::<Value>(payload) {
+                        if value.get("error").is_some() {
+                            return Err(BackendError::new(format!("llama.cpp stream error: {}", value["error"])));
+                        }
+                        if value.pointer("/choices/0/delta/content").and_then(Value::as_str).is_some_and(|text| !text.is_empty()) {
+                            first_token_at.get_or_insert_with(Instant::now);
+                            stats.generated_tokens += 1;
+                        }
+                        if let Some(usage) = value.get("usage") {
+                            stats.prompt_tokens = usage.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(stats.prompt_tokens);
+                            stats.generated_tokens = usage.get("completion_tokens").and_then(Value::as_u64).unwrap_or(stats.generated_tokens);
+                        }
+                        sink.push(GenerationEvent::OpenAiChunk(payload.to_owned()))?;
                     }
                 }
             }
