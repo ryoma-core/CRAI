@@ -261,29 +261,32 @@ async fn runtime_core_for_lease(
 }
 
 struct RuntimeChannelTokenSink {
-    sender: std::sync::mpsc::SyncSender<Result<bytes::Bytes, std::io::Error>>,
+    sender: tokio::sync::mpsc::Sender<Result<bytes::Bytes, std::io::Error>>,
 }
 impl RuntimeTokenSink for RuntimeChannelTokenSink {
     fn push(&mut self, event: RuntimeGenerationEvent) -> Result<(), crazy_ai_runtime_core::BackendError> {
         let payload = match event {
             RuntimeGenerationEvent::Token(token) => {
-                format!("data: {}\\n\\n", serde_json::to_string(&json!({
+                format!("data: {}\n\n", serde_json::to_string(&json!({
                     "choices":[{"index":0,"delta":{"content":token},"finish_reason":null}]
                 })).unwrap_or_else(|_| "{}".to_owned()))
             }
-            RuntimeGenerationEvent::OpenAiChunk(chunk) => format!("data: {chunk}\\n\\n"),
-            RuntimeGenerationEvent::Finished => "data: [DONE]\\n\\n".to_owned(),
+            RuntimeGenerationEvent::OpenAiChunk(chunk) => format!("data: {chunk}\n\n"),
+            RuntimeGenerationEvent::Finished => "data: [DONE]\n\n".to_owned(),
         };
         self.sender
-            .send(Ok(bytes::Bytes::from(payload)))
-            .map_err(|_| crazy_ai_runtime_core::BackendError::new("chat client disconnected"))?;
+            .try_send(Ok(bytes::Bytes::from(payload)))
+            .map_err(|error| crazy_ai_runtime_core::BackendError::new(format!(
+                "chat stream receiver unavailable or backpressured: {error}"
+            )))?;
         Ok(())
     }
 }
 
-/// Starts a bounded, back-pressured SSE stream. Dropping the response body
-/// closes the receiver; the sink then fails and the RuntimeCore ticket is
-/// cancelled instead of continuing generation for a disconnected client.
+/// Streams RuntimeCore events through a bounded async channel. A dropped client
+/// closes the receiver; the next sink push fails and the ticket is cancelled.
+/// Bounded-channel saturation is treated as cancellation rather than allowing
+/// unbounded memory growth.
 async fn runtime_core_chat_stream_response(
     core: Arc<RuntimeCore>,
     payload: &Value,
@@ -295,35 +298,19 @@ async fn runtime_core_chat_stream_response(
     let ticket = core
         .submit(model_id.to_owned(), request, class)
         .map_err(|error| format!("RuntimeCore submit failed: {error}"))?;
-    let (sender, receiver) = std::sync::mpsc::sync_channel::<
+    let (sender, mut receiver) = tokio::sync::mpsc::channel::<
         Result<bytes::Bytes, std::io::Error>,
-    >(16);
+    >(128);
     let worker_core = core.clone();
     tokio::spawn(async move {
         let mut sink = RuntimeChannelTokenSink { sender };
-        match worker_core.run_ticket(ticket, &mut sink).await {
-            Ok(Some(_)) => {}
-            Ok(None) => {
-                let _ = sink.sender.send(Err(std::io::Error::other(
-                    "RuntimeCore worker did not execute the submitted ticket",
-                )));
-            }
-            Err(error) => {
-                let _ = worker_core.cancel(ticket);
-                let _ = sink.sender.send(Err(std::io::Error::other(error.to_string())));
-            }
+        if let Err(error) = worker_core.run_ticket(ticket, &mut sink).await {
+            let _ = worker_core.cancel(ticket);
+            eprintln!("CRAI RuntimeCore streaming worker failed: ticket={ticket:?}, error={error}");
         }
     });
-    let stream = futures_util::stream::unfold(receiver, |receiver| async move {
-        let received = tokio::task::spawn_blocking(move || {
-            let item = receiver.recv();
-            (receiver, item)
-        })
-        .await;
-        match received {
-            Ok((receiver, Ok(item))) => Some((item, receiver)),
-            _ => None,
-        }
+    let stream = futures_util::stream::unfold(receiver, |mut receiver| async move {
+        receiver.recv().await.map(|item| (item, receiver))
     });
     Ok(Response::builder()
         .status(StatusCode::OK)
