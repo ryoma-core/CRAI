@@ -332,7 +332,10 @@ impl RuntimeCore {
     /// lifecycle identity rather than independently rediscovering it over HTTP.
     /// Never guess when multiple models are ready.
     pub fn resolve_ready_model_id(&self, requested: &str) -> Result<String, RuntimeError> {
-        let state = self.gate.lock().unwrap_or_else(|poison| poison.into_inner());
+        let state = self
+            .gate
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
 
         if state.models.contains_key(requested) {
             if let Ok(snapshot) = self.lifecycle.snapshot(requested) {
@@ -342,16 +345,13 @@ impl RuntimeCore {
             }
         }
 
-        let mut ready_model_ids = state
-            .models
-            .keys()
-            .filter_map(|model_id| {
-                self.lifecycle
-                    .snapshot(model_id)
-                    .ok()
-                    .filter(|snapshot| matches!(snapshot.state, ModelState::Ready { .. }))
-                    .map(|_| model_id.clone())
-            });
+        let mut ready_model_ids = state.models.keys().filter_map(|model_id| {
+            self.lifecycle
+                .snapshot(model_id)
+                .ok()
+                .filter(|snapshot| matches!(snapshot.state, ModelState::Ready { .. }))
+                .map(|_| model_id.clone())
+        });
 
         let Some(only_ready_model_id) = ready_model_ids.next() else {
             return Err(RuntimeError::ModelNotReady(requested.to_owned()));
@@ -1598,7 +1598,9 @@ mod tests {
         block_on(runtime.load_model(model())).unwrap();
 
         assert_eq!(
-            runtime.resolve_ready_model_id("logical-model-name").unwrap(),
+            runtime
+                .resolve_ready_model_id("logical-model-name")
+                .unwrap(),
             "test-model"
         );
         assert_eq!(
