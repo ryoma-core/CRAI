@@ -180,7 +180,7 @@ struct RuntimeBatchPhaseSink<'a> {
 
 impl BatchTokenSink for RuntimeBatchPhaseSink<'_> {
     fn push(&self, request_id: &str, event: GenerationEvent) -> Result<(), BackendError> {
-        if matches!(event, GenerationEvent::Token(_)) {
+        if matches!(event, GenerationEvent::Token(_) | GenerationEvent::OpenAiChunk(_)) {
             let mut state = self
                 .state
                 .lock()
@@ -1827,9 +1827,12 @@ mod tests {
             state: runtime.gate.clone(),
             downstream: &downstream,
         };
+        // llama.cpp preserves OpenAI SSE payloads as OpenAiChunk events.
         sink.push(
             "phase-transition",
-            GenerationEvent::Token("first-token".into()),
+            GenerationEvent::OpenAiChunk(
+                r#"{"choices":[{"delta":{"content":"first-token"}}]}"#.into(),
+            ),
         )
         .unwrap();
 
