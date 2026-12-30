@@ -13710,6 +13710,8 @@ mod workspace_patch_batch_http_tests {
             backend_instance_id: Uuid::new_v4().to_string(),
             knowledge_root: root.join("Knowledge"),
             archive_root: root.join("Archives").join("Cold"),
+            runtime_core: None,
+            runtime_core_registry: Arc::new(RuntimeCoreRegistry::new()),
             runtime_manager: Arc::new(runtime_manager::RuntimeManager::new(
                 Client::new(),
                 "http://127.0.0.1:1".to_string(),
@@ -14557,6 +14559,8 @@ mod execution_trace_http_contract_tests {
             backend_instance_id: Uuid::new_v4().to_string(),
             knowledge_root: root.join("Knowledge"),
             archive_root: root.join("Archives").join("Cold"),
+            runtime_core: None,
+            runtime_core_registry: Arc::new(RuntimeCoreRegistry::new()),
             runtime_manager: Arc::new(runtime_manager::RuntimeManager::new(
                 Client::new(),
                 "http://127.0.0.1:1".to_string(),
