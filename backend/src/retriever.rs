@@ -1,6 +1,6 @@
 use crate::{
-    bm25::SearchResult, disk_bm25::DiskBm25Index, embedding::EmbeddingProvider,
-    elasticsearch_vector::ElasticsearchVectorStore, vector_search::reciprocal_rank_fusion,
+    bm25::SearchResult, disk_bm25::DiskBm25Index, elasticsearch_vector::ElasticsearchVectorStore,
+    embedding::EmbeddingProvider, vector_search::reciprocal_rank_fusion,
 };
 use serde::Serialize;
 use std::{
@@ -175,7 +175,10 @@ impl Retriever {
             secondary_embedding_provider: None,
             secondary_vector_index_state: "provider_unconfigured",
             secondary_vector_index_error: None,
-            elasticsearch_vector_store: ElasticsearchVectorStore::from_env().ok().flatten().map(Arc::new),
+            elasticsearch_vector_store: ElasticsearchVectorStore::from_env()
+                .ok()
+                .flatten()
+                .map(Arc::new),
             elasticsearch_embedding_provider: None,
         }
     }
@@ -779,7 +782,9 @@ impl Retriever {
             self.elasticsearch_embedding_provider.as_ref(),
             self.generation_id.as_ref(),
         ) {
-            (Some(store), Some(provider), Some(_)) => store.alias_available(provider.model_id()).await,
+            (Some(store), Some(provider), Some(_)) => {
+                store.alias_available(provider.model_id()).await
+            }
             _ => false,
         };
         let vector_provider = if vector_usable {
@@ -790,7 +795,8 @@ impl Retriever {
             if capture_trace {
                 trace.fallback_reasons.push(format!(
                     "ANN channels unavailable: local_hnsw={}, elasticsearch={}",
-                    self.vector_index_error().unwrap_or_else(|| self.vector_index_state()),
+                    self.vector_index_error()
+                        .unwrap_or_else(|| self.vector_index_state()),
                     self.elasticsearch_vector_store.is_some()
                 ));
             }
@@ -862,20 +868,23 @@ impl Retriever {
                 self.generation_id.as_deref(),
                 query_vectors.as_ref(),
             ) {
-            let mut batches = Vec::with_capacity(vectors.len());
-            for (query_index, vector) in vectors.iter().enumerate() {
-                match store.search(generation, provider.model_id(), vector, channel_top_k).await {
-                    Ok(hits) => batches.push(hits),
-                    Err(error) => {
-                        if capture_trace {
-                            trace.fallback_reasons.push(format!(
-                                "Elasticsearch kNN failed for query {query_index}: {error}"
-                            ));
+                let mut batches = Vec::with_capacity(vectors.len());
+                for (query_index, vector) in vectors.iter().enumerate() {
+                    match store
+                        .search(generation, provider.model_id(), vector, channel_top_k)
+                        .await
+                    {
+                        Ok(hits) => batches.push(hits),
+                        Err(error) => {
+                            if capture_trace {
+                                trace.fallback_reasons.push(format!(
+                                    "Elasticsearch kNN failed for query {query_index}: {error}"
+                                ));
+                            }
+                            batches.push(Vec::new());
                         }
-                        batches.push(Vec::new());
                     }
                 }
-            }
                 Some(batches)
             } else {
                 None
@@ -1112,17 +1121,26 @@ impl Retriever {
             }
 
             let mut elasticsearch_ids = Vec::new();
-            if let Some(hits) = elasticsearch_batches.as_ref().and_then(|batches| batches.get(query_index)) {
+            if let Some(hits) = elasticsearch_batches
+                .as_ref()
+                .and_then(|batches| batches.get(query_index))
+            {
                 let mut seen = HashSet::with_capacity(hits.len());
                 for (chunk_id, score) in hits {
-                    if !seen.insert(chunk_id.as_str()) || !valid_ann_candidate_ids.contains(chunk_id.as_str()) {
+                    if !seen.insert(chunk_id.as_str())
+                        || !valid_ann_candidate_ids.contains(chunk_id.as_str())
+                    {
                         continue;
                     }
                     let rank = elasticsearch_ids.len() + 1;
                     if capture_trace && rank <= channel_top_k {
                         trace.channel_hits.push(RetrievalChannelHit {
-                            query_index, channel: "ann_elasticsearch".to_string(),
-                            chunk_id: chunk_id.clone(), rank, score: Some(*score as f64), distance: None,
+                            query_index,
+                            channel: "ann_elasticsearch".to_string(),
+                            chunk_id: chunk_id.clone(),
+                            rank,
+                            score: Some(*score as f64),
+                            distance: None,
                         });
                     }
                     elasticsearch_ids.push(chunk_id.clone());

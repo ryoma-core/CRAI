@@ -50,11 +50,18 @@ fn count_chunk_records(path: &Path) -> Result<usize, String> {
     let reader = std::io::BufReader::new(file);
     let mut count = 0usize;
     for (index, line) in std::io::BufRead::lines(reader).enumerate() {
-        let line = line.map_err(|e| format!("Chunk source read failed at line {}: {e}", index + 1))?;
-        if line.trim().is_empty() { continue; }
+        let line =
+            line.map_err(|e| format!("Chunk source read failed at line {}: {e}", index + 1))?;
+        if line.trim().is_empty() {
+            continue;
+        }
         let value: Value = serde_json::from_str(&line)
             .map_err(|e| format!("Invalid Chunk JSON at line {}: {e}", index + 1))?;
-        if value.get("chunk_id").and_then(Value::as_str).is_none_or(|id| id.trim().is_empty()) {
+        if value
+            .get("chunk_id")
+            .and_then(Value::as_str)
+            .is_none_or(|id| id.trim().is_empty())
+        {
             return Err(format!("Chunk ID missing at line {}", index + 1));
         }
         count = count.saturating_add(1);
@@ -200,7 +207,9 @@ fn query_set_expectation<'a>(
 
 pub async fn elasticsearch_status(State(state): State<Arc<AppState>>) -> Json<Value> {
     let Some(provider) = state.embedding_provider.as_ref() else {
-        return Json(json!({"configured":false,"ready":false,"reason":"embedding_provider_unconfigured"}));
+        return Json(
+            json!({"configured":false,"ready":false,"reason":"embedding_provider_unconfigured"}),
+        );
     };
     match crate::elasticsearch_vector::ElasticsearchVectorStore::from_env() {
         Ok(Some(store)) => {
@@ -215,8 +224,10 @@ pub async fn elasticsearch_status(State(state): State<Arc<AppState>>) -> Json<Va
                 "build_policy":"explicit_endpoint_only",
                 "default_retrieval_unchanged":true
             }))
-        },
-        Ok(None) => Json(json!({"configured":false,"ready":false,"reason":"CRAI_ELASTICSEARCH_URL_unset"})),
+        }
+        Ok(None) => {
+            Json(json!({"configured":false,"ready":false,"reason":"CRAI_ELASTICSEARCH_URL_unset"}))
+        }
         Err(error) => Json(json!({"configured":false,"ready":false,"error":error})),
     }
 }
@@ -225,9 +236,12 @@ pub async fn elasticsearch_status(State(state): State<Arc<AppState>>) -> Json<Va
 /// immutable Elasticsearch dense_vector index. Existing aliases are switched
 /// only after bulk indexing and exact document-count validation succeed.
 pub async fn build_elasticsearch_vectors(State(state): State<Arc<AppState>>) -> ApiResult {
-    let provider = state.embedding_provider.as_ref().ok_or_else(|| error(
-        StatusCode::SERVICE_UNAVAILABLE, "Embedding provider is not configured"
-    ))?;
+    let provider = state.embedding_provider.as_ref().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Embedding provider is not configured",
+        )
+    })?;
     let (generation, chunks, embeddings) =
         active_generation(&state.knowledge_root).map_err(|e| error(StatusCode::CONFLICT, e))?;
     let model = provider.model_id().to_owned();
@@ -242,8 +256,15 @@ pub async fn build_elasticsearch_vectors(State(state): State<Arc<AppState>>) -> 
     }
     let store = crate::elasticsearch_vector::ElasticsearchVectorStore::from_env()
         .map_err(|e| error(StatusCode::BAD_REQUEST, e))?
-        .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "CRAI_ELASTICSEARCH_URL is not configured"))?;
-    let report = store.build_generation(&embeddings, &generation, &model).await
+        .ok_or_else(|| {
+            error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "CRAI_ELASTICSEARCH_URL is not configured",
+            )
+        })?;
+    let report = store
+        .build_generation(&embeddings, &generation, &model)
+        .await
         .map_err(|e| error(StatusCode::BAD_GATEWAY, e))?;
     Ok(Json(json!({
         "success":true,
