@@ -162,8 +162,12 @@ impl ElasticsearchVectorStore {
             let vector = values.iter().map(|v| v.as_f64().filter(|n| n.is_finite()).map(|n| n as f32)
                 .ok_or_else(|| format!("Embedding for {id} contains an invalid value"))).collect::<Result<Vec<_>,_>>()?;
             if !vector.iter().all(|v| v.is_finite()) { return Err(format!("Embedding for {id} contains a non-finite value")); }
-            *batch_bytes = batch_bytes.saturating_add(id.len()).saturating_add(dimensions * 4).saturating_add(256);
-            if *batch_bytes > MAX_BATCH_BYTES { return Err("Embedding vector batch exceeded the 8 MiB budget; reduce CRAI_ELASTICSEARCH_VECTOR_BATCH_RECORDS".into()); }
+            let record_bytes = serde_json::to_vec(&vector).map_err(|e| format!("Serialize embedding for {id}: {e}"))?.len()
+                .saturating_add(id.len()).saturating_add(model.len()).saturating_add(256);
+            if record_bytes > MAX_BATCH_BYTES || batch_bytes.saturating_add(record_bytes) > MAX_BATCH_BYTES {
+                return Err("Embedding vector batch exceeded the 8 MiB budget; reduce CRAI_ELASTICSEARCH_VECTOR_BATCH_RECORDS".into());
+            }
+            *batch_bytes = batch_bytes.saturating_add(record_bytes);
             batch.push((id, vector)); *count += 1; Ok(())
         };
         process_record(first, &mut batch, &mut batch_bytes, &mut count)?;
