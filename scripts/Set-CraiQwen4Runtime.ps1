@@ -56,7 +56,7 @@ $runtimeParameters = @(
     '--device', 'Vulkan1',
     '--cpu-moe',
     '--moe-cache-mib', '512',
-    '--reasoning-budget', '1024'
+    '--reasoning-budget', '4096'
 ) -join ' '
 $runtimeRegistry = "HKLM:\SYSTEM\CurrentControlSet\Services\$RuntimeService\Parameters"
 $backendRegistry = "HKLM:\SYSTEM\CurrentControlSet\Services\$BackendService\Parameters"
