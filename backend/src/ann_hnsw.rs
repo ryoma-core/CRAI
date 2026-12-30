@@ -327,7 +327,7 @@ pub fn build_incremental_artifact(
         .ok_or("Incremental HNSW vector count overflow")?;
     let current_dimensions = base_manifest.dimensions;
     let current_hash = String::new();
-    let _ = check_hnsw_build_vector_budget(delta_count, delta_dimensions)?;
+    let _ = check_hnsw_build_vector_budget(current_count, current_dimensions)?;
     fs::create_dir_all(artifact_root)
         .map_err(|error| format!("ANN artifact root creation failed: {error}"))?;
     recover_stale_ann_staging(
@@ -1665,6 +1665,22 @@ mod tests {
 
         assert!(read_source_chunk_ids(&source, "other-model").is_err());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn hnsw_build_budget_rejects_payload_above_limit_and_allows_zero_override() {
+        // 100 vectors * 4 dimensions * sizeof(f32) = 1,600 bytes.
+        assert_eq!(
+            super::check_hnsw_build_vector_budget_with_limit(100, 4, 1_600).unwrap(),
+            1_600
+        );
+        assert!(super::check_hnsw_build_vector_budget_with_limit(100, 4, 1_599).is_err());
+        assert_eq!(
+            super::check_hnsw_build_vector_budget_with_limit(100, 4, 0).unwrap(),
+            1_600
+        );
+        assert!(super::check_hnsw_build_vector_budget_with_limit(usize::MAX, usize::MAX, 0)
+            .is_err());
     }
 
     #[test]
