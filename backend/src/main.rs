@@ -12107,11 +12107,28 @@ async fn chat(
         )
         .await
         .map_err(|error| {
+            eprintln!(
+                "CRAI_QUERY_EXECUTION completion_persistence_failed parent_execution_id={} query_execution_id={} backend_instance_id={} owner_instance_id={} fencing_token={} error={}",
+                parent_execution_id,
+                query_execution_id,
+                state.backend_instance_id,
+                query_execution_guard
+                    .as_ref()
+                    .map(|guard| guard.owner_instance_id())
+                    .unwrap_or("unknown"),
+                query_execution_guard
+                    .as_ref()
+                    .map(|guard| guard.fencing_token())
+                    .unwrap_or_default(),
+                error
+            );
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({
                     "error": "QueryExecution completion persistence failed",
-                    "details": error
+                    "details": error,
+                    "parent_execution_id": parent_execution_id,
+                    "query_execution_id": query_execution_id
                 })),
             )
         })?;
