@@ -195,12 +195,16 @@ fn runtime_generation_request_from_payload(
 #[derive(Default)]
 struct RuntimeBufferedTokenSink {
     text: String,
+    /// Complete provider chunks retained for OpenAI-compatible response
+    /// reconstruction, including tool calls and finish/usage metadata.
+    openai_chunks: Vec<String>,
     finished: bool,
 }
 impl RuntimeTokenSink for RuntimeBufferedTokenSink {
     fn push(&mut self, event: RuntimeGenerationEvent) -> Result<(), crazy_ai_runtime_core::BackendError> {
         match event {
             RuntimeGenerationEvent::Token(token) => self.text.push_str(&token),
+            RuntimeGenerationEvent::OpenAiChunk(chunk) => self.openai_chunks.push(chunk),
             RuntimeGenerationEvent::Finished => self.finished = true,
         }
         Ok(())
@@ -5744,7 +5748,8 @@ async fn runtime_status(
                 "oldest_wait_ms": snapshot.scheduler.oldest_wait.as_millis()
             },
             "dispatch_integrated": false,
-            "note": "RuntimeCore is initialized and owns model lifecycle; Chat dispatch remains on the legacy RuntimeManager path."
+            "stream_event_contract": "openai_chunk_preserving",
+            "note": "RuntimeCore preserves complete OpenAI SSE chunks; Chat dispatch migration remains gated until model-specific failover routing is available."
         })
     }).unwrap_or_else(|| json!({
         "status": "unavailable",
