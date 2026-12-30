@@ -10467,8 +10467,24 @@ async fn chat(
         // Keep the exact retrieved evidence attached to this QueryExecution.
         // The durable Knowledge Generation remains authoritative; these rows
         // are temporary execution context and are cascade-deleted on release.
-        let primary_vector_usable = false;
-        let secondary_vector_usable = false;
+        // Derive effective channel availability from this request's measured
+        // retrieval trace. The local HNSW artifact can be unavailable while the
+        // independent Elasticsearch kNN channel is still returning valid hits.
+        let channel_hit_count = |channel: &str| {
+            retrieval_trace
+                .channel_metrics
+                .iter()
+                .find(|metric| metric.channel == channel)
+                .map_or(0, |metric| metric.hit_count)
+        };
+        let bm25_hit_count = channel_hit_count("bm25");
+        let local_ann_hit_count = channel_hit_count("ann_hnsw");
+        let elasticsearch_ann_hit_count = channel_hit_count("ann_elasticsearch");
+        let secondary_ann_hit_count = channel_hit_count("ann_hnsw_secondary");
+        let primary_ann_hit_count = local_ann_hit_count.saturating_add(elasticsearch_ann_hit_count);
+        let bm25_channel_usable = bm25_hit_count > 0;
+        let primary_vector_usable = primary_ann_hit_count > 0;
+        let secondary_vector_usable = secondary_ann_hit_count > 0;
         let vector_usable = primary_vector_usable || secondary_vector_usable;
         let retrieval_route_plan = query_planner::RetrievalRoutePlan::for_question(
             &retrieval_query,
@@ -10574,20 +10590,27 @@ async fn chat(
                 "ann_enabled": ann_enabled
             },
             "channels": {
-                "sqlite_item_navigation": { "enabled": true, "score_semantics": "classified Item path candidate + on-demand Chunk lexical match" },
-                "bm25_artifact": { "enabled": false, "reason": "offline evaluation only; not used by Navigation runtime" },
+                "sqlite_item_navigation": {
+                    "enabled": navigation_fallback_used,
+                    "score_semantics": "classified Item path candidate + on-demand Chunk lexical match"
+                },
+                "bm25_artifact": {
+                    "enabled": bm25_channel_usable,
+                    "observed_hits": bm25_hit_count,
+                    "index_state": if bm25_channel_usable { "returned_hits" } else { "no_hits_or_unavailable" },
+                    "score_semantics": "BM25 lexical relevance"
+                },
                 "ann": {
                     "enabled": primary_vector_usable,
-                    "model_id": Value::Null,
-                    "index_state": "disabled_navigation_catalog",
-                    "score_semantics": "disabled"
+                    "local_hnsw_hits": local_ann_hit_count,
+                    "elasticsearch_knn_hits": elasticsearch_ann_hit_count,
+                    "index_state": if primary_vector_usable { "returned_hits" } else { "no_hits_or_unavailable" },
+                    "score_semantics": "channel-native HNSW distance or Elasticsearch kNN score"
                 },
                 "ann_secondary": {
                     "enabled": secondary_vector_usable,
-                    "provider_model_id": Value::Null,
-                    "index_model_id": Value::Null,
-                    "index_state": "disabled_navigation_catalog",
-                    "index_error": Value::Null,
+                    "observed_hits": secondary_ann_hit_count,
+                    "index_state": if secondary_vector_usable { "returned_hits" } else { "no_hits_or_unavailable" },
                     "score_semantics": "HNSW distance; lower is nearer"
                 }
             },
