@@ -1,4 +1,5 @@
-use std::collections::{HashMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 /// Canonical MoE expert identity. Expert indices are local to a transformer layer.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -75,11 +76,14 @@ struct Record {
     observations: u64,
     last_seen: u64,
 }
+type ExpertRank = (Reverse<u64>, Reverse<u64>, ExpertId);
+
 #[derive(Clone, Debug)]
 pub struct ExpertCachePlanner {
     config: ExpertCacheConfig,
     clock: u64,
     experts: HashMap<ExpertId, Record>,
+    ranked: BTreeSet<ExpertRank>,
 }
 impl ExpertCachePlanner {
     pub fn new(config: ExpertCacheConfig) -> Result<Self, ExpertCacheError> {
@@ -90,6 +94,7 @@ impl ExpertCachePlanner {
             config,
             clock: 0,
             experts: HashMap::new(),
+            ranked: BTreeSet::new(),
         })
     }
     pub fn register(&mut self, expert: ExpertId, bytes: u64) -> Result<(), ExpertCacheError> {
@@ -107,6 +112,8 @@ impl ExpertCachePlanner {
                 last_seen: 0,
             },
         );
+        self.ranked
+            .insert((Reverse(0), Reverse(0), expert));
         Ok(())
     }
     pub fn record_access(&mut self, expert: ExpertId) -> Result<(), ExpertCacheError> {
@@ -118,13 +125,27 @@ impl ExpertCachePlanner {
             .experts
             .get_mut(&expert)
             .ok_or(ExpertCacheError::UnknownExpert(expert))?;
-        self.clock = next;
+        let previous_rank = (
+            Reverse(record.observations),
+            Reverse(record.last_seen),
+            expert,
+        );
+        self.ranked.remove(&previous_rank);
         record.observations = record.observations.saturating_add(1);
         record.last_seen = next;
+        let next_rank = (
+            Reverse(record.observations),
+            Reverse(record.last_seen),
+            expert,
+        );
+        self.ranked.insert(next_rank);
+        self.clock = next;
         Ok(())
     }
-    /// Applies a routing batch atomically without cloning the complete planner.
+    /// Applies a routing batch atomically without cloning or sorting the complete planner.
     /// All IDs and counter capacity are checked before any observation is changed.
+    /// Experts selected in the same batch share one timestamp, so HashSet iteration
+    /// cannot create an arbitrary recency bias between otherwise tied experts.
     pub fn record_access_batch(&mut self, experts: &[ExpertId]) -> Result<(), ExpertCacheError> {
         let mut distinct = HashSet::with_capacity(experts.len());
         distinct.extend(experts.iter().copied());
@@ -133,20 +154,34 @@ impl ExpertCachePlanner {
                 return Err(ExpertCacheError::UnknownExpert(*expert));
             }
         }
+        if distinct.is_empty() {
+            return Ok(());
+        }
         let count =
             u64::try_from(distinct.len()).map_err(|_| ExpertCacheError::CounterExhausted)?;
-        let final_clock = self
+        let batch_clock = self
             .clock
             .checked_add(count)
             .ok_or(ExpertCacheError::CounterExhausted)?;
-        let mut next_clock = self.clock;
+
         for expert in distinct {
-            next_clock += 1;
             let record = self.experts.get_mut(&expert).expect("batch IDs validated");
+            let previous_rank = (
+                Reverse(record.observations),
+                Reverse(record.last_seen),
+                expert,
+            );
+            self.ranked.remove(&previous_rank);
             record.observations = record.observations.saturating_add(1);
-            record.last_seen = next_clock;
+            record.last_seen = batch_clock;
+            let next_rank = (
+                Reverse(record.observations),
+                Reverse(record.last_seen),
+                expert,
+            );
+            self.ranked.insert(next_rank);
         }
-        self.clock = final_clock;
+        self.clock = batch_clock;
         Ok(())
     }
 
@@ -170,30 +205,25 @@ impl ExpertCachePlanner {
 
     /// Excludes layer-scoped expert identities already resident in peer caches.
     pub fn plan_excluding(&self, peer_resident: &HashSet<ExpertId>) -> ExpertCachePlan {
-        let mut candidates: Vec<_> = self
-            .experts
-            .iter()
-            .filter(|(id, r)| {
-                r.observations >= self.config.minimum_observations && !peer_resident.contains(*id)
-            })
-            .map(|(&id, r)| (id, r))
-            .collect();
-        candidates.sort_by(|(id_a, a), (id_b, b)| {
-            b.observations
-                .cmp(&a.observations)
-                .then_with(|| b.last_seen.cmp(&a.last_seen))
-                .then_with(|| id_a.cmp(id_b))
-        });
+        // ranked is maintained on every observation update, so producing a plan
+        // no longer allocates/sorts an O(N) candidate vector on every route batch.
         let mut selected_bytes = 0u64;
         let mut placements = Vec::new();
-        for (expert, r) in candidates {
-            if let Some(total) = selected_bytes.checked_add(r.bytes) {
+        for (Reverse(observations), _, expert) in &self.ranked {
+            if *observations < self.config.minimum_observations {
+                break;
+            }
+            if peer_resident.contains(expert) {
+                continue;
+            }
+            let record = self.experts.get(expert).expect("rank index is consistent");
+            if let Some(total) = selected_bytes.checked_add(record.bytes) {
                 if total <= self.config.capacity_bytes {
                     selected_bytes = total;
                     placements.push(ExpertPlacement {
-                        expert,
-                        bytes: r.bytes,
-                        observations: r.observations,
+                        expert: *expert,
+                        bytes: record.bytes,
+                        observations: record.observations,
                     });
                 }
             }
@@ -306,6 +336,37 @@ mod tests {
             vec![b]
         );
     }
+    #[test]
+    fn batch_access_uses_shared_timestamp_and_stable_expert_tie_break() {
+        let mut c = planner();
+        let later_id = ExpertId::new(1, 7);
+        let earlier_id = ExpertId::new(0, 7);
+        c.register(later_id, 10).unwrap();
+        c.register(earlier_id, 10).unwrap();
+
+        c.record_access_batch(&[later_id, earlier_id, later_id])
+            .unwrap();
+
+        let snapshot = c.access_snapshot();
+        assert_eq!(snapshot[0].last_seen, snapshot[1].last_seen);
+        assert_eq!(snapshot[0].observations, 1);
+        assert_eq!(snapshot[1].observations, 1);
+        assert_eq!(
+            c.plan().placements.iter().map(|p| p.expert).collect::<Vec<_>>(),
+            vec![earlier_id, later_id]
+        );
+    }
+
+    #[test]
+    fn empty_batch_does_not_advance_access_clock() {
+        let mut c = planner();
+        let expert = ExpertId::new(0, 1);
+        c.register(expert, 10).unwrap();
+        c.record_access_batch(&[]).unwrap();
+        c.record_access(expert).unwrap();
+        assert_eq!(c.access_snapshot()[0].last_seen, 1);
+    }
+
     #[test]
     fn unknown_expert_access_is_rejected() {
         assert_eq!(
