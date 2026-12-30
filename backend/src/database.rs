@@ -34,7 +34,7 @@ async fn open_pool(path: &Path, max_connections: u32) -> Result<SqlitePool, sqlx
     SqlitePoolOptions::new()
         .min_connections(1)
         .max_connections(max_connections)
-        .acquire_timeout(Duration::from_secs(10))
+        .acquire_timeout(Duration::from_secs(30))
         .connect_with(options)
         .await
 }
@@ -316,6 +316,56 @@ async fn initialize_user_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
            WHERE status IN ('planned', 'retrieved')
              AND lease_expires_at IS NOT NULL
              AND lease_expires_at <= CURRENT_TIMESTAMP"#,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Ensure the revision columns exist immediately after the base Agent schema is
+/// created. Keep this migration adjacent to table creation so no later startup
+/// initializer can observe a legacy asset_jobs layout.
+async fn ensure_asset_job_revision_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let columns = sqlx::query("PRAGMA table_info(asset_jobs)")
+        .fetch_all(pool)
+        .await?;
+    for (column, definition) in [
+        ("priority", "INTEGER NOT NULL DEFAULT 50 CHECK(priority BETWEEN 0 AND 100)"),
+        ("parent_job_id", "TEXT"),
+        ("revision_number", "INTEGER NOT NULL DEFAULT 0 CHECK(revision_number >= 0)"),
+    ] {
+        if !columns
+            .iter()
+            .any(|row| row.get::<String, _>("name").eq_ignore_ascii_case(column))
+        {
+            let statement = format!("ALTER TABLE asset_jobs ADD COLUMN {column} {definition}");
+            sqlx::query(&statement).execute(pool).await?;
+            eprintln!("SQLite Agent schema migration: asset_jobs.{column} added");
+        }
+    }
+
+    let verified = sqlx::query("PRAGMA table_info(asset_jobs)")
+        .fetch_all(pool)
+        .await?;
+    for required in ["priority", "parent_job_id", "revision_number"] {
+        if !verified
+            .iter()
+            .any(|row| row.get::<String, _>("name").eq_ignore_ascii_case(required))
+        {
+            return Err(sqlx::Error::Protocol(format!(
+                "Agent DB schema migration incomplete: asset_jobs.{required} is missing"
+            )));
+        }
+    }
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_asset_jobs_parent_revision
+         ON asset_jobs(asset_project_id,parent_job_id,revision_number DESC)",
+    )
+    .execute(pool)
+    .await?;
+    sqlx::query(
+        "CREATE INDEX IF NOT EXISTS idx_asset_jobs_queue_priority
+         ON asset_jobs(status,priority DESC,created_at_unix ASC)",
     )
     .execute(pool)
     .await?;
@@ -1475,6 +1525,10 @@ async fn initialize_agent_schema(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     .execute(pool)
     .await?;
 
+    // Upgrade legacy asset_jobs tables before any subsequent startup initializer
+    // can issue queries that reference revision metadata.
+    ensure_asset_job_revision_schema(pool).await?;
+
     // A Workspace scan is published only after every bounded Writer batch has
     // committed. Existing scans predate this marker and are treated as complete.
     let workspace_scan_columns = sqlx::query("PRAGMA table_info(workspace_scan_runs)")
@@ -2163,7 +2217,7 @@ pub async fn initialize_split(
         std::env::var("CRAI_AGENT_DB_MAX_CONNECTIONS")
             .ok()
             .as_deref(),
-        6,
+        12,
     );
     let user = open_pool(&user_file, user_limit).await?;
     let agent = open_pool(&agent_file, agent_limit).await?;
