@@ -774,9 +774,14 @@ impl Retriever {
             tokio::task::spawn_blocking(move || index.search_many(&bm25_queries, channel_top_k))
         });
         let vector_usable = self.vector_index_usable();
-        let elasticsearch_usable = self.elasticsearch_vector_store.is_some()
-            && self.elasticsearch_embedding_provider.is_some()
-            && self.generation_id.is_some();
+        let elasticsearch_usable = match (
+            self.elasticsearch_vector_store.as_ref(),
+            self.elasticsearch_embedding_provider.as_ref(),
+            self.generation_id.as_ref(),
+        ) {
+            (Some(store), Some(provider), Some(_)) => store.alias_available(provider.model_id()).await,
+            _ => false,
+        };
         let vector_provider = if vector_usable {
             self.embedding_provider.as_ref()
         } else if elasticsearch_usable {
@@ -850,14 +855,13 @@ impl Retriever {
         // Elasticsearch dense-vector retrieval is an independent ANN channel.
         // It is usable even when the local HNSW artifact is disabled or absent.
         let elasticsearch_started = std::time::Instant::now();
-        let elasticsearch_batches = if let (
-            Some(store), Some(provider), Some(generation), Some(vectors)
-        ) = (
-            self.elasticsearch_vector_store.as_ref(),
-            self.elasticsearch_embedding_provider.as_ref(),
-            self.generation_id.as_deref(),
-            query_vectors.as_ref(),
-        ) {
+        let elasticsearch_batches = if elasticsearch_usable {
+            if let (Some(store), Some(provider), Some(generation), Some(vectors)) = (
+                self.elasticsearch_vector_store.as_ref(),
+                self.elasticsearch_embedding_provider.as_ref(),
+                self.generation_id.as_deref(),
+                query_vectors.as_ref(),
+            ) {
             let mut batches = Vec::with_capacity(vectors.len());
             for (query_index, vector) in vectors.iter().enumerate() {
                 match store.search(generation, provider.model_id(), vector, channel_top_k).await {
@@ -872,8 +876,14 @@ impl Retriever {
                     }
                 }
             }
-            Some(batches)
+                Some(batches)
+            } else {
+                None
+            }
         } else {
+            if capture_trace && self.elasticsearch_vector_store.is_some() {
+                trace.fallback_reasons.push("Elasticsearch vector alias is not available for the configured embedding model".into());
+            }
             None
         };
         let elasticsearch_search_elapsed_ms = elasticsearch_started.elapsed().as_millis();
