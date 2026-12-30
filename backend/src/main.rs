@@ -11419,7 +11419,13 @@ async fn chat(
             })?,
         )
     } else {
-        None
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error": "RuntimeManager lease is required for Chat generation",
+                "details": "Direct llama.cpp Chat dispatch is disabled; configure this endpoint through RuntimeManager."
+            })),
+        ));
     };
     if let Some(core) = selected_runtime_core.as_ref() {
         eprintln!(
