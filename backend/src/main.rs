@@ -6210,9 +6210,9 @@ async fn runtime_status(
                 "knowledge_processing": snapshot.scheduler.knowledge_processing,
                 "oldest_wait_ms": snapshot.scheduler.oldest_wait.as_millis()
             },
-            "dispatch_integrated": false,
+            "dispatch_integrated": true,
             "stream_event_contract": "openai_chunk_preserving",
-            "note": "RuntimeCore preserves complete OpenAI SSE chunks; Chat dispatch migration remains gated until model-specific failover routing is available."
+            "note": "Chat requests are dispatched through the RuntimeCore selected by the RuntimeManager endpoint/model lease; streaming uses a bounded live SSE channel with ticket cancellation on disconnect."
         })
     }).unwrap_or_else(|| json!({
         "status": "unavailable",
@@ -11620,6 +11620,29 @@ async fn chat(
             core.snapshot().scheduler
         );
     }
+    // RuntimeManager uses a logical model ID, while llama.cpp may expose the
+    // GGUF path as its canonical /v1/models ID. RuntimeCore's lifecycle and
+    // scheduler must use the exact ID adopted into the selected core.
+    let runtime_core_model_id = resolve_runtime_core_model_id(
+        &state.chat_client,
+        &chat_runtime_url,
+        runtime_lease
+            .as_ref()
+            .and_then(|lease| lease.model_id())
+            .ok_or_else(|| (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error":"RuntimeManager lease did not identify a model"})),
+            ))?,
+    )
+    .await
+    .map_err(|error| (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({
+            "error": "RuntimeCore model identity resolution failed",
+            "details": error,
+            "endpoint": chat_runtime_url
+        })),
+    ))?;
     if let Some(model_id) = runtime_lease.as_ref().and_then(|lease| lease.model_id()) {
         payload["model"] = json!(model_id);
     }
@@ -11751,11 +11774,39 @@ async fn chat(
         chat_trace_context_budget_ms
     );
 
-    // Non-streaming chat completions now execute through RuntimeCore when the
-    // exact lease target has been adopted. Streaming stays on the compatibility
-    // transport until the bounded live TokenSink bridge is installed.
-    let use_runtime_core = selected_runtime_core.is_some()
-        && payload.get("stream").and_then(Value::as_bool) != Some(true);
+    // Both streaming and non-streaming Chat requests use the RuntimeCore
+    // selected by the RuntimeManager lease. Streaming returns a bounded live
+    // channel immediately; dropping the HTTP body cancels the RuntimeCore ticket.
+    let is_streaming = payload.get("stream").and_then(Value::as_bool) == Some(true);
+    if is_streaming {
+        let core = selected_runtime_core
+            .as_ref()
+            .expect("RuntimeManager lease guarantees a RuntimeCore instance")
+            .clone();
+        let class = if payload.get("project_id").and_then(Value::as_str).is_some() {
+            RuntimeRequestClass::AgentExecution
+        } else {
+            RuntimeRequestClass::InteractiveChat
+        };
+        return runtime_core_chat_stream_response(
+            core,
+            &payload,
+            &runtime_core_model_id,
+            chat_request_id.clone(),
+            class,
+            runtime_lease.clone(),
+        )
+        .await
+        .map_err(|error| (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({
+                "error": "RuntimeCore streaming chat generation failed",
+                "details": error,
+                "request_id": chat_request_id
+            })),
+        ));
+    }
+    let use_runtime_core = selected_runtime_core.is_some();
     let runtime_core_body = if use_runtime_core {
         let core = selected_runtime_core
             .as_ref()
@@ -11770,7 +11821,7 @@ async fn chat(
             runtime_core_chat_completion(
                 core,
                 &payload,
-                runtime_model,
+                &runtime_core_model_id,
                 chat_request_id.clone(),
                 class,
             )
@@ -11990,7 +12041,7 @@ async fn chat(
                 .expect("RuntimeManager lease guarantees a RuntimeCore instance")
                 .clone(),
             &continuation_payload,
-            runtime_model,
+            &runtime_core_model_id,
             format!("{chat_request_id}-continuation-{continuation_rounds}"),
             if payload.get("project_id").and_then(Value::as_str).is_some() {
                 RuntimeRequestClass::AgentExecution
