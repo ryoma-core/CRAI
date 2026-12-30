@@ -124,7 +124,7 @@ Elasticsearch dense-vector retrieval is an independent ANN channel. It does not 
 - `POST /api/evaluation/ann/elasticsearch/status` reports provider and alias availability.
 - `POST /api/evaluation/ann/elasticsearch/build` explicitly streams the active Generation's `embeddings.jsonl` into a new immutable Elasticsearch `dense_vector` index.
 - The builder uses bounded Bulk batches. `CRAI_ELASTICSEARCH_VECTOR_BATCH_RECORDS` accepts 1..512 and defaults to 128; each serialized batch is capped at 8 MiB.
-- The index is generation- and embedding-model-scoped. The model-specific active alias is switched only after indexing, refresh, and exact document-count validation succeed.
+- The index is generation- and embedding-model-scoped. The model-specific read alias gains the new immutable index only after indexing, refresh, and exact document-count validation succeed. Older generation indices remain attached so in-flight requests using an older Generation snapshot continue to work.
 - Failed builds do not publish the alias. A retry creates a new immutable staging index; abandoned indices can be reviewed and cleaned up manually after verifying that no alias references them.
 - Query-time kNN results are generation-filtered and then validated against the local Chunk index before RRF fusion. Elasticsearch failures preserve BM25 and local HNSW fallback behavior.
 - Optional settings: `CRAI_ELASTICSEARCH_VECTOR_INDEX_PREFIX` (default `crai-knowledge-v1`), `CRAI_ELASTICSEARCH_VECTOR_TIMEOUT_SECS` (default 120), and `CRAI_ELASTICSEARCH_VECTOR_BATCH_RECORDS` (default 128).
@@ -133,7 +133,7 @@ Build example:
 
 ```powershell
 $Base = 'http://127.0.0.1:8080'
-Invoke-RestMethod "$Base/api/evaluation/ann/elasticsearch/status" | ConvertTo-Json -Depth 8
+Invoke-RestMethod "$Base/api/evaluation/ann/elasticsearch/status" -Method Get | ConvertTo-Json -Depth 8
 Invoke-RestMethod "$Base/api/evaluation/ann/elasticsearch/build" -Method Post -ContentType 'application/json' -Body '{}' | ConvertTo-Json -Depth 8
 ```
 
