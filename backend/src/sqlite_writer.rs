@@ -637,9 +637,11 @@ impl SqliteWriteQueue {
             ).bind(fingerprint).bind(request_id).execute(&pool).await?;
         }
 
-        let (sender, mut receiver) = mpsc::channel::<Enqueue>(capacity);
+        let critical_capacity = (capacity / 4).clamp(1, CRITICAL_WRITER_CAPACITY);
+        let standard_capacity = capacity.saturating_sub(critical_capacity).max(1);
+        let (sender, mut receiver) = mpsc::channel::<Enqueue>(standard_capacity);
         let (critical_sender, mut critical_receiver) =
-            mpsc::channel::<Enqueue>(capacity.min(CRITICAL_WRITER_CAPACITY));
+            mpsc::channel::<Enqueue>(critical_capacity);
         let (shutdown_signal, mut shutdown_receiver) = watch::channel(false);
         let worker_pool = pool.clone();
         let write_lock = Arc::new(Mutex::new(()));
