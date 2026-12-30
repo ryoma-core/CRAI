@@ -10997,11 +10997,20 @@ async fn chat(
     let url = format!("{chat_runtime_url}/v1/chat/completions");
     let llm_request_started = std::time::Instant::now();
     let chat_request_id = Uuid::new_v4().to_string();
-    let prompt_message_count = payload.get("messages").and_then(Value::as_array).map_or(0, Vec::len);
+    let prompt_message_count = payload
+        .get("messages")
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
     let prompt_bytes = serde_json::to_vec(&payload).map_or(0, |bytes| bytes.len());
-    let prompt_tokens = context_budget.get("prompt_tokens_estimated").cloned().unwrap_or(Value::Null);
+    let prompt_tokens = context_budget
+        .get("prompt_tokens_estimated")
+        .cloned()
+        .unwrap_or(Value::Null);
     let effective_max_tokens = payload.get("max_tokens").cloned().unwrap_or(Value::Null);
-    let runtime_model = payload.get("model").and_then(Value::as_str).unwrap_or("runtime-default");
+    let runtime_model = payload
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("runtime-default");
     eprintln!(
         "CRAI Chat completion request: request_id={}, parent_execution_id={}, endpoint={}, model={}, stream={}, messages={}, payload_bytes={}, prompt_tokens={}, max_tokens={}, context_budget_ms={:.1}",
         chat_request_id, parent_execution_id, url, runtime_model,
