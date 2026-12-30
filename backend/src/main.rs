@@ -93,8 +93,10 @@ mod workspace_scanner;
 
 use crate::embedding::{EmbeddingProvider, OpenAiCompatibleEmbeddingProvider};
 use crazy_ai_runtime_core::{
-    LlamaCppHttpBackend, ModelSpec as RuntimeModelSpec, ResourceBudget, RuntimeCore,
-    SchedulerConfig,
+    ChatMessage as RuntimeChatMessage, GenerationEvent as RuntimeGenerationEvent,
+    GenerationRequest as RuntimeGenerationRequest, LlamaCppHttpBackend,
+    ModelSpec as RuntimeModelSpec, RequestClass as RuntimeRequestClass,
+    ResourceBudget, RuntimeCore, SchedulerConfig, TokenSink as RuntimeTokenSink,
 };
 use axum::{
     body::Body,
@@ -123,6 +125,87 @@ use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 
 fn assert_send_future<F: std::future::Future + Send>(_: &F) {}
+
+/// Converts an OpenAI-compatible chat payload into the RuntimeCore request
+/// contract without flattening tool calls or other message metadata.
+fn runtime_generation_request_from_payload(
+    payload: &Value,
+    request_id: impl Into<String>,
+) -> Result<RuntimeGenerationRequest, String> {
+    let messages = payload
+        .get("messages")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "chat payload must contain a messages array".to_owned())?
+        .iter()
+        .map(|message| {
+            let role = message
+                .get("role")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "chat message is missing a string role".to_owned())?;
+            let content = message
+                .get("content")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let raw_json = serde_json::to_string(message)
+                .map_err(|error| format!("failed to preserve chat message: {error}"))?;
+            Ok(RuntimeChatMessage {
+                role: role.to_owned(),
+                content,
+                raw_json,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let max_new_tokens = payload
+        .get("max_tokens")
+        .or_else(|| payload.get("max_completion_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(1)
+        .clamp(1, u64::from(u32::MAX)) as u32;
+    let temperature = payload
+        .get("temperature")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.7) as f32;
+    let mut extra = payload.clone();
+    if let Some(object) = extra.as_object_mut() {
+        for key in [
+            "model",
+            "messages",
+            "max_tokens",
+            "max_completion_tokens",
+            "temperature",
+            "stream",
+        ] {
+            object.remove(key);
+        }
+    }
+    let request = RuntimeGenerationRequest {
+        request_id: request_id.into(),
+        prompt: String::new(),
+        messages,
+        extra_json: serde_json::to_string(&extra)
+            .map_err(|error| format!("failed to serialize generation options: {error}"))?,
+        max_new_tokens,
+        temperature,
+    };
+    request.validate().map_err(|error| error.to_string())?;
+    Ok(request)
+}
+
+#[derive(Default)]
+struct RuntimeBufferedTokenSink {
+    text: String,
+    finished: bool,
+}
+impl RuntimeTokenSink for RuntimeBufferedTokenSink {
+    fn push(&mut self, event: RuntimeGenerationEvent) -> Result<(), crazy_ai_runtime_core::BackendError> {
+        match event {
+            RuntimeGenerationEvent::Token(token) => self.text.push_str(&token),
+            RuntimeGenerationEvent::Finished => self.finished = true,
+        }
+        Ok(())
+    }
+}
 
 fn parse_env_flag_value(value: &str) -> bool {
     matches!(
@@ -161,6 +244,38 @@ fn knowledge_ann_enabled() -> bool {
 #[cfg(test)]
 mod retrieval_feature_flag_tests {
     use super::*;
+
+    #[test]
+    fn runtime_request_conversion_preserves_raw_tool_message_fields() {
+        let payload = json!({
+            "model": "test-model",
+            "messages": [
+                {"role":"assistant","content":"","tool_calls":[{"id":"call_1","type":"function","function":{"name":"lookup","arguments":"{}"}}]},
+                {"role":"tool","tool_call_id":"call_1","content":"ok"}
+            ],
+            "max_tokens": 128,
+            "temperature": 0.2,
+            "stream": true,
+            "top_p": 0.9
+        });
+        let request = runtime_generation_request_from_payload(&payload, "request-1").unwrap();
+        assert_eq!(request.messages.len(), 2);
+        assert!(request.messages[0].raw_json.contains("tool_calls"));
+        assert!(request.messages[1].raw_json.contains("tool_call_id"));
+        assert_eq!(request.max_new_tokens, 128);
+        assert!((request.temperature - 0.2).abs() < f32::EPSILON);
+        let extra: Value = serde_json::from_str(&request.extra_json).unwrap();
+        assert_eq!(extra["top_p"], json!(0.9));
+        assert!(extra.get("model").is_none());
+        assert!(extra.get("messages").is_none());
+    }
+
+    #[test]
+    fn runtime_request_conversion_rejects_missing_messages() {
+        let error = runtime_generation_request_from_payload(&json!({"prompt":"hello"}), "request-2")
+            .unwrap_err();
+        assert!(error.contains("messages array"));
+    }
 
     #[test]
     fn hybrid_retrieval_defaults_to_enabled() {
