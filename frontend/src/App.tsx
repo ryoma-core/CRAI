@@ -2808,7 +2808,7 @@ ${fileContext}`
                             <span>{evidencePipelineStatusLabel(message.evidenceEnvelope.pipeline_stages.cross_check?.status)}</span>
                             <small>
                               {message.evidenceEnvelope.pipeline_stages.cross_check?.performed
-                                ? `모순 ${message.evidenceEnvelope.pipeline_stages.cross_check.contradiction_count ?? 0}건 · Semantic Reviewer 내부 검사`
+                                ? `모순 ${message.evidenceEnvelope.pipeline_stages.cross_check?.contradiction_count ?? 0}건 · Semantic Reviewer 내부 검사`
                                 : '별도 CrossCheck 미수행'}
                             </small>
                           </div>
