@@ -117,9 +117,9 @@ async fn mock_chat_completion(
     for chunk in chunks {
         body.push_str("data: ");
         body.push_str(&chunk.to_string());
-        body.push_str("\\n\\n");
+        body.push_str("\n\n");
     }
-    body.push_str("data: [DONE]\\n\\n");
+    body.push_str("data: [DONE]\n\n");
     Response::builder()
         .status(StatusCode::OK)
         .header("content-type", "text/event-stream")
