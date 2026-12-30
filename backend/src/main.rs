@@ -107,7 +107,6 @@ use crazy_ai_runtime_core::{
     RuntimeCore, RuntimeCoreRegistry, RuntimeInstanceKey, SchedulerConfig,
     TokenSink as RuntimeTokenSink,
 };
-use futures_util::StreamExt;
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -326,7 +325,7 @@ async fn runtime_core_chat_stream_response(
     let ticket = core
         .submit(model_id.to_owned(), request, class)
         .map_err(|error| format!("RuntimeCore submit failed: {error}"))?;
-    let (sender, mut receiver) =
+    let (sender, receiver) =
         tokio::sync::mpsc::channel::<Result<bytes::Bytes, std::io::Error>>(128);
     let worker_core = core.clone();
     let cancellation_core = core.clone();
@@ -11526,7 +11525,7 @@ async fn chat(
             runtime_lease.as_ref().map(|lease| lease.base_url()).unwrap_or_default(),
             runtime_lease.as_ref().and_then(|lease| lease.model_id()).unwrap_or_default(),
             state.runtime_core_registry.len(),
-            core.snapshot().state
+            core.snapshot().scheduler
         );
     }
     if let Some(model_id) = runtime_lease.as_ref().and_then(|lease| lease.model_id()) {
