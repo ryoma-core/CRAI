@@ -53,6 +53,7 @@ $runtimeParameters = @(
     '--port', '8081',
     '--ctx-size', '8192',
     '--n-gpu-layers', '99',
+    '--threads', '20',
     '--device', 'Vulkan1',
     '--cpu-moe',
     '--moe-cache-mib', '512',
