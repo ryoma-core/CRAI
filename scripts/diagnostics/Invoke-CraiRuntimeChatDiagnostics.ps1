@@ -1,10 +1,20 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$BaseUrl = "http://127.0.0.1:8080",
     [string]$RuntimeRoot = "D:\RYOMA-AI\runtime",
     [string]$OutputRoot = "D:\RYOMA-AI\runtime\diagnostics",
     [int]$LogTailLines = 2500
 )
+# Keep Korean prompts readable in Windows PowerShell 5.1 and PowerShell 7.
+try {
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    [Console]::InputEncoding = $utf8
+    [Console]::OutputEncoding = $utf8
+    $OutputEncoding = $utf8
+} catch {
+    Write-Warning "Could not configure UTF-8 console encoding: $($_.Exception.Message)"
+}
+
 $ErrorActionPreference = "Continue"
 $stamp = Get-Date -Format "yyyyMMdd-HHmmss"
 $outDir = Join-Path $OutputRoot "runtime-chat-$stamp"
