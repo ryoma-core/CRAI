@@ -2518,17 +2518,17 @@ pub async fn persist_retrieval_run_queued(
         S::new(
             "INSERT INTO retrieval_fallbacks (retrieval_run_id, reason) SELECT ?, value FROM json_each(?)",
             vec![
-                V::Text(id),
+                V::Text(id.clone()),
                 V::Text(Value::Array(fallback_reasons).to_string()),
             ],
         ),
         S::new(
             "UPDATE query_executions SET status='retrieved', retrieval_completed_at=CURRENT_TIMESTAMP, generation_started_at=CURRENT_TIMESTAMP, lease_expires_at=datetime('now', '+60 seconds') WHERE id=? AND parent_execution_id=? AND status='planned' AND backend_instance_id=? AND owner_instance_id=? AND owner_fencing_token=? AND lease_expires_at > CURRENT_TIMESTAMP",
             vec![
-                V::Text(query_execution_id),
+                V::Text(query_execution_id.clone()),
                 V::Text(parent_execution_id),
-                V::Text(backend_instance_id),
-                V::Text(owner_instance_id),
+                V::Text(backend_instance_id.clone()),
+                V::Text(owner_instance_id.clone()),
                 V::Integer(fencing_token),
             ],
         )
