@@ -14705,3 +14705,67 @@ mod generation_continuation_tests {
         assert_eq!(output, "Configurationconfiguration is valid");
     }
 }
+
+
+#[cfg(test)]
+mod runtime_core_chat_adapter_tests {
+    use super::*;
+
+    #[test]
+    fn runtime_generation_request_preserves_tool_messages_and_options() {
+        let payload = json!({
+            "model": "model-a",
+            "messages": [
+                {"role":"assistant","content":"","tool_calls":[
+                    {"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{}"}}
+                ]},
+                {"role":"tool","tool_call_id":"call-1","content":"result"}
+            ],
+            "max_tokens": 512,
+            "temperature": 0.2,
+            "tool_choice": "auto",
+            "parallel_tool_calls": true
+        });
+        let request = runtime_generation_request_from_payload(&payload, "request-1")
+            .expect("valid OpenAI request should convert");
+        assert_eq!(request.max_new_tokens, 512);
+        assert_eq!(request.messages.len(), 2);
+        assert!(request.messages[0].raw_json.contains("tool_calls"));
+        assert!(request.messages[1].raw_json.contains("tool_call_id"));
+        let options: Value = serde_json::from_str(&request.extra_json).unwrap();
+        assert_eq!(options["tool_choice"], "auto");
+        assert_eq!(options["parallel_tool_calls"], true);
+    }
+
+    #[tokio::test]
+    async fn runtime_sse_sink_emits_valid_sse_frames() {
+        let (sender, mut receiver) = tokio::sync::mpsc::channel(2);
+        let mut sink = RuntimeChannelTokenSink { sender };
+        sink.push(RuntimeGenerationEvent::OpenAiChunk(
+            r#"{"choices":[{"index":0,"delta":{"content":"hello"}}]}"#.to_owned(),
+        ))
+        .expect("chunk should be accepted");
+        sink.push(RuntimeGenerationEvent::Finished)
+            .expect("finish should be accepted");
+
+        let first = receiver.recv().await.unwrap().unwrap();
+        let second = receiver.recv().await.unwrap().unwrap();
+        assert_eq!(
+            std::str::from_utf8(&first).unwrap(),
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hello\"}}]}\n\n"
+        );
+        assert_eq!(std::str::from_utf8(&second).unwrap(), "data: [DONE]\n\n");
+    }
+
+    #[tokio::test]
+    async fn runtime_sse_sink_is_bounded_and_reports_disconnect() {
+        let (sender, _receiver) = tokio::sync::mpsc::channel(1);
+        let mut sink = RuntimeChannelTokenSink { sender };
+        sink.push(RuntimeGenerationEvent::Finished)
+            .expect("first event should fit");
+        let error = sink
+            .push(RuntimeGenerationEvent::Finished)
+            .expect_err("full bounded channel must stop generation");
+        assert!(error.to_string().contains("backpressured"));
+    }
+}
