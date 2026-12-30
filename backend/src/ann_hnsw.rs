@@ -273,6 +273,75 @@ where
     Ok(point_id)
 }
 
+/// Verifies that an older artifact's point-to-Chunk mapping is an exact
+/// prefix of the active Embedding JSONL before an append-only incremental build.
+/// Count equality alone is insufficient: generations may have reordered or
+/// replaced records while retaining a similar vector count.
+pub fn validate_incremental_prefix(
+    base_artifact: &Path,
+    current_embeddings_path: &Path,
+    embedding_model_id: &str,
+) -> Result<usize, String> {
+    let manifest = read_manifest(base_artifact)?;
+    let base_count = validate_artifact(
+        base_artifact,
+        &manifest.generation_id,
+        embedding_model_id,
+    )?;
+    let ids_file = File::open(base_artifact.join("chunk_ids.jsonl"))
+        .map_err(|error| format!("Incremental base Chunk ID map open failed: {error}"))?;
+    let mut base_ids = BufReader::new(ids_file).lines();
+    let source_file = File::open(current_embeddings_path)
+        .map_err(|error| format!("Incremental current Embedding source open failed: {error}"))?;
+    let mut source = BufReader::new(source_file);
+    let mut line = String::new();
+
+    for index in 0..base_count {
+        line.clear();
+        if source
+            .read_line(&mut line)
+            .map_err(|error| format!("Incremental source read failed: {error}"))?
+            == 0
+        {
+            return Err(format!(
+                "Incremental source ended before base prefix at vector {}",
+                index + 1
+            ));
+        }
+        if line.trim().is_empty() {
+            return Err(format!(
+                "Incremental source contains an empty record at vector {}",
+                index + 1
+            ));
+        }
+        let record: EmbeddingRecord = serde_json::from_str(&line)
+            .map_err(|error| format!("Incremental source JSON invalid at vector {}: {error}", index + 1))?;
+        if record.model_id != embedding_model_id
+            || record.dimensions != manifest.dimensions
+            || record.embedding.len() != manifest.dimensions
+            || !record.embedding.iter().all(|value| value.is_finite())
+        {
+            return Err(format!(
+                "Incremental source model/dimension/value mismatch at vector {}",
+                index + 1
+            ));
+        }
+        let base_id = base_ids
+            .next()
+            .ok_or_else(|| format!("Incremental base ID map ended at vector {}", index + 1))?
+            .map_err(|error| format!("Incremental base ID map read failed: {error}"))?;
+        let base_id: String = serde_json::from_str(&base_id)
+            .map_err(|error| format!("Incremental base ID map JSON invalid: {error}"))?;
+        if base_id != record.chunk_id.trim() {
+            return Err(format!(
+                "Incremental base is not a prefix of the active Embedding source at vector {}",
+                index + 1
+            ));
+        }
+    }
+    Ok(base_count)
+}
+
 /// Extends a validated immutable HNSW artifact with only the newly added
 /// embedding records. The active artifact is never modified; the updated graph
 /// and point-to-Chunk mapping are published as a new immutable generation.
