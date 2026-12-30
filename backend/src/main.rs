@@ -10676,7 +10676,7 @@ async fn chat(
         .map_err(|error| {
             eprintln!(
                 "CRAI_RETRIEVAL_PERSISTENCE_FAILURE request_id={} parent_execution_id={} query_execution_id={} retrieval_run_id={} error={error}",
-                request_id,
+                parent_execution_id,
                 parent_execution_id,
                 query_execution_id.as_deref().unwrap_or("missing"),
                 retrieval_run_id.as_deref().unwrap_or("missing")
@@ -10686,7 +10686,7 @@ async fn chat(
                 Json(json!({
                     "error": "RetrievalRun persistence failed",
                     "stage": "retrieval_run_persist",
-                    "request_id": request_id,
+                    "request_id": parent_execution_id,
                     "parent_execution_id": parent_execution_id,
                     "query_execution_id": query_execution_id,
                     "retrieval_run_id": retrieval_run_id,
