@@ -442,7 +442,10 @@ mod tests {
         let mut context = Context::from_waker(Waker::noop());
         assert!(matches!(waiting.as_mut().poll(&mut context), Poll::Pending));
         flag.cancel();
-        assert!(matches!(waiting.as_mut().poll(&mut context), Poll::Ready(())));
+        assert!(matches!(
+            waiting.as_mut().poll(&mut context),
+            Poll::Ready(())
+        ));
     }
 
     #[test]

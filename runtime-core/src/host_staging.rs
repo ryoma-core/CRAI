@@ -93,11 +93,7 @@ impl HostStagingBuffer {
         buffer: Arc<Self>,
         transfers: &TransferCoordinator,
     ) -> Result<TransferLease, TransferError> {
-        transfers.begin(
-            TransferDirection::HostToDevice,
-            buffer.len() as u64,
-            buffer,
-        )
+        transfers.begin(TransferDirection::HostToDevice, buffer.len() as u64, buffer)
     }
 
     pub fn as_bytes(&self) -> &[u8] {

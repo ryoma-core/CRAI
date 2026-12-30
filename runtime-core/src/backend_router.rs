@@ -324,8 +324,12 @@ mod tests {
         single_calls: Arc<AtomicUsize>,
     }
     impl InferenceBackend for BatchSpyBackend {
-        fn kind(&self) -> BackendKind { BackendKind::Custom }
-        fn capabilities(&self) -> BackendCapabilities { BackendCapabilities::default() }
+        fn kind(&self) -> BackendKind {
+            BackendKind::Custom
+        }
+        fn capabilities(&self) -> BackendCapabilities {
+            BackendCapabilities::default()
+        }
         fn load<'a>(&'a self, _model: &'a ModelSpec) -> BackendFuture<'a, ()> {
             Box::pin(async { Ok(()) })
         }
@@ -354,7 +358,10 @@ mod tests {
                 let mut results = Vec::with_capacity(requests.len());
                 for item in requests {
                     let request_id = item.request.request_id.clone();
-                    sink.push(&request_id, crate::backend::GenerationEvent::Token("batch".into()))?;
+                    sink.push(
+                        &request_id,
+                        crate::backend::GenerationEvent::Token("batch".into()),
+                    )?;
                     results.push(BatchGenerationResult {
                         request_id,
                         result: Ok(ExecutionStats::default()),
@@ -397,7 +404,9 @@ mod tests {
             single_calls: single_calls.clone(),
         });
         let router = BackendRouter::new(backend.clone());
-        router.register_model_backend("model-a", backend.clone()).unwrap();
+        router
+            .register_model_backend("model-a", backend.clone())
+            .unwrap();
         router.register_model_backend("model-b", backend).unwrap();
 
         let make_request = |model_id: &str, request_id: &str| BatchGenerationRequest {
@@ -428,7 +437,10 @@ mod tests {
         assert_eq!(batch_calls.load(Ordering::SeqCst), 1);
         assert_eq!(single_calls.load(Ordering::SeqCst), 0);
         assert_eq!(
-            results.iter().map(|item| item.request_id.as_str()).collect::<Vec<_>>(),
+            results
+                .iter()
+                .map(|item| item.request_id.as_str())
+                .collect::<Vec<_>>(),
             vec!["second", "first"]
         );
         assert!(results.iter().all(|item| item.result.is_ok()));
