@@ -328,6 +328,7 @@ pub async fn build_incremental_artifact(State(state): State<Arc<AppState>>) -> A
             "Embedding and Chunk ID sets do not match; ANN build was not started",
         ));
     }
+    let current_count = embedding_ids.len();
 
     let root = state.knowledge_root.join("ANNArtifacts");
     let model = provider.model_id().to_string();
