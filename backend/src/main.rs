@@ -161,7 +161,7 @@ fn runtime_generation_request_from_payload(
         .get("max_tokens")
         .or_else(|| payload.get("max_completion_tokens"))
         .and_then(Value::as_u64)
-        .unwrap_or(1)
+        .unwrap_or(2048)
         .clamp(1, u64::from(u32::MAX)) as u32;
     let temperature = payload
         .get("temperature")
