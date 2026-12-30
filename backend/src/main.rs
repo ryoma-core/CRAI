@@ -12741,7 +12741,7 @@ async fn chat(
             .get("cross_claim_contradictions")
             .and_then(Value::as_array);
         let cross_check_performed = verification_performed && cross_check_results.is_some();
-        let cross_check_count = cross_check_results.map_or(0, Vec::len);
+        let cross_check_count = cross_check_results.map_or(0, |results| results.len());
         let evidence_count = evidence_ids.len();
         let citation_count = citations.len();
         let answer_gate_status = body
