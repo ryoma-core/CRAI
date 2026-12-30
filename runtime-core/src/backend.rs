@@ -206,13 +206,31 @@ impl std::fmt::Display for BackendError {
 impl std::error::Error for BackendError {}
 
 #[derive(Clone, Debug, Default)]
-pub struct CancellationFlag(Arc<AtomicBool>);
+pub struct CancellationFlag {
+    cancelled: Arc<AtomicBool>,
+    notify: Arc<tokio::sync::Notify>,
+}
 impl CancellationFlag {
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::Release);
+        if !self.cancelled.swap(true, Ordering::AcqRel) {
+            self.notify.notify_waiters();
+        }
     }
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.cancelled.load(Ordering::Acquire)
+    }
+    /// Waits without periodic timer wakeups. The notification future is
+    /// registered before checking the flag to avoid a lost cancellation race.
+    pub async fn cancelled(&self) {
+        loop {
+            let notified = self.notify.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
+        }
     }
 }
 

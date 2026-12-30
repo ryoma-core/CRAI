@@ -179,16 +179,14 @@ impl ExpertDispatchCoordinator {
             .observed_route_count
             .checked_add(1)
             .ok_or(ExpertCacheError::CounterExhausted)?;
-        // Apply to a clone and publish only after every observation succeeds.
-        let mut next_planner = state.planner.clone();
-        for expert in distinct {
-            next_planner.record_access(expert)?;
-        }
-        let next_plan = next_planner.plan();
-        state.planner = next_planner;
+        // The planner validates the complete batch and counter capacity before
+        // mutating observations, avoiding a full HashMap clone on every route.
+        let distinct: Vec<_> = distinct.into_iter().collect();
+        state.planner.record_access_batch(&distinct)?;
+        let next_plan = state.planner.plan();
         state.observed_route_count = next_route_count;
         state.latest_plan = next_plan;
-        state.latest_routed_experts = routed_experts.iter().copied().collect();
+        state.latest_routed_experts = distinct.into_iter().collect();
         Ok(ExpertDispatchPlan {
             inner: state.latest_plan.clone(),
             routed_experts: state.latest_routed_experts.clone(),

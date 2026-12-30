@@ -123,6 +123,29 @@ impl ExpertCachePlanner {
         record.last_seen = next;
         Ok(())
     }
+    /// Applies a routing batch atomically without cloning the complete planner.
+    /// All IDs and counter capacity are checked before any observation is changed.
+    pub fn record_access_batch(&mut self, experts: &[ExpertId]) -> Result<(), ExpertCacheError> {
+        let mut distinct = HashSet::with_capacity(experts.len());
+        distinct.extend(experts.iter().copied());
+        for expert in &distinct {
+            if !self.experts.contains_key(expert) {
+                return Err(ExpertCacheError::UnknownExpert(*expert));
+            }
+        }
+        let count = u64::try_from(distinct.len()).map_err(|_| ExpertCacheError::CounterExhausted)?;
+        let final_clock = self.clock.checked_add(count).ok_or(ExpertCacheError::CounterExhausted)?;
+        let mut next_clock = self.clock;
+        for expert in distinct {
+            next_clock += 1;
+            let record = self.experts.get_mut(&expert).expect("batch IDs validated");
+            record.observations = record.observations.saturating_add(1);
+            record.last_seen = next_clock;
+        }
+        self.clock = final_clock;
+        Ok(())
+    }
+
     pub fn access_snapshot(&self) -> Vec<ExpertAccessSnapshot> {
         let mut values: Vec<_> = self
             .experts

@@ -68,13 +68,22 @@ impl HostStagingBuffer {
         budget: &ResourceBudget,
         tensor: &MappedExpertTensor,
     ) -> Result<Arc<Self>, StagingError> {
-        let staging = Self::allocate(budget, tensor.len() as u64)?;
-        // Newly allocated buffer is uniquely owned at this point.
-        let mut staging = Arc::try_unwrap(staging).map_err(|_| StagingError::AllocationFailed {
-            requested_bytes: tensor.len(),
-        })?;
-        staging.bytes.copy_from_slice(tensor.as_bytes());
-        Ok(Arc::new(staging))
+        if tensor.is_empty() {
+            return Err(StagingError::AllocationFailed { requested_bytes: 0 });
+        }
+        let bytes = tensor.len() as u64;
+        let lease = budget.reserve(BudgetKind::HostRam, bytes)?;
+        let mut data = Vec::new();
+        if data.try_reserve_exact(tensor.len()).is_err() {
+            drop(lease);
+            return Err(StagingError::AllocationFailed {
+                requested_bytes: tensor.len(),
+            });
+        }
+        // Extend directly from the mapped tensor. Unlike allocate()+copy_from_slice(),
+        // this avoids zero-filling the entire staging region before overwriting it.
+        data.extend_from_slice(tensor.as_bytes());
+        Ok(Arc::new(Self { bytes: data, _budget: lease }))
     }
 
     /// Reserves a Host-to-Device transfer and retains this staging allocation until

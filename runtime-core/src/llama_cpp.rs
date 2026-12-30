@@ -128,9 +128,7 @@ impl LlamaCppHttpBackend {
 }
 
 async fn wait_for_cancellation(cancellation: &crate::backend::CancellationFlag) {
-    while !cancellation.is_cancelled() {
-        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-    }
+    cancellation.cancelled().await;
 }
 
 impl InferenceBackend for LlamaCppHttpBackend {
