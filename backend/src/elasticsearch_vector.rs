@@ -80,7 +80,7 @@ impl ElasticsearchVectorStore {
     }
 
     fn index_name(&self, generation: &str, model: &str) -> String {
-        format!("{}-{}-{}", self.prefix, Self::safe_component(generation), Self::model_key(model))
+        format!("{}-{}-{}-{}", self.prefix, Self::safe_component(generation), Self::model_key(model), uuid::Uuid::new_v4().simple())
     }
 
     fn alias_name(&self, model: &str) -> String {
@@ -137,8 +137,14 @@ impl ElasticsearchVectorStore {
             line.clear();
         }
         let first = first.ok_or("Embedding source is empty")?;
+        if first.get("model_id").and_then(Value::as_str) != Some(model) {
+            return Err("First embedding record model_id does not match the configured model".into());
+        }
         let dimensions = first.get("embedding").and_then(Value::as_array).map(Vec::len)
             .filter(|n| *n > 0).ok_or("Embedding record has no non-empty embedding array")?;
+        if first.get("dimensions").and_then(Value::as_u64) != Some(dimensions as u64) {
+            return Err("First embedding record dimensions metadata is inconsistent".into());
+        }
         let index = self.index_name(generation, model);
         let alias = self.alias_name(model);
         self.ensure_index(&index, dimensions).await?;
@@ -228,6 +234,12 @@ impl ElasticsearchVectorStore {
         })).send().await.map_err(|e| format!("Publish vector alias failed: {e}"))?;
         if !response.status().is_success() { return Err(format!("Publish vector alias returned HTTP {}", response.status())); }
         Ok(())
+    }
+
+    pub async fn alias_available(&self, model: &str) -> bool {
+        let alias = self.alias_name(model);
+        self.request(self.client.head(format!("{}/{}", self.endpoint, alias)))
+            .send().await.is_ok_and(|response| response.status().is_success())
     }
 
     pub async fn search(&self, generation: &str, model: &str, vector: &[f32], top_k: usize) -> Result<Vec<(String, f32)>, String> {
