@@ -2945,21 +2945,23 @@ mod tests {
             }],
             "fallback_reasons": ["ANN unavailable"]
         });
-        persist_retrieval_run(
-            databases.user.clone(),
-            "rr-1".to_owned(),
-            "parent-chat-1".to_owned(),
-            "qe-1".to_owned(),
-            Some("generation-1".to_owned()),
-            "multi_query_hybrid_rrf".to_owned(),
-            20,
-            metadata.clone(),
-            "backend-test-instance".to_owned(),
-            "execution-owner-1".to_owned(),
-            fencing_token,
+        persist_retrieval_run_queued(
+            user_writer.clone(),
+            PersistRetrievalRunInput {
+                id: "rr-1".to_owned(),
+                parent_execution_id: "parent-chat-1".to_owned(),
+                query_execution_id: "qe-1".to_owned(),
+                generation_id: Some("generation-1".to_owned()),
+                strategy: "multi_query_hybrid_rrf".to_owned(),
+                top_k: 20,
+                metadata: metadata.clone(),
+                backend_instance_id: "backend-test-instance".to_owned(),
+                owner_instance_id: "execution-owner-1".to_owned(),
+                fencing_token,
+            },
         )
         .await
-        .expect("persist RetrievalRun");
+        .expect("persist RetrievalRun through the production User DB writer");
 
         let query_status: String =
             sqlx::query_scalar("SELECT status FROM query_executions WHERE id='qe-1'")
