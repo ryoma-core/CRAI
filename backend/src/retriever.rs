@@ -1186,9 +1186,14 @@ impl Retriever {
                 }
             }
 
-            if capture_trace && query_vectors.is_some() && ann_ids.is_empty() {
+            if capture_trace
+                && query_vectors.is_some()
+                && ann_ids.is_empty()
+                && elasticsearch_ids.is_empty()
+                && secondary_ann_ids.is_empty()
+            {
                 trace.fallback_reasons.push(format!(
-                    "ANN returned no valid candidates for query {query_index}; using BM25"
+                    "No valid candidates returned by any vector channel for query {query_index}; lexical retrieval is the remaining channel"
                 ));
             }
             let mut channels = vec![bm25_ids];
