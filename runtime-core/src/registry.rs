@@ -57,6 +57,29 @@ impl RuntimeCoreRegistry {
             .cloned()
     }
 
+    /// Resolves an already-adopted runtime for the exact failover target.
+    /// No fallback to another endpoint or model is permitted.
+    pub fn get_for_target(
+        &self,
+        endpoint: &str,
+        model_id: &str,
+    ) -> Result<Option<Arc<RuntimeCore>>, String> {
+        let key = RuntimeInstanceKey::new(endpoint, model_id)?;
+        Ok(self.get(&key))
+    }
+
+    /// Returns all registered targets for diagnostics without exposing mutable
+    /// access to the registry internals.
+    pub fn registered_targets(&self) -> Vec<RuntimeInstanceKey> {
+        let instances = self.instances.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut targets = instances.keys().cloned().collect::<Vec<_>>();
+        targets.sort_by(|left, right| {
+            left.endpoint.cmp(&right.endpoint)
+                .then_with(|| left.model_id.cmp(&right.model_id))
+        });
+        targets
+    }
+
     pub fn remove(&self, key: &RuntimeInstanceKey) -> Option<Arc<RuntimeCore>> {
         self.instances
             .write()
