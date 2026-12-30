@@ -175,6 +175,7 @@ pub struct RuntimeSnapshot {
 
 struct RuntimeBatchPhaseSink<'a> {
     state: Arc<Mutex<RuntimeState>>,
+    request_tickets: HashMap<String, RequestTicket>,
     downstream: &'a dyn BatchTokenSink,
 }
 
@@ -184,16 +185,14 @@ impl BatchTokenSink for RuntimeBatchPhaseSink<'_> {
             event,
             GenerationEvent::Token(_) | GenerationEvent::OpenAiChunk(_)
         ) {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner());
-            if let Some(request) = state
-                .in_flight
-                .values_mut()
-                .find(|request| request.request_id == request_id)
-            {
-                request.phase = WorkPhase::Decode;
+            if let Some(ticket) = self.request_tickets.get(request_id) {
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner());
+                if let Some(request) = state.in_flight.get_mut(ticket) {
+                    request.phase = WorkPhase::Decode;
+                }
             }
         }
         self.downstream.push(request_id, event)
@@ -1038,6 +1037,7 @@ impl RuntimeCore {
 
         let mut dispatch = Vec::with_capacity(assignments.len());
         let mut guards = Vec::with_capacity(assignments.len());
+        let mut request_tickets = HashMap::with_capacity(assignments.len());
         let mut session_guards = HashMap::new();
         let mut scheduled_by_id = HashMap::new();
         {
@@ -1078,6 +1078,10 @@ impl RuntimeCore {
                     None
                 };
                 let cancellation = CancellationFlag::default();
+                request_tickets.insert(
+                    queued.request.request_id.clone(),
+                    scheduled.ticket,
+                );
                 state.in_flight.insert(
                     scheduled.ticket,
                     InFlightRequest {
@@ -1115,6 +1119,7 @@ impl RuntimeCore {
 
         let phase_sink = RuntimeBatchPhaseSink {
             state: self.gate.clone(),
+            request_tickets,
             downstream: sink,
         };
         let backend_results = self.backend.generate_batch(dispatch, &phase_sink).await;
@@ -1828,6 +1833,10 @@ mod tests {
         let downstream = BatchEventCapture::default();
         let sink = RuntimeBatchPhaseSink {
             state: runtime.gate.clone(),
+            request_tickets: HashMap::from([(
+                "phase-transition".to_owned(),
+                ticket,
+            )]),
             downstream: &downstream,
         };
         // llama.cpp preserves OpenAI SSE payloads as OpenAiChunk events.
