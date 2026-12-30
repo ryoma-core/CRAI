@@ -505,9 +505,7 @@ const CRITICAL_WRITER_CAPACITY: usize = 64;
 fn is_critical_writer_requester(requester: &str) -> bool {
     matches!(
         requester,
-        "query-execution-heartbeat"
-            | "retrieval-run-persist"
-            | "query-execution-failure"
+        "query-execution-heartbeat" | "retrieval-run-persist" | "query-execution-failure"
     ) || requester.contains("lease-fencing")
 }
 
@@ -640,8 +638,7 @@ impl SqliteWriteQueue {
         let critical_capacity = (capacity / 4).clamp(1, CRITICAL_WRITER_CAPACITY);
         let standard_capacity = capacity.saturating_sub(critical_capacity).max(1);
         let (sender, mut receiver) = mpsc::channel::<Enqueue>(standard_capacity);
-        let (critical_sender, mut critical_receiver) =
-            mpsc::channel::<Enqueue>(critical_capacity);
+        let (critical_sender, mut critical_receiver) = mpsc::channel::<Enqueue>(critical_capacity);
         let (shutdown_signal, mut shutdown_receiver) = watch::channel(false);
         let worker_pool = pool.clone();
         let write_lock = Arc::new(Mutex::new(()));
@@ -3376,7 +3373,9 @@ mod tests {
         assert!(is_critical_writer_requester("retrieval-run-persist"));
         assert!(is_critical_writer_requester("query-execution-failure"));
         assert!(!is_critical_writer_requester("working-memory-reconcile"));
-        assert!(!is_critical_writer_requester("dag-worker-deactivate-idle-schedulers"));
+        assert!(!is_critical_writer_requester(
+            "dag-worker-deactivate-idle-schedulers"
+        ));
         assert!(!is_critical_writer_requester("agent-message-publish"));
     }
 
