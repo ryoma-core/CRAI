@@ -11680,33 +11680,33 @@ async fn chat(
             core.snapshot().scheduler
         );
     }
-    // RuntimeManager uses a logical model ID, while llama.cpp may expose the
-    // GGUF path as its canonical /v1/models ID. RuntimeCore's lifecycle and
-    // scheduler must use the exact ID adopted into the selected core.
-    let runtime_core_model_id = resolve_runtime_core_model_id(
-        &state.chat_client,
-        &chat_runtime_url,
-        runtime_lease
-            .as_ref()
-            .and_then(|lease| lease.model_id())
-            .ok_or_else(|| {
-                (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({"error":"RuntimeManager lease did not identify a model"})),
-                )
-            })?,
-    )
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({
-                "error": "RuntimeCore model identity resolution failed",
-                "details": error,
-                "endpoint": chat_runtime_url
-            })),
-        )
-    })?;
+    // Resolve the request identity against the selected core's own lifecycle.
+    // Do not perform a second /v1/models lookup here: the selected core may have
+    // been adopted from a failover target and owns the authoritative model ID.
+    let requested_model_id = runtime_lease
+        .as_ref()
+        .and_then(|lease| lease.model_id())
+        .ok_or_else(|| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error":"RuntimeManager lease did not identify a model"})),
+            )
+        })?;
+    let runtime_core_model_id = selected_runtime_core
+        .as_ref()
+        .expect("RuntimeManager lease guarantees a RuntimeCore instance")
+        .resolve_ready_model_id(requested_model_id)
+        .map_err(|error| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "error": "RuntimeCore model is not ready",
+                    "details": error.to_string(),
+                    "endpoint": chat_runtime_url,
+                    "requested_model": requested_model_id
+                })),
+            )
+        })?;
     if let Some(model_id) = runtime_lease.as_ref().and_then(|lease| lease.model_id()) {
         payload["model"] = json!(model_id);
     }
