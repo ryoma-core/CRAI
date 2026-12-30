@@ -75,6 +75,18 @@ foreach ($name in $safeEnvironmentNames) {
     $environment[$name] = if ($null -eq $value -or $value -eq '') { '<unset>' } else { $value }
 }
 
+$storageEnvironmentScopes = [ordered]@{}
+foreach ($name in @(
+    'CRAI_HOME', 'CRAI_KNOWLEDGE_DIR', 'CRAI_KNOWLEDGE_SOURCE_DIR',
+    'CRAI_KNOWLEDGE_CATALOG_DIR', 'CRAI_DATA_DIR', 'CRAI_CONFIG_DIR'
+)) {
+    $storageEnvironmentScopes[$name] = [ordered]@{
+        process = [Environment]::GetEnvironmentVariable($name, 'Process')
+        user = [Environment]::GetEnvironmentVariable($name, 'User')
+        machine = [Environment]::GetEnvironmentVariable($name, 'Machine')
+    }
+}
+
 $serviceNames = @('CRAI-Runtime', 'CRAI-Embedding', 'CRAI-Reviewer', 'CRAI-Tester', 'CRAI-Backend', 'CRAI-Web')
 $services = foreach ($name in $serviceNames) {
     $service = Get-CimInstance Win32_Service -Filter ("Name='{0}'" -f $name.Replace("'", "''")) -ErrorAction SilentlyContinue
@@ -160,6 +172,7 @@ $report = [ordered]@{
         os_version = (Get-CimInstance Win32_OperatingSystem).Version
     }
     process_environment = $environment
+    storage_environment_scopes = $storageEnvironmentScopes
     services = @($services)
     processes = @($processes)
     runtime_endpoints = @($runtimeProbes)
