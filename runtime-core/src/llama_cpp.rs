@@ -183,13 +183,17 @@ impl InferenceBackend for LlamaCppHttpBackend {
                     if let Some(error) = value.get("error") {
                         return Err(BackendError::new(format!("llama.cpp stream error: {error}")));
                     }
-                    if let Some(text) = value.pointer("/choices/0/delta/content").and_then(Value::as_str) {
-                        if !text.is_empty() {
-                            first_token_at.get_or_insert_with(Instant::now);
-                            stats.generated_tokens += 1;
-                            sink.push(GenerationEvent::Token(text.to_owned()))?;
-                        }
+                    // Preserve the complete OpenAI chunk. Extracting only delta.content
+                    // loses tool_calls, refusal, audio/multimodal deltas, finish_reason,
+                    // and provider usage metadata required by CRAI's existing Chat contract.
+                    if value.pointer("/choices/0/delta/content")
+                        .and_then(Value::as_str)
+                        .is_some_and(|text| !text.is_empty())
+                    {
+                        first_token_at.get_or_insert_with(Instant::now);
+                        stats.generated_tokens += 1;
                     }
+                    sink.push(GenerationEvent::OpenAiChunk(payload.to_owned()))?;
                     if let Some(usage) = value.get("usage") {
                         stats.prompt_tokens = usage.get("prompt_tokens").and_then(Value::as_u64).unwrap_or(stats.prompt_tokens);
                         stats.generated_tokens = usage.get("completion_tokens").and_then(Value::as_u64).unwrap_or(stats.generated_tokens);
