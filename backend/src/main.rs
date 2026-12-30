@@ -382,6 +382,15 @@ async fn runtime_core_chat_completion(
                 let current = message["content"].as_str().unwrap_or_default().to_owned();
                 message["content"] = json!(format!("{current}{content}"));
             }
+            for field in ["reasoning_content", "refusal"] {
+                if let Some(fragment) = choice.pointer(&format!("/delta/{field}")).and_then(Value::as_str) {
+                    let current = message.get(field).and_then(Value::as_str).unwrap_or_default();
+                    message[field] = json!(format!("{current}{fragment}"));
+                }
+            }
+            if let Some(role) = choice.pointer("/delta/role").and_then(Value::as_str) {
+                message["role"] = json!(role);
+            }
             if let Some(tool_calls) = choice.pointer("/delta/tool_calls").and_then(Value::as_array) {
                 let existing = message["tool_calls"].as_array_mut();
                 if existing.is_none() {
