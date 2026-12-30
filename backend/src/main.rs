@@ -212,6 +212,97 @@ impl RuntimeTokenSink for RuntimeBufferedTokenSink {
     }
 }
 
+/// Executes one non-streaming chat completion through an already-adopted
+/// RuntimeCore instance and reconstructs the OpenAI response from preserved SSE
+/// chunks. The caller remains responsible for RuntimeManager admission and for
+/// selecting the exact endpoint/model pair from that lease.
+async fn runtime_core_chat_completion(
+    core: Arc<RuntimeCore>,
+    payload: &Value,
+    model_id: &str,
+    request_id: String,
+    class: RuntimeRequestClass,
+) -> Result<(Value, crazy_ai_runtime_core::ExecutionStats), String> {
+    let request = runtime_generation_request_from_payload(payload, request_id)?;
+    let ticket = core
+        .submit(model_id.to_owned(), request, class)
+        .map_err(|error| format!("RuntimeCore submit failed: {error}"))?;
+    let mut sink = RuntimeBufferedTokenSink::default();
+    let execution = core
+        .run_ticket(ticket, &mut sink)
+        .await
+        .map_err(|error| {
+            let _ = core.cancel(ticket);
+            format!("RuntimeCore run_ticket failed: {error}")
+        })?
+        .ok_or_else(|| "RuntimeCore worker returned without executing the submitted ticket".to_owned())?;
+    if !sink.finished {
+        return Err("RuntimeCore completed without a Finished event".to_owned());
+    }
+    let mut response: Option<Value> = None;
+    for chunk in sink.openai_chunks {
+        let value: Value = serde_json::from_str(&chunk)
+            .map_err(|error| format!("RuntimeCore emitted invalid OpenAI chunk: {error}"))?;
+        if let Some(choice) = value.pointer("/choices/0") {
+            let target = response.get_or_insert_with(|| json!({
+                "id": value.get("id").cloned().unwrap_or_else(|| json!(format!("chatcmpl-{request_id}"))),
+                "object": "chat.completion",
+                "created": value.get("created").cloned().unwrap_or_else(|| json!(0)),
+                "model": value.get("model").cloned().unwrap_or_else(|| json!(model_id)),
+                "choices": [{
+                    "index": choice.get("index").cloned().unwrap_or_else(|| json!(0)),
+                    "message": {"role":"assistant","content":""},
+                    "finish_reason": Value::Null
+                }]
+            }));
+            let message = &mut target["choices"][0]["message"];
+            if let Some(content) = choice.pointer("/delta/content").and_then(Value::as_str) {
+                let current = message["content"].as_str().unwrap_or_default().to_owned();
+                message["content"] = json!(format!("{current}{content}"));
+            }
+            if let Some(tool_calls) = choice.pointer("/delta/tool_calls").and_then(Value::as_array) {
+                let existing = message["tool_calls"].as_array_mut();
+                if existing.is_none() {
+                    message["tool_calls"] = json!([]);
+                }
+                let output = message["tool_calls"].as_array_mut().expect("initialized tool_calls");
+                for call in tool_calls {
+                    let index = call.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                    while output.len() <= index {
+                        output.push(json!({"id":"","type":"function","function":{"name":"","arguments":""}}));
+                    }
+                    let item = &mut output[index];
+                    if let Some(id) = call.get("id").and_then(Value::as_str) { item["id"] = json!(id); }
+                    if let Some(kind) = call.get("type").and_then(Value::as_str) { item["type"] = json!(kind); }
+                    if let Some(name) = call.pointer("/function/name").and_then(Value::as_str) {
+                        let current = item.pointer("/function/name").and_then(Value::as_str).unwrap_or_default();
+                        item["function"]["name"] = json!(format!("{current}{name}"));
+                    }
+                    if let Some(arguments) = call.pointer("/function/arguments").and_then(Value::as_str) {
+                        let current = item.pointer("/function/arguments").and_then(Value::as_str).unwrap_or_default();
+                        item["function"]["arguments"] = json!(format!("{current}{arguments}"));
+                    }
+                }
+            }
+            if let Some(reason) = choice.get("finish_reason").filter(|value| !value.is_null()) {
+                target["choices"][0]["finish_reason"] = reason.clone();
+            }
+        }
+        if let Some(usage) = value.get("usage") {
+            if let Some(target) = response.as_mut() { target["usage"] = usage.clone(); }
+        }
+    }
+    let mut response = response.ok_or_else(|| "RuntimeCore emitted no OpenAI completion choices".to_owned())?;
+    if response.get("usage").is_none() {
+        response["usage"] = json!({
+            "prompt_tokens": execution.1.prompt_tokens,
+            "completion_tokens": execution.1.generated_tokens,
+            "total_tokens": execution.1.prompt_tokens.saturating_add(execution.1.generated_tokens)
+        });
+    }
+    Ok((response, execution.1))
+}
+
 fn parse_env_flag_value(value: &str) -> bool {
     matches!(
         value.trim().to_ascii_lowercase().as_str(),
