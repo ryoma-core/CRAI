@@ -765,9 +765,6 @@ impl SqliteWriteQueue {
             // Terminal journal pruning is maintenance work, not part of every
             // user write. Batch it to avoid an extra DELETE transaction per request.
             let mut writes_since_prune = 0usize;
-            let mut critical_streak = 0usize;
-            let mut interactive_streak = 0usize;
-            let mut background_streak = 0usize;
             let mut shutting_down = false;
             loop {
                 let envelope = if shutting_down {
@@ -780,8 +777,10 @@ impl SqliteWriteQueue {
                         else => None,
                     }
                 } else {
+                    // Use one receive future per lane. Tokio's unbiased select
+                    // provides fair polling without creating duplicate mutable
+                    // borrows of the same receiver (which fails Rust E0499).
                     tokio::select! {
-                        biased;
                         changed = shutdown_receiver.changed() => {
                             if changed.is_err() || *shutdown_receiver.borrow() {
                                 critical_receiver.close();
@@ -792,34 +791,10 @@ impl SqliteWriteQueue {
                             }
                             None
                         }
-                        envelope = critical_receiver.recv(), if critical_streak < CRITICAL_WRITER_BURST => {
-                            if envelope.is_some() { critical_streak += 1; }
-                            envelope
-                        }
-                        envelope = interactive_receiver.recv(), if interactive_streak < INTERACTIVE_WRITER_BURST => {
-                            if envelope.is_some() { critical_streak = 0; interactive_streak += 1; }
-                            envelope
-                        }
-                        envelope = background_receiver.recv(), if background_streak < BACKGROUND_WRITER_BURST => {
-                            if envelope.is_some() { critical_streak = 0; interactive_streak = 0; background_streak += 1; }
-                            envelope
-                        }
-                        envelope = bulk_receiver.recv() => {
-                            if envelope.is_some() { critical_streak = 0; interactive_streak = 0; background_streak = 0; }
-                            envelope
-                        }
-                        envelope = critical_receiver.recv() => {
-                            if envelope.is_some() { critical_streak = 1; }
-                            envelope
-                        }
-                        envelope = interactive_receiver.recv() => {
-                            if envelope.is_some() { critical_streak = 0; interactive_streak = 1; }
-                            envelope
-                        }
-                        envelope = background_receiver.recv() => {
-                            if envelope.is_some() { critical_streak = 0; interactive_streak = 0; background_streak = 1; }
-                            envelope
-                        }
+                        envelope = critical_receiver.recv() => envelope,
+                        envelope = interactive_receiver.recv() => envelope,
+                        envelope = background_receiver.recv() => envelope,
+                        envelope = bulk_receiver.recv() => envelope,
                     }
                 };
                 let Some(envelope) = envelope else {
