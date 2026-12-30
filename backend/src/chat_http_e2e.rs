@@ -84,7 +84,10 @@ async fn mock_chat_completion(
         "Kerberos 설정 문제는 시간 동기화, SPN 중복, DNS 및 도메인 컨트롤러 연결 상태를 확인해야 합니다. [K1]".to_string()
     };
 
-    let model = request.get("model").and_then(Value::as_str).unwrap_or("mock-model");
+    let model = request
+        .get("model")
+        .and_then(Value::as_str)
+        .unwrap_or("mock-model");
     let chunks = [
         json!({
             "id": "chatcmpl-crai-e2e",
@@ -111,7 +114,7 @@ async fn mock_chat_completion(
             "model": model,
             "choices": [],
             "usage": { "prompt_tokens": 12, "completion_tokens": 24, "total_tokens": 36 }
-        })
+        }),
     ];
     let mut body = String::new();
     for chunk in chunks {
@@ -124,7 +127,7 @@ async fn mock_chat_completion(
         .status(StatusCode::OK)
         .header("content-type", "text/event-stream")
         .body(Body::from(body))
-        .expect("mock SSE response") 
+        .expect("mock SSE response")
 }
 
 async fn send_json(
