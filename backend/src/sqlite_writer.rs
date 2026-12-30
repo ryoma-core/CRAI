@@ -667,8 +667,9 @@ impl SqliteWriteQueue {
                 let envelope = if shutting_down {
                     tokio::select! {
                         biased;
-                        envelope = critical_receiver.recv() => envelope,
-                        envelope = receiver.recv() => envelope,
+                        envelope = critical_receiver.recv(), if !critical_receiver.is_empty() => envelope,
+                        envelope = receiver.recv(), if !receiver.is_empty() => envelope,
+                        else => None,
                     }
                 } else {
                     tokio::select! {
