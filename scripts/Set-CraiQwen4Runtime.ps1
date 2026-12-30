@@ -54,6 +54,7 @@ $runtimeParameters = @(
     '--ctx-size', '8192',
     '--n-gpu-layers', '99',
     '--device', 'Vulkan1',
+    '--cpu-moe',
     '--reasoning-budget', '1024'
 ) -join ' '
 $runtimeRegistry = "HKLM:\SYSTEM\CurrentControlSet\Services\$RuntimeService\Parameters"
