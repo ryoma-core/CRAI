@@ -212,6 +212,54 @@ impl RuntimeTokenSink for RuntimeBufferedTokenSink {
     }
 }
 
+/// Resolves the exact RuntimeCore selected by RuntimeManager. If failover
+/// selected a new endpoint/model pair, probe that endpoint and adopt its
+/// already-loaded model before registering it. No cross-target fallback.
+async fn runtime_core_for_lease(
+    registry: &RuntimeCoreRegistry,
+    client: Client,
+    lease: &runtime_manager::RuntimeLease,
+) -> Result<Arc<RuntimeCore>, String> {
+    lease.ensure_admission_valid()?;
+    let model_id = lease
+        .model_id()
+        .ok_or_else(|| "RuntimeManager lease did not identify a model".to_owned())?;
+    if let Some(core) = registry.get_for_target(lease.base_url(), model_id)? {
+        return Ok(core);
+    }
+    let backend = LlamaCppHttpBackend::new(
+        client,
+        lease.base_url().to_owned(),
+        model_id.to_owned(),
+    )
+    .map_err(|error| format!("RuntimeCore failover backend configuration failed: {error}"))?;
+    let core = RuntimeCore::new(
+        Arc::new(backend),
+        SchedulerConfig::default(),
+        ResourceBudget::new(0, 0, 0),
+    )
+    .map_err(|error| format!("RuntimeCore failover initialization failed: {error}"))?;
+    let model = RuntimeModelSpec {
+        model_id: model_id.to_owned(),
+        model_path: model_id.to_owned(),
+        context_tokens: env::var("CRAI_RUNTIME_CONTEXT_TOKENS")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(8192),
+    };
+    core.load_model(model)
+        .await
+        .map_err(|error| format!("RuntimeCore failover model adoption failed: {error}"))?;
+    lease.ensure_admission_valid()?;
+    let core = Arc::new(core);
+    let key = RuntimeInstanceKey::new(lease.base_url(), model_id)?;
+    // Concurrent first requests may both adopt. The last registration wins;
+    // both instances are valid for the same immutable endpoint/model identity.
+    registry.register(key.clone(), core.clone())?;
+    Ok(registry.get(&key).unwrap_or(core))
+}
+
 /// Executes one non-streaming chat completion through an already-adopted
 /// RuntimeCore instance and reconstructs the OpenAI response from preserved SSE
 /// chunks. The caller remains responsible for RuntimeManager admission and for
