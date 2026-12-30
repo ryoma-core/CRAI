@@ -11445,78 +11445,134 @@ async fn chat(
         chat_trace_context_budget_ms
     );
 
-    // Local inference duration is model- and prompt-dependent. Use the dedicated
-    // no-total-timeout client so healthy long generations are never cut off by
-    // the Backend's general-purpose HTTP client deadline.
-    let response = state
-        .chat_client
-        .post(&url)
-        .timeout(Duration::from_secs(600))
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|error| {
-            let transport_kind = if error.is_timeout() {
-                "timeout"
-            } else if error.is_connect() {
-                "connection"
-            } else if error.is_request() {
-                "request"
-            } else if error.is_body() {
-                "request_body"
-            } else if error.is_decode() {
-                "response_decode"
-            } else {
-                "other"
-            };
-            let endpoint = error
-                .url()
-                .map(|url| url.as_str().to_string())
-                .unwrap_or_else(|| url.clone());
-            let elapsed_ms = llm_request_started.elapsed().as_millis();
-            let details = format!(
-                "kind={transport_kind}; endpoint={endpoint}; elapsed_ms={elapsed_ms}; source={error}"
-            );
-            eprintln!(
-                "CRAI Chat completion failed: request_id={}, stage=runtime_transport, parent_execution_id={}, endpoint={}, model={}, elapsed_ms={}, kind={}, error={}",
-                chat_request_id, parent_execution_id, endpoint, runtime_model, elapsed_ms, transport_kind, error
-            );
-            let lifecycle_event = hook_system::dispatch_engine_event(
-                &parent_execution_id,
-                "generation_failed",
-                cognitive_plan.intent.as_str(),
-                json!({
-                    "failure_stage": "runtime_transport",
-                    "transport_kind": transport_kind,
-                    "endpoint": endpoint,
-                    "elapsed_ms": elapsed_ms,
-                    "error": error.to_string()
-                }),
-            );
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(json!({
-                    "error": "Failed to communicate with llama.cpp",
-                    "transport_kind": transport_kind,
-                    "endpoint": endpoint,
-                    "elapsed_ms": elapsed_ms,
-                    "details": details,
-                    "crai_hook_lifecycle": lifecycle_event
-                })),
+    // Non-streaming chat completions now execute through RuntimeCore when the
+    // exact lease target has been adopted. Streaming stays on the compatibility
+    // transport until the bounded live TokenSink bridge is installed.
+    let use_runtime_core = selected_runtime_core.is_some()
+        && payload.get("stream").and_then(Value::as_bool) != Some(true);
+    let runtime_core_body = if use_runtime_core {
+        let core = selected_runtime_core.as_ref().expect("checked above").clone();
+        let class = if payload.get("project_id").and_then(Value::as_str).is_some() {
+            RuntimeRequestClass::AgentExecution
+        } else {
+            RuntimeRequestClass::InteractiveChat
+        };
+        Some(
+            runtime_core_chat_completion(
+                core,
+                &payload,
+                runtime_model,
+                chat_request_id.clone(),
+                class,
             )
-        })?;
-
-    let status = response.status();
+            .await
+            .map_err(|error| {
+                eprintln!(
+                    "CRAI Chat completion failed: request_id={}, stage=runtime_core, endpoint={}, model={}, elapsed_ms={}, error={}",
+                    chat_request_id, url, runtime_model, llm_request_started.elapsed().as_millis(), error
+                );
+                let lifecycle_event = hook_system::dispatch_engine_event(
+                    &parent_execution_id,
+                    "generation_failed",
+                    cognitive_plan.intent.as_str(),
+                    json!({
+                        "failure_stage": "runtime_core",
+                        "endpoint": url,
+                        "model": runtime_model,
+                        "elapsed_ms": llm_request_started.elapsed().as_millis(),
+                        "error": error
+                    }),
+                );
+                (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({
+                        "error": "RuntimeCore chat generation failed",
+                        "endpoint": url,
+                        "model": runtime_model,
+                        "details": error,
+                        "crai_hook_lifecycle": lifecycle_event
+                    })),
+                )
+            })?
+        )
+    } else {
+        None
+    };
+    let response = if runtime_core_body.is_none() {
+        Some(
+            state
+                .chat_client
+                .post(&url)
+                .timeout(Duration::from_secs(600))
+                .json(&payload)
+                .send()
+                .await
+                .map_err(|error| {
+                    let transport_kind = if error.is_timeout() {
+                        "timeout"
+                    } else if error.is_connect() {
+                        "connection"
+                    } else if error.is_request() {
+                        "request"
+                    } else if error.is_body() {
+                        "request_body"
+                    } else if error.is_decode() {
+                        "response_decode"
+                    } else {
+                        "other"
+                    };
+                    let endpoint = error
+                        .url()
+                        .map(|url| url.as_str().to_string())
+                        .unwrap_or_else(|| url.clone());
+                    let elapsed_ms = llm_request_started.elapsed().as_millis();
+                    let details = format!(
+                        "kind={transport_kind}; endpoint={endpoint}; elapsed_ms={elapsed_ms}; source={error}"
+                    );
+                    eprintln!(
+                        "CRAI Chat completion failed: request_id={}, stage=runtime_transport, parent_execution_id={}, endpoint={}, model={}, elapsed_ms={}, kind={}, error={}",
+                        chat_request_id, parent_execution_id, endpoint, runtime_model, elapsed_ms, transport_kind, error
+                    );
+                    let lifecycle_event = hook_system::dispatch_engine_event(
+                        &parent_execution_id,
+                        "generation_failed",
+                        cognitive_plan.intent.as_str(),
+                        json!({
+                            "failure_stage": "runtime_transport",
+                            "transport_kind": transport_kind,
+                            "endpoint": endpoint,
+                            "elapsed_ms": elapsed_ms,
+                            "error": error.to_string()
+                        }),
+                    );
+                    (
+                        StatusCode::BAD_GATEWAY,
+                        Json(json!({
+                            "error": "Failed to communicate with llama.cpp",
+                            "transport_kind": transport_kind,
+                            "endpoint": endpoint,
+                            "elapsed_ms": elapsed_ms,
+                            "details": details,
+                            "crai_hook_lifecycle": lifecycle_event
+                        })),
+                    )
+                })?,
+        )
+    } else {
+        None
+    };
+    let status = response.as_ref().map(reqwest::Response::status).unwrap_or(StatusCode::OK);
     eprintln!(
-        "CRAI Chat completion response headers: request_id={}, status={}, elapsed_ms={}, content_length={:?}, content_type={:?}",
+        "CRAI Chat completion response headers: request_id={}, status={}, elapsed_ms={}, content_length={:?}, content_type={:?}, transport={}",
         chat_request_id, status.as_u16(), llm_request_started.elapsed().as_millis(),
-        response.content_length(), response.headers().get(header::CONTENT_TYPE)
+        response.as_ref().and_then(reqwest::Response::content_length),
+        response.as_ref().and_then(|response| response.headers().get(header::CONTENT_TYPE)),
+        if use_runtime_core { "runtime_core" } else { "http_compatibility" }
     );
 
-    // Streaming is explicitly opt-in. The existing non-streaming response
-    // contract remains unchanged for all callers that omit stream=true.
+    // Streaming is still served by the legacy transport in this migration step.
     if status.is_success() && payload.get("stream").and_then(Value::as_bool) == Some(true) {
-        let upstream = response.bytes_stream();
+        let upstream = response.expect("streaming compatibility response").bytes_stream();
         let metrics_guard = StreamingLlmMetricsGuard {
             writer: state.agent_writer.clone(),
             project_id: payload
@@ -11545,9 +11601,6 @@ async fn chat(
                 binding: Some(binding),
                 finalized: false,
             });
-        // Keep the admission lease alive until the client consumes or cancels
-        // the upstream stream. The metrics guard also persists a partial row
-        // when the client drops the stream before upstream completion.
         let lease_guard = runtime_lease;
         let stream = futures_util::stream::unfold(
             (
@@ -11581,14 +11634,7 @@ async fn chat(
                         }
                         Some((
                             Ok::<_, std::io::Error>(chunk),
-                            (
-                                upstream,
-                                buffer,
-                                span_guard,
-                                metrics_guard,
-                                lease_guard,
-                                false,
-                            ),
+                            (upstream, buffer, span_guard, metrics_guard, lease_guard, false),
                         ))
                     }
                     Some(Err(error)) => {
@@ -11598,14 +11644,7 @@ async fn chat(
                         }
                         Some((
                             Err(std::io::Error::other(error.to_string())),
-                            (
-                                upstream,
-                                buffer,
-                                span_guard,
-                                metrics_guard,
-                                lease_guard,
-                                true,
-                            ),
+                            (upstream, buffer, span_guard, metrics_guard, lease_guard, true),
                         ))
                     }
                     None => {
@@ -11627,34 +11666,48 @@ async fn chat(
             .expect("valid streaming response"));
     }
 
-    let response_text = response.text().await.map_err(|error| {
-        let elapsed_ms = llm_request_started.elapsed().as_millis();
-        eprintln!(
-            "CRAI Chat completion failed: request_id={}, stage=runtime_response_read, parent_execution_id={}, status={}, elapsed_ms={}, error={}",
-            chat_request_id, parent_execution_id, status.as_u16(), elapsed_ms, error
-        );
-        let lifecycle_event = hook_system::dispatch_engine_event(
-            &parent_execution_id,
-            "generation_failed",
-            cognitive_plan.intent.as_str(),
-            json!({
-                "failure_stage": "runtime_response_read",
-                "runtime_status": status.as_u16(),
-                "elapsed_ms": elapsed_ms,
-                "error": error.to_string()
-            }),
-        );
-        (
+    let response_text = if let Some(body) = runtime_core_body {
+        serde_json::to_string(&body).map_err(|error| (
             StatusCode::BAD_GATEWAY,
             Json(json!({
-                "error": "Failed to read response from llama.cpp",
-                "runtime_status": status.as_u16(),
-                "elapsed_ms": elapsed_ms,
-                "details": error.to_string(),
-                "crai_hook_lifecycle": lifecycle_event
+                "error": "Failed to serialize RuntimeCore completion",
+                "details": error.to_string()
             })),
-        )
-    })?;
+        ))?
+    } else {
+        response
+            .expect("compatibility response exists when RuntimeCore was not used")
+            .text()
+            .await
+            .map_err(|error| {
+                let elapsed_ms = llm_request_started.elapsed().as_millis();
+                eprintln!(
+                    "CRAI Chat completion failed: request_id={}, stage=runtime_response_read, parent_execution_id={}, status={}, elapsed_ms={}, error={}",
+                    chat_request_id, parent_execution_id, status.as_u16(), elapsed_ms, error
+                );
+                let lifecycle_event = hook_system::dispatch_engine_event(
+                    &parent_execution_id,
+                    "generation_failed",
+                    cognitive_plan.intent.as_str(),
+                    json!({
+                        "failure_stage": "runtime_response_read",
+                        "runtime_status": status.as_u16(),
+                        "elapsed_ms": elapsed_ms,
+                        "error": error.to_string()
+                    }),
+                );
+                (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({
+                        "error": "Failed to read response from llama.cpp",
+                        "runtime_status": status.as_u16(),
+                        "elapsed_ms": elapsed_ms,
+                        "details": error.to_string(),
+                        "crai_hook_lifecycle": lifecycle_event
+                    })),
+                )
+            })?
+    };
 
     if !status.is_success() {
         if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) =
