@@ -581,7 +581,9 @@ impl SqliteWriteQueue {
         database_name: impl Into<Arc<str>>,
         capacity: usize,
     ) -> Result<Self, sqlx::Error> {
-        let capacity = capacity.clamp(1, 4096);
+        // Two independently bounded lanes must each retain at least one slot.
+        // Keep the aggregate capacity equal to the configured value whenever it is >= 2.
+        let capacity = capacity.clamp(2, 4096);
         sqlx::raw_sql(
             r#"
             CREATE TABLE IF NOT EXISTS crai_write_requests (
@@ -875,9 +877,11 @@ impl SqliteWriteQueue {
                     || execution_elapsed >= std::time::Duration::from_millis(50)
                 {
                     eprintln!(
-                        "CRAI SQLite writer execution: requester={}, request_id={}, lock_wait_ms={}, execution_ms={}, outcome={}",
+                        "CRAI SQLite writer execution: lane={}, requester={}, request_id={}, statements={}, lock_wait_ms={}, execution_ms={}, outcome={}",
+                        writer_lane_name(&envelope.request.requester),
                         envelope.request.requester,
                         envelope.request.request_id,
+                        envelope.request.statements.len(),
                         write_lock_wait.as_millis(),
                         execution_elapsed.as_millis(),
                         if result.is_ok() { "completed" } else { "failed" }
