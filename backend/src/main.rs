@@ -400,6 +400,23 @@ async fn runtime_core_chat_completion(
             if let Some(role) = choice.pointer("/delta/role").and_then(Value::as_str) {
                 message["role"] = json!(role);
             }
+            if let Some(delta) = choice.get("delta").and_then(Value::as_object) {
+                for (field, fragment) in delta {
+                    if matches!(field.as_str(), "content" | "role" | "tool_calls" | "reasoning_content" | "refusal") {
+                        continue;
+                    }
+                    if let Some(existing) = message.get_mut(field) {
+                        if let (Some(existing), Some(fragment)) = (existing.as_str(), fragment.as_str()) {
+                            *message.get_mut(field).expect("field exists") =
+                                json!(format!("{existing}{fragment}"));
+                        } else {
+                            *message.get_mut(field).expect("field exists") = fragment.clone();
+                        }
+                    } else {
+                        message[field] = fragment.clone();
+                    }
+                }
+            }
             if let Some(tool_calls) = choice.pointer("/delta/tool_calls").and_then(Value::as_array) {
                 let existing = message["tool_calls"].as_array_mut();
                 if existing.is_none() {
