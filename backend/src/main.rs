@@ -332,7 +332,7 @@ async fn runtime_core_chat_stream_response(
                     }
                 });
                 let _ = sink.sender.try_send(Ok(bytes::Bytes::from(format!(
-                    "data: {}\\n\\n",
+                    "data: {}\n\n",
                     serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_owned())
                 ))));
             }
@@ -346,7 +346,7 @@ async fn runtime_core_chat_stream_response(
                     }
                 });
                 let _ = sink.sender.try_send(Ok(bytes::Bytes::from(format!(
-                    "data: {}\\n\\n",
+                    "data: {}\n\n",
                     serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_owned())
                 ))));
             }
