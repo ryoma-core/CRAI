@@ -104,7 +104,7 @@ $services = foreach ($name in $serviceNames) {
             try {
                 $nssmEnvironmentExtra = @(
                     (Get-ItemProperty -LiteralPath $nssmParametersPath -Name AppEnvironmentExtra -ErrorAction Stop).AppEnvironmentExtra |
-                        Where-Object { $_ -match '^(?i:CRAI_(HOME|KNOWLEDGE_DIR|KNOWLEDGE_SOURCE_DIR|KNOWLEDGE_CATALOG_DIR|DATA_DIR|CONFIG_DIR))=' }
+                        Where-Object { $_ -match '^(?i:CRAI_(HOME|KNOWLEDGE_DIR|KNOWLEDGE_SOURCE_DIR|KNOWLEDGE_CATALOG_DIR|DATA_DIR|CONFIG_DIR|ELASTICSEARCH_URL|KNOWLEDGE_ANN_ENABLED))=' }
                 )
             } catch { }
         }
