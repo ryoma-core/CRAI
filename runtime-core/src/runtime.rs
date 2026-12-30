@@ -76,7 +76,6 @@ pub enum RuntimeError {
     Lifecycle(LifecycleError),
     Scheduler(SchedulerError),
     ModelNotReady(String),
-    ModelIdentityAmbiguous { requested: String },
     ModelBusy(String),
     ContextBudgetExceeded {
         prompt_tokens: u32,
@@ -106,10 +105,6 @@ impl std::fmt::Display for RuntimeError {
             Self::Lifecycle(error) => write!(f, "model lifecycle error: {error}"),
             Self::Scheduler(error) => write!(f, "scheduler error: {error}"),
             Self::ModelNotReady(id) => write!(f, "model is not ready: {id}"),
-            Self::ModelIdentityAmbiguous { requested } => write!(
-                f,
-                "requested model '{requested}' does not identify a ready model and this RuntimeCore has multiple ready models"
-            ),
             Self::ModelBusy(id) => write!(f, "model has queued or running requests: {id}"),
             Self::ContextBudgetExceeded { prompt_tokens, max_new_tokens, context_tokens } => write!(
                 f,
@@ -362,9 +357,9 @@ impl RuntimeCore {
             return Err(RuntimeError::ModelNotReady(requested.to_owned()));
         };
         if ready_model_ids.next().is_some() {
-            return Err(RuntimeError::ModelIdentityAmbiguous {
-                requested: requested.to_owned(),
-            });
+            return Err(RuntimeError::Backend(BackendError::new(format!(
+                "requested model '{requested}' does not identify a ready model and this RuntimeCore has multiple ready models"
+            ))));
         }
         Ok(only_ready_model_id)
     }
