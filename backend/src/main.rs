@@ -260,6 +260,19 @@ async fn runtime_core_for_lease(
     Ok(registry.get(&key).unwrap_or(core))
 }
 
+struct RuntimeTicketCancellationGuard {
+    core: Arc<RuntimeCore>,
+    ticket: crazy_ai_runtime_core::RequestTicket,
+    completed: bool,
+}
+impl Drop for RuntimeTicketCancellationGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            let _ = self.core.cancel(self.ticket);
+        }
+    }
+}
+
 struct RuntimeChannelTokenSink {
     sender: tokio::sync::mpsc::Sender<Result<bytes::Bytes, std::io::Error>>,
 }
@@ -383,15 +396,18 @@ async fn runtime_core_chat_completion(
     let ticket = core
         .submit(model_id.to_owned(), request, class)
         .map_err(|error| format!("RuntimeCore submit failed: {error}"))?;
+    let mut cancellation_guard = RuntimeTicketCancellationGuard {
+        core: core.clone(),
+        ticket,
+        completed: false,
+    };
     let mut sink = RuntimeBufferedTokenSink::default();
     let execution = core
         .run_ticket(ticket, &mut sink)
         .await
-        .map_err(|error| {
-            let _ = core.cancel(ticket);
-            format!("RuntimeCore run_ticket failed: {error}")
-        })?
+        .map_err(|error| format!("RuntimeCore run_ticket failed: {error}"))?
         .ok_or_else(|| "RuntimeCore worker returned without executing the submitted ticket".to_owned())?;
+    cancellation_guard.completed = true;
     if !sink.finished {
         return Err("RuntimeCore completed without a Finished event".to_owned());
     }
