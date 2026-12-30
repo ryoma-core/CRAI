@@ -319,15 +319,7 @@ pub async fn build_incremental_artifact(State(state): State<Arc<AppState>>) -> A
     })?;
     let (generation, chunks, embeddings) =
         active_generation(&state.knowledge_root).map_err(|e| error(StatusCode::CONFLICT, e))?;
-    let (current_count, _, _) = ann_hnsw::inspect_source(&embeddings, provider.model_id())
-        .map_err(|e| error(StatusCode::CONFLICT, e))?;
     let ids = available_chunk_ids(&chunks).map_err(|e| error(StatusCode::CONFLICT, e))?;
-    if current_count != ids.len() {
-        return Err(error(
-            StatusCode::CONFLICT,
-            "Embedding and Chunk counts do not match",
-        ));
-    }
     let embedding_ids = ann_hnsw::read_source_chunk_ids(&embeddings, provider.model_id())
         .map_err(|e| error(StatusCode::CONFLICT, e))?;
     if embedding_ids != ids {
