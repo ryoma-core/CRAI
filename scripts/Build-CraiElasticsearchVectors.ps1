@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [string]$BackendUrl = 'http://127.0.0.1:8080',
-    [string]$OutputDirectory = (Join-Path $env:USERPROFILE 'OneDrive\바탕 화면\CRAI-Diagnostics'),
+    [string]$OutputDirectory = (Join-Path $env:TEMP 'CRAI-Diagnostics'),
     [switch]$ConfirmLargeBuild
 )
 
