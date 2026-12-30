@@ -6,6 +6,16 @@ use tower::ServiceExt;
 
 type RuntimeCalls = Arc<Mutex<Vec<Value>>>;
 
+async fn mock_models() -> Json<Value> {
+    Json(json!({
+        "data": [{
+            "id": "mock-model",
+            "name": "mock-model",
+            "path": "mock-model"
+        }]
+    }))
+}
+
 async fn mock_props() -> Json<Value> {
     Json(json!({
         "default_generation_settings": { "n_ctx": 8192 }
@@ -224,6 +234,7 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
 
     let calls: RuntimeCalls = Arc::new(Mutex::new(Vec::new()));
     let mock_runtime = Router::new()
+        .route("/models", get(mock_models))
         .route("/props", get(mock_props))
         .route("/tokenize", post(mock_tokenize))
         .route("/v1/chat/completions", post(mock_chat_completion))
