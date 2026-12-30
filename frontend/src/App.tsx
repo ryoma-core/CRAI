@@ -355,6 +355,27 @@ function describeApiError(body: unknown, fallback: string): string {
   return fallback
 }
 
+function evidencePipelineStatusLabel(status?: string): string {
+  switch (status) {
+    case 'complete': return '완료'
+    case 'partial': return '부분 완료'
+    case 'failed': return '실패'
+    case 'evidence_linked': return '근거 연결됨'
+    case 'no_local_evidence': return '로컬 근거 없음'
+    case 'all_claims_supported': return '모든 주장 근거 확인'
+    case 'warnings_found': return '검증 경고'
+    case 'incomplete_review': return '검증 미완료'
+    case 'reviewer_unavailable': return '독립 Reviewer 미가용'
+    case 'reviewer_not_independent': return 'Reviewer 독립성 미확인'
+    case 'reviewer_model_identity_unverified': return 'Reviewer 모델 식별 미확인'
+    case 'not_applicable_no_substantive_claims': return '검증 대상 주장 없음'
+    case 'completed': return '완료'
+    case 'accepted': return '통과'
+    case 'not_run': return '미수행'
+    default: return status || '상태 없음'
+  }
+}
+
 /** Read an API response exactly once and handle JSON, empty, and proxy error bodies. */
 async function apiRequest<T>(url: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers)
