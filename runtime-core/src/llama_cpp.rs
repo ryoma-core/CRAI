@@ -3,9 +3,9 @@ use crate::backend::{
     GenerationEvent, GenerationRequest, InferenceBackend, ModelSpec, TokenSink,
 };
 use futures_util::StreamExt;
-use reqwest::{Client, StatusCode};
+use reqwest::Client;
 use serde_json::{json, Value};
-use std::{sync::Arc, time::Instant};
+use std::time::Instant;
 
 /// OpenAI-compatible llama.cpp server adapter.
 ///
@@ -174,7 +174,6 @@ impl InferenceBackend for LlamaCppHttpBackend {
                         sink.push(GenerationEvent::Finished)?;
                         stats.total_duration = started.elapsed();
                         stats.time_to_first_token = first_token_at.map(|at: Instant| at.duration_since(started));
-                        stats.generated_tokens = stats.generated_tokens.max(0);
                         return Ok(stats);
                     }
                     let value: Value = match serde_json::from_str(payload) {
