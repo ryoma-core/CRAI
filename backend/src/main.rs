@@ -1320,69 +1320,90 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         configured_model_id.trim().to_string()
     };
     // RuntimeCore instances are scoped by the exact endpoint/model identity.
-    // RuntimeManager remains the authority that selects the effective failover target.
+    // NSSM reports llama-server as Running before model loading and /v1/models
+    // readiness complete. Retry adoption instead of permanently disabling
+    // RuntimeCore after one transient 503 during Backend startup.
     let runtime_core_registry = Arc::new(RuntimeCoreRegistry::new());
-    // Adopt the already-running llama.cpp server into RuntimeCore. This is a
-    // lifecycle integration step; chat dispatch migrates only when the selected
-    // endpoint/model has a matching adopted instance.
     let runtime_core = if primary_model_id.trim().is_empty() {
         eprintln!("RuntimeCore adoption skipped: no primary model identity is available");
         None
     } else {
-        match LlamaCppHttpBackend::new(Client::new(), runtime_url.clone(), primary_model_id.clone())
-        {
-            Ok(backend) => match RuntimeCore::new(
-                Arc::new(backend),
-                SchedulerConfig::default(),
-                ResourceBudget::new(0, 0, 0),
-            ) {
-                Ok(core) => {
-                    let model = RuntimeModelSpec {
-                        model_id: primary_model_id.clone(),
-                        // llama.cpp /v1/models exposes the loaded model identity.
-                        // Static-server adapter verifies residency via that endpoint.
-                        model_path: primary_model_id.clone(),
-                        context_tokens: env::var("CRAI_RUNTIME_CONTEXT_TOKENS")
-                            .ok()
-                            .and_then(|value| value.parse::<u32>().ok())
-                            .filter(|value| *value > 0)
-                            .unwrap_or(8192),
-                    };
-                    match core.load_model(model).await {
-                        Ok(snapshot) => {
-                            let core = Arc::new(core);
-                            let key = RuntimeInstanceKey::new(
-                                runtime_url.clone(),
-                                primary_model_id.clone(),
-                            )
-                            .map_err(std::io::Error::other)?;
-                            runtime_core_registry
-                                .register(key, core.clone())
-                                .map_err(std::io::Error::other)?;
-                            println!(
-                                "CRAI RuntimeCore adopted primary model: model_id={}, backend={:?}, registry_instances={}",
-                                primary_model_id,
-                                snapshot.state,
-                                runtime_core_registry.len()
-                            );
-                            Some(core)
-                        }
-                        Err(error) => {
-                            eprintln!("CRAI RuntimeCore model adoption failed; legacy RuntimeManager remains active: {error}");
-                            None
-                        }
-                    }
+        let mut adopted = None;
+        let max_attempts = env::var("CRAI_RUNTIME_CORE_ADOPTION_ATTEMPTS")
+            .ok()
+            .and_then(|value| value.parse::<u32>().ok())
+            .filter(|value| (1..=120).contains(value))
+            .unwrap_or(30);
+        let retry_delay = Duration::from_secs(2);
+        for attempt in 1..=max_attempts {
+            let result = async {
+                let backend = LlamaCppHttpBackend::new(
+                    Client::new(),
+                    runtime_url.clone(),
+                    primary_model_id.clone(),
+                )
+                .map_err(|error| format!("backend configuration failed: {error}"))?;
+                let core = RuntimeCore::new(
+                    Arc::new(backend),
+                    SchedulerConfig::default(),
+                    ResourceBudget::new(0, 0, 0),
+                )
+                .map_err(|error| format!("initialization failed: {error}"))?;
+                let model = RuntimeModelSpec {
+                    model_id: primary_model_id.clone(),
+                    // llama.cpp /v1/models exposes the loaded model identity.
+                    model_path: primary_model_id.clone(),
+                    context_tokens: env::var("CRAI_RUNTIME_CONTEXT_TOKENS")
+                        .ok()
+                        .and_then(|value| value.parse::<u32>().ok())
+                        .filter(|value| *value > 0)
+                        .unwrap_or(8192),
+                };
+                let snapshot = core
+                    .load_model(model)
+                    .await
+                    .map_err(|error| format!("model adoption failed: {error}"))?;
+                Ok::<_, String>((core, snapshot))
+            }
+            .await;
+
+            match result {
+                Ok((core, snapshot)) => {
+                    let core = Arc::new(core);
+                    let key = RuntimeInstanceKey::new(
+                        runtime_url.clone(),
+                        primary_model_id.clone(),
+                    )
+                    .map_err(std::io::Error::other)?;
+                    runtime_core_registry
+                        .register(key, core.clone())
+                        .map_err(std::io::Error::other)?;
+                    println!(
+                        "CRAI RuntimeCore adopted primary model: model_id={}, backend={:?}, registry_instances={}, attempts={}",
+                        primary_model_id,
+                        snapshot.state,
+                        runtime_core_registry.len(),
+                        attempt
+                    );
+                    adopted = Some(core);
+                    break;
                 }
                 Err(error) => {
-                    eprintln!("CRAI RuntimeCore initialization failed; legacy RuntimeManager remains active: {error}");
-                    None
+                    if attempt == max_attempts {
+                        eprintln!(
+                            "CRAI RuntimeCore primary adoption failed after {max_attempts} attempts; RuntimeManager remains available but Chat requests cannot use an unregistered RuntimeCore target: {error}"
+                        );
+                    } else {
+                        eprintln!(
+                            "CRAI RuntimeCore adoption attempt {attempt}/{max_attempts} failed; retrying in {}s: {error}",
+                            retry_delay.as_secs()
+                        );
+                        tokio::time::sleep(retry_delay).await;
+                    }
                 }
-            },
-            Err(error) => {
-                eprintln!("CRAI RuntimeCore backend configuration failed; legacy RuntimeManager remains active: {error}");
-                None
             }
         }
+        adopted
     };
     let state = Arc::new(AppState {
         backend_instance_id: backend_instance_id.clone(),
