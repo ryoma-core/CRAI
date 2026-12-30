@@ -1206,7 +1206,10 @@ impl SqliteWriteQueue {
         let encoded = serde_json::to_vec(&request)
             .map_err(|error| format!("SQLite write request serialization failed: {error}"))?;
         if encoded.len() > MAX_REQUEST_BYTES {
-            return Err("SQLite write request exceeds the 1 MiB limit".into());
+            return Err(format!(
+                "SQLite write request exceeds the 1 MiB limit: request_bytes={}, limit_bytes={MAX_REQUEST_BYTES}",
+                encoded.len()
+            ));
         }
         let (accepted_tx, accepted_rx) = oneshot::channel();
         let (completed_tx, completed_rx) = oneshot::channel();
