@@ -232,7 +232,7 @@ impl ElasticsearchVectorStore {
         let mut batch = Vec::<(String, Vec<f32>)>::with_capacity(self.batch_records);
         let mut batch_bytes = 0usize;
         let mut count = 0usize;
-        let mut process_record = |value: Value,
+        let process_record = |value: Value,
                                   batch: &mut Vec<(String, Vec<f32>)>,
                                   batch_bytes: &mut usize,
                                   count: &mut usize|
