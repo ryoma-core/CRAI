@@ -531,6 +531,15 @@ fn writer_lane_name(requester: &str) -> &'static str {
     }
 }
 
+fn writer_transaction_warning_threshold() -> std::time::Duration {
+    let millis = std::env::var("CRAI_SQLITE_WRITER_WARN_TRANSACTION_MS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(100);
+    std::time::Duration::from_millis(millis)
+}
+
 #[derive(Clone)]
 pub struct SqliteWriteQueue {
     critical_sender: mpsc::Sender<Enqueue>,
@@ -906,17 +915,20 @@ impl SqliteWriteQueue {
                 let execution_started = Instant::now();
                 let result = process_request(&worker_pool, &envelope.request, &worker_timing).await;
                 let execution_elapsed = execution_started.elapsed();
+                let transaction_warning_threshold = writer_transaction_warning_threshold();
                 if write_lock_wait >= std::time::Duration::from_millis(50)
-                    || execution_elapsed >= std::time::Duration::from_millis(50)
+                    || execution_elapsed >= transaction_warning_threshold
                 {
                     eprintln!(
-                        "CRAI SQLite writer execution: lane={}, requester={}, request_id={}, statements={}, lock_wait_ms={}, execution_ms={}, outcome={}",
+                        "CRAI SQLite writer execution: lane={}, requester={}, request_id={}, statements={}, payload_bytes={}, lock_wait_ms={}, execution_ms={}, transaction_budget_ms={}, outcome={}",
                         writer_lane_name(&envelope.request.requester),
                         envelope.request.requester,
                         envelope.request.request_id,
                         envelope.request.statements.len(),
+                        encoded.len(),
                         write_lock_wait.as_millis(),
                         execution_elapsed.as_millis(),
+                        transaction_warning_threshold.as_millis(),
                         if result.is_ok() { "completed" } else { "failed" }
                     );
                 }
