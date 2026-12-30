@@ -11672,6 +11672,9 @@ async fn chat(
             } else {
                 RuntimeRequestClass::InteractiveChat
             };
+            let runtime_queue_wait_ms = runtime_lease
+                .as_ref()
+                .map(|lease| lease.queue_wait_ms() as f64);
             let runtime_response = runtime_core_chat_stream_response(
                 core.clone(),
                 &payload,
@@ -11710,9 +11713,7 @@ async fn chat(
                 started_at: llm_request_started,
                 ttft_ms: None,
                 completion_tokens: None,
-                queue_wait_ms: runtime_lease
-                    .as_ref()
-                    .map(|lease| lease.queue_wait_ms() as f64),
+                queue_wait_ms: runtime_queue_wait_ms,
                 agent_role: active_agent_role.clone(),
                 task_id: active_task_id.clone(),
                 dispatch_id: task_dispatch_binding.as_ref().map(|(id, _, _)| id.clone()),
