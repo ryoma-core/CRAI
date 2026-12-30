@@ -96,7 +96,8 @@ use crazy_ai_runtime_core::{
     ChatMessage as RuntimeChatMessage, GenerationEvent as RuntimeGenerationEvent,
     GenerationRequest as RuntimeGenerationRequest, LlamaCppHttpBackend,
     ModelSpec as RuntimeModelSpec, RequestClass as RuntimeRequestClass,
-    ResourceBudget, RuntimeCore, SchedulerConfig, TokenSink as RuntimeTokenSink,
+    ResourceBudget, RuntimeCore, RuntimeCoreRegistry, RuntimeInstanceKey, SchedulerConfig,
+    TokenSink as RuntimeTokenSink,
 };
 use axum::{
     body::Body,
@@ -476,6 +477,9 @@ pub struct AppState {
     /// RuntimeCore owns model lifecycle and scheduling policy. RuntimeManager
     /// remains the distributed admission/failover authority during migration.
     pub(crate) runtime_core: Option<Arc<RuntimeCore>>,
+    /// RuntimeCore instances are keyed by the exact endpoint/model pair selected
+    /// by RuntimeManager, preventing accidental reuse across failover targets.
+    pub(crate) runtime_core_registry: Arc<RuntimeCoreRegistry>,
     pub(crate) client: Client,
     // Dedicated Reqwest client for local model generation. Reqwest's async
     // ClientBuilder has no total request timeout unless one is configured.
@@ -966,9 +970,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         configured_model_id.trim().to_string()
     };
+    // RuntimeCore instances are scoped by the exact endpoint/model identity.
+    // RuntimeManager remains the authority that selects the effective failover target.
+    let runtime_core_registry = Arc::new(RuntimeCoreRegistry::new());
     // Adopt the already-running llama.cpp server into RuntimeCore. This is a
-    // lifecycle integration step only: legacy RuntimeManager still owns shared
-    // admission and failover, and existing HTTP chat dispatch is unchanged.
+    // lifecycle integration step; chat dispatch migrates only when the selected
+    // endpoint/model has a matching adopted instance.
     let runtime_core = if primary_model_id.trim().is_empty() {
         eprintln!("RuntimeCore adoption skipped: no primary model identity is available");
         None
@@ -997,12 +1004,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     };
                     match core.load_model(model).await {
                         Ok(snapshot) => {
+                            let core = Arc::new(core);
+                            let key = RuntimeInstanceKey::new(
+                                runtime_url.clone(),
+                                primary_model_id.clone(),
+                            ).map_err(std::io::Error::other)?;
+                            runtime_core_registry
+                                .register(key, core.clone())
+                                .map_err(std::io::Error::other)?;
                             println!(
-                                "CRAI RuntimeCore adopted primary model: model_id={}, backend={:?}",
+                                "CRAI RuntimeCore adopted primary model: model_id={}, backend={:?}, registry_instances={}",
                                 primary_model_id,
-                                snapshot.state
+                                snapshot.state,
+                                runtime_core_registry.len()
                             );
-                            Some(Arc::new(core))
+                            Some(core)
                         }
                         Err(error) => {
                             eprintln!("CRAI RuntimeCore model adoption failed; legacy RuntimeManager remains active: {error}");
@@ -1024,6 +1040,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let state = Arc::new(AppState {
         backend_instance_id: backend_instance_id.clone(),
         runtime_core,
+        runtime_core_registry,
         runtime_manager: Arc::new(runtime_manager::RuntimeManager::new_with_admission_store(
             Client::builder()
                 .timeout(Duration::from_secs(190))
@@ -5722,10 +5739,17 @@ async fn runtime_status(
     // Expose RuntimeCore's in-process control-plane state alongside the
     // legacy RuntimeManager telemetry so rollout can be verified without
     // implying that Chat dispatch has already migrated.
+    let runtime_core_instances = state.runtime_core_registry.snapshots();
     let runtime_core_status = state.runtime_core.as_ref().map(|core| {
         let snapshot = core.snapshot();
         json!({
             "status": "initialized",
+            "registry_instances": runtime_core_instances.iter().map(|(key, instance)| json!({
+                "endpoint": key.endpoint,
+                "model_id": key.model_id,
+                "pending_requests": instance.pending_requests,
+                "in_flight_requests": instance.in_flight_requests
+            })).collect::<Vec<_>>(),
             "backend": format!("{:?}", snapshot.backend),
             "capabilities": {
                 "streaming": snapshot.capabilities.streaming,
