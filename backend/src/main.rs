@@ -12697,6 +12697,28 @@ async fn chat(
             .pointer("/crai_hook_lifecycle/generation_completed")
             .cloned()
             .unwrap_or(Value::Null);
+        let retrieval_stage_status = retrieval_run_metadata
+            .as_ref()
+            .and_then(|metadata| metadata.get("status"))
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        let verification_status = semantic_verification
+            .get("status")
+            .and_then(Value::as_str)
+            .unwrap_or("not_run");
+        let verification_performed = chat_trace_reviewer_calls > 0;
+        let cross_check_results = semantic_verification
+            .get("cross_claim_contradictions")
+            .and_then(Value::as_array);
+        let cross_check_performed = verification_performed && cross_check_results.is_some();
+        let cross_check_count = cross_check_results.map_or(0, Vec::len);
+        let evidence_count = evidence_ids.len();
+        let citation_count = citations.len();
+        let answer_gate_status = body
+            .get("crai_answer_gate")
+            .and_then(|gate| gate.get("status"))
+            .and_then(Value::as_str)
+            .unwrap_or("not_run");
         let mut evidence_envelope = json!({
             "schema": "cr-evidence-envelope/1.0.0",
             "parent_execution_id": parent_execution_id,
@@ -12718,7 +12740,34 @@ async fn chat(
                 "generation": generation_hook_lifecycle
             },
             "retrieval_run": retrieval_run_metadata.clone().unwrap_or(Value::Null),
-            "semantic_entailment": semantic_entailment
+            "semantic_entailment": semantic_entailment,
+            "pipeline_stages": {
+                "retrieval": {
+                    "status": retrieval_stage_status,
+                    "persisted": true,
+                    "retrieval_run_id": retrieval_run_id
+                },
+                "evidence": {
+                    "status": retrieval_status,
+                    "evidence_count": evidence_count,
+                    "citation_count": citation_count,
+                    "selection_mode": "retrieval_and_workspace_evidence_selection"
+                },
+                "verification": {
+                    "status": verification_status,
+                    "performed": verification_performed,
+                    "reviewer_calls": chat_trace_reviewer_calls
+                },
+                "cross_check": {
+                    "status": if cross_check_performed { "completed" } else { "not_run" },
+                    "performed": cross_check_performed,
+                    "execution_mode": "within_independent_semantic_review_not_a_separate_agent",
+                    "contradiction_count": cross_check_count
+                },
+                "answer_gate": {
+                    "status": answer_gate_status
+                }
+            }
         });
         let evidence_contract_validation = match evidence_envelope::validate_envelope(
             &evidence_envelope,
