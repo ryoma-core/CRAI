@@ -234,7 +234,10 @@ async fn full_chat_http_e2e_translates_retrieves_answers_and_acknowledges_worksp
 
     let calls: RuntimeCalls = Arc::new(Mutex::new(Vec::new()));
     let mock_runtime = Router::new()
+        // RuntimeManager probes /models while RuntimeCore's llama.cpp
+        // adapter verifies the OpenAI-compatible /v1/models endpoint.
         .route("/models", get(mock_models))
+        .route("/v1/models", get(mock_models))
         .route("/props", get(mock_props))
         .route("/tokenize", post(mock_tokenize))
         .route("/v1/chat/completions", post(mock_chat_completion))
