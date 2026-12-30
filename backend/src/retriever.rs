@@ -2247,7 +2247,7 @@ mod tests {
         assert!(trace
             .fallback_reasons
             .iter()
-            .any(|reason| reason.contains("ANN channel unavailable")));
+            .any(|reason| reason.contains("ANN channels unavailable")));
 
         drop(retriever);
         std::fs::remove_dir_all(root).unwrap();
