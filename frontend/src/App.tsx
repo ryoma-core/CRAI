@@ -1357,7 +1357,7 @@ ${fileContext}`
         crai_project_evidence?: Message['projectEvidence']
         crai_project_grounding?: Message['projectGrounding']
         crai_grounding?: Message['grounding']
-        crai_evidence_flow?: unknown
+        crai_evidence_flow?: EvidenceEnvelope
         crai_query_execution_id?: string
         choices?: { message?: { content?: string }; finish_reason?: string }[]
       }>(`${API_BASE}/chat`, {
