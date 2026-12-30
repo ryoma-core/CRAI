@@ -10564,6 +10564,14 @@ async fn chat(
         } else {
             "complete"
         };
+        let channel_hits_total_count = retrieval_trace.channel_hits.len();
+        let persisted_channel_hits = retriever::bounded_channel_hits(
+            &retrieval_trace.channel_hits,
+            retriever::MAX_PERSISTED_CHANNEL_HITS_PER_QUERY_CHANNEL,
+        );
+        let channel_hits_persisted_count = persisted_channel_hits.len();
+        let channel_hits_truncated_count =
+            channel_hits_total_count.saturating_sub(channel_hits_persisted_count);
         retrieval_run_metadata = Some(json!({
             "status": retrieval_status,
             "knowledge_candidate_count": knowledge_candidate_count,
@@ -10622,7 +10630,11 @@ async fn chat(
                     "score_semantics": "HNSW distance; lower is nearer"
                 }
             },
-            "channel_hits": retrieval_trace.channel_hits,
+            "channel_hits": persisted_channel_hits,
+            "channel_hits_total_count": channel_hits_total_count,
+            "channel_hits_persisted_count": channel_hits_persisted_count,
+            "channel_hits_truncated_count": channel_hits_truncated_count,
+            "channel_hits_per_query_channel_limit": retriever::MAX_PERSISTED_CHANNEL_HITS_PER_QUERY_CHANNEL,
             "channel_metrics": retrieval_trace.channel_metrics,
             "fallback_reasons": retrieval_trace.fallback_reasons,
             "archive_fallback": {
