@@ -328,6 +328,14 @@ pub async fn build_incremental_artifact(State(state): State<Arc<AppState>>) -> A
             "Embedding and Chunk counts do not match",
         ));
     }
+    let embedding_ids = ann_hnsw::read_source_chunk_ids(&embeddings, provider.model_id())
+        .map_err(|e| error(StatusCode::CONFLICT, e))?;
+    if embedding_ids != ids {
+        return Err(error(
+            StatusCode::CONFLICT,
+            "Embedding and Chunk ID sets do not match; ANN build was not started",
+        ));
+    }
 
     let root = state.knowledge_root.join("ANNArtifacts");
     let model = provider.model_id().to_string();
@@ -426,7 +434,7 @@ pub async fn build_artifact(State(state): State<Arc<AppState>>) -> ApiResult {
             "Embedding provider is not configured",
         )
     })?;
-    let (generation, _chunks, embeddings) =
+    let (generation, chunks, embeddings) =
         active_generation(&state.knowledge_root).map_err(|e| error(StatusCode::CONFLICT, e))?;
     let root = state.knowledge_root.join("ANNArtifacts");
     let generation_for_build = generation.clone();
@@ -436,6 +444,13 @@ pub async fn build_artifact(State(state): State<Arc<AppState>>) -> ApiResult {
             "Another ANN build is already running in this backend process; retry after it completes"
                 .to_string()
         })?;
+        let chunk_ids = available_chunk_ids(&chunks)?;
+        let embedding_ids = ann_hnsw::read_source_chunk_ids(&embeddings, &model)?;
+        if chunk_ids != embedding_ids {
+            return Err(
+                "Embedding and Chunk ID sets do not match; ANN build was not started".to_string(),
+            );
+        }
         ann_hnsw::build_artifact(&embeddings, &root, &generation_for_build, &model)
     })
     .await
