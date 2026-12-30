@@ -10,8 +10,12 @@ use std::{
     fs::{self, OpenOptions},
     io::Write,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
+
+// ANN graph construction is memory-intensive. Serialize build requests within
+// one backend process so concurrent API calls cannot multiply peak RAM usage.
+static ANN_BUILD_MUTEX: Mutex<()> = Mutex::new(());
 
 type ApiError = (StatusCode, Json<Value>);
 type ApiResult = Result<Json<Value>, ApiError>;
@@ -330,6 +334,9 @@ pub async fn build_incremental_artifact(State(state): State<Arc<AppState>>) -> A
     let generation_for_build = generation.clone();
     let result = tokio::task::spawn_blocking(
         move || -> Result<(ann_hnsw::AnnBuildReport, bool, Vec<String>), String> {
+            let _build_guard = ANN_BUILD_MUTEX
+                .try_lock()
+                .map_err(|_| "Another ANN build is already running in this backend process; retry after it completes".to_string())?;
             use std::cmp::Reverse;
             fs::create_dir_all(&root).map_err(|e| format!("Create ANN artifact root: {e}"))?;
             let mut candidates = Vec::<(usize, PathBuf)>::new();
@@ -425,6 +432,10 @@ pub async fn build_artifact(State(state): State<Arc<AppState>>) -> ApiResult {
     let generation_for_build = generation.clone();
     let model = provider.model_id().to_string();
     let report = tokio::task::spawn_blocking(move || {
+        let _build_guard = ANN_BUILD_MUTEX.try_lock().map_err(|_| {
+            "Another ANN build is already running in this backend process; retry after it completes"
+                .to_string()
+        })?;
         ann_hnsw::build_artifact(&embeddings, &root, &generation_for_build, &model)
     })
     .await
