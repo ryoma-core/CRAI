@@ -570,3 +570,8 @@ Migration `0034_agent_execution_spans.sql` adds the durable PostgreSQL span tabl
 ## Agent span startup contract and finalizer correction
 
 The PostgreSQL startup verifier now requires migration version 34 and explicitly checks for `agent.agent_execution_spans` and `agent.agent_task_dispatches` before opening domain pools. This prevents a deployment from starting with an Agent repository API whose backing tables are absent. The execution-span finalizer's SQL placeholder now references the supplied end timestamp consistently and binds only the parameters used by the statement, avoiding an unused positional parameter in the prepared query. These changes strengthen startup fail-closed behavior; they do not switch the existing SQLite Agent worker.
+
+
+## Stale Agent Recovery HTTP handler routing
+
+The project-scoped stale recovery endpoint now selects the PostgreSQL repository when `CRAI_POSTGRES_URL` has configured domain pools, using the Agent pool and the same one-hour execution window plus five-minute recovery grace as the SQLite path. When PostgreSQL is not configured, the endpoint retains the existing serialized SQLite writer fallback. The response includes `storage_backend` so operators can verify which persistence path handled the request. This switches the recovery HTTP handler only; Agent dispatch, run creation, checkpoint, round-plan, and message write paths remain on SQLite and must be migrated as a coordinated lifecycle before full Agent cutover.

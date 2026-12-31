@@ -12029,6 +12029,33 @@ pub async fn recover_stale_runs(
     Path(project_id): Path<String>,
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    let recovered = if let Some(pools) = state.postgres.as_ref() {
+        const STALE_AFTER_SECONDS: i64 = MAX_AGENT_RUN_DURATION_SECONDS + 300;
+        let now = now_unix();
+        crate::postgres::pg_recover_stale_agent_runs(
+            &pools.agent,
+            &project_id,
+            now.saturating_sub(STALE_AFTER_SECONDS),
+            now,
+            500,
+        )
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    } else {
+        recover_stale_agent_runs_queued(&state.agent_writer, project_id.clone())
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    };
+    Ok(Json(json!({
+        "project_id": project_id,
+        "recovered_count": recovered,
+        "stale_after_seconds": MAX_AGENT_RUN_DURATION_SECONDS + 300,
+        "checkpoints_preserved": true,
+        "actions_replayed": false,
+        "storage_backend": if state.postgres.is_some() { "postgresql" } else { "sqlite" }
+    })))
+}
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let recovered = recover_stale_agent_runs_queued(&state.agent_writer, project_id.clone())
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
