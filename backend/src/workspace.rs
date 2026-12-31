@@ -2589,12 +2589,20 @@ pub async fn save_conversation(
     }
     let is_archived =
         project_conversation_is_archived(payload.project_id.as_deref(), payload.is_archived);
-    if std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")) {
+    if std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    }) {
         if let Some(postgres) = state.postgres.as_ref() {
             let mut evidence_links = Vec::new();
             let mut messages = Vec::with_capacity(payload.messages.len());
             for message in &payload.messages {
-                let message_id = message.id.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
+                let message_id = message
+                    .id
+                    .clone()
+                    .unwrap_or_else(|| Uuid::new_v4().to_string());
                 if let Some(envelope) = message.evidence_envelope.as_ref() {
                     let query_id = envelope.get("query_execution_id").and_then(Value::as_str);
                     let retrieval_id = envelope.get("retrieval_run_id").and_then(Value::as_str);
@@ -2619,11 +2627,17 @@ pub async fn save_conversation(
                 is_archived,
             };
             crate::postgres::pg_save_conversation_with_evidence(
-                &postgres.user, &conversation, &messages, &evidence_links
-            ).await.map_err(|error| {
+                &postgres.user,
+                &conversation,
+                &messages,
+                &evidence_links,
+            )
+            .await
+            .map_err(|error| {
                 if error.contains("CONVERSATION_PROJECT_CONFLICT")
                     || error.contains("MESSAGE_OWNER_CONFLICT")
-                    || error.contains("EVIDENCE_LINK_CONFLICT") {
+                    || error.contains("EVIDENCE_LINK_CONFLICT")
+                {
                     api_error(StatusCode::CONFLICT, error)
                 } else {
                     api_error(StatusCode::INTERNAL_SERVER_ERROR, error)
