@@ -575,3 +575,8 @@ The PostgreSQL startup verifier now requires migration version 34 and explicitly
 ## Stale Agent Recovery HTTP handler routing
 
 The project-scoped stale recovery endpoint now selects the PostgreSQL repository when `CRAI_POSTGRES_URL` has configured domain pools, using the Agent pool and the same one-hour execution window plus five-minute recovery grace as the SQLite path. When PostgreSQL is not configured, the endpoint retains the existing serialized SQLite writer fallback. The response includes `storage_backend` so operators can verify which persistence path handled the request. This switches the recovery HTTP handler only; Agent dispatch, run creation, checkpoint, round-plan, and message write paths remain on SQLite and must be migrated as a coordinated lifecycle before full Agent cutover.
+
+
+## Stale recovery outbox projection support
+
+The Agent Elasticsearch outbox consumer now recognizes `agent.run.stale_recovered` and projects the terminal run snapshot through the existing idempotent `project_agent_run_finalized` operation. Previously this recovery event would be rejected as unsupported and retried until dead-lettering. The consumer still uses the event lease generation for ACK/NACK fencing. Dispatch-level `agent.dispatch.stale_failed` projection remains unsupported and is intentionally not acknowledged as successful; a dedicated dispatch document projection is still required.
