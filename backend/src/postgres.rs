@@ -104,6 +104,124 @@ pub async fn connect_and_migrate_from_env(
     Ok(Some(pools))
 }
 
+/// Durable Elasticsearch projection event claimed by one worker lease.
+#[derive(Debug, Clone)]
+pub struct OutboxEvent {
+    pub event_id: String,
+    pub aggregate_type: String,
+    pub aggregate_id: String,
+    pub event_type: String,
+    pub payload: serde_json::Value,
+    pub attempt_count: i32,
+}
+
+/// Claim pending events without blocking other consumers. PostgreSQL row locks
+/// and SKIP LOCKED ensure concurrent workers do not claim the same live lease.
+pub async fn claim_outbox_events(
+    pool: &PgPool,
+    worker_id: &str,
+    limit: i64,
+    lease_seconds: i64,
+) -> Result<Vec<OutboxEvent>, sqlx::Error> {
+    use sqlx::Row;
+
+    let worker_id = worker_id.trim();
+    if worker_id.is_empty() {
+        return Err(sqlx::Error::Protocol("outbox worker_id must not be empty".into()));
+    }
+    let rows = sqlx::query(
+        r#"WITH candidates AS (
+               SELECT event_id
+               FROM runtime.outbox_events
+               WHERE processed_at IS NULL
+                 AND dead_lettered_at IS NULL
+                 AND available_at <= now()
+                 AND (lease_expires_at IS NULL OR lease_expires_at <= now())
+               ORDER BY available_at, created_at, event_id
+               FOR UPDATE SKIP LOCKED
+               LIMIT $1
+           )
+           UPDATE runtime.outbox_events AS event
+           SET lease_owner = $2,
+               lease_expires_at = now() + ($3 * interval '1 second'),
+               attempt_count = event.attempt_count + 1,
+               last_error = NULL
+           FROM candidates
+           WHERE event.event_id = candidates.event_id
+           RETURNING event.event_id, event.aggregate_type, event.aggregate_id,
+                     event.event_type, event.payload, event.attempt_count"#,
+    )
+    .bind(limit.clamp(1, 256))
+    .bind(worker_id)
+    .bind(lease_seconds.clamp(5, 900))
+    .fetch_all(pool)
+    .await?;
+
+    rows.into_iter()
+        .map(|row| {
+            Ok(OutboxEvent {
+                event_id: row.try_get("event_id")?,
+                aggregate_type: row.try_get("aggregate_type")?,
+                aggregate_id: row.try_get("aggregate_id")?,
+                event_type: row.try_get("event_type")?,
+                payload: row.try_get("payload")?,
+                attempt_count: row.try_get("attempt_count")?,
+            })
+        })
+        .collect()
+}
+
+/// Mark an event complete only while the caller still owns its lease.
+pub async fn acknowledge_outbox_event(
+    pool: &PgPool,
+    event_id: &str,
+    worker_id: &str,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        r#"UPDATE runtime.outbox_events
+           SET processed_at = now(), lease_owner = NULL, lease_expires_at = NULL,
+               last_error = NULL
+           WHERE event_id = $1 AND lease_owner = $2 AND processed_at IS NULL
+             AND dead_lettered_at IS NULL"#,
+    )
+    .bind(event_id)
+    .bind(worker_id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Schedule a retry with exponential backoff, or dead-letter an exhausted event.
+pub async fn retry_outbox_event(
+    pool: &PgPool,
+    event_id: &str,
+    worker_id: &str,
+    error: &str,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        r#"UPDATE runtime.outbox_events
+           SET dead_lettered_at = CASE
+                   WHEN attempt_count >= max_attempts THEN now()
+                   ELSE NULL
+               END,
+               available_at = CASE
+                   WHEN attempt_count >= max_attempts THEN available_at
+                   ELSE now() + (LEAST(300, power(2, LEAST(attempt_count, 8))) * interval '1 second')
+               END,
+               lease_owner = NULL,
+               lease_expires_at = NULL,
+               last_error = left($3, 4000)
+           WHERE event_id = $1 AND lease_owner = $2 AND processed_at IS NULL
+             AND dead_lettered_at IS NULL"#,
+    )
+    .bind(event_id)
+    .bind(worker_id)
+    .bind(error)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
 /// Capture the current SQLite schema inventory in PostgreSQL without modifying
 /// either SQLite source. Row counts are deliberately not collected at startup:
 /// large knowledge/telemetry tables must not delay service availability.
