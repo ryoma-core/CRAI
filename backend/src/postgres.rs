@@ -3021,6 +3021,23 @@ pub async fn pg_compare_and_record_live_table_checksum(
     if source_columns.is_empty() || source_columns!=target_columns {
         return Err(format!("CHECKSUM_COLUMN_PARITY_FAILED: {target_schema}.{table} source={source_columns:?} target={target_columns:?}"));
     }
+    let source_primary_key:Vec<String>=sqlx::query_scalar(
+        "SELECT name FROM pragma_table_info(?) WHERE pk>0 ORDER BY pk"
+    ).bind(table).fetch_all(sqlite_pool).await.map_err(|e|e.to_string())?;
+    let target_primary_key:Vec<String>=sqlx::query_scalar(
+        "SELECT kcu.column_name
+         FROM information_schema.table_constraints tc
+         JOIN information_schema.key_column_usage kcu
+           ON kcu.constraint_catalog=tc.constraint_catalog
+          AND kcu.constraint_schema=tc.constraint_schema
+          AND kcu.constraint_name=tc.constraint_name
+          AND kcu.table_schema=tc.table_schema AND kcu.table_name=tc.table_name
+         WHERE tc.constraint_type='PRIMARY KEY' AND tc.table_schema=$1 AND tc.table_name=$2
+         ORDER BY kcu.ordinal_position"
+    ).bind(target_schema).bind(table).fetch_all(postgres_pool).await.map_err(|e|e.to_string())?;
+    if source_primary_key.is_empty() || source_primary_key!=target_primary_key {
+        return Err(format!("CHECKSUM_PRIMARY_KEY_PARITY_FAILED: {target_schema}.{table} source={source_primary_key:?} target={target_primary_key:?}"));
+    }
     let (source_row_count,source_digest)=crate::database::sqlite_live_table_content_checksum(
         sqlite_pool,target_schema,table,primary_key_columns
     ).await?;

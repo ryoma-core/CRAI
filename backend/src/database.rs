@@ -2222,6 +2222,12 @@ pub async fn sqlite_live_table_content_checksum(
             return Err(format!("CHECKSUM_PRIMARY_KEY_COLUMN_MISSING: {table}.{key}"));
         }
     }
+    let actual_primary_key:Vec<String>=sqlx::query_scalar(
+        "SELECT name FROM pragma_table_info(?) WHERE pk>0 ORDER BY pk"
+    ).bind(table).fetch_all(pool).await.map_err(|e|e.to_string())?;
+    if actual_primary_key!=primary_key_columns {
+        return Err(format!("CHECKSUM_PRIMARY_KEY_ORDER_MISMATCH: {table} requested={primary_key_columns:?} actual={actual_primary_key:?}"));
+    }
     let mut query=sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT json_object(");
     for (index,column) in columns.iter().enumerate(){
         if index>0{query.push(",");}

@@ -758,3 +758,8 @@ The runner intentionally does not guess SQLite file placement or table mappings.
 ## Configured Domain Parity inventory runner
 
 Added `pg_compare_configured_live_domain`. It loads the domain's reviewed `required_tables` list from `runtime.domain_cutover_requirements`, rejects missing/empty/duplicate inventories, discovers each source table's ordered primary-key columns from SQLite `pragma_table_info`, and invokes the live per-table comparison runner using the domain's fixed PostgreSQL schema mapping. Tables without a discoverable primary key fail closed. This removes the need for callers to hand-build a table/PK array for every run while retaining an explicit approved inventory; it does not auto-approve every SQLite table or infer which split SQLite pool belongs to each domain.
+
+
+## Primary-key structure parity hardening
+
+Live SQLite/PostgreSQL table comparison now verifies the ordered primary-key definition on both sides before computing content digests. SQLite's declared PK order must match the requested checksum key list, and PostgreSQL's `PRIMARY KEY` constraint columns are read from `information_schema.key_column_usage` in ordinal order and compared to the SQLite definition. Missing, extra, or reordered PK columns fail closed. This prevents a digest comparison from passing when the target table has a different identity/uniqueness contract, even if its visible column names happen to match.
