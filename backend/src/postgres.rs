@@ -117,7 +117,7 @@ async fn inventory_one_sqlite_database(
     let table_count = tables.len();
     for table_row in tables {
         let table_name: String = table_row.try_get("name")?;
-        let escaped_table = table_name.replace('"', """");
+        let escaped_table = table_name.replace('"', "\"\"");
         let pragma = format!("PRAGMA table_info(\"{escaped_table}\")");
         let column_rows = sqlx::query(&pragma).fetch_all(sqlite).await?;
 
