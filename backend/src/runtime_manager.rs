@@ -165,8 +165,15 @@ async fn acquire_postgres_distributed_admission(
         .saturating_add(i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX))
         .saturating_add(30);
     crate::postgres::pg_enqueue_runtime_admission_waiter(
-        pool, &waiter_id, endpoint_key, priority.as_i64(), enqueued_at, expires_at,
-    ).await.map_err(|e| format!("Register PostgreSQL Runtime admission waiter: {e}"))?;
+        pool,
+        &waiter_id,
+        endpoint_key,
+        priority.as_i64(),
+        enqueued_at,
+        expires_at,
+    )
+    .await
+    .map_err(|e| format!("Register PostgreSQL Runtime admission waiter: {e}"))?;
 
     let acquisition = async {
         loop {
@@ -225,7 +232,9 @@ async fn acquire_postgres_distributed_admission(
 
     if acquisition.is_err() {
         let _ = sqlx::query("DELETE FROM runtime.runtime_admission_waiters WHERE waiter_id=$1")
-            .bind(&waiter_id).execute(pool).await;
+            .bind(&waiter_id)
+            .execute(pool)
+            .await;
     }
     acquisition
 }
@@ -276,7 +285,9 @@ impl RuntimeLease {
             ._distributed_admission
             .as_ref()
             .is_some_and(|lease| *lease.lost.borrow())
-            || self._postgres_distributed_admission.as_ref()
+            || self
+                ._postgres_distributed_admission
+                .as_ref()
                 .is_some_and(|lease| *lease.lost.borrow())
         {
             return Err("Runtime admission lease was lost; refusing request dispatch".into());
@@ -1185,7 +1196,12 @@ impl RuntimeManager {
         postgres_admission_store: PgPool,
     ) -> Self {
         let mut manager = Self::new_with_admission_store(
-            client, base_url, text_model_id, vision_model_id, admission_store, admission_writer,
+            client,
+            base_url,
+            text_model_id,
+            vision_model_id,
+            admission_store,
+            admission_writer,
         );
         manager.postgres_admission_store = Some(postgres_admission_store);
         manager
@@ -1201,7 +1217,12 @@ impl RuntimeManager {
         postgres_admission_store: Option<PgPool>,
     ) -> Self {
         let mut manager = Self::new_with_admission_store(
-            client, base_url, text_model_id, vision_model_id, admission_store, admission_writer,
+            client,
+            base_url,
+            text_model_id,
+            vision_model_id,
+            admission_store,
+            admission_writer,
         );
         manager.postgres_admission_store = postgres_admission_store;
         manager
@@ -1531,18 +1552,22 @@ impl RuntimeManager {
         let queue_started = Instant::now();
         self.queued_requests.fetch_add(1, Ordering::AcqRel);
         let queue_waiter = RuntimeQueueWaiter(self.queued_requests.clone());
-        let postgres_distributed_admission = if let Some(pool) = self.postgres_admission_store.as_ref() {
-            let local_limit = self.effective_in_flight_limit();
-            Some(acquire_postgres_distributed_admission(
-                pool,
-                &self.admission_key,
-                local_limit,
-                queue_deadline.saturating_duration_since(tokio::time::Instant::now()),
-                priority,
-            ).await?)
-        } else {
-            None
-        };
+        let postgres_distributed_admission =
+            if let Some(pool) = self.postgres_admission_store.as_ref() {
+                let local_limit = self.effective_in_flight_limit();
+                Some(
+                    acquire_postgres_distributed_admission(
+                        pool,
+                        &self.admission_key,
+                        local_limit,
+                        queue_deadline.saturating_duration_since(tokio::time::Instant::now()),
+                        priority,
+                    )
+                    .await?,
+                )
+            } else {
+                None
+            };
         let distributed_admission = if postgres_distributed_admission.is_none() {
             if let Some(pool) = self.admission_store.as_ref() {
                 let writer = self.admission_writer.as_ref().ok_or_else(|| {
@@ -1550,13 +1575,24 @@ impl RuntimeManager {
                 })?;
                 let local_limit = self.effective_in_flight_limit();
                 let shared_limit = shared_resource_admission_limit(pool, self.max_in_flight).await;
-                Some(acquire_distributed_admission_inner(
-                    pool, &self.admission_key, local_limit.min(shared_limit),
-                    queue_deadline.saturating_duration_since(tokio::time::Instant::now()),
-                    priority, &self.admission_schema, Some(writer.clone()),
-                ).await?)
-            } else { None }
-        } else { None };
+                Some(
+                    acquire_distributed_admission_inner(
+                        pool,
+                        &self.admission_key,
+                        local_limit.min(shared_limit),
+                        queue_deadline.saturating_duration_since(tokio::time::Instant::now()),
+                        priority,
+                        &self.admission_schema,
+                        Some(writer.clone()),
+                    )
+                    .await?,
+                )
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let resource_admission = self.acquire_resource_admission(queue_deadline).await?;
         let request_slot =
             tokio::time::timeout_at(queue_deadline, self.request_slots.clone().acquire_owned())
@@ -1593,8 +1629,12 @@ impl RuntimeManager {
 
             if model_id.is_none() {
                 if active == requested {
-                    if distributed_admission.as_ref().is_some_and(|lease| *lease.lost.borrow())
-                        || postgres_distributed_admission.as_ref().is_some_and(|lease| *lease.lost.borrow())
+                    if distributed_admission
+                        .as_ref()
+                        .is_some_and(|lease| *lease.lost.borrow())
+                        || postgres_distributed_admission
+                            .as_ref()
+                            .is_some_and(|lease| *lease.lost.borrow())
                     {
                         return Err("Runtime admission lease was lost before dispatch".into());
                     }
@@ -1604,7 +1644,7 @@ impl RuntimeManager {
                             .take()
                             .expect("runtime request slot must be present"),
                         _distributed_admission: distributed_admission,
-                    _postgres_distributed_admission: postgres_distributed_admission,
+                        _postgres_distributed_admission: postgres_distributed_admission,
                         _postgres_distributed_admission: postgres_distributed_admission,
                         _resource_admission: resource_admission,
                         model_id: None,
@@ -1636,8 +1676,12 @@ impl RuntimeManager {
                 false
             };
             if active == requested && model_loaded {
-                if distributed_admission.as_ref().is_some_and(|lease| *lease.lost.borrow())
-                    || postgres_distributed_admission.as_ref().is_some_and(|lease| *lease.lost.borrow())
+                if distributed_admission
+                    .as_ref()
+                    .is_some_and(|lease| *lease.lost.borrow())
+                    || postgres_distributed_admission
+                        .as_ref()
+                        .is_some_and(|lease| *lease.lost.borrow())
                 {
                     return Err("Runtime admission lease was lost before dispatch".into());
                 }

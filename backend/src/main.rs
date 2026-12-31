@@ -1580,17 +1580,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         backend_instance_id: backend_instance_id.clone(),
         runtime_core,
         runtime_core_registry,
-        runtime_manager: Arc::new(runtime_manager::RuntimeManager::new_with_optional_postgres_admission_store(
-            Client::builder()
-                .timeout(Duration::from_secs(190))
-                .build()?,
-            runtime_url.clone(),
-            primary_model_id.clone(),
-            primary_model_id,
-            databases.agent.clone(),
-            agent_writer.clone(),
-            postgres_pool.as_ref().map(|pools| pools.runtime.clone()),
-        )),
+        runtime_manager: Arc::new(
+            runtime_manager::RuntimeManager::new_with_optional_postgres_admission_store(
+                Client::builder()
+                    .timeout(Duration::from_secs(190))
+                    .build()?,
+                runtime_url.clone(),
+                primary_model_id.clone(),
+                primary_model_id,
+                databases.agent.clone(),
+                agent_writer.clone(),
+                postgres_pool.as_ref().map(|pools| pools.runtime.clone()),
+            ),
+        ),
         client: Client::builder()
             .timeout(Duration::from_secs(300))
             .build()?,
