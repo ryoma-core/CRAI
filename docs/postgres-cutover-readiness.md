@@ -376,3 +376,18 @@ schedule listing, and compare-and-set refresh completion. Refresh failures
 increment a bounded backoff counter; successful refreshes reset it. These
 primitives are not yet invoked by the existing SQLite-backed acquisition and
 refresh workers.
+
+
+## Per-table checksum and guarded cutover control plane (migration 0029)
+
+Migration 0029 adds per-table source/target row-count and SHA-256 checksum
+records plus explicit required-table declarations. Repository operations can
+record monotonic source revisions, evaluate domain parity across all recorded
+tables, freeze a parity-verified domain with an audit record, and approve a
+cutover only after freeze while establishing a bounded rollback window.
+
+The checksum API consumes digests produced by the caller; it does not scan
+SQLite/PostgreSQL tables itself. Required-table lists must be configured before
+parity evaluation. These controls do not yet intercept every domain write or
+automatically reverse writes after cutover. No domain has been frozen or cut
+over by this change.

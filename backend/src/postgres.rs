@@ -119,9 +119,9 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    if migration_version < 28 {
+    if migration_version < 29 {
         return Err(format!(
-            "PostgreSQL migration version {migration_version} is below required version 28"
+            "PostgreSQL migration version {migration_version} is below required version 29"
         )
         .into());
     }
@@ -1953,6 +1953,118 @@ pub async fn pg_list_knowledge_claim_reviews(
     sqlx::query_as("SELECT id,reviewer,assessment,rationale,evidence_quote,created_at_unix FROM knowledge.claim_reviews WHERE claim_id=$1 ORDER BY created_at_unix DESC,id DESC LIMIT $2")
  .bind(claim_id).bind(limit.clamp(1,1000)).fetch_all(pool).await
 }
+#[derive(Debug,Clone)]
+pub struct PgDomainTableChecksum {
+ pub domain:String,pub table_name:String,pub source_row_count:i64,pub target_row_count:i64,
+ pub source_digest:String,pub target_digest:String,pub source_revision:i64,pub imported_revision:i64,
+}
+fn valid_sha256(value:&str)->bool{
+ value.len()==64&&value.bytes().all(|b|b.is_ascii_hexdigit())
+}
+pub async fn pg_set_domain_cutover_requirements(
+ pool:&PgPool,domain:&str,required_tables:&[String],minimum_rollback_seconds:i64,
+)->Result<(),String>{
+ if !matches!(domain,"user"|"agent"|"runtime"|"evidence"|"knowledge"|"telemetry")
+  ||required_tables.len()>512||required_tables.iter().any(|t|t.trim().is_empty()||t.len()>256)
+  ||minimum_rollback_seconds<0||minimum_rollback_seconds>2_592_000{
+  return Err("Invalid domain cutover requirements".into());
+ }
+ let value=serde_json::Value::Array(required_tables.iter().cloned().map(serde_json::Value::String).collect());
+ sqlx::query("INSERT INTO runtime.domain_cutover_requirements(domain,required_tables,minimum_rollback_seconds) VALUES($1,$2,$3) ON CONFLICT(domain) DO UPDATE SET required_tables=EXCLUDED.required_tables,minimum_rollback_seconds=EXCLUDED.minimum_rollback_seconds,updated_at=now()")
+  .bind(domain).bind(value).bind(minimum_rollback_seconds).execute(pool).await.map_err(|e|e.to_string())?;
+ Ok(())
+}
+
+pub async fn pg_record_domain_table_checksum(
+ pool:&PgPool,c:&PgDomainTableChecksum,
+)->Result<bool,String>{
+ if !matches!(c.domain.as_str(),"user"|"agent"|"runtime"|"evidence"|"knowledge"|"telemetry")
+  ||c.table_name.trim().is_empty()||c.table_name.len()>256||c.source_row_count<0||c.target_row_count<0
+  ||c.source_revision<0||c.imported_revision<0||c.imported_revision>c.source_revision
+  ||!valid_sha256(&c.source_digest)||!valid_sha256(&c.target_digest){
+  return Err("Invalid domain/table checksum contract".into());
+ }
+ let r=sqlx::query(
+  r#"INSERT INTO runtime.domain_table_checksums
+   (domain,table_name,source_row_count,target_row_count,source_digest,target_digest,source_revision,imported_revision)
+   VALUES($1,$2,$3,$4,lower($5),lower($6),$7,$8)
+   ON CONFLICT(domain,table_name) DO UPDATE SET
+    source_row_count=EXCLUDED.source_row_count,target_row_count=EXCLUDED.target_row_count,
+    source_digest=EXCLUDED.source_digest,target_digest=EXCLUDED.target_digest,
+    source_revision=EXCLUDED.source_revision,imported_revision=EXCLUDED.imported_revision,verified_at=now()
+   WHERE runtime.domain_table_checksums.source_revision<=EXCLUDED.source_revision"#
+ ).bind(&c.domain).bind(&c.table_name).bind(c.source_row_count).bind(c.target_row_count)
+  .bind(&c.source_digest).bind(&c.target_digest).bind(c.source_revision).bind(c.imported_revision)
+  .execute(pool).await.map_err(|e|e.to_string())?;
+ Ok(r.rows_affected()==1)
+}
+
+pub async fn pg_verify_domain_content_parity(
+ pool:&PgPool,domain:&str,source_instance:&str,source_revision:i64,
+)->Result<bool,String>{
+ if !matches!(domain,"user"|"agent"|"runtime"|"evidence"|"knowledge"|"telemetry")
+  ||source_instance.trim().is_empty()||source_revision<0{return Err("Invalid domain parity identity".into());}
+ let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+ let checks=sqlx::query(
+  "SELECT COUNT(*)::bigint AS total,COUNT(*) FILTER(WHERE source_row_count=target_row_count AND source_digest=target_digest AND source_revision=$2 AND imported_revision=$2)::bigint AS matching FROM runtime.domain_table_checksums WHERE domain=$1"
+ ).bind(domain).bind(source_revision).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+ use sqlx::Row;
+ let total:i64=checks.try_get("total").map_err(|e|e.to_string())?;
+ let matching:i64=checks.try_get("matching").map_err(|e|e.to_string())?;
+ let required:Option<serde_json::Value>=sqlx::query_scalar("SELECT required_tables FROM runtime.domain_cutover_requirements WHERE domain=$1")
+  .bind(domain).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+ let required_count=required.as_ref().and_then(|v|v.as_array()).map_or(0,|v|v.len()) as i64;
+ let present_required:i64=sqlx::query_scalar(
+  "SELECT COUNT(*)::bigint FROM runtime.domain_table_checksums c WHERE c.domain=$1 AND c.source_revision=$2 AND c.imported_revision=$2 AND c.source_row_count=c.target_row_count AND c.source_digest=c.target_digest AND (NOT EXISTS(SELECT 1 FROM runtime.domain_cutover_requirements r WHERE r.domain=$1) OR c.table_name IN (SELECT jsonb_array_elements_text(required_tables) FROM runtime.domain_cutover_requirements WHERE domain=$1))"
+ ).bind(domain).bind(source_revision).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+ let ok=total>0&&matching==total&&present_required>=required_count;
+ sqlx::query(
+  r#"INSERT INTO runtime.domain_migration_state(domain,source_instance,source_revision,imported_revision,source_row_count,target_row_count,source_digest,target_digest,parity_verified_at,status,updated_at)
+   SELECT $1,$2,$3,$3,COALESCE(SUM(source_row_count),0),COALESCE(SUM(target_row_count),0),
+    CASE WHEN $4 THEN string_agg(table_name||':'||source_digest,',' ORDER BY table_name) ELSE NULL END,
+    CASE WHEN $4 THEN string_agg(table_name||':'||target_digest,',' ORDER BY table_name) ELSE NULL END,
+    CASE WHEN $4 THEN now() ELSE NULL END,CASE WHEN $4 THEN 'parity_verified' ELSE 'parity_failed' END,now()
+   FROM runtime.domain_table_checksums WHERE domain=$1 AND source_revision=$3 AND imported_revision=$3
+   ON CONFLICT(domain) DO UPDATE SET source_instance=EXCLUDED.source_instance,source_revision=EXCLUDED.source_revision,
+    imported_revision=EXCLUDED.imported_revision,source_row_count=EXCLUDED.source_row_count,target_row_count=EXCLUDED.target_row_count,
+    source_digest=EXCLUDED.source_digest,target_digest=EXCLUDED.target_digest,parity_verified_at=EXCLUDED.parity_verified_at,
+    status=EXCLUDED.status,updated_at=now()
+   WHERE runtime.domain_migration_state.status NOT IN ('frozen','cutover')"#
+ ).bind(domain).bind(source_instance).bind(source_revision).bind(ok).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+ tx.commit().await.map_err(|e|e.to_string())?;
+ Ok(ok)
+}
+
+pub async fn pg_freeze_domain_writes(
+ pool:&PgPool,domain:&str,actor:&str,reason:&str,
+)->Result<bool,String>{
+ if actor.trim().is_empty()||reason.trim().is_empty(){return Err("Cutover freeze requires actor and reason".into());}
+ let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+ let r=sqlx::query("UPDATE runtime.domain_migration_state SET status='frozen',writes_frozen_at=now(),updated_at=now() WHERE domain=$1 AND status='parity_verified' AND source_digest IS NOT NULL AND source_digest=target_digest")
+  .bind(domain).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+ if r.rows_affected()==1{
+  sqlx::query("INSERT INTO runtime.domain_cutover_audit(domain,action,actor,reason,source_digest,target_digest) SELECT domain,'freeze',$2,$3,source_digest,target_digest FROM runtime.domain_migration_state WHERE domain=$1")
+   .bind(domain).bind(actor).bind(reason).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+ }
+ tx.commit().await.map_err(|e|e.to_string())?;Ok(r.rows_affected()==1)
+}
+
+pub async fn pg_approve_domain_cutover(
+ pool:&PgPool,domain:&str,actor:&str,reason:&str,rollback_seconds:i64,
+)->Result<bool,String>{
+ if actor.trim().is_empty()||reason.trim().is_empty()||rollback_seconds<3600||rollback_seconds>2_592_000{
+  return Err("Cutover approval requires actor, reason and a 1-hour to 30-day rollback window".into());
+ }
+ let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+ let r=sqlx::query("UPDATE runtime.domain_migration_state SET status='cutover',cutover_approved_at=now(),rollback_window_until=now()+($2::bigint*interval '1 second'),updated_at=now() WHERE domain=$1 AND status='frozen' AND writes_frozen_at IS NOT NULL AND source_digest=target_digest")
+  .bind(domain).bind(rollback_seconds).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+ if r.rows_affected()==1{
+  sqlx::query("INSERT INTO runtime.domain_cutover_audit(domain,action,actor,reason,source_digest,target_digest) SELECT domain,'cutover',$2,$3,source_digest,target_digest FROM runtime.domain_migration_state WHERE domain=$1")
+   .bind(domain).bind(actor).bind(reason).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+ }
+ tx.commit().await.map_err(|e|e.to_string())?;Ok(r.rows_affected()==1)
+}
+
 /// Durable Agent execution identity and lifecycle state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PgAgentRun {
