@@ -119,9 +119,9 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    if migration_version < 21 {
+    if migration_version < 22 {
         return Err(format!(
-            "PostgreSQL migration version {migration_version} is below required version 21"
+            "PostgreSQL migration version {migration_version} is below required version 22"
         )
         .into());
     }
@@ -590,6 +590,212 @@ pub async fn pg_release_runtime_admission_lease(
 /// PostgreSQL User-domain repository primitives. These remain opt-in until
 /// call sites are migrated and data parity is verified.
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Durable Agent execution identity and lifecycle state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PgAgentRun {
+    pub id: String,
+    pub parent_execution_id: Option<String>,
+    pub project_id: String,
+    pub conversation_id: Option<String>,
+    pub status: String,
+    pub request_text: String,
+    pub request_payload_json: serde_json::Value,
+    pub initial_answer: String,
+    pub tool_feedback_text: String,
+    pub final_answer: String,
+    pub actions_json: serde_json::Value,
+    pub result_json: serde_json::Value,
+    pub error_text: Option<String>,
+    pub started_at_unix: i64,
+    pub updated_at_unix: i64,
+    pub finished_at_unix: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PgAgentRoleState {
+    pub run_id: String,
+    pub project_id: String,
+    pub role: String,
+    pub stage: String,
+    pub cycle: i64,
+    pub status: String,
+    pub output_json: serde_json::Value,
+    pub started_at_unix: i64,
+    pub updated_at_unix: i64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PgAgentExecutionState {
+    pub run_id: String,
+    pub project_id: String,
+    pub plan_json: serde_json::Value,
+    pub current_stage: String,
+    pub current_round: i64,
+    pub current_action_index: i64,
+    pub stage_budget_seconds: i64,
+    pub stage_started_at_unix: i64,
+    pub deadline_at_unix: i64,
+    pub updated_at_unix: i64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PgAgentCheckpoint {
+    pub id: String,
+    pub run_id: String,
+    pub project_id: String,
+    pub action_round: i64,
+    pub action_index: i64,
+    pub action_type: String,
+    pub action_json: serde_json::Value,
+    pub result_json: serde_json::Value,
+    pub created_at_unix: i64,
+}
+
+/// Create a run once. A duplicate ID is an error, never an implicit overwrite.
+pub async fn pg_create_agent_run(pool: &PgPool, run: &PgAgentRun) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO agent.agent_runs
+           (id,parent_execution_id,project_id,conversation_id,status,request_text,
+            request_payload_json,initial_answer,tool_feedback_text,final_answer,
+            actions_json,result_json,error_text,started_at_unix,updated_at_unix,finished_at_unix)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)"#,
+    )
+    .bind(&run.id).bind(&run.parent_execution_id).bind(&run.project_id)
+    .bind(&run.conversation_id).bind(&run.status).bind(&run.request_text)
+    .bind(&run.request_payload_json).bind(&run.initial_answer).bind(&run.tool_feedback_text)
+    .bind(&run.final_answer).bind(&run.actions_json).bind(&run.result_json)
+    .bind(&run.error_text).bind(run.started_at_unix).bind(run.updated_at_unix)
+    .bind(run.finished_at_unix).execute(pool).await?;
+    Ok(())
+}
+
+/// Update lifecycle fields without allowing project/run identity reassignment.
+pub async fn pg_update_agent_run_status(
+    pool: &PgPool, run_id: &str, project_id: &str, status: &str,
+    updated_at_unix: i64, finished_at_unix: Option<i64>, error_text: Option<&str>,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        r#"UPDATE agent.agent_runs SET status=$3,updated_at_unix=$4,
+           finished_at_unix=$5,error_text=$6
+           WHERE id=$1 AND project_id=$2"#,
+    ).bind(run_id).bind(project_id).bind(status).bind(updated_at_unix)
+     .bind(finished_at_unix).bind(error_text).execute(pool).await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Persist revisioned specialist state. Existing run/project ownership is immutable.
+pub async fn pg_save_agent_role_state(
+    pool: &PgPool, state: &PgAgentRoleState,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        r#"INSERT INTO agent.agent_run_role_states
+           (run_id,project_id,role,stage,cycle,status,output_json,revision,started_at_unix,updated_at_unix)
+           SELECT $1,$2,$3,$4,$5,$6,$7,1,$8,$9
+           WHERE EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$1 AND project_id=$2)
+           ON CONFLICT(run_id,role,stage,cycle) DO UPDATE SET
+             status=EXCLUDED.status,output_json=EXCLUDED.output_json,
+             revision=agent.agent_run_role_states.revision+1,
+             updated_at_unix=EXCLUDED.updated_at_unix
+           WHERE agent.agent_run_role_states.project_id=EXCLUDED.project_id"#,
+    ).bind(&state.run_id).bind(&state.project_id).bind(&state.role).bind(&state.stage)
+     .bind(state.cycle).bind(&state.status).bind(&state.output_json)
+     .bind(state.started_at_unix).bind(state.updated_at_unix).execute(pool).await?;
+    Ok(result.rows_affected() == 1)
+}
+
+pub async fn pg_save_agent_execution_state(
+    pool: &PgPool, state: &PgAgentExecutionState,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        r#"INSERT INTO agent.agent_run_execution_state
+           (run_id,project_id,plan_json,current_stage,current_round,current_action_index,
+            stage_budget_seconds,stage_started_at_unix,deadline_at_unix,updated_at_unix,revision)
+           SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,1
+           WHERE EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$1 AND project_id=$2)
+           ON CONFLICT(run_id) DO UPDATE SET
+             current_stage=EXCLUDED.current_stage,current_round=EXCLUDED.current_round,
+             current_action_index=EXCLUDED.current_action_index,
+             stage_budget_seconds=CASE WHEN agent.agent_run_execution_state.current_stage<>EXCLUDED.current_stage
+                 THEN EXCLUDED.stage_budget_seconds ELSE agent.agent_run_execution_state.stage_budget_seconds END,
+             stage_started_at_unix=CASE WHEN agent.agent_run_execution_state.current_stage<>EXCLUDED.current_stage
+                 THEN EXCLUDED.stage_started_at_unix ELSE agent.agent_run_execution_state.stage_started_at_unix END,
+             deadline_at_unix=CASE WHEN agent.agent_run_execution_state.current_stage<>EXCLUDED.current_stage
+                 THEN EXCLUDED.deadline_at_unix ELSE agent.agent_run_execution_state.deadline_at_unix END,
+             updated_at_unix=EXCLUDED.updated_at_unix,
+             revision=agent.agent_run_execution_state.revision+1
+           WHERE agent.agent_run_execution_state.project_id=EXCLUDED.project_id"#,
+    ).bind(&state.run_id).bind(&state.project_id).bind(&state.plan_json)
+     .bind(&state.current_stage).bind(state.current_round).bind(state.current_action_index)
+     .bind(state.stage_budget_seconds).bind(state.stage_started_at_unix)
+     .bind(state.deadline_at_unix).bind(state.updated_at_unix).execute(pool).await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Atomically append an action checkpoint and advance its run/round projection.
+pub async fn pg_save_agent_checkpoint(
+    pool: &PgPool, checkpoint: &PgAgentCheckpoint,
+    actions_json: &serde_json::Value, result_json: &serde_json::Value,
+    round_action_count: i64, updated_at_unix: i64,
+) -> Result<bool, String> {
+    if !(1..=2).contains(&checkpoint.action_round)
+        || checkpoint.action_index < 0 || !(1..=12).contains(&round_action_count)
+        || checkpoint.action_index >= round_action_count {
+        return Err("Invalid Agent checkpoint round, index, or action count".into());
+    }
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let run_status: Option<String> = sqlx::query_scalar(
+        "SELECT status FROM agent.agent_runs WHERE id=$1 AND project_id=$2 FOR UPDATE",
+    ).bind(&checkpoint.run_id).bind(&checkpoint.project_id)
+     .fetch_optional(&mut *tx).await.map_err(|e| e.to_string())?;
+    if run_status.as_deref() != Some("running") {
+        return Ok(false);
+    }
+    let inserted = sqlx::query(
+        r#"INSERT INTO agent.agent_run_checkpoints
+           (id,run_id,project_id,action_round,action_index,action_type,action_json,result_json,created_at_unix)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
+           ON CONFLICT(run_id,action_round,action_index) DO NOTHING"#,
+    ).bind(&checkpoint.id).bind(&checkpoint.run_id).bind(&checkpoint.project_id)
+     .bind(checkpoint.action_round).bind(checkpoint.action_index).bind(&checkpoint.action_type)
+     .bind(&checkpoint.action_json).bind(&checkpoint.result_json).bind(checkpoint.created_at_unix)
+     .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    if inserted.rows_affected() == 0 {
+        let existing: (String, serde_json::Value, serde_json::Value) = sqlx::query_as(
+            "SELECT action_type,action_json,result_json FROM agent.agent_run_checkpoints
+             WHERE run_id=$1 AND action_round=$2 AND action_index=$3",
+        ).bind(&checkpoint.run_id).bind(checkpoint.action_round).bind(checkpoint.action_index)
+         .fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+        if existing.0 != checkpoint.action_type || existing.1 != checkpoint.action_json || existing.2 != checkpoint.result_json {
+            return Err("AGENT_CHECKPOINT_CONFLICT: action index already contains different data".into());
+        }
+        tx.commit().await.map_err(|e| e.to_string())?;
+        return Ok(false);
+    }
+    let updated = sqlx::query(
+        "UPDATE agent.agent_runs SET actions_json=$3,result_json=$4,updated_at_unix=$5
+         WHERE id=$1 AND project_id=$2 AND status='running'",
+    ).bind(&checkpoint.run_id).bind(&checkpoint.project_id)
+     .bind(actions_json).bind(result_json).bind(updated_at_unix)
+     .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    if updated.rows_affected() != 1 {
+        return Err("Agent Run stopped accepting checkpoints before persistence completed".into());
+    }
+    sqlx::query(
+        r#"INSERT INTO agent.agent_run_rounds
+           (run_id,project_id,action_round,actions_json,action_count,status,created_at_unix,updated_at_unix)
+           VALUES($1,$2,$3,$4,$5,CASE WHEN $6+1 >= $5 THEN 'completed' ELSE 'running' END,$7,$8)
+           ON CONFLICT(run_id,action_round) DO UPDATE SET
+             status=CASE WHEN $6+1 >= agent.agent_run_rounds.action_count THEN 'completed' ELSE 'running' END,
+             updated_at_unix=EXCLUDED.updated_at_unix
+           WHERE agent.agent_run_rounds.project_id=EXCLUDED.project_id"#,
+    ).bind(&checkpoint.run_id).bind(&checkpoint.project_id).bind(checkpoint.action_round)
+     .bind(actions_json).bind(round_action_count).bind(checkpoint.action_index)
+     .bind(updated_at_unix).bind(updated_at_unix)
+     .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 pub struct PgConversation {
     pub id: String,
     pub project_id: Option<String>,

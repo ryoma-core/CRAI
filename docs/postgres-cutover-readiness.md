@@ -221,3 +221,24 @@ during deployment; mixed old/new instances would otherwise arbitrate against
 different stores. Runtime resource-pressure sampling still reads the existing
 SQLite engineering telemetry source. Runtime admission does not migrate Agent
 run lifecycle, model state, or other Runtime data.
+
+
+## Agent execution repository foundation (migration 0022)
+
+Migration 0022 introduces PostgreSQL tables for Agent run identity/lifecycle,
+revisioned role state, execution-stage state, action rounds, and action
+checkpoints. The repository exposes create/status operations, ownership-scoped
+role/execution-state upserts, and a transactional checkpoint operation that
+writes the checkpoint, updates the run projection, and advances the round
+projection together.
+
+Checkpoint replay is idempotent only when the existing action type, action JSON,
+and result JSON match. Reusing the same run/round/index with different content
+fails with an explicit conflict. Project/run ownership is checked on writes.
+
+This is a repository foundation, not an Agent execution cutover. Existing
+Agent execution handlers and workers still use SQLite, and this migration does
+not import existing Agent data. Do not enable PostgreSQL as the Agent source of
+truth until all dependent tables, task-role state, dispatch leases, patch/job
+links, recovery paths, and parity/rollback gates have been migrated and
+verified.
