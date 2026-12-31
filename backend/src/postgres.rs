@@ -208,22 +208,33 @@ async fn inventory_one_sqlite_database(
         for index_row in index_rows {
             let index_name: String = index_row.try_get("name")?;
             let escaped_index = index_name.replace('"', "\"\"");
-            let index_info_sql = format!("PRAGMA index_info(\"{escaped_index}\")");
+            let index_info_sql = format!("PRAGMA index_xinfo(\"{escaped_index}\")");
             let index_columns = sqlx::query(&index_info_sql).fetch_all(sqlite).await?;
             let mut indexed_columns = Vec::with_capacity(index_columns.len());
             for column in index_columns {
                 indexed_columns.push(serde_json::json!({
                     "sequence": column.try_get::<i64, _>("seqno")?,
                     "column_id": column.try_get::<Option<i64>, _>("cid")?,
-                    "column_name": column.try_get::<Option<String>, _>("name")?
+                    "column_name": column.try_get::<Option<String>, _>("name")?,
+                    "descending": column.try_get::<i64, _>("desc")? != 0,
+                    "collation": column.try_get::<Option<String>, _>("coll")?,
+                    "is_key": column.try_get::<i64, _>("key")? != 0
                 }));
             }
+            let index_definition_row = sqlx::query(
+                "SELECT sql FROM sqlite_master WHERE type='index' AND name=?",
+            )
+            .bind(&index_name)
+            .fetch_one(sqlite)
+            .await?;
+            let index_definition: Option<String> = index_definition_row.try_get("sql")?;
             indexes.push(serde_json::json!({
                 "name": index_name,
                 "unique": index_row.try_get::<i64, _>("unique")? != 0,
                 "origin": index_row.try_get::<String, _>("origin")?,
                 "partial": index_row.try_get::<i64, _>("partial")? != 0,
-                "columns": indexed_columns
+                "columns": indexed_columns,
+                "definition": index_definition
             }));
         }
         let indexes_json = serde_json::to_value(indexes)?;
