@@ -11,15 +11,18 @@ the configured external storage backend.
 
 ## Implemented repository surface
 
-- Conversations: create, get, list, archive/unarchive, title update.
+- Conversations: create, get, list, atomic save with supplied messages, archive/unarchive, title update.
 - Personal conversations: delete with a project-ownership guard.
 - Archives: list with message counts, restore, and delete with archive and
   project-ownership guards.
 - Messages: create, list, get.
 - Attachments: create metadata, list by message, delete metadata.
 
-These are repository primitives, not HTTP integration. Existing conversation
-and archive handlers in `workspace.rs` still use SQLite.
+These are repository primitives, not HTTP integration. The atomic save operation
+protects conversation ownership and message ownership in one PostgreSQL
+transaction, but it does not yet migrate the cross-store QueryExecution /
+RetrievalRun evidence-link operation. Existing conversation and archive
+handlers in `workspace.rs` still use SQLite.
 
 ## Cutover blockers
 

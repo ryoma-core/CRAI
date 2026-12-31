@@ -398,6 +398,79 @@ pub async fn pg_list_messages(
         .collect()
 }
 
+/// A message supplied to the atomic User-domain conversation save operation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PgSaveMessage {
+    pub id: String,
+    pub role: String,
+    pub content: String,
+    pub evidence_envelope_json: Option<serde_json::Value>,
+}
+
+/// Persist a conversation and its supplied messages in one PostgreSQL transaction.
+///
+/// Existing conversation ownership is immutable. Message IDs are globally unique
+/// and cannot be reassigned to another conversation. Messages omitted from the
+/// input are retained, matching the current SQLite save contract.
+pub async fn pg_save_conversation(
+    pool: &PgPool,
+    conversation: &PgConversation,
+    messages: &[PgSaveMessage],
+) -> Result<(), String> {
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let conversation_write = sqlx::query(
+        r#"INSERT INTO user_domain.conversations
+           (id,project_id,title,is_archived)
+           VALUES ($1,$2,$3,$4)
+           ON CONFLICT (id) DO UPDATE SET
+             title=EXCLUDED.title,
+             is_archived=EXCLUDED.is_archived,
+             updated_at=now()
+           WHERE user_domain.conversations.project_id
+                 IS NOT DISTINCT FROM EXCLUDED.project_id"#,
+    )
+    .bind(&conversation.id)
+    .bind(&conversation.project_id)
+    .bind(&conversation.title)
+    .bind(conversation.is_archived)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    if conversation_write.rows_affected() != 1 {
+        return Err(
+            "CONVERSATION_PROJECT_CONFLICT: conversation ownership cannot be reassigned".into(),
+        );
+    }
+
+    for message in messages {
+        let write = sqlx::query(
+            r#"INSERT INTO user_domain.messages
+               (id,conversation_id,role,content,evidence_envelope_json)
+               VALUES ($1,$2,$3,$4,$5)
+               ON CONFLICT (id) DO UPDATE SET
+                 role=EXCLUDED.role,
+                 content=EXCLUDED.content,
+                 evidence_envelope_json=EXCLUDED.evidence_envelope_json
+               WHERE user_domain.messages.conversation_id=EXCLUDED.conversation_id"#,
+        )
+        .bind(&message.id)
+        .bind(&conversation.id)
+        .bind(&message.role)
+        .bind(&message.content)
+        .bind(&message.evidence_envelope_json)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        if write.rows_affected() == 0 {
+            return Err(
+                "MESSAGE_OWNER_CONFLICT: message ID belongs to another conversation".into(),
+            );
+        }
+    }
+
+    tx.commit().await.map_err(|error| error.to_string())
+}
+
 /// Archive-only User-domain listing. Ordering matches the SQLite archive API.
 pub async fn pg_list_archives(
     pool: &PgPool,
@@ -432,16 +505,23 @@ pub async fn pg_list_archives(
 }
 
 /// Delete a personal conversation only. Project-owned conversations are protected.
-pub async fn pg_delete_personal_conversation(pool: &PgPool, id: &str) -> Result<bool, sqlx::Error> {
-    let result =
-        sqlx::query("DELETE FROM user_domain.conversations WHERE id=$1 AND project_id IS NULL")
-            .bind(id)
-            .execute(pool)
-            .await?;
+pub async fn pg_delete_personal_conversation(
+    pool: &PgPool,
+    id: &str,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "DELETE FROM user_domain.conversations WHERE id=$1 AND project_id IS NULL",
+    )
+    .bind(id)
+    .execute(pool)
+    .await?;
     Ok(result.rows_affected() == 1)
 }
 
-pub async fn pg_restore_conversation(pool: &PgPool, id: &str) -> Result<bool, sqlx::Error> {
+pub async fn pg_restore_conversation(
+    pool: &PgPool,
+    id: &str,
+) -> Result<bool, sqlx::Error> {
     let result = sqlx::query(
         "UPDATE user_domain.conversations SET is_archived=FALSE,updated_at=now()
          WHERE id=$1 AND is_archived=TRUE",
@@ -453,7 +533,10 @@ pub async fn pg_restore_conversation(pool: &PgPool, id: &str) -> Result<bool, sq
 }
 
 /// Cascading foreign keys remove metadata only; external attachment bytes are untouched.
-pub async fn pg_delete_personal_archive(pool: &PgPool, id: &str) -> Result<bool, sqlx::Error> {
+pub async fn pg_delete_personal_archive(
+    pool: &PgPool,
+    id: &str,
+) -> Result<bool, sqlx::Error> {
     let result = sqlx::query(
         "DELETE FROM user_domain.conversations
          WHERE id=$1 AND project_id IS NULL AND is_archived=TRUE",
@@ -464,7 +547,10 @@ pub async fn pg_delete_personal_archive(pool: &PgPool, id: &str) -> Result<bool,
     Ok(result.rows_affected() == 1)
 }
 
-pub async fn pg_get_message(pool: &PgPool, id: &str) -> Result<Option<PgMessage>, sqlx::Error> {
+pub async fn pg_get_message(
+    pool: &PgPool,
+    id: &str,
+) -> Result<Option<PgMessage>, sqlx::Error> {
     use sqlx::Row;
     let row = sqlx::query(
         r#"SELECT id,conversation_id,role,content,evidence_envelope_json
