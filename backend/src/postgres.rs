@@ -253,6 +253,28 @@ pub async fn pg_claim_domain_outbox(
     Ok(rows)
 }
 
+/// Extend an outbox lease only while the exact owner/generation is still
+/// current and unexpired. A stale worker cannot resurrect an expired lease.
+pub async fn pg_renew_domain_outbox_lease(
+    pool:&PgPool,
+    event_id:&str,
+    worker:&str,
+    lease_generation:i64,
+    lease_seconds:i64,
+)->Result<bool,sqlx::Error>{
+    if event_id.trim().is_empty() || worker.trim().is_empty() || lease_generation<1 {
+        return Ok(false);
+    }
+    let updated=sqlx::query(
+        "UPDATE runtime.domain_outbox
+         SET lease_expires_at=now()+make_interval(secs => $4::INT)
+         WHERE event_id=$1 AND lease_owner=$2 AND lease_generation=$3
+           AND lease_expires_at>now() AND processed_at IS NULL AND dead_lettered_at IS NULL"
+    ).bind(event_id).bind(worker).bind(lease_generation)
+     .bind(lease_seconds.clamp(5,3600) as i32).execute(pool).await?;
+    Ok(updated.rows_affected()==1)
+}
+
 /// Acknowledge delivery only for the exact lease generation returned by claim.
 pub async fn pg_ack_domain_outbox(
     pool: &PgPool,

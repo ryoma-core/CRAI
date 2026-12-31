@@ -3447,7 +3447,7 @@ fn spawn_knowledge_outbox_consumer(state: Arc<AppState>) {
             if let Err(error) = crate::postgres::pg_dead_letter_exhausted_domain_outbox(&pool, 100).await {
                 eprintln!("Knowledge Outbox dead-letter sweep failed: {error}");
             }
-            match crate::postgres::pg_claim_domain_outbox(&pool, "knowledge", &worker, 16, 120).await {
+            match crate::postgres::pg_claim_domain_outbox(&pool, "knowledge", &worker, 1, 120).await {
                 Ok(events) if events.is_empty() => tokio::time::sleep(Duration::from_secs(2)).await,
                 Ok(events) => {
                     for event in events {
@@ -3457,6 +3457,21 @@ fn spawn_knowledge_outbox_consumer(state: Arc<AppState>) {
                         let payload = event.get("payload").cloned().unwrap_or(Value::Null);
                         let source_id = payload.get("source_id").and_then(Value::as_str).unwrap_or_default();
                         let version_id = payload.get("source_version_id").and_then(Value::as_str).unwrap_or_default();
+                        let lease_pool=pool.clone();
+                        let lease_event_id=event_id.clone();
+                        let lease_worker=worker.clone();
+                        let lease_heartbeat=tokio::spawn(async move {
+                            loop {
+                                tokio::time::sleep(Duration::from_secs(30)).await;
+                                match crate::postgres::pg_renew_domain_outbox_lease(
+                                    &lease_pool,&lease_event_id,&lease_worker,generation,120
+                                ).await {
+                                    Ok(true)=>{},
+                                    Ok(false)=>break,
+                                    Err(error)=>eprintln!("Knowledge Outbox lease renewal failed for {lease_event_id}: {error}"),
+                                }
+                            }
+                        });
                         let result = if event_id.is_empty()
                             || generation < 1
                             || !valid_knowledge_outbox_payload(event_type, &payload)
@@ -3465,6 +3480,7 @@ fn spawn_knowledge_outbox_consumer(state: Arc<AppState>) {
                         } else {
                             state.workspace_manager.project_knowledge_source(source_id, version_id, &payload).await
                         };
+                        lease_heartbeat.abort();
                         match result {
                             Ok(document_id) => {
                                 let digest = serde_json::to_vec(&json!({
@@ -3519,7 +3535,7 @@ fn spawn_agent_outbox_consumer(state: Arc<AppState>) {
             if let Err(error) = crate::postgres::pg_dead_letter_exhausted_domain_outbox(&pool, 100).await {
                 eprintln!("Agent Outbox dead-letter sweep failed: {error}");
             }
-            match crate::postgres::pg_claim_domain_outbox(&pool, "agent", &worker, 32, 120).await {
+            match crate::postgres::pg_claim_domain_outbox(&pool, "agent", &worker, 1, 120).await {
                 Ok(events) if events.is_empty() => tokio::time::sleep(Duration::from_secs(2)).await,
                 Ok(events) => {
                     for event in events {
@@ -3528,6 +3544,21 @@ fn spawn_agent_outbox_consumer(state: Arc<AppState>) {
                         let event_type = event.get("event_type").and_then(Value::as_str).unwrap_or_default();
                         let payload = event.get("payload").cloned().unwrap_or(Value::Null);
                         let message_id = payload.get("message_id").and_then(Value::as_str).unwrap_or_default();
+                        let lease_pool=pool.clone();
+                        let lease_event_id=event_id.clone();
+                        let lease_worker=worker.clone();
+                        let lease_heartbeat=tokio::spawn(async move {
+                            loop {
+                                tokio::time::sleep(Duration::from_secs(30)).await;
+                                match crate::postgres::pg_renew_domain_outbox_lease(
+                                    &lease_pool,&lease_event_id,&lease_worker,generation,120
+                                ).await {
+                                    Ok(true)=>{},
+                                    Ok(false)=>break,
+                                    Err(error)=>eprintln!("Agent Outbox lease renewal failed for {lease_event_id}: {error}"),
+                                }
+                            }
+                        });
                         let result = if event_id.is_empty()
                             || generation < 1
                             || !valid_agent_outbox_payload(event_type, &payload)
@@ -3566,6 +3597,7 @@ fn spawn_agent_outbox_consumer(state: Arc<AppState>) {
                                 _ => Err(format!("Unsupported Agent outbox event: {event_type}"))
                             }
                         };
+                        lease_heartbeat.abort();
                         match result {
                             Ok(document_id) => {
                                 let digest = serde_json::to_vec(&json!({
