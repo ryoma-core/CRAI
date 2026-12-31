@@ -1635,6 +1635,54 @@ impl WorkspaceManager {
 
     /// Idempotently project a durable Agent inter-message into Elasticsearch.
     /// The message ID is the stable document ID, so outbox retries are safe.
+    /// Idempotently project a durable Agent dispatch lifecycle event.
+    pub async fn project_agent_dispatch_event(
+        &self,
+        dispatch_id: &str,
+        event_type: &str,
+        payload: &Value,
+    ) -> Result<String, String> {
+        if !self.is_enabled() {
+            return Err("Elasticsearch is disabled; Agent dispatch cannot be acknowledged".into());
+        }
+        if dispatch_id.trim().is_empty()
+            || !dispatch_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            || !event_type.starts_with("agent.dispatch.")
+        {
+            return Err("Agent dispatch projection identity is invalid".into());
+        }
+        let index = self.index_name(WorkspaceIndex::AgentResults);
+        let url = self.url(&format!("{index}/_doc/agent-dispatch-{dispatch_id}?refresh=wait_for"))?;
+        let document = json!({
+            "record_kind": "agent_dispatch",
+            "dispatch_id": dispatch_id,
+            "event_type": event_type,
+            "project_id": payload.get("project_id"),
+            "task_id": payload.get("task_id"),
+            "run_id": payload.get("run_id"),
+            "lease_epoch": payload.get("lease_epoch"),
+            "previous_lease_epoch": payload.get("previous_lease_epoch"),
+            "retry_after_unix": payload.get("retry_after_unix"),
+            "recovered_at_unix": payload.get("recovered_at_unix"),
+            "expired_at_unix": payload.get("expired_at_unix"),
+            "projection_version": 1
+        });
+        let response = self.authenticated(self.client.put(&url))
+            .json(&document).send().await
+            .map_err(|error| format!("Agent dispatch Elasticsearch request failed: {error}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = read_response_prefix_limited(response, MAX_ERROR_RESPONSE_BYTES).await;
+            return Err(format!("Agent dispatch projection failed: HTTP {status}: {body}"));
+        }
+        let response = read_json_response_limited(response, MAX_ERROR_RESPONSE_BYTES, "Agent dispatch projection").await?;
+        let result = response.get("result").and_then(Value::as_str).unwrap_or("");
+        if !matches!(result, "created" | "updated" | "noop") {
+            return Err(format!("Agent dispatch projection returned unexpected result: {result}"));
+        }
+        Ok(format!("{index}/agent-dispatch-{dispatch_id}"))
+    }
+
     /// Idempotently project the Agent run lifecycle start record.
     /// Project the terminal Agent run snapshot over its start document.
     pub async fn project_agent_run_finalized(

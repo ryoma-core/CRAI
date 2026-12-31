@@ -3421,6 +3421,10 @@ fn spawn_agent_outbox_consumer(state: Arc<AppState>) {
                                     let run_id = payload.get("run_id").and_then(Value::as_str).unwrap_or_default();
                                     state.workspace_manager.project_agent_run_finalized(run_id, &payload).await
                                 }
+                                "agent.dispatch.stale_failed" | "agent.dispatch.expired" => {
+                                    let dispatch_id = payload.get("dispatch_id").and_then(Value::as_str).unwrap_or_default();
+                                    state.workspace_manager.project_agent_dispatch_event(dispatch_id, event_type, &payload).await
+                                }
                                 "agent.action_checkpointed" => {
                                     let checkpoint_id = payload.get("checkpoint_id").and_then(Value::as_str).unwrap_or_default();
                                     state.workspace_manager.project_agent_checkpoint(checkpoint_id, &payload).await

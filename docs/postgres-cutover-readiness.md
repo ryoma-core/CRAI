@@ -580,3 +580,8 @@ The project-scoped stale recovery endpoint now selects the PostgreSQL repository
 ## Stale recovery outbox projection support
 
 The Agent Elasticsearch outbox consumer now recognizes `agent.run.stale_recovered` and projects the terminal run snapshot through the existing idempotent `project_agent_run_finalized` operation. Previously this recovery event would be rejected as unsupported and retried until dead-lettering. The consumer still uses the event lease generation for ACK/NACK fencing. Dispatch-level `agent.dispatch.stale_failed` projection remains unsupported and is intentionally not acknowledged as successful; a dedicated dispatch document projection is still required.
+
+
+## Agent dispatch outbox projection
+
+Added an idempotent Elasticsearch projection for Agent dispatch lifecycle events. The Agent outbox consumer now handles `agent.dispatch.stale_failed` and `agent.dispatch.expired` by upserting a stable `agent-dispatch-{dispatch_id}` document containing project/task/run identity, lease epoch, retry time, and recovery/expiry timestamps. This closes the prior unsupported-event dead-letter path for these two dispatch lifecycle events. The projection remains an Elasticsearch read-model operation; PostgreSQL remains the durable source for the outbox event.
