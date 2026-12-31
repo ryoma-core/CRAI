@@ -7508,14 +7508,14 @@ pub async fn pg_persist_retrieval_run(
 )->Result<(),String>{
     if top_k<0 {return Err("Retrieval top_k cannot be negative".into());}
     let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
-    let owned:bool=sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM evidence.query_executions
+    let owned:Option<String>=sqlx::query_scalar(
+        "SELECT id FROM evidence.query_executions
          WHERE id=$1 AND parent_execution_id=$2 AND status='planned'
            AND backend_instance_id=$3 AND owner_instance_id=$4 AND owner_fencing_token=$5
-           AND lease_expires_at>now() FOR UPDATE)"
+           AND lease_expires_at>now() FOR UPDATE"
     ).bind(query_execution_id).bind(parent_execution_id).bind(backend_instance_id)
-     .bind(owner_instance_id).bind(token).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
-    if !owned {return Err("QUERY_EXECUTION_LEASE_LOST: retrieval persistence fenced".into());}
+     .bind(owner_instance_id).bind(token).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+    if owned.is_none() {return Err("QUERY_EXECUTION_LEASE_LOST: retrieval persistence fenced".into());}
     sqlx::query(
         "INSERT INTO evidence.retrieval_runs
          (id,parent_execution_id,query_execution_id,schema_version,generation_id,strategy,top_k,status,metadata_json)
