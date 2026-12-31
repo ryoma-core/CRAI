@@ -3049,6 +3049,52 @@ pub struct PgLiveParityTable {
 /// inventory is supplied by the caller because SQLite split-file placement and
 /// approved import mappings are deployment-specific. A domain is verified only
 /// when every requested table was compared successfully at the same revision.
+/// Run parity from the cutover gate's reviewed required-table inventory.
+/// Primary-key order is discovered from SQLite metadata, never guessed from
+/// table names. Every configured table must exist in both stores and have a PK.
+pub async fn pg_compare_configured_live_domain(
+    sqlite_pool:&sqlx::SqlitePool,
+    postgres_pool:&PgPool,
+    domain:&str,
+    source_instance:&str,
+    source_revision:i64,
+)->Result<serde_json::Value,String>{
+    if !matches!(domain,"user"|"agent"|"runtime"|"evidence"|"knowledge"|"telemetry")
+        || source_instance.trim().is_empty() || source_revision<0 {
+        return Err("Invalid configured live domain parity request".into());
+    }
+    let schema=match domain{
+        "user"=>"user_domain","agent"=>"agent","runtime"=>"runtime",
+        "evidence"=>"evidence","knowledge"=>"knowledge","telemetry"=>"telemetry",
+        _=>unreachable!()
+    };
+    let required:Option<serde_json::Value>=sqlx::query_scalar(
+        "SELECT required_tables FROM runtime.domain_cutover_requirements WHERE domain=$1"
+    ).bind(domain).fetch_optional(postgres_pool).await.map_err(|e|e.to_string())?;
+    let required=required.and_then(|v|v.as_array().cloned())
+        .ok_or_else(||format!("DOMAIN_TABLE_INVENTORY_NOT_CONFIGURED: {domain}"))?;
+    if required.is_empty() || required.len()>512 {
+        return Err(format!("DOMAIN_TABLE_INVENTORY_EMPTY_OR_INVALID: {domain}"));
+    }
+    let mut tables=Vec::with_capacity(required.len());
+    let mut seen=std::collections::BTreeSet::new();
+    for value in required {
+        let table=value.as_str().ok_or_else(||"Invalid required table entry".to_owned())?.to_owned();
+        if !seen.insert(table.clone()) {return Err(format!("DUPLICATE_REQUIRED_TABLE: {table}"));}
+        let keys:Vec<(i64,String)>=sqlx::query_as(
+            "SELECT pk,name FROM pragma_table_info(?) WHERE pk>0 ORDER BY pk"
+        ).bind(&table).fetch_all(sqlite_pool).await.map_err(|e|e.to_string())?;
+        if keys.is_empty(){
+            return Err(format!("PARITY_SOURCE_TABLE_OR_PRIMARY_KEY_MISSING: {table}"));
+        }
+        let primary_key_columns=keys.into_iter().map(|(_,name)|name).collect();
+        tables.push(PgLiveParityTable{table_name:table,primary_key_columns});
+    }
+    pg_compare_live_domain_tables(
+        sqlite_pool,postgres_pool,domain,schema,source_instance,source_revision,&tables
+    ).await
+}
+
 pub async fn pg_compare_live_domain_tables(
     sqlite_pool: &sqlx::SqlitePool,
     postgres_pool: &PgPool,
