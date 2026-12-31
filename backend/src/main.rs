@@ -1257,6 +1257,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("CRAI PostgreSQL foundation verified; SQLite remains authoritative during repository cutover.");
         postgres::inventory_sqlite_schema(postgres_pools, &databases.user, &databases.agent)
             .await?;
+        for source_database in ["user", "agent"] {
+            let coverage = postgres::inspect_reviewed_sqlite_import_coverage(
+                &postgres_pools.runtime,
+                source_database,
+            )
+            .await?;
+            println!(
+                "CRAI PostgreSQL import coverage [{}]: ready={}, blocked={}",
+                source_database,
+                coverage["ready_count"].as_u64().unwrap_or(0),
+                coverage["blocked_count"].as_u64().unwrap_or(0),
+            );
+            if let Some(blocked) = coverage["blocked"].as_array() {
+                for item in blocked.iter().take(12) {
+                    eprintln!(
+                        "CRAI PostgreSQL import blocked [{}]: table={}, reason={}",
+                        source_database,
+                        item["table"].as_str().unwrap_or("<unknown>"),
+                        item["reason"].as_str().unwrap_or("<unknown>"),
+                    );
+                }
+                if blocked.len() > 12 {
+                    eprintln!(
+                        "CRAI PostgreSQL import blocked [{}]: {} additional tables",
+                        source_database,
+                        blocked.len() - 12,
+                    );
+                }
+            }
+        }
     }
     let workspace_manager = Arc::new(cognitive_workspace::WorkspaceManager::from_env()?);
     println!(

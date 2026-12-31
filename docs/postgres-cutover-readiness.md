@@ -175,3 +175,12 @@ already have been explicitly reviewed and applied. Each table retains its
 existing per-batch source/target readback checksum and resumable checkpoint.
 This is an import orchestration primitive, not a handler cutover and not a
 claim that Knowledge/Telemetry data is stored in these two SQLite databases.
+
+
+## Startup import coverage visibility
+
+When PostgreSQL is configured, startup now inventories the User and Agent
+SQLite databases and logs reviewed-import coverage for each source. It reports
+ready and blocked table counts and prints up to twelve blocked table reasons.
+This is observability only: startup does not apply reviewed DDL, import data,
+or change SQLite authority.
