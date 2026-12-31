@@ -3421,6 +3421,11 @@ fn spawn_agent_outbox_consumer(state: Arc<AppState>) {
                                     let checkpoint_id = payload.get("checkpoint_id").and_then(Value::as_str).unwrap_or_default();
                                     state.workspace_manager.project_agent_checkpoint(checkpoint_id, &payload).await
                                 }
+                                "agent.round_planned" => {
+                                    let run_id = payload.get("run_id").and_then(Value::as_str).unwrap_or_default();
+                                    let action_round = payload.get("action_round").and_then(Value::as_i64).unwrap_or(0);
+                                    state.workspace_manager.project_agent_round_plan(run_id, action_round, &payload).await
+                                }
                                 _ => Err(format!("Unsupported Agent outbox event: {event_type}"))
                             }
                         };

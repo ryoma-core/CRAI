@@ -1723,6 +1723,51 @@ impl WorkspaceManager {
     }
 
     /// Idempotently project an Agent action checkpoint using its durable checkpoint ID.
+    /// Project a durable Agent round plan for search and execution inspection.
+    pub async fn project_agent_round_plan(
+        &self,
+        run_id: &str,
+        action_round: i64,
+        payload: &Value,
+    ) -> Result<String, String> {
+        if !self.is_enabled() {
+            return Err("Elasticsearch is disabled; Agent round plan cannot be acknowledged".into());
+        }
+        if run_id.trim().is_empty() || !(1..=2).contains(&action_round)
+            || !run_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err("Agent round projection identity is invalid".into());
+        }
+        let index=self.index_name(WorkspaceIndex::AgentResults);
+        let id=format!("agent-round-{run_id}-{action_round}");
+        let url=self.url(&format!("{index}/_doc/{id}?refresh=wait_for"))?;
+        let document=json!({
+            "record_kind":"agent_round_plan",
+            "run_id":run_id,
+            "project_id":payload.get("project_id"),
+            "action_round":action_round,
+            "round_actions":payload.get("round_actions"),
+            "all_actions":payload.get("all_actions"),
+            "action_count":payload.get("action_count"),
+            "tool_feedback":payload.get("tool_feedback"),
+            "updated_at_unix":payload.get("updated_at_unix"),
+            "projection_version":1
+        });
+        let response=self.authenticated(self.client.put(&url)).json(&document).send().await
+            .map_err(|error|format!("Agent round Elasticsearch request failed: {error}"))?;
+        let status=response.status();
+        if !status.is_success() {
+            let body=read_response_prefix_limited(response,MAX_ERROR_RESPONSE_BYTES).await;
+            return Err(format!("Agent round projection failed: HTTP {status}: {body}"));
+        }
+        let response=read_json_response_limited(response,MAX_ERROR_RESPONSE_BYTES,"Agent round projection").await?;
+        let result=response.get("result").and_then(Value::as_str).unwrap_or("");
+        if !matches!(result,"created"|"updated"|"noop") {
+            return Err(format!("Agent round projection returned unexpected result: {result}"));
+        }
+        Ok(format!("{index}/{id}"))
+    }
+
     pub async fn project_agent_checkpoint(
         &self,
         checkpoint_id: &str,
