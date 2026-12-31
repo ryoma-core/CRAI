@@ -232,8 +232,8 @@ async fn inventory_one_sqlite_database(
                 "primary_key": primary_key_json,
                 "foreign_keys": foreign_keys_json,
                 "indexes": indexes_json,
-                "table_definition": table_definition,
-                "table_options": table_options
+                "table_definition": table_definition.clone(),
+                "table_options": table_options.clone()
             }))?;
             hex::encode(Sha256::digest(encoded))
         };
