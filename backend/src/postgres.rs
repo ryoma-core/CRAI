@@ -1394,6 +1394,79 @@ pub async fn pg_transition_agent_dispatch(
     Ok(result.rows_affected() == 1)
 }
 
+/// Renew a running Agent dispatch lease using owner/epoch fencing.
+pub async fn pg_renew_agent_dispatch_lease(
+    pool: &PgPool,
+    dispatch_id: &str,
+    project_id: &str,
+    lease_owner: &str,
+    lease_epoch: i64,
+    now_unix: i64,
+    new_expiry_unix: i64,
+) -> Result<bool, String> {
+    if dispatch_id.trim().is_empty() || project_id.trim().is_empty()
+        || lease_owner.trim().is_empty() || lease_epoch < 1
+        || new_expiry_unix <= now_unix
+    {
+        return Err("Invalid Agent dispatch lease renewal".into());
+    }
+    let result=sqlx::query(
+        r#"UPDATE agent.agent_task_dispatches
+           SET lease_expires_at_unix=$5,updated_at_unix=$6
+           WHERE id=$1 AND project_id=$2 AND lease_owner=$3 AND lease_epoch=$4
+             AND status='running' AND lease_expires_at_unix>$6
+             AND lease_expires_at_unix<$5"#
+    ).bind(dispatch_id).bind(project_id).bind(lease_owner).bind(lease_epoch)
+      .bind(new_expiry_unix).bind(now_unix)
+      .execute(pool).await.map_err(|e|e.to_string())?;
+    Ok(result.rows_affected()==1)
+}
+
+/// Expire a bounded batch of leases without racing active workers.
+pub async fn pg_expire_agent_dispatch_leases(
+    pool: &PgPool,
+    project_id: &str,
+    now_unix: i64,
+    limit: i64,
+) -> Result<u64, String> {
+    if project_id.trim().is_empty() || limit <= 0 {
+        return Err("Invalid Agent dispatch expiry bounds".into());
+    }
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    let rows=sqlx::query(
+        r#"SELECT id,task_id,agent_run_id,lease_epoch FROM agent.agent_task_dispatches
+           WHERE project_id=$1 AND status IN ('claimed','running') AND lease_expires_at_unix<=$2
+           ORDER BY lease_expires_at_unix,id FOR UPDATE SKIP LOCKED LIMIT $3"#
+    ).bind(project_id).bind(now_unix).bind(limit.clamp(1,500))
+      .fetch_all(&mut *tx).await.map_err(|e|e.to_string())?;
+    use sqlx::Row;
+    let mut expired=0_u64;
+    for row in rows {
+        let dispatch_id:String=row.try_get("id").map_err(|e|e.to_string())?;
+        let task_id:String=row.try_get("task_id").map_err(|e|e.to_string())?;
+        let run_id:Option<String>=row.try_get("agent_run_id").map_err(|e|e.to_string())?;
+        let epoch:i64=row.try_get("lease_epoch").map_err(|e|e.to_string())?;
+        let changed=sqlx::query(
+            "UPDATE agent.agent_task_dispatches SET status='expired',lease_expires_at_unix=$3,updated_at_unix=$3 WHERE id=$1 AND project_id=$2 AND status IN ('claimed','running') AND lease_expires_at_unix<=$3"
+        ).bind(&dispatch_id).bind(project_id).bind(now_unix)
+          .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        if changed.rows_affected()!=1 { continue; }
+        let payload=serde_json::json!({
+            "dispatch_id":dispatch_id,"project_id":project_id,"task_id":task_id,
+            "run_id":run_id,"lease_epoch":epoch,"expired_at_unix":now_unix
+        });
+        sqlx::query(
+            "INSERT INTO runtime.domain_outbox(event_id,domain,aggregate_type,aggregate_id,event_type,idempotency_key,source_revision,payload,occurred_at,available_at) VALUES($1,'agent','agent_dispatch',$2,'agent.dispatch.expired',$3,$4,$5,to_timestamp($4),to_timestamp($4)) ON CONFLICT(idempotency_key) DO NOTHING"
+        ).bind(uuid::Uuid::new_v4().to_string()).bind(&dispatch_id)
+          .bind(format!("agent.dispatch.expired:{dispatch_id}:{epoch}"))
+          .bind(now_unix).bind(payload)
+          .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        expired+=1;
+    }
+    tx.commit().await.map_err(|e|e.to_string())?;
+    Ok(expired)
+}
+
 pub async fn pg_record_agent_message_delivery(
     pool: &PgPool,
     id: &str,

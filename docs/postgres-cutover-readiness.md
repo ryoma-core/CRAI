@@ -550,3 +550,8 @@ The PostgreSQL dispatch repository now provides `pg_bind_agent_dispatch_run`, a 
 ## Atomic dispatch claim with Agent Run identity
 
 Added `pg_claim_agent_task_dispatch_for_run` for callers that already have a running Agent Run. It locks the project task row to serialize claims, verifies that the Agent Run belongs to the same project and is running, expires stale active dispatches, computes the next monotonic lease epoch, and inserts the claimed dispatch with `agent_run_id` populated in the same transaction. This avoids the prior gap where a claim created without a run association could not satisfy the PostgreSQL DAG mutation lease guard. The existing unbound claim API remains for compatibility and must not be used for task-scoped DAG writes until `pg_bind_agent_dispatch_run` succeeds. No existing SQLite call sites have been redirected and no runtime cutover is implied.
+
+
+## PostgreSQL Agent dispatch lease renewal and expiry sweep
+
+Added `pg_renew_agent_dispatch_lease`, which renews only a currently running, unexpired dispatch whose project, owner, and lease epoch match. The requested expiry must be in the future and strictly extend the current expiry; stale owners and non-monotonic renewals return `false`. Added `pg_expire_agent_dispatch_leases`, a bounded expiry sweep that selects expired claimed/running dispatches with `FOR UPDATE SKIP LOCKED`, transitions each to `expired`, and writes an idempotent `agent.dispatch.expired` event to the runtime outbox in the same transaction. This provides repository primitives only. The existing SQLite-backed renewal and recovery worker call sites are not yet redirected, and this expiry sweep must not be scheduled until its PostgreSQL pool and worker ownership are explicitly configured.
