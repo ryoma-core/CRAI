@@ -3325,6 +3325,90 @@ pub async fn import_reviewed_database(
     Ok(completed)
 }
 
+/// Run the reviewed, dependency-ordered SQLite import for both source databases.
+/// This function never creates target DDL or changes source data: every table must
+/// already have an approved contract, dependency order, target migration, and
+/// resumable import ledger entry.
+pub async fn import_all_reviewed_sqlite_domains(
+    pools: &PostgresPools,
+    user_sqlite: &sqlx::SqlitePool,
+    agent_sqlite: &sqlx::SqlitePool,
+    batch_size: usize,
+) -> Result<(Vec<(String, u64)>, Vec<(String, u64)>), Box<dyn std::error::Error>> {
+    if batch_size == 0 || batch_size > 1000 {
+        return Err("batch size must be between 1 and 1000".into());
+    }
+    let user = import_reviewed_database(user_sqlite, &pools.user, "user", batch_size).await?;
+    let agent = import_reviewed_database(agent_sqlite, &pools.agent, "agent", batch_size).await?;
+    if user.is_empty() && agent.is_empty() {
+        return Err("NO_REVIEWED_IMPORTS: no approved resumable table imports were found".into());
+    }
+    Ok((user, agent))
+}
+
+/// Report the review/import coverage before an operator starts a bulk import.
+/// Tables without reviewed ownership, dependency order, or an import run are
+/// reported as blocked rather than silently skipped.
+pub async fn inspect_reviewed_sqlite_import_coverage(
+    postgres: &PgPool,
+    source_database: &str,
+) -> Result<serde_json::Value, sqlx::Error> {
+    let rows = sqlx::query(
+        "SELECT c.table_name,c.schema_fingerprint,
+                r.ownership_status,r.import_mode,r.owner_schema,
+                d.creation_order,d.has_cycle,
+                run.status AS import_status,run.migration_key
+         FROM runtime.sqlite_source_catalog c
+         LEFT JOIN runtime.sqlite_table_contract_reviews r
+           ON r.source_database=c.source_database AND r.table_name=c.table_name
+         LEFT JOIN runtime.sqlite_contract_dependency_order d
+           ON d.source_database=c.source_database AND d.table_name=c.table_name
+         LEFT JOIN runtime.migration_table_runs run
+           ON run.source_database=c.source_database AND run.source_table=c.table_name
+          AND run.source_fingerprint=c.schema_fingerprint
+         WHERE c.source_database=$1 ORDER BY c.table_name"
+    ).bind(source_database).fetch_all(postgres).await?;
+    use sqlx::Row;
+    let mut ready = Vec::new();
+    let mut blocked = Vec::new();
+    for row in rows {
+        let table: String = row.try_get("table_name")?;
+        let ownership: Option<String> = row.try_get("ownership_status")?;
+        let mode: Option<String> = row.try_get("import_mode")?;
+        let schema: Option<String> = row.try_get("owner_schema")?;
+        let order: Option<i64> = row.try_get("creation_order")?;
+        let cycle: Option<bool> = row.try_get("has_cycle")?;
+        let status: Option<String> = row.try_get("import_status")?;
+        let reason = if ownership.as_deref() != Some("reviewed") {
+            Some("ownership_not_reviewed")
+        } else if !matches!(mode.as_deref(), Some("copy" | "rebuild")) {
+            Some("import_mode_not_approved")
+        } else if schema.is_none() {
+            Some("target_schema_missing")
+        } else if order.is_none() || cycle != Some(false) {
+            Some("dependency_order_missing_or_cyclic")
+        } else if status.is_none() {
+            Some("migration_run_missing")
+        } else if !matches!(status.as_deref(), Some("pending" | "running" | "validating" | "completed")) {
+            Some("migration_run_not_resumable")
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            blocked.push(serde_json::json!({"table":table,"reason":reason,"status":status}));
+        } else {
+            ready.push(serde_json::json!({"table":table,"schema":schema,"creation_order":order,"status":status}));
+        }
+    }
+    Ok(serde_json::json!({
+        "source_database":source_database,
+        "ready_count":ready.len(),
+        "blocked_count":blocked.len(),
+        "ready":ready,
+        "blocked":blocked
+    }))
+}
+
 /// Capture the current SQLite schema inventory in PostgreSQL without modifying
 /// either SQLite source. Row counts are deliberately not collected at startup:
 /// large knowledge/telemetry tables must not delay service availability.

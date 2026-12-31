@@ -160,3 +160,18 @@ Migration 0020 adds an explicit required-consumer count to each outbox event.
 Acknowledgement records a consumer receipt and only marks the event processed
 after the configured number of distinct consumers have acknowledged it. The
 default remains one consumer for backward compatibility.
+
+
+## Reviewed Agent/User bulk import orchestration
+
+`inspect_reviewed_sqlite_import_coverage` reports each inventoried table as
+ready or blocked based on ownership review, approved copy/rebuild mode, target
+schema, acyclic dependency order, and migration-run state. It does not approve
+DDL or alter data.
+
+`import_all_reviewed_sqlite_domains` runs the existing dependency-ordered,
+checkpointed importer for the User and Agent SQLite sources. Target DDL must
+already have been explicitly reviewed and applied. Each table retains its
+existing per-batch source/target readback checksum and resumable checkpoint.
+This is an import orchestration primitive, not a handler cutover and not a
+claim that Knowledge/Telemetry data is stored in these two SQLite databases.
