@@ -2694,7 +2694,8 @@ pub async fn complete_query_execution(
 /// Owns a QueryExecution lease. Heartbeats extend the lease while this request
 /// is alive; every state mutation is fenced by owner ID and token.
 pub struct QueryExecutionGuard {
-    writer: crate::sqlite_writer::SqliteWriteQueue,
+    writer: Option<crate::sqlite_writer::SqliteWriteQueue>,
+    postgres_pool: Option<sqlx::PgPool>,
     id: String,
     backend_instance_id: String,
     owner_instance_id: String,
@@ -2711,116 +2712,135 @@ impl QueryExecutionGuard {
         owner_instance_id: impl Into<String>,
         fencing_token: i64,
     ) -> Self {
-        let id = id.into();
-        let backend_instance_id = backend_instance_id.into();
-        let owner_instance_id = owner_instance_id.into();
-        let heartbeat_writer = writer.clone();
-        let heartbeat_id = id.clone();
-        let heartbeat_backend = backend_instance_id.clone();
-        let heartbeat_owner = owner_instance_id.clone();
-        let heartbeat = tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(15));
+        let id=id.into();
+        let backend_instance_id=backend_instance_id.into();
+        let owner_instance_id=owner_instance_id.into();
+        let heartbeat_writer=writer.clone();
+        let heartbeat_id=id.clone();
+        let heartbeat_backend=backend_instance_id.clone();
+        let heartbeat_owner=owner_instance_id.clone();
+        let heartbeat=tokio::spawn(async move {
+            let mut interval=tokio::time::interval(Duration::from_secs(15));
             interval.tick().await;
             loop {
                 interval.tick().await;
-                let result = heartbeat_writer
-                    .execute(
-                        "query-execution-heartbeat",
-                        vec![crate::sqlite_writer::WriteStatement::new(
-                            "UPDATE query_executions
-                             SET lease_expires_at=datetime('now', '+300 seconds')
-                             WHERE id=? AND backend_instance_id=? AND owner_instance_id=?
-                               AND owner_fencing_token=? AND status IN ('planned','retrieved')
-                               AND lease_expires_at > CURRENT_TIMESTAMP",
-                            vec![
-                                crate::sqlite_writer::SqliteValue::Text(heartbeat_id.clone()),
-                                crate::sqlite_writer::SqliteValue::Text(heartbeat_backend.clone()),
-                                crate::sqlite_writer::SqliteValue::Text(heartbeat_owner.clone()),
-                                crate::sqlite_writer::SqliteValue::Integer(fencing_token),
-                            ],
-                        )
-                        .expect_rows_affected(1)],
-                    )
-                    .await;
+                let result=heartbeat_writer.execute(
+                    "query-execution-heartbeat",
+                    vec![crate::sqlite_writer::WriteStatement::new(
+                        "UPDATE query_executions SET lease_expires_at=datetime('now','+300 seconds')
+                         WHERE id=? AND backend_instance_id=? AND owner_instance_id=?
+                           AND owner_fencing_token=? AND status IN ('planned','retrieved')
+                           AND lease_expires_at>CURRENT_TIMESTAMP",
+                        vec![
+                            crate::sqlite_writer::SqliteValue::Text(heartbeat_id.clone()),
+                            crate::sqlite_writer::SqliteValue::Text(heartbeat_backend.clone()),
+                            crate::sqlite_writer::SqliteValue::Text(heartbeat_owner.clone()),
+                            crate::sqlite_writer::SqliteValue::Integer(fencing_token),
+                        ],
+                    ).expect_rows_affected(1)],
+                ).await;
                 match result {
-                    Ok(_) => {}
-                    Err(error) if error.contains("expected 1 affected row") => {
-                        eprintln!("QueryExecution lease lost for {heartbeat_id}; owner fencing stopped heartbeat");
-                        break;
-                    }
-                    Err(error) => {
-                        eprintln!("QueryExecution heartbeat failed for {heartbeat_id}: {error}");
-                    }
+                    Ok(_)=>{},
+                    Err(error) if error.contains("expected 1 affected row")=>{
+                        eprintln!("QueryExecution lease lost for {heartbeat_id}; owner fencing stopped heartbeat");break;
+                    },
+                    Err(error)=>eprintln!("QueryExecution heartbeat failed for {heartbeat_id}: {error}"),
                 }
             }
         });
-        Self {
-            writer: writer.clone(),
-            id,
-            backend_instance_id,
-            owner_instance_id,
-            fencing_token,
-            armed: true,
-            heartbeat: Some(heartbeat),
-        }
+        Self {writer:Some(writer.clone()),postgres_pool:None,id,backend_instance_id,owner_instance_id,
+            fencing_token,armed:true,heartbeat:Some(heartbeat)}
     }
 
-    pub fn owner_instance_id(&self) -> &str {
-        &self.owner_instance_id
+    pub fn new_postgres(
+        pool:&sqlx::PgPool,
+        id:impl Into<String>,
+        backend_instance_id:impl Into<String>,
+        owner_instance_id:impl Into<String>,
+        fencing_token:i64,
+    )->Self{
+        let id=id.into();
+        let backend_instance_id=backend_instance_id.into();
+        let owner_instance_id=owner_instance_id.into();
+        let heartbeat_pool=pool.clone();
+        let heartbeat_id=id.clone();
+        let heartbeat_backend=backend_instance_id.clone();
+        let heartbeat_owner=owner_instance_id.clone();
+        let heartbeat=tokio::spawn(async move{
+            let mut interval=tokio::time::interval(Duration::from_secs(15));
+            interval.tick().await;
+            loop{
+                interval.tick().await;
+                match crate::postgres::pg_heartbeat_query_execution(
+                    &heartbeat_pool,&heartbeat_id,&heartbeat_backend,&heartbeat_owner,fencing_token
+                ).await{
+                    Ok(true)=>{},
+                    Ok(false)=>{eprintln!("PostgreSQL QueryExecution lease lost for {heartbeat_id}");break;},
+                    Err(error)=>eprintln!("PostgreSQL QueryExecution heartbeat failed for {heartbeat_id}: {error}"),
+                }
+            }
+        });
+        Self{writer:None,postgres_pool:Some(pool.clone()),id,backend_instance_id,owner_instance_id,
+            fencing_token,armed:true,heartbeat:Some(heartbeat)}
     }
 
-    pub fn fencing_token(&self) -> i64 {
-        self.fencing_token
-    }
-
-    pub fn disarm(&mut self) {
-        self.armed = false;
-        if let Some(task) = self.heartbeat.take() {
-            task.abort();
-        }
+    pub fn owner_instance_id(&self)->&str{&self.owner_instance_id}
+    pub fn fencing_token(&self)->i64{self.fencing_token}
+    pub fn disarm(&mut self){
+        self.armed=false;
+        if let Some(task)=self.heartbeat.take(){task.abort();}
     }
 }
 
-impl Drop for QueryExecutionGuard {
-    fn drop(&mut self) {
-        if let Some(task) = self.heartbeat.take() {
-            task.abort();
-        }
-        if !self.armed {
+impl Drop for QueryExecutionGuard{
+    fn drop(&mut self){
+        if let Some(task)=self.heartbeat.take(){task.abort();}
+        if !self.armed{return;}
+        let id=self.id.clone();
+        let backend=self.backend_instance_id.clone();
+        let owner=self.owner_instance_id.clone();
+        let token=self.fencing_token;
+        if let Some(pool)=self.postgres_pool.clone(){
+            if let Ok(runtime)=tokio::runtime::Handle::try_current(){
+                runtime.spawn(async move{
+                    let outcome=serde_json::json!({
+                        "failure_stage":"chat_request",
+                        "failure_reason":"request exited before QueryExecution was finalized",
+                        "retryable":true
+                    });
+                    if let Err(error)=crate::postgres::pg_fail_query_execution(
+                        &pool,&id,&outcome,&backend,&owner,token
+                    ).await{
+                        eprintln!("Failed to persist PostgreSQL QueryExecution failure for {id}: {error}");
+                    }
+                });
+            }
             return;
         }
-        let writer = self.writer.clone();
-        let id = self.id.clone();
-        let backend = self.backend_instance_id.clone();
-        let owner = self.owner_instance_id.clone();
-        let token = self.fencing_token;
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                let outcome = serde_json::json!({
-                    "failure_stage": "chat_request",
-                    "failure_reason": "request exited before QueryExecution was finalized",
-                    "retryable": true
+        let Some(writer)=self.writer.clone() else{return;};
+        if let Ok(runtime)=tokio::runtime::Handle::try_current(){
+            runtime.spawn(async move{
+                let outcome=serde_json::json!({
+                    "failure_stage":"chat_request",
+                    "failure_reason":"request exited before QueryExecution was finalized",
+                    "retryable":true
                 });
-                if let Err(error) = writer
-                    .execute(
-                        "query-execution-failure",
-                        vec![crate::sqlite_writer::WriteStatement::new(
-                            "UPDATE query_executions
-                             SET status='failed', outcome_json=?, planned_queries_json='[]',
-                                 completed_at=CURRENT_TIMESTAMP, lease_expires_at=NULL
-                             WHERE id=? AND backend_instance_id=? AND owner_instance_id=?
-                               AND owner_fencing_token=? AND status IN ('planned','retrieved')",
-                            vec![
-                                crate::sqlite_writer::SqliteValue::Text(outcome.to_string()),
-                                crate::sqlite_writer::SqliteValue::Text(id.clone()),
-                                crate::sqlite_writer::SqliteValue::Text(backend.clone()),
-                                crate::sqlite_writer::SqliteValue::Text(owner.clone()),
-                                crate::sqlite_writer::SqliteValue::Integer(token),
-                            ],
-                        )],
-                    )
-                    .await
-                {
+                if let Err(error)=writer.execute(
+                    "query-execution-failure",
+                    vec![crate::sqlite_writer::WriteStatement::new(
+                        "UPDATE query_executions SET status='failed',outcome_json=?,planned_queries_json='[]',
+                         completed_at=CURRENT_TIMESTAMP,lease_expires_at=NULL
+                         WHERE id=? AND backend_instance_id=? AND owner_instance_id=?
+                           AND owner_fencing_token=? AND status IN ('planned','retrieved')",
+                        vec![
+                            crate::sqlite_writer::SqliteValue::Text(outcome.to_string()),
+                            crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                            crate::sqlite_writer::SqliteValue::Text(backend.clone()),
+                            crate::sqlite_writer::SqliteValue::Text(owner.clone()),
+                            crate::sqlite_writer::SqliteValue::Integer(token),
+                        ],
+                    )],
+                ).await{
                     eprintln!("Failed to persist QueryExecution failure state for {id}: {error}");
                 }
             });

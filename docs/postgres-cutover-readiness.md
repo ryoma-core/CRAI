@@ -710,3 +710,10 @@ Added PostgreSQL primitives for QueryExecution creation with fencing-token owner
 ## Evidence ownership and interrupted-request recovery primitive
 
 Evidence QueryExecution creation now serializes acquisition by execution ID with a PostgreSQL transaction-scoped advisory lock before allocating the next fencing token. This closes the absent-row race where concurrent first creators could otherwise calculate the same token. Added `pg_fail_query_execution`, which records an interrupted request as failed only when backend instance, owner instance, fencing token, and active status still match. These primitives are not yet wired into the live HTTP request guard; SQLite remains the active request lifecycle until the PostgreSQL-aware heartbeat/Drop guard is integrated and the complete request path is routed atomically.
+
+
+## Evidence Chat request lifecycle routing
+
+Added a PostgreSQL-backed variant of `QueryExecutionGuard`: it heartbeats the Evidence pool every 15 seconds, stops on fencing loss, and records an interrupted request as failed through the matching owner/token on Drop. The Chat retrieval flow now selects PostgreSQL QueryExecution creation, RetrievalRun persistence, and QueryExecution completion when `CRAI_POSTGRES_EVIDENCE_WRITES=1`; the existing SQLite path remains selected otherwise. PostgreSQL pool absence fails closed with 503. This flag is independent of `CRAI_POSTGRES_AGENT_WRITES` and `CRAI_POSTGRES_KNOWLEDGE_WRITES`.
+
+Remaining Evidence parity: the message-link operation is not yet called from the User message persistence transaction, and request cancellation/recovery plus outbox delivery still need end-to-end integration. Do not treat enabling this flag as a complete Evidence cutover until those links and cross-domain invariants are handled.
