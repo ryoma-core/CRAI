@@ -14521,6 +14521,7 @@ pub(crate) async fn update_agent_round_progress_in_writer_transaction(
 
 async fn update_agent_round_progress_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
+    postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
     run_id: String,
     action_round: usize,
@@ -14528,6 +14529,15 @@ async fn update_agent_round_progress_queued(
     complete_round: bool,
     request_payload: Value,
 ) -> Result<(), String> {
+    let postgres_agent_writes = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    if postgres_agent_writes {
+        let pools = postgres.ok_or_else(|| "CRAI_POSTGRES_AGENT_WRITES is enabled but PostgreSQL pools are unavailable".to_owned())?;
+        return crate::postgres::pg_update_agent_round_progress(
+            &pools.agent,&project_id,&run_id,action_round as i64,current_action_index as i64,
+            complete_round,&request_payload,now_unix()
+        ).await;
+    }
     let command = UpdateAgentRoundProgressCommand {
         project_id,
         run_id,
@@ -14610,6 +14620,7 @@ async fn execute_resumable_round(request: ExecuteResumableRoundRequest<'_>) -> R
         .map(str::to_owned);
     update_agent_round_progress_queued(
         &state.agent_writer,
+        state.postgres.as_ref(),
         project_id.clone(),
         run_id.clone(),
         action_round,

@@ -625,3 +625,8 @@ The `create_agent_run_queued` orchestration helper now checks `CRAI_POSTGRES_AGE
 ## Agent action checkpoint Worker routing
 
 The action checkpoint orchestration helper now honors `CRAI_POSTGRES_AGENT_WRITES`. In PostgreSQL mode it serializes the current action, compact result, accumulated actions/results, derives the action-round stage budget, and calls `pg_save_agent_checkpoint` with the request payload for dispatch lease fencing. The PostgreSQL transaction persists the checkpoint, updates the Agent Run snapshot, advances round status and execution-state progress, and writes `agent.action_checkpointed` to the outbox. The worker call site now passes the configured PostgreSQL pools. With the flag disabled the serialized SQLite writer path remains unchanged. The PostgreSQL repository progress update now also persists `current_stage`, stage budget, stage start, and deadline, matching the SQLite checkpoint path. Round-progress completion, resume/read, role-state writes, cancellation and finalization are still separate lifecycle paths and are not represented as fully migrated.
+
+
+## Agent round-progress Worker routing
+
+Added `pg_update_agent_round_progress` and routed the Agent round-progress helper through it when `CRAI_POSTGRES_AGENT_WRITES` is enabled. The PostgreSQL transaction fences the operation against the current dispatch lease, updates the persisted round status, and advances execution-state round/index when the round remains in progress. Missing round/state rows or invalid indices fail the operation; the SQLite serialized writer remains the disabled-flag fallback. This complements action checkpoint persistence but does not yet migrate stage transitions, resume reads, role-state writes, cancellation, and finalization.

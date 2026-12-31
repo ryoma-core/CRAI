@@ -3466,6 +3466,43 @@ pub async fn pg_save_agent_execution_state(
 }
 
 /// Atomically append an action checkpoint and advance its run/round projection.
+/// Advance a persisted Agent round after the action loop has completed.
+pub async fn pg_update_agent_round_progress(
+    pool: &PgPool,
+    project_id: &str,
+    run_id: &str,
+    action_round: i64,
+    current_action_index: i64,
+    complete_round: bool,
+    request_payload: &serde_json::Value,
+    updated_at_unix: i64,
+) -> Result<(), String> {
+    if !(1..=2).contains(&action_round) || current_action_index < 0 {
+        return Err("Invalid Agent round progress".into());
+    }
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    pg_guard_agent_dispatch_lease_tx(&mut tx,project_id,run_id,request_payload,updated_at_unix).await?;
+    let round=sqlx::query(
+        "UPDATE agent.agent_run_rounds SET status=CASE WHEN $5 THEN 'completed' ELSE 'running' END,
+         updated_at_unix=$6 WHERE run_id=$1 AND project_id=$2 AND action_round=$3
+         AND action_count >= $4"
+    ).bind(run_id).bind(project_id).bind(action_round)
+     .bind(current_action_index).bind(complete_round).bind(updated_at_unix)
+     .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    if round.rows_affected()!=1 {
+        return Err("Agent round plan is missing or progress exceeds its action count".into());
+    }
+    if !complete_round {
+        let state=sqlx::query(
+            "UPDATE agent.agent_run_execution_state SET current_round=$3,current_action_index=$4,
+             updated_at_unix=$5,revision=revision+1 WHERE run_id=$1 AND project_id=$2"
+        ).bind(run_id).bind(project_id).bind(action_round).bind(current_action_index)
+         .bind(updated_at_unix).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        if state.rows_affected()!=1 { return Err("Agent execution state is missing".into()); }
+    }
+    tx.commit().await.map_err(|e|e.to_string())
+}
+
 pub async fn pg_save_agent_checkpoint(
     pool: &PgPool,
     checkpoint: &PgAgentCheckpoint,
