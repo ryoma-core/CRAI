@@ -119,9 +119,9 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    if migration_version < 18 {
+    if migration_version < 19 {
         return Err(format!(
-            "PostgreSQL migration version {migration_version} is below required version 18"
+            "PostgreSQL migration version {migration_version} is below required version 19"
         )
         .into());
     }
@@ -149,6 +149,10 @@ async fn verify_postgres_foundation(
         ("evidence", "retrieval_runs"),
         ("evidence", "retrieval_channel_hits"),
         ("evidence", "retrieval_fallbacks"),
+        ("runtime", "domain_migration_state"),
+        ("runtime", "domain_outbox"),
+        ("runtime", "domain_outbox_deliveries"),
+        ("runtime", "domain_cutover_audit"),
     ] {
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=$1 AND table_name=$2)",
@@ -168,6 +172,105 @@ async fn verify_postgres_foundation(
         return Err(format!("PostgreSQL has {pending} failed SQLx migration records").into());
     }
     Ok(())
+}
+
+/// Append an idempotent outbox event. Call this inside the same transaction
+/// that mutates the owning aggregate to preserve the transactional outbox rule.
+pub async fn pg_enqueue_domain_outbox(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    event_id: &str,
+    domain: &str,
+    aggregate_type: &str,
+    aggregate_id: &str,
+    event_type: &str,
+    payload: &serde_json::Value,
+    idempotency_key: &str,
+    source_revision: i64,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "INSERT INTO runtime.domain_outbox
+         (event_id,domain,aggregate_type,aggregate_id,event_type,payload,idempotency_key,source_revision)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(idempotency_key) DO NOTHING"
+    ).bind(event_id).bind(domain).bind(aggregate_type).bind(aggregate_id)
+     .bind(event_type).bind(payload).bind(idempotency_key).bind(source_revision)
+     .execute(&mut **tx).await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Lease ready outbox events without allowing two workers to claim the same row.
+pub async fn pg_claim_domain_outbox(
+    pool: &PgPool,
+    domain: &str,
+    worker: &str,
+    limit: i64,
+    lease_seconds: i64,
+) -> Result<Vec<serde_json::Value>, sqlx::Error> {
+    let rows = sqlx::query_scalar::<_, serde_json::Value>(
+        "WITH candidates AS (
+            SELECT event_id FROM runtime.domain_outbox
+            WHERE domain=$1 AND processed_at IS NULL AND dead_lettered_at IS NULL
+              AND available_at <= now()
+              AND (lease_expires_at IS NULL OR lease_expires_at <= now())
+              AND attempt_count < max_attempts
+            ORDER BY occurred_at,event_id
+            FOR UPDATE SKIP LOCKED LIMIT $3
+         )
+         UPDATE runtime.domain_outbox AS event
+         SET lease_owner=$2,lease_expires_at=now()+make_interval(secs => $4::INT),
+             attempt_count=attempt_count+1
+         FROM candidates WHERE event.event_id=candidates.event_id
+         RETURNING jsonb_build_object(
+           'event_id',event.event_id,'domain',event.domain,'aggregate_type',event.aggregate_type,
+           'aggregate_id',event.aggregate_id,'event_type',event.event_type,
+           'schema_version',event.schema_version,'payload',event.payload,
+           'idempotency_key',event.idempotency_key,'source_revision',event.source_revision
+         )"
+    ).bind(domain).bind(worker).bind(limit.clamp(1,250) as i32)
+     .bind(lease_seconds.clamp(5,3600) as i32).fetch_all(pool).await?;
+    Ok(rows)
+}
+
+/// Record idempotent consumer delivery and mark the event complete for this
+/// consumer. Multiple consumers can independently acknowledge the same event.
+pub async fn pg_ack_domain_outbox(
+    pool: &PgPool,
+    event_id: &str,
+    worker: &str,
+    consumer: &str,
+    result_digest: Option<&str>,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM runtime.domain_outbox WHERE event_id=$1 AND lease_owner=$2 AND processed_at IS NULL)"
+    ).bind(event_id).bind(worker).fetch_one(&mut *tx).await?;
+    if !exists { return Ok(false); }
+    sqlx::query(
+        "INSERT INTO runtime.domain_outbox_deliveries(event_id,consumer,result_digest)
+         VALUES($1,$2,$3) ON CONFLICT(event_id,consumer) DO NOTHING"
+    ).bind(event_id).bind(consumer).bind(result_digest).execute(&mut *tx).await?;
+    sqlx::query(
+        "UPDATE runtime.domain_outbox SET processed_at=now(),lease_owner=NULL,lease_expires_at=NULL
+         WHERE event_id=$1 AND lease_owner=$2"
+    ).bind(event_id).bind(worker).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
+/// Explicit fail-closed gate. A domain cannot be switched until a verified
+/// digest is present and the cutover approval was recorded by an operator.
+pub async fn pg_assert_domain_cutover_ready(
+    pool: &PgPool,
+    domain: &str,
+) -> Result<(), String> {
+    let ready: bool = sqlx::query_scalar(
+        "SELECT EXISTS(
+           SELECT 1 FROM runtime.domain_migration_state
+           WHERE domain=$1 AND status='cutover'
+             AND source_digest IS NOT NULL AND source_digest=target_digest
+             AND parity_verified_at IS NOT NULL AND cutover_approved_at IS NOT NULL
+         )"
+    ).bind(domain).fetch_one(pool).await.map_err(|e| e.to_string())?;
+    if ready { Ok(()) } else { Err(format!("CUTOVER_NOT_READY: domain={domain}")) }
 }
 
 /// PostgreSQL User-domain repository primitives. These remain opt-in until
