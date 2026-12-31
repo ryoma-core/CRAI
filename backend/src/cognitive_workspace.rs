@@ -1633,6 +1633,55 @@ impl WorkspaceManager {
         Ok(format!("{index}/{source_version_id}"))
     }
 
+    /// Idempotently project a durable Agent inter-message into Elasticsearch.
+    /// The message ID is the stable document ID, so outbox retries are safe.
+    pub async fn project_agent_message(
+        &self,
+        message_id: &str,
+        payload: &Value,
+    ) -> Result<String, String> {
+        if !self.is_enabled() {
+            return Err("Elasticsearch is disabled; Agent projection cannot be acknowledged".into());
+        }
+        if message_id.trim().is_empty()
+            || !message_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err("Agent projection requires a valid message ID".into());
+        }
+        let index = self.index_name(WorkspaceIndex::AgentResults);
+        let url = self.url(&format!("{index}/_doc/{message_id}?refresh=wait_for"))?;
+        let document = json!({
+            "record_kind": "agent_inter_message",
+            "message_id": message_id,
+            "project_id": payload.get("project_id"),
+            "run_id": payload.get("run_id"),
+            "task_id": payload.get("task_id"),
+            "sequence": payload.get("sequence"),
+            "sender_role": payload.get("sender_role"),
+            "recipient_role": payload.get("recipient_role"),
+            "message_type": payload.get("message_type"),
+            "content": payload.get("body").and_then(Value::as_str).unwrap_or(""),
+            "evidence_attested_count": payload.get("evidence_attested_count"),
+            "metadata": payload,
+            "projection_version": 1
+        });
+        let response = self.authenticated(self.client.put(&url))
+            .json(&document)
+            .send().await
+            .map_err(|error| format!("Agent Elasticsearch projection request failed: {error}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = read_response_prefix_limited(response, MAX_ERROR_RESPONSE_BYTES).await;
+            return Err(format!("Agent Elasticsearch projection failed: HTTP {status}: {body}"));
+        }
+        let response = read_json_response_limited(response, MAX_ERROR_RESPONSE_BYTES, "Agent projection").await?;
+        let result = response.get("result").and_then(Value::as_str).unwrap_or("");
+        if !matches!(result, "created" | "updated" | "noop") {
+            return Err(format!("Agent Elasticsearch projection returned unexpected result: {result}"));
+        }
+        Ok(format!("{index}/{message_id}"))
+    }
+
     pub async fn index_for_execution(
         &self,
         kind: WorkspaceIndex,

@@ -1651,6 +1651,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     spawn_knowledge_refresh_scheduler(state.clone());
+    spawn_agent_outbox_consumer(state.clone());
     spawn_knowledge_outbox_consumer(state.clone());
     memory_lifecycle::spawn_cleanup_worker_queued(state.user_writer.clone(), state.user_db.clone());
     engineering_intelligence::spawn_experience_evaluation_worker(
@@ -3372,6 +3373,74 @@ fn spawn_knowledge_outbox_consumer(state: Arc<AppState>) {
                 }
                 Err(error) => {
                     eprintln!("Knowledge Outbox claim failed: {error}");
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+            }
+        }
+    });
+}
+
+fn spawn_agent_outbox_consumer(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        let worker = format!("crai-agent-outbox-{}", Uuid::new_v4());
+        let consumer = "crai-elasticsearch-agent-v1";
+        let Some(pools) = state.postgres.as_ref() else {
+            eprintln!("Agent Outbox consumer disabled: PostgreSQL is not configured");
+            return;
+        };
+        let pool = pools.runtime.clone();
+        loop {
+            if let Err(error) = crate::postgres::pg_dead_letter_exhausted_domain_outbox(&pool, 100).await {
+                eprintln!("Agent Outbox dead-letter sweep failed: {error}");
+            }
+            match crate::postgres::pg_claim_domain_outbox(&pool, "agent", &worker, 32, 120).await {
+                Ok(events) if events.is_empty() => tokio::time::sleep(Duration::from_secs(2)).await,
+                Ok(events) => {
+                    for event in events {
+                        let event_id = event.get("event_id").and_then(Value::as_str).unwrap_or_default().to_owned();
+                        let generation = event.get("lease_generation").and_then(Value::as_i64).unwrap_or(0);
+                        let event_type = event.get("event_type").and_then(Value::as_str).unwrap_or_default();
+                        let payload = event.get("payload").cloned().unwrap_or(Value::Null);
+                        let message_id = payload.get("message_id").and_then(Value::as_str).unwrap_or_default();
+                        let result = if event_type != "agent.message_published" || event_id.is_empty() || generation < 1 {
+                            Err(format!("Unsupported or malformed Agent outbox event: {event_type}"))
+                        } else {
+                            state.workspace_manager.project_agent_message(message_id, &payload).await
+                        };
+                        match result {
+                            Ok(document_id) => {
+                                let digest = serde_json::to_vec(&json!({
+                                    "event_id": event_id,
+                                    "document_id": document_id,
+                                    "payload": payload
+                                })).map(|bytes| format!("{:x}", sha2::Sha256::digest(bytes)));
+                                match digest {
+                                    Ok(digest) => match crate::postgres::pg_ack_domain_outbox(
+                                        &pool, &event_id, &worker, generation, consumer, Some(&digest)
+                                    ).await {
+                                        Ok(true) => println!("Agent Outbox event projected and acknowledged: {event_id}"),
+                                        Ok(false) => eprintln!("Agent Outbox ACK rejected by lease fence: {event_id}"),
+                                        Err(error) => eprintln!("Agent Outbox ACK failed for {event_id}: {error}"),
+                                    },
+                                    Err(error) => {
+                                        let message = error.to_string();
+                                        let _ = crate::postgres::pg_nack_domain_outbox(&pool, &event_id, &worker, generation, &message).await;
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                eprintln!("Agent Outbox projection failed for {event_id}: {error}");
+                                if let Err(nack_error) = crate::postgres::pg_nack_domain_outbox(
+                                    &pool, &event_id, &worker, generation, &error
+                                ).await {
+                                    eprintln!("Agent Outbox NACK failed for {event_id}: {nack_error}");
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    eprintln!("Agent Outbox claim failed: {error}");
                     tokio::time::sleep(Duration::from_secs(5)).await;
                 }
             }
