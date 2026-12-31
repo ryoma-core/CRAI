@@ -7931,6 +7931,7 @@ async fn run_tool_followup_inner(
     budget["runtime_identity"] = runtime_identity.clone();
     require_execution_stage_budget(
         state.agent_db.clone(),
+        state.postgres.as_ref(),
         project_id.to_owned(),
         run_id.to_owned(),
     )
@@ -14718,6 +14719,7 @@ async fn execute_resumable_round(request: ExecuteResumableRoundRequest<'_>) -> R
         .await?;
     update_agent_round_progress_queued(
         &state.agent_writer,
+        state.postgres.as_ref(),
         project_id.clone(),
         run_id.clone(),
         action_round,
