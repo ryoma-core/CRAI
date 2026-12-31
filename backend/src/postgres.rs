@@ -505,23 +505,16 @@ pub async fn pg_list_archives(
 }
 
 /// Delete a personal conversation only. Project-owned conversations are protected.
-pub async fn pg_delete_personal_conversation(
-    pool: &PgPool,
-    id: &str,
-) -> Result<bool, sqlx::Error> {
-    let result = sqlx::query(
-        "DELETE FROM user_domain.conversations WHERE id=$1 AND project_id IS NULL",
-    )
-    .bind(id)
-    .execute(pool)
-    .await?;
+pub async fn pg_delete_personal_conversation(pool: &PgPool, id: &str) -> Result<bool, sqlx::Error> {
+    let result =
+        sqlx::query("DELETE FROM user_domain.conversations WHERE id=$1 AND project_id IS NULL")
+            .bind(id)
+            .execute(pool)
+            .await?;
     Ok(result.rows_affected() == 1)
 }
 
-pub async fn pg_restore_conversation(
-    pool: &PgPool,
-    id: &str,
-) -> Result<bool, sqlx::Error> {
+pub async fn pg_restore_conversation(pool: &PgPool, id: &str) -> Result<bool, sqlx::Error> {
     let result = sqlx::query(
         "UPDATE user_domain.conversations SET is_archived=FALSE,updated_at=now()
          WHERE id=$1 AND is_archived=TRUE",
@@ -533,10 +526,7 @@ pub async fn pg_restore_conversation(
 }
 
 /// Cascading foreign keys remove metadata only; external attachment bytes are untouched.
-pub async fn pg_delete_personal_archive(
-    pool: &PgPool,
-    id: &str,
-) -> Result<bool, sqlx::Error> {
+pub async fn pg_delete_personal_archive(pool: &PgPool, id: &str) -> Result<bool, sqlx::Error> {
     let result = sqlx::query(
         "DELETE FROM user_domain.conversations
          WHERE id=$1 AND project_id IS NULL AND is_archived=TRUE",
@@ -547,10 +537,7 @@ pub async fn pg_delete_personal_archive(
     Ok(result.rows_affected() == 1)
 }
 
-pub async fn pg_get_message(
-    pool: &PgPool,
-    id: &str,
-) -> Result<Option<PgMessage>, sqlx::Error> {
+pub async fn pg_get_message(pool: &PgPool, id: &str) -> Result<Option<PgMessage>, sqlx::Error> {
     use sqlx::Row;
     let row = sqlx::query(
         r#"SELECT id,conversation_id,role,content,evidence_envelope_json
