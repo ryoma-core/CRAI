@@ -239,9 +239,38 @@ async fn inventory_one_sqlite_database(
         .await?;
     }
 
+    let objects = sqlx::query(
+        "SELECT type, name, tbl_name, sql FROM sqlite_master WHERE type IN ('view', 'trigger') ORDER BY type, name",
+    )
+    .fetch_all(sqlite)
+    .await?;
+    for object in &objects {
+        let object_type: String = object.try_get("type")?;
+        let object_name: String = object.try_get("name")?;
+        let table_name: String = object.try_get("tbl_name")?;
+        let definition: Option<String> = object.try_get("sql")?;
+        sqlx::query(
+            r#"INSERT INTO runtime.sqlite_source_objects
+               (source_database, object_type, object_name, table_name, definition, discovered_at)
+               VALUES ($1, $2, $3, $4, $5, now())
+               ON CONFLICT (source_database, object_type, object_name) DO UPDATE SET
+                 table_name = EXCLUDED.table_name,
+                 definition = EXCLUDED.definition,
+                 discovered_at = EXCLUDED.discovered_at"#,
+        )
+        .bind(source_name)
+        .bind(object_type)
+        .bind(object_name)
+        .bind(table_name)
+        .bind(definition)
+        .execute(postgres)
+        .await?;
+    }
+
     println!(
-        "CRAI PostgreSQL migration inventory [{source_name}]: {} SQLite tables inspected",
-        table_count
+        "CRAI PostgreSQL migration inventory [{source_name}]: {} tables and {} views/triggers inspected",
+        table_count,
+        objects.len()
     );
     Ok(())
 }
