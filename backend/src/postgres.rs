@@ -245,6 +245,17 @@ pub async fn write_typed_import_batch(
     if rows.iter().any(|row| row.len() != columns.len()) {
         return Err("typed import row width does not match target column count".into());
     }
+    if columns.len() > 60000 || rows.len().saturating_mul(columns.len()) > 60000 {
+        return Err("batch exceeds the conservative PostgreSQL bind-parameter budget; split the batch".into());
+    }
+    let mut unique_columns = std::collections::HashSet::new();
+    if columns.iter().any(|column| !unique_columns.insert(column)) {
+        return Err("duplicate target column in import contract".into());
+    }
+    let mut unique_keys = std::collections::HashSet::new();
+    if primary_key_columns.iter().any(|key| !unique_keys.insert(key)) {
+        return Err("duplicate primary-key column in import contract".into());
+    }
 
     let mut builder = QueryBuilder::<sqlx::Postgres>::new("INSERT INTO ");
     builder
@@ -415,6 +426,106 @@ fn push_sqlite_cell<'args>(
     }
 }
 
+/// Durable cursor and counters loaded before resuming a table import.
+#[derive(Debug, Clone)]
+pub struct ImportCheckpoint {
+    pub migration_key: String,
+    pub source_database: String,
+    pub source_table: String,
+    pub target_schema: String,
+    pub target_table: String,
+    pub source_fingerprint: String,
+    pub status: String,
+    pub rows_read: i64,
+    pub rows_written: i64,
+    pub last_source_key: Option<serde_json::Value>,
+    pub next_batch_number: i64,
+}
+
+/// Load a migration checkpoint and refuse to resume against a changed SQLite
+/// schema contract. Completed/blocked/failed runs are returned to the caller
+/// without silently changing their state.
+pub async fn load_import_checkpoint(
+    pool: &PgPool,
+    migration_key: &str,
+    expected_source_fingerprint: &str,
+) -> Result<ImportCheckpoint, Box<dyn std::error::Error>> {
+    use sqlx::Row;
+    if migration_key.trim().is_empty() || expected_source_fingerprint.trim().is_empty() {
+        return Err("migration key and source fingerprint are required".into());
+    }
+    let row = sqlx::query(
+        r#"SELECT migration_key, source_database, source_table, target_schema,
+                  target_table, source_fingerprint, status, rows_read, rows_written,
+                  last_source_key
+           FROM runtime.migration_table_runs
+           WHERE migration_key=$1"#,
+    )
+    .bind(migration_key)
+    .fetch_one(pool)
+    .await?;
+    let source_fingerprint: String = row.try_get("source_fingerprint")?;
+    if source_fingerprint != expected_source_fingerprint {
+        return Err("SQLite source schema fingerprint changed; import resume is blocked".into());
+    }
+    let next_batch_number: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(batch_number),0)+1 FROM runtime.migration_batch_ledger WHERE migration_key=$1",
+    )
+    .bind(migration_key)
+    .fetch_one(pool)
+    .await?;
+    Ok(ImportCheckpoint {
+        migration_key: row.try_get("migration_key")?,
+        source_database: row.try_get("source_database")?,
+        source_table: row.try_get("source_table")?,
+        target_schema: row.try_get("target_schema")?,
+        target_table: row.try_get("target_table")?,
+        source_fingerprint,
+        status: row.try_get("status")?,
+        rows_read: row.try_get("rows_read")?,
+        rows_written: row.try_get("rows_written")?,
+        last_source_key: row.try_get::<Option<sqlx::types::Json<serde_json::Value>>, _>("last_source_key")?.map(|value| value.0),
+        next_batch_number,
+    })
+}
+
+/// Extract a composite cursor from the final row in a batch. The caller must
+/// pass the selected-column layout and reviewed PK order from the source catalog.
+pub fn sqlite_batch_last_key(
+    rows: &[Vec<SqliteCell>],
+    columns: &[String],
+    primary_key_columns: &[String],
+) -> Result<Option<Vec<SqliteCell>>, Box<dyn std::error::Error>> {
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let last = rows.last().expect("non-empty rows checked");
+    let mut key = Vec::with_capacity(primary_key_columns.len());
+    for column in primary_key_columns {
+        let index = columns.iter().position(|candidate| candidate == column)
+            .ok_or_else(|| format!("primary-key column missing from selected columns: {column}"))?;
+        let value = last.get(index)
+            .ok_or_else(|| format!("row is missing selected column index {index}"))?;
+        if matches!(value, SqliteCell::Null) {
+            return Err(format!("primary-key column {column} contains NULL").into());
+        }
+        key.push(value.clone());
+    }
+    Ok(Some(key))
+}
+
+/// Encode a cursor as JSON for the durable checkpoint ledger without losing
+/// SQLite storage-class distinctions.
+pub fn sqlite_key_to_json(key: &[SqliteCell]) -> serde_json::Value {
+    serde_json::Value::Array(key.iter().map(|cell| match cell {
+        SqliteCell::Null => serde_json::json!({"type":"null"}),
+        SqliteCell::Integer(value) => serde_json::json!({"type":"integer","value":value}),
+        SqliteCell::Real(value) => serde_json::json!({"type":"real","bits":value.to_bits()}),
+        SqliteCell::Text(value) => serde_json::json!({"type":"text","value":value}),
+        SqliteCell::Blob(value) => serde_json::json!({"type":"blob","hex":hex::encode(value)}),
+    }).collect())
+}
+
 /// Execute a batch insert and append its ledger/checkpoint in one PostgreSQL
 /// transaction. The caller supplies a checksum computed from the exact ordered
 /// source batch and the corresponding target batch. A mismatch aborts commit.
@@ -440,6 +551,17 @@ pub async fn write_and_checkpoint_import_batch(
     }
     if batch_number < 1 {
         return Err("batch number must be positive".into());
+    }
+    if rows.is_empty() {
+        return Err("empty batches cannot advance an import checkpoint".into());
+    }
+    if target_schema.trim().is_empty() || target_table.trim().is_empty()
+        || columns.is_empty() || primary_key_columns.is_empty()
+        || rows.iter().any(|row| row.len() != columns.len())
+        || columns.len().saturating_mul(rows.len()) > 60000
+        || primary_key_columns.iter().any(|key| !columns.contains(key))
+    {
+        return Err("invalid or oversized transactional import batch contract".into());
     }
     let mut tx = pool.begin().await?;
     let run = sqlx::query(
