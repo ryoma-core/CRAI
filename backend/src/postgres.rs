@@ -221,12 +221,11 @@ async fn inventory_one_sqlite_database(
                     "is_key": column.try_get::<i64, _>("key")? != 0
                 }));
             }
-            let index_definition_row = sqlx::query(
-                "SELECT sql FROM sqlite_master WHERE type='index' AND name=?",
-            )
-            .bind(&index_name)
-            .fetch_one(sqlite)
-            .await?;
+            let index_definition_row =
+                sqlx::query("SELECT sql FROM sqlite_master WHERE type='index' AND name=?")
+                    .bind(&index_name)
+                    .fetch_one(sqlite)
+                    .await?;
             let index_definition: Option<String> = index_definition_row.try_get("sql")?;
             indexes.push(serde_json::json!({
                 "name": index_name,
