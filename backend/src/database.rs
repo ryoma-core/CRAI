@@ -2231,7 +2231,9 @@ pub async fn sqlite_live_table_content_checksum(
     let mut query=sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT json_object(");
     for (index,column) in columns.iter().enumerate(){
         if index>0{query.push(",");}
-        query.push_bind(column).push(",").push_identifier(column);
+        query.push_bind(column).push(",CASE WHEN typeof(").push_identifier(column)
+            .push(")='blob' THEN char(92)||'x'||hex(").push_identifier(column)
+            .push(") ELSE ").push_identifier(column).push(" END");
     }
     query.push(") FROM ").push_identifier(table).push(" ORDER BY ");
     for (index,key) in primary_key_columns.iter().enumerate(){

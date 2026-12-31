@@ -763,3 +763,8 @@ Added `pg_compare_configured_live_domain`. It loads the domain's reviewed `requi
 ## Primary-key structure parity hardening
 
 Live SQLite/PostgreSQL table comparison now verifies the ordered primary-key definition on both sides before computing content digests. SQLite's declared PK order must match the requested checksum key list, and PostgreSQL's `PRIMARY KEY` constraint columns are read from `information_schema.key_column_usage` in ordinal order and compared to the SQLite definition. Missing, extra, or reordered PK columns fail closed. This prevents a digest comparison from passing when the target table has a different identity/uniqueness contract, even if its visible column names happen to match.
+
+
+## SQLite BLOB checksum normalization
+
+The SQLite live checksum query now converts BLOB values to the PostgreSQL `bytea` JSON representation (`\\x` followed by lowercase/uppercase-insensitive hex digits) before constructing JSON rows. This avoids SQLite JSON1 rejecting raw BLOB values and aligns byte payload representation with PostgreSQL JSONB serialization. This normalization applies to the checksum view only; it does not transform stored data. Timestamp and floating-point cross-engine normalization still require explicit policy and validation before production parity.
