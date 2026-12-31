@@ -357,8 +357,9 @@ pub async fn pg_set_conversation_archived(
 pub async fn pg_create_message(pool: &PgPool, message: &PgMessage) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"INSERT INTO user_domain.messages
-           (id,conversation_id,role,content,evidence_envelope_json)
-           VALUES ($1,$2,$3,$4,$5)"#,
+           (id,conversation_id,role,content,evidence_envelope_json,sequence_no)
+           SELECT $1,$2,$3,$4,$5,COALESCE(MAX(sequence_no),0)+1
+           FROM user_domain.messages WHERE conversation_id=$2"#,
     )
     .bind(&message.id)
     .bind(&message.conversation_id)
@@ -379,7 +380,7 @@ pub async fn pg_list_messages(
     let rows = sqlx::query(
         r#"SELECT id,conversation_id,role,content,evidence_envelope_json
            FROM user_domain.messages WHERE conversation_id=$1
-           ORDER BY created_at,id LIMIT $2"#,
+           ORDER BY sequence_no,id LIMIT $2"#,
     )
     .bind(conversation_id)
     .bind(limit.clamp(1, 2000))
@@ -409,6 +410,7 @@ pub async fn import_user_domain_from_sqlite(
 ) -> Result<(u64, u64, u64), String> {
     use sqlx::Row;
 
+    let mut source_tx = sqlite.begin().await.map_err(|error| error.to_string())?;
     let mut tx = postgres.begin().await.map_err(|error| error.to_string())?;
     let mut counts = (0_u64, 0_u64, 0_u64);
 
@@ -417,7 +419,7 @@ pub async fn import_user_domain_from_sqlite(
         let rows = sqlx::query(
             "SELECT id,project_id,title,is_archived,created_at,updated_at
              FROM conversations ORDER BY rowid LIMIT 500 OFFSET ?",
-        ).bind(offset).fetch_all(sqlite).await.map_err(|error| error.to_string())?;
+        ).bind(offset).fetch_all(&mut *source_tx).await.map_err(|error| error.to_string())?;
         if rows.is_empty() { break; }
         for row in rows {
             let id: String = row.try_get("id").map_err(|error| error.to_string())?;
@@ -448,9 +450,10 @@ pub async fn import_user_domain_from_sqlite(
     offset = 0;
     loop {
         let rows = sqlx::query(
-            "SELECT id,conversation_id,role,content,evidence_envelope_json,created_at
+            "SELECT id,conversation_id,role,content,evidence_envelope_json,created_at,
+                    ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY rowid) AS sequence_no
              FROM messages ORDER BY rowid LIMIT 500 OFFSET ?",
-        ).bind(offset).fetch_all(sqlite).await.map_err(|error| error.to_string())?;
+        ).bind(offset).fetch_all(&mut *source_tx).await.map_err(|error| error.to_string())?;
         if rows.is_empty() { break; }
         for row in rows {
             let id: String = row.try_get("id").map_err(|error| error.to_string())?;
@@ -462,15 +465,17 @@ pub async fn import_user_domain_from_sqlite(
                 .map_err(|error| format!("invalid Evidence Envelope for message {id}: {error}")))
                 .transpose()?;
             let created: String = row.try_get("created_at").map_err(|error| error.to_string())?;
+            let sequence_no: i64 = row.try_get("sequence_no").map_err(|error| error.to_string())?;
             let result = sqlx::query(
                 r#"INSERT INTO user_domain.messages
-                   (id,conversation_id,role,content,evidence_envelope_json,created_at)
-                   VALUES ($1,$2,$3,$4,$5,$6::timestamptz)
+                   (id,conversation_id,role,content,evidence_envelope_json,created_at,sequence_no)
+                   VALUES ($1,$2,$3,$4,$5,$6::timestamptz,$7)
                    ON CONFLICT (id) DO UPDATE SET role=EXCLUDED.role,
-                     content=EXCLUDED.content,evidence_envelope_json=EXCLUDED.evidence_envelope_json
+                     content=EXCLUDED.content,evidence_envelope_json=EXCLUDED.evidence_envelope_json,
+                     sequence_no=EXCLUDED.sequence_no
                    WHERE user_domain.messages.conversation_id=EXCLUDED.conversation_id"#,
             ).bind(id).bind(conversation).bind(role).bind(content).bind(envelope)
-             .bind(created).execute(&mut *tx).await.map_err(|error| error.to_string())?;
+             .bind(created).bind(sequence_no).execute(&mut *tx).await.map_err(|error| error.to_string())?;
             if result.rows_affected() == 0 {
                 return Err("USER_IMPORT_MESSAGE_OWNERSHIP_CONFLICT".into());
             }
@@ -484,7 +489,7 @@ pub async fn import_user_domain_from_sqlite(
         let rows = sqlx::query(
             "SELECT id,message_id,filename,file_path,mime_type,created_at
              FROM attachments ORDER BY rowid LIMIT 500 OFFSET ?",
-        ).bind(offset).fetch_all(sqlite).await.map_err(|error| error.to_string())?;
+        ).bind(offset).fetch_all(&mut *source_tx).await.map_err(|error| error.to_string())?;
         if rows.is_empty() { break; }
         for row in rows {
             let id: String = row.try_get("id").map_err(|error| error.to_string())?;
@@ -511,6 +516,7 @@ pub async fn import_user_domain_from_sqlite(
     }
 
     tx.commit().await.map_err(|error| error.to_string())?;
+    source_tx.commit().await.map_err(|error| error.to_string())?;
     Ok(counts)
 }
 
@@ -558,15 +564,18 @@ pub async fn pg_save_conversation(
         );
     }
 
-    for message in messages {
+    for (index, message) in messages.iter().enumerate() {
+        let sequence_no = i64::try_from(index + 1)
+            .map_err(|_| "MESSAGE_SEQUENCE_OVERFLOW".to_owned())?;
         let write = sqlx::query(
             r#"INSERT INTO user_domain.messages
-               (id,conversation_id,role,content,evidence_envelope_json)
-               VALUES ($1,$2,$3,$4,$5)
+               (id,conversation_id,role,content,evidence_envelope_json,sequence_no)
+               VALUES ($1,$2,$3,$4,$5,$6)
                ON CONFLICT (id) DO UPDATE SET
                  role=EXCLUDED.role,
                  content=EXCLUDED.content,
-                 evidence_envelope_json=EXCLUDED.evidence_envelope_json
+                 evidence_envelope_json=EXCLUDED.evidence_envelope_json,
+                 sequence_no=EXCLUDED.sequence_no
                WHERE user_domain.messages.conversation_id=EXCLUDED.conversation_id"#,
         )
         .bind(&message.id)
@@ -574,6 +583,7 @@ pub async fn pg_save_conversation(
         .bind(&message.role)
         .bind(&message.content)
         .bind(&message.evidence_envelope_json)
+        .bind(sequence_no)
         .execute(&mut *tx)
         .await
         .map_err(|error| error.to_string())?;
