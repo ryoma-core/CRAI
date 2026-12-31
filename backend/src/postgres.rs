@@ -127,7 +127,9 @@ pub async fn claim_outbox_events(
 
     let worker_id = worker_id.trim();
     if worker_id.is_empty() {
-        return Err(sqlx::Error::Protocol("outbox worker_id must not be empty".into()));
+        return Err(sqlx::Error::Protocol(
+            "outbox worker_id must not be empty".into(),
+        ));
     }
     let rows = sqlx::query(
         r#"WITH exhausted AS (
@@ -263,8 +265,10 @@ pub async fn register_reviewed_table_import(
     let owner_schema: Option<String> = row.try_get("owner_schema")?;
     let ownership_status: String = row.try_get("ownership_status")?;
     let reviewed_mode: String = row.try_get("import_mode")?;
-    if ownership_status != "reviewed" || owner_schema.as_deref() != Some(target_schema)
-        || reviewed_mode != import_mode || import_mode == "undecided"
+    if ownership_status != "reviewed"
+        || owner_schema.as_deref() != Some(target_schema)
+        || reviewed_mode != import_mode
+        || import_mode == "undecided"
     {
         return Err(format!(
             "table import blocked: ownership/import policy review mismatch for {source_database}.{source_table}"
@@ -295,7 +299,9 @@ pub async fn register_reviewed_table_import(
     .execute(&pools.runtime)
     .await?;
     if result.rows_affected() != 1 {
-        return Err("migration key already exists with a different contract or non-resumable status".into());
+        return Err(
+            "migration key already exists with a different contract or non-resumable status".into(),
+        );
     }
     Ok(())
 }
@@ -334,7 +340,9 @@ pub async fn record_import_batch(
     .fetch_one(&mut *tx)
     .await?;
     if batch_number != expected {
-        return Err(format!("non-sequential batch: expected {expected}, got {batch_number}").into());
+        return Err(
+            format!("non-sequential batch: expected {expected}, got {batch_number}").into(),
+        );
     }
     sqlx::query(
         r#"INSERT INTO runtime.migration_batch_ledger
