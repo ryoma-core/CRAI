@@ -134,8 +134,24 @@ async fn inventory_one_sqlite_database(
     for table_row in tables {
         let table_name: String = table_row.try_get("name")?;
         let escaped_table = table_name.replace('"', "\"\"");
-        let pragma = format!("PRAGMA table_info(\"{escaped_table}\")");
+        // table_xinfo includes generated/hidden columns that table_info omits.
+        let pragma = format!("PRAGMA table_xinfo(\"{escaped_table}\")");
         let column_rows = sqlx::query(&pragma).fetch_all(sqlite).await?;
+        let definition_row = sqlx::query(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
+        )
+        .bind(&table_name)
+        .fetch_one(sqlite)
+        .await?;
+        let table_definition: Option<String> = definition_row.try_get("sql")?;
+        let normalized_definition = table_definition
+            .as_deref()
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        let table_options = serde_json::json!({
+            "without_rowid": normalized_definition.contains("WITHOUT ROWID"),
+            "strict": normalized_definition.trim_end().ends_with("STRICT")
+        });
 
         let mut columns = Vec::with_capacity(column_rows.len());
         let mut primary_key_columns = Vec::new();
@@ -144,11 +160,15 @@ async fn inventory_one_sqlite_database(
             let declared_type: String = column_row.try_get("type")?;
             let not_null: i64 = column_row.try_get("notnull")?;
             let primary_key_order: i64 = column_row.try_get("pk")?;
+            let hidden: i64 = column_row.try_get("hidden")?;
+            let default_value: Option<String> = column_row.try_get("dflt_value")?;
             columns.push(serde_json::json!({
                 "name": name,
                 "declared_type": declared_type,
                 "not_null": not_null != 0,
-                "primary_key_order": primary_key_order
+                "default_value": default_value,
+                "primary_key_order": primary_key_order,
+                "hidden": hidden
             }));
             if primary_key_order > 0 {
                 primary_key_columns.push((primary_key_order, name));
@@ -211,20 +231,24 @@ async fn inventory_one_sqlite_database(
                 "columns": columns_json,
                 "primary_key": primary_key_json,
                 "foreign_keys": foreign_keys_json,
-                "indexes": indexes_json
+                "indexes": indexes_json,
+                "table_definition": table_definition,
+                "table_options": table_options
             }))?;
             hex::encode(Sha256::digest(encoded))
         };
 
         sqlx::query(
             r#"INSERT INTO runtime.sqlite_source_catalog
-               (source_database, table_name, columns, primary_key_columns, foreign_keys, indexes, schema_fingerprint, discovered_at)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, now())
+               (source_database, table_name, columns, primary_key_columns, foreign_keys, indexes, table_definition, table_options, schema_fingerprint, discovered_at)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
                ON CONFLICT (source_database, table_name) DO UPDATE SET
                  columns = EXCLUDED.columns,
                  primary_key_columns = EXCLUDED.primary_key_columns,
                  foreign_keys = EXCLUDED.foreign_keys,
                  indexes = EXCLUDED.indexes,
+                 table_definition = EXCLUDED.table_definition,
+                 table_options = EXCLUDED.table_options,
                  schema_fingerprint = EXCLUDED.schema_fingerprint,
                  discovered_at = EXCLUDED.discovered_at"#,
         )
@@ -234,6 +258,8 @@ async fn inventory_one_sqlite_database(
         .bind(sqlx::types::Json(primary_key_json))
         .bind(sqlx::types::Json(foreign_keys_json))
         .bind(sqlx::types::Json(indexes_json))
+        .bind(table_definition)
+        .bind(sqlx::types::Json(table_options))
         .bind(fingerprint)
         .execute(postgres)
         .await?;
