@@ -130,11 +130,22 @@ pub async fn claim_outbox_events(
         return Err(sqlx::Error::Protocol("outbox worker_id must not be empty".into()));
     }
     let rows = sqlx::query(
-        r#"WITH candidates AS (
+        r#"WITH exhausted AS (
+               UPDATE runtime.outbox_events
+               SET dead_lettered_at = now(), lease_owner = NULL,
+                   lease_expires_at = NULL,
+                   last_error = COALESCE(last_error, 'lease expired after retry budget exhausted')
+               WHERE processed_at IS NULL
+                 AND dead_lettered_at IS NULL
+                 AND attempt_count >= max_attempts
+                 AND (lease_expires_at IS NULL OR lease_expires_at <= now())
+               RETURNING event_id
+           ), candidates AS (
                SELECT event_id
                FROM runtime.outbox_events
                WHERE processed_at IS NULL
                  AND dead_lettered_at IS NULL
+                 AND attempt_count < max_attempts
                  AND available_at <= now()
                  AND (lease_expires_at IS NULL OR lease_expires_at <= now())
                ORDER BY available_at, created_at, event_id
@@ -206,7 +217,7 @@ pub async fn retry_outbox_event(
                END,
                available_at = CASE
                    WHEN attempt_count >= max_attempts THEN available_at
-                   ELSE now() + (LEAST(300, power(2, LEAST(attempt_count, 8))) * interval '1 second')
+                   ELSE now() + (LEAST(300, power(2, LEAST(attempt_count, 8))::double precision) * interval '1 second')
                END,
                lease_owner = NULL,
                lease_expires_at = NULL,
