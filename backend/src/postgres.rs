@@ -1674,9 +1674,18 @@ pub async fn pg_record_native_runtime_telemetry(
     t: &PgNativeRuntimeTelemetry,
     layers: &[PgNativeMoeLayerTelemetry],
 ) -> Result<bool, String> {
-    if t.process_id <= 0
+    if t.project_id.trim().is_empty()
+        || t.runtime_instance_id.trim().is_empty()
+        || t.model_fingerprint.trim().is_empty()
+        || t.process_id <= 0
         || t.observed_at_unix_ms <= 0
         || layers.len() > 256
+        || [
+            t.kv_capacity_bytes,t.kv_used_bytes,t.kv_occupied_cells,t.kv_total_cells,
+            t.moe_cache_capacity_bytes,t.moe_cache_resident_bytes,t.moe_cache_hits,
+            t.moe_cache_misses,t.moe_cache_evictions,t.moe_cpu_fallbacks,
+            t.moe_transfer_bytes,t.moe_transfer_duration_us,t.moe_prefetch_hits,t.moe_prefetch_misses,
+        ].iter().flatten().any(|v| *v < 0)
         || t.kv_used_bytes
             .zip(t.kv_capacity_bytes)
             .is_some_and(|(u, c)| u < 0 || c < 0 || u > c)
