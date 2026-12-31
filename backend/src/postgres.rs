@@ -426,6 +426,32 @@ fn push_sqlite_cell<'args>(
     }
 }
 
+/// Finalize a fully imported table. The state transition is guarded, then
+/// structural and ledger parity evidence is recorded before completion.
+pub async fn finalize_reviewed_sqlite_table_import(
+    sqlite: &sqlx::SqlitePool,
+    postgres: &PgPool,
+    migration_key: &str,
+    expected_foreign_key_count: usize,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    use sqlx::Row;
+    let row = sqlx::query(
+        "SELECT source_table,target_schema,target_table,status FROM runtime.migration_table_runs WHERE migration_key=$1",
+    ).bind(migration_key).fetch_one(postgres).await?;
+    let source_table: String = row.try_get("source_table")?;
+    let target_schema: String = row.try_get("target_schema")?;
+    let target_table: String = row.try_get("target_table")?;
+    let status: String = row.try_get("status")?;
+    if status == "running" && !begin_import_validation(postgres, migration_key).await? {
+        return Ok(false);
+    }
+    validate_import_table_structure(
+        sqlite, postgres, migration_key, &source_table,
+        &target_schema, &target_table, expected_foreign_key_count,
+    ).await?;
+    complete_table_import(postgres, migration_key).await.map_err(Into::into)
+}
+
 /// Durable cursor and counters loaded before resuming a table import.
 #[derive(Debug, Clone)]
 pub struct ImportCheckpoint {
@@ -1354,11 +1380,29 @@ pub async fn validate_import_table_structure(
         Some(serde_json::json!({"actual_count":foreign_key_count})),
         serde_json::json!({"check":"foreign_key_constraint_count_only","semantic_mapping_verified":false}),
     ).await?;
-    // Value-level checksum verification must be performed by the target reader.
+    // Each batch is checkpointed only after a target readback checksum match.
+    // Verify that the durable ledger contains no missing/mismatching checksum.
+    let (batch_count, mismatch_count, ledger_rows_read, ledger_rows_written): (i64, i64, i64, i64) =
+        sqlx::query_as(
+            r#"SELECT COUNT(*)::BIGINT,
+                      COUNT(*) FILTER (
+                          WHERE source_checksum_sha256 IS NULL
+                             OR target_checksum_sha256 IS NULL
+                             OR source_checksum_sha256 <> target_checksum_sha256
+                      )::BIGINT,
+                      COALESCE(SUM(rows_read),0)::BIGINT,
+                      COALESCE(SUM(rows_written),0)::BIGINT
+               FROM runtime.migration_batch_ledger
+               WHERE migration_key=$1 AND status='committed'"#,
+        ).bind(migration_key).fetch_one(postgres).await?;
+    let checksum_passed = batch_count > 0 && mismatch_count == 0
+        && ledger_rows_read == source_count && ledger_rows_written == target_rows;
     record_import_validation(
-        postgres, migration_key, "checksum", "inconclusive",
-        None, None,
-        serde_json::json!({"reason":"target value-level canonical checksum reader is not yet wired"}),
+        postgres, migration_key, "checksum",
+        if checksum_passed { "passed" } else { "failed" },
+        Some(serde_json::json!({"batches":batch_count,"rows":ledger_rows_read})),
+        Some(serde_json::json!({"mismatches":mismatch_count,"rows":ledger_rows_written})),
+        serde_json::json!({"check":"per_batch_target_readback_sha256","batch_level_value_comparison":true}),
     ).await?;
     Ok(())
 }
