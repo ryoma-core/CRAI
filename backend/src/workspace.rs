@@ -2399,6 +2399,12 @@ pub struct SaveConversationCommand {
     pub messages: Vec<SaveMessage>,
 }
 
+fn postgres_user_reads_enabled() -> bool {
+    std::env::var("CRAI_POSTGRES_USER_READS")
+        .map(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false)
+}
+
 pub async fn save_conversation_in_transaction(
     connection: &mut sqlx::SqliteConnection,
     command: &SaveConversationCommand,
@@ -2607,6 +2613,20 @@ pub async fn save_conversation(
 pub async fn list_conversations(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<Value>>, (StatusCode, Json<Value>)> {
+    if postgres_user_reads_enabled() {
+        if let Some(postgres) = state.postgres.as_ref() {
+            let rows = sqlx::query("SELECT id,project_id,title,is_archived,created_at,updated_at FROM user_domain.conversations WHERE is_archived=FALSE ORDER BY updated_at DESC,id LIMIT 500")
+                .fetch_all(&postgres.user).await
+                .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            let items = rows.into_iter().map(|row| json!({
+                "id":row.get::<String,_>("id"),"project_id":row.get::<Option<String>,_>("project_id"),
+                "title":row.get::<String,_>("title"),"is_archived":row.get::<bool,_>("is_archived"),
+                "created_at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at").to_rfc3339(),
+                "updated_at":row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at").to_rfc3339()
+            })).collect();
+            return Ok(Json(items));
+        }
+    }
     let rows = sqlx::query(
         "SELECT id, project_id, title, is_archived, created_at, updated_at
          FROM conversations
@@ -2638,6 +2658,27 @@ pub async fn get_conversation(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if postgres_user_reads_enabled() {
+        if let Some(postgres) = state.postgres.as_ref() {
+            let row = sqlx::query("SELECT id,project_id,title,is_archived,created_at,updated_at FROM user_domain.conversations WHERE id=$1")
+                .bind(&id).fetch_optional(&postgres.user).await
+                .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            let Some(row)=row else{return Err(api_error(StatusCode::NOT_FOUND,"Conversation not found"));};
+            let conversation=json!({
+                "id":row.get::<String,_>("id"),"project_id":row.get::<Option<String>,_>("project_id"),
+                "title":row.get::<String,_>("title"),"is_archived":row.get::<bool,_>("is_archived"),
+                "created_at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at").to_rfc3339(),
+                "updated_at":row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at").to_rfc3339()
+            });
+            let messages=crate::postgres::pg_list_messages(&postgres.user,&id,2000).await
+                .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            let items:Vec<Value>=messages.into_iter().map(|m|json!({
+                "id":m.id,"role":m.role,"content":m.content,
+                "evidence_envelope":m.evidence_envelope_json,"created_at":Value::Null
+            })).collect();
+            return Ok(Json(json!({"conversation":conversation,"messages":items})));
+        }
+    }
     let row = sqlx::query(
         "SELECT id, project_id, title, is_archived, created_at, updated_at
          FROM conversations WHERE id = ?",
@@ -2718,6 +2759,14 @@ pub async fn archive_conversation(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if postgres_user_reads_enabled() {
+        if let Some(postgres)=state.postgres.as_ref(){
+            let changed=crate::postgres::pg_set_conversation_archived(&postgres.user,&id,true).await
+                .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            if !changed{return Err(api_error(StatusCode::NOT_FOUND,"Conversation not found"));}
+            return Ok(Json(json!({"archived":true,"id":id,"storage":"postgresql"})));
+        }
+    }
     let result = state
         .user_writer
         .execute(
@@ -2740,6 +2789,17 @@ pub async fn archive_conversation(
 pub async fn list_archives(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<Value>>, (StatusCode, Json<Value>)> {
+    if postgres_user_reads_enabled() {
+        if let Some(postgres)=state.postgres.as_ref(){
+            let rows=crate::postgres::pg_list_archives(&postgres.user,500).await
+                .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            let items=rows.into_iter().map(|(c,count)|json!({
+                "id":c.id,"project_id":c.project_id,"title":c.title,
+                "is_archived":c.is_archived,"message_count":count
+            })).collect();
+            return Ok(Json(items));
+        }
+    }
     let rows = sqlx::query(
         "SELECT c.id, c.project_id, c.title, c.is_archived, c.created_at, c.updated_at,
                 (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS message_count
@@ -2773,6 +2833,14 @@ pub async fn restore_archive(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if postgres_user_reads_enabled() {
+        if let Some(postgres)=state.postgres.as_ref(){
+            let changed=crate::postgres::pg_restore_conversation(&postgres.user,&id).await
+                .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            if !changed{return Err(api_error(StatusCode::NOT_FOUND,"Archived conversation not found"));}
+            return Ok(Json(json!({"restored":true,"id":id,"storage":"postgresql"})));
+        }
+    }
     let result = state
         .user_writer
         .execute(
@@ -2802,6 +2870,14 @@ pub async fn delete_archive(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if postgres_user_reads_enabled() {
+        if let Some(postgres)=state.postgres.as_ref(){
+            let changed=crate::postgres::pg_delete_personal_archive(&postgres.user,&id).await
+                .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            if !changed{return Err(api_error(StatusCode::NOT_FOUND,"Archived conversation not found"));}
+            return Ok(Json(json!({"deleted":true,"id":id,"storage":"postgresql"})));
+        }
+    }
     let result = state
         .user_writer
         .execute(

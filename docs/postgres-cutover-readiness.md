@@ -399,3 +399,8 @@ The cutover control plane also exposes an audited rollback transition. It permit
 ## Agent inter-role message read integration
 
 Task-scoped Agent message listing now reads from the PostgreSQL Agent repository when PostgreSQL is configured. It preserves per-task sequence pagination and the existing response envelope. Global cross-task pagination still uses the SQLite rowid cursor and remains on the SQLite compatibility path until a stable global append-order key is added to PostgreSQL; message publication and producer evidence attestation also remain on the SQLite writer path.
+
+
+## Opt-in User-domain HTTP read/archive integration
+
+Workspace conversation listing, conversation detail/message reads, archive listing, archive/restore, and personal archive deletion can use PostgreSQL when `CRAI_POSTGRES_USER_READS=1` (also accepts true/yes/on) and PostgreSQL is configured. The default remains SQLite to prevent an empty or partially imported PostgreSQL schema from silently hiding existing conversations. Operators must complete User-domain import and parity verification before enabling this flag. Conversation save and personal conversation delete remain on SQLite because evidence execution links and the project lifecycle lock still need a single-store transaction design; this change does not claim full User-domain cutover.
