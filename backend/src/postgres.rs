@@ -756,6 +756,19 @@ pub async fn import_evidence_from_sqlite(
     Ok(counts)
 }
 
+/// Import User-domain rows first, then Evidence history referencing those rows.
+/// Each domain commits independently and is replay-safe; if Evidence import fails,
+/// rerunning this operation safely replays the User-domain import before Evidence.
+pub async fn import_user_and_evidence_from_sqlite(
+    sqlite_user: &sqlx::SqlitePool,
+    user_pool: &PgPool,
+    evidence_pool: &PgPool,
+) -> Result<((u64, u64, u64), (u64, u64, u64, u64)), String> {
+    let user_counts = import_user_domain_from_sqlite(sqlite_user, user_pool).await?;
+    let evidence_counts = import_evidence_from_sqlite(sqlite_user, evidence_pool).await?;
+    Ok((user_counts, evidence_counts))
+}
+
 /// Atomically link a QueryExecution and its RetrievalRun to a persisted message.
 pub async fn pg_link_execution_records_to_message(
     pool: &PgPool,

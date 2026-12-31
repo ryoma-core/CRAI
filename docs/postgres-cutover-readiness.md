@@ -94,3 +94,23 @@ This operation is deliberately not called automatically at startup and does not
 delete or modify SQLite data. It is an import primitive, not proof of parity:
 row counts and deterministic content checksums must still be compared, and
 cross-store Evidence linkage must be migrated before HTTP handlers can switch.
+
+
+## Evidence execution history
+
+Migration 0018 creates PostgreSQL Evidence tables for QueryExecution, RetrievalRun,
+retrieval channel hits, and retrieval fallbacks. The repository exposes
+`import_evidence_from_sqlite` and the ordered
+`import_user_and_evidence_from_sqlite` orchestration helper. User-domain rows
+are imported first because Evidence rows can reference PostgreSQL messages.
+Each domain commits independently, so a failure in the Evidence import does not
+roll back the already committed User-domain import; rerunning is designed to
+replay both domains safely.
+
+The PostgreSQL Evidence link primitive
+`pg_link_execution_records_to_message` validates the RetrievalRun-to-QueryExecution
+relationship and updates both message links in one Evidence transaction. It is
+not yet wired into the HTTP save handler. The current HTTP save path still uses
+the SQLite User Writer transaction, which atomically persists messages and
+links execution records in the SQLite database. Cross-database atomicity and
+cutover orchestration remain unresolved, so handlers must not be switched yet.
