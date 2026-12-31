@@ -2998,6 +2998,7 @@ pub async fn pg_save_agent_checkpoint(
     actions_json: &serde_json::Value,
     result_json: &serde_json::Value,
     round_action_count: i64,
+    request_payload: &serde_json::Value,
     updated_at_unix: i64,
 ) -> Result<bool, String> {
     if !(1..=2).contains(&checkpoint.action_round)
@@ -3008,6 +3009,7 @@ pub async fn pg_save_agent_checkpoint(
         return Err("Invalid Agent checkpoint round, index, or action count".into());
     }
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    pg_guard_agent_dispatch_lease_tx(&mut tx,&checkpoint.project_id,&checkpoint.run_id,request_payload,updated_at_unix).await?;
     let run_status: Option<String> = sqlx::query_scalar(
         "SELECT status FROM agent.agent_runs WHERE id=$1 AND project_id=$2 FOR UPDATE",
     )
@@ -3140,6 +3142,51 @@ pub async fn pg_save_agent_checkpoint(
 }
 
 /// Persist an immutable Agent action-round plan and publish it atomically.
+/// Fence Agent DAG mutations against the authoritative PostgreSQL dispatch lease.
+async fn pg_guard_agent_dispatch_lease_tx(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project_id: &str,
+    run_id: &str,
+    request_payload: &serde_json::Value,
+    now_unix: i64,
+) -> Result<bool, String> {
+    let dispatch_id=request_payload.get("crai_task_dispatch_id").and_then(serde_json::Value::as_str);
+    let Some(dispatch_id)=dispatch_id else {
+        let has_task_identity=["crai_task_id","crai_active_task_id"].iter().any(|key|
+            request_payload.get(*key).and_then(serde_json::Value::as_str)
+                .is_some_and(|value|!value.trim().is_empty()));
+        if has_task_identity {
+            return Err("Task-scoped Agent mutation is missing its PostgreSQL dispatch lease identity".into());
+        }
+        return Ok(false);
+    };
+    let task_id=request_payload.get("crai_task_id")
+        .or_else(||request_payload.get("crai_active_task_id"))
+        .and_then(serde_json::Value::as_str).filter(|value|!value.trim().is_empty())
+        .ok_or_else(||"Agent dispatch lease guard has no task identity".to_string())?;
+    let owner=request_payload.get("crai_task_lease_owner")
+        .and_then(serde_json::Value::as_str).filter(|value|!value.trim().is_empty())
+        .ok_or_else(||"Agent dispatch lease guard has no owner".to_string())?;
+    let epoch=request_payload.get("crai_task_lease_epoch")
+        .and_then(serde_json::Value::as_i64).filter(|value|*value>=1)
+        .ok_or_else(||"Agent dispatch lease guard has no positive epoch".to_string())?;
+    let valid:bool=sqlx::query_scalar(
+        r#"SELECT EXISTS(
+            SELECT 1 FROM agent.agent_task_dispatches
+            WHERE id=$1 AND project_id=$2 AND task_id=$3 AND agent_run_id=$4
+              AND status='running' AND lease_owner=$5 AND lease_epoch=$6
+              AND lease_expires_at_unix>$7
+            FOR UPDATE
+        )"#
+    ).bind(dispatch_id).bind(project_id).bind(task_id).bind(run_id)
+      .bind(owner).bind(epoch).bind(now_unix)
+      .fetch_one(&mut **tx).await.map_err(|error|error.to_string())?;
+    if !valid {
+        return Err("Dispatch lease expired or was reassigned; stale Agent mutation rejected".into());
+    }
+    Ok(true)
+}
+
 pub async fn pg_save_agent_round_plan(
     pool: &PgPool,
     run_id: &str,
@@ -3148,6 +3195,7 @@ pub async fn pg_save_agent_round_plan(
     round_actions: &serde_json::Value,
     all_actions: &serde_json::Value,
     tool_feedback: Option<&str>,
+    request_payload: &serde_json::Value,
     updated_at_unix: i64,
 ) -> Result<bool, String> {
     let action_count = round_actions.as_array().map(|actions| actions.len()).unwrap_or(0);
@@ -3156,6 +3204,7 @@ pub async fn pg_save_agent_round_plan(
         return Err("Invalid Agent action round or action budget".into());
     }
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    pg_guard_agent_dispatch_lease_tx(&mut tx,project_id,run_id,request_payload,updated_at_unix).await?;
     let status: Option<String> = sqlx::query_scalar(
         "SELECT status FROM agent.agent_runs WHERE id=$1 AND project_id=$2 FOR UPDATE"
     ).bind(run_id).bind(project_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
@@ -3222,6 +3271,7 @@ pub async fn pg_append_agent_round_two_actions(
     new_actions: &[serde_json::Value],
     all_actions: &serde_json::Value,
     tool_feedback: &str,
+    request_payload: &serde_json::Value,
     updated_at_unix: i64,
 ) -> Result<serde_json::Value, String> {
     if new_actions.is_empty() || new_actions.len() > 12
@@ -3230,6 +3280,7 @@ pub async fn pg_append_agent_round_two_actions(
         return Err("Additional Agent actions exceed the remaining run budget".into());
     }
     let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    pg_guard_agent_dispatch_lease_tx(&mut tx,project_id,run_id,request_payload,updated_at_unix).await?;
     let run_status:Option<String>=sqlx::query_scalar(
         "SELECT status FROM agent.agent_runs WHERE id=$1 AND project_id=$2 FOR UPDATE"
     ).bind(run_id).bind(project_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
