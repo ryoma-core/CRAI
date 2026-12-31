@@ -960,6 +960,83 @@ pub async fn record_import_batch(
     Ok(())
 }
 
+/// Decode the storage-class-preserving JSON cursor written by
+/// `sqlite_key_to_json`. Malformed or unknown tags are rejected, never guessed.
+pub fn sqlite_key_from_json(
+    value: &serde_json::Value,
+) -> Result<Vec<SqliteCell>, Box<dyn std::error::Error>> {
+    let entries = value.as_array().ok_or("SQLite cursor must be a JSON array")?;
+    entries.iter().map(|entry| {
+        let kind = entry.get("type").and_then(serde_json::Value::as_str)
+            .ok_or("SQLite cursor cell is missing its type tag")?;
+        match kind {
+            "null" => Ok(SqliteCell::Null),
+            "integer" => Ok(SqliteCell::Integer(
+                entry.get("value").and_then(serde_json::Value::as_i64)
+                    .ok_or("invalid integer cursor value")?
+            )),
+            "real" => {
+                let bits = entry.get("bits").and_then(serde_json::Value::as_u64)
+                    .ok_or("invalid real cursor bits")?;
+                Ok(SqliteCell::Real(f64::from_bits(bits)))
+            }
+            "text" => Ok(SqliteCell::Text(
+                entry.get("value").and_then(serde_json::Value::as_str)
+                    .ok_or("invalid text cursor value")?.to_owned()
+            )),
+            "blob" => {
+                let encoded = entry.get("hex").and_then(serde_json::Value::as_str)
+                    .ok_or("invalid blob cursor value")?;
+                Ok(SqliteCell::Blob(hex::decode(encoded)?))
+            }
+            other => Err(format!("unsupported SQLite cursor cell type: {other}").into()),
+        }
+    }).collect()
+}
+
+/// Move a table import into validation only after all recorded batches have
+/// matching row totals. This is a guarded state transition, not a parity pass.
+pub async fn begin_import_validation(
+    pool: &PgPool,
+    migration_key: &str,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        r#"UPDATE runtime.migration_table_runs
+           SET status='validating', updated_at=now()
+           WHERE migration_key=$1 AND status='running'
+             AND rows_read=rows_written
+             AND EXISTS (
+                 SELECT 1 FROM runtime.migration_batch_ledger b
+                 WHERE b.migration_key=runtime.migration_table_runs.migration_key
+             )
+             AND NOT EXISTS (
+                 SELECT 1 FROM runtime.migration_batch_ledger b
+                 WHERE b.migration_key=runtime.migration_table_runs.migration_key
+                   AND b.status <> 'committed'
+             )"#,
+    ).bind(migration_key).execute(pool).await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Persist a failure without discarding the last durable checkpoint. A failed
+/// run can be inspected and explicitly re-registered after its cause is fixed.
+pub async fn fail_import_run(
+    pool: &PgPool,
+    migration_key: &str,
+    reason: &str,
+) -> Result<bool, sqlx::Error> {
+    let reason = reason.trim();
+    if reason.is_empty() {
+        return Err(sqlx::Error::Protocol("failure reason must not be empty".into()));
+    }
+    let result = sqlx::query(
+        r#"UPDATE runtime.migration_table_runs
+           SET status='failed', last_error=$2, updated_at=now()
+           WHERE migration_key=$1 AND status IN ('pending','running','validating')"#,
+    ).bind(migration_key).bind(reason).execute(pool).await?;
+    Ok(result.rows_affected() == 1)
+}
+
 /// Append a parity result. Results are immutable evidence, not overwritten state.
 pub async fn record_import_validation(
     pool: &PgPool,
