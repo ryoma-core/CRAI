@@ -391,3 +391,6 @@ SQLite/PostgreSQL tables itself. Required-table lists must be configured before
 parity evaluation. These controls do not yet intercept every domain write or
 automatically reverse writes after cutover. No domain has been frozen or cut
 over by this change.
+
+
+The cutover control plane also exposes an audited rollback transition. It permits cutover to rollback only while the configured rollback window is still open; it does not itself restore application traffic or replay data.

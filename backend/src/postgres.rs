@@ -2049,6 +2049,20 @@ pub async fn pg_freeze_domain_writes(
  tx.commit().await.map_err(|e|e.to_string())?;Ok(r.rows_affected()==1)
 }
 
+pub async fn pg_rollback_domain_cutover(
+ pool:&PgPool,domain:&str,actor:&str,reason:&str,
+)->Result<bool,String>{
+ if actor.trim().is_empty()||reason.trim().is_empty(){return Err("Rollback requires actor and reason".into());}
+ let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+ let r=sqlx::query("UPDATE runtime.domain_migration_state SET status='rollback',updated_at=now() WHERE domain=$1 AND status='cutover' AND rollback_window_until>now()")
+  .bind(domain).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+ if r.rows_affected()==1{
+  sqlx::query("INSERT INTO runtime.domain_cutover_audit(domain,action,actor,reason,source_digest,target_digest) SELECT domain,'rollback',$2,$3,source_digest,target_digest FROM runtime.domain_migration_state WHERE domain=$1")
+   .bind(domain).bind(actor).bind(reason).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+ }
+ tx.commit().await.map_err(|e|e.to_string())?;Ok(r.rows_affected()==1)
+}
+
 pub async fn pg_approve_domain_cutover(
  pool:&PgPool,domain:&str,actor:&str,reason:&str,rollback_seconds:i64,
 )->Result<bool,String>{
