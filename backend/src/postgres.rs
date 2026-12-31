@@ -588,6 +588,198 @@ pub async fn import_user_domain_from_sqlite(
     Ok(counts)
 }
 
+
+/// Import QueryExecution and RetrievalRun history, including child evidence rows,
+/// from the same SQLite snapshot. SQLite remains untouched.
+pub async fn import_evidence_from_sqlite(
+    sqlite: &sqlx::SqlitePool,
+    postgres: &PgPool,
+) -> Result<(u64, u64, u64, u64), String> {
+    use sqlx::Row;
+    let mut source = sqlite.begin().await.map_err(|e| e.to_string())?;
+    let mut target = postgres.begin().await.map_err(|e| e.to_string())?;
+    let mut counts = (0_u64, 0_u64, 0_u64, 0_u64);
+
+    let mut offset = 0_i64;
+    loop {
+        let rows = sqlx::query(
+            "SELECT id,parent_execution_id,schema_version,query_text,normalized_query,planner_version,
+             normalizer_version,decomposed,planned_queries_json,project_id,status,outcome_json,message_id,
+             created_at,completed_at,retrieval_started_at,retrieval_completed_at,generation_started_at,
+             generation_completed_at,review_completed_at,backend_instance_id,owner_instance_id,
+             owner_fencing_token,lease_expires_at
+             FROM query_executions ORDER BY rowid LIMIT 500 OFFSET ?"
+        ).bind(offset).fetch_all(&mut *source).await.map_err(|e| e.to_string())?;
+        if rows.is_empty() { break; }
+        for row in rows {
+            let id: String = row.try_get("id").map_err(|e| e.to_string())?;
+            let parent: Option<String> = row.try_get("parent_execution_id").map_err(|e| e.to_string())?;
+            let schema: String = row.try_get("schema_version").map_err(|e| e.to_string())?;
+            let query: String = row.try_get("query_text").map_err(|e| e.to_string())?;
+            let normalized: String = row.try_get("normalized_query").map_err(|e| e.to_string())?;
+            let planner: String = row.try_get("planner_version").map_err(|e| e.to_string())?;
+            let normalizer: String = row.try_get("normalizer_version").map_err(|e| e.to_string())?;
+            let decomposed: i64 = row.try_get("decomposed").map_err(|e| e.to_string())?;
+            let planned: String = row.try_get("planned_queries_json").map_err(|e| e.to_string())?;
+            let planned: serde_json::Value = serde_json::from_str(&planned).map_err(|e| format!("invalid planned_queries_json for {id}: {e}"))?;
+            let project: Option<String> = row.try_get("project_id").map_err(|e| e.to_string())?;
+            let status: String = row.try_get("status").map_err(|e| e.to_string())?;
+            let outcome: Option<String> = row.try_get("outcome_json").map_err(|e| e.to_string())?;
+            let outcome = outcome.map(|v| serde_json::from_str::<serde_json::Value>(&v).map_err(|e| e.to_string())).transpose()?;
+            let message: Option<String> = row.try_get("message_id").map_err(|e| e.to_string())?;
+            let created: String = row.try_get("created_at").map_err(|e| e.to_string())?;
+            let completed: Option<String> = row.try_get("completed_at").map_err(|e| e.to_string())?;
+            let retrieval_started: Option<String> = row.try_get("retrieval_started_at").map_err(|e| e.to_string())?;
+            let retrieval_completed: Option<String> = row.try_get("retrieval_completed_at").map_err(|e| e.to_string())?;
+            let generation_started: Option<String> = row.try_get("generation_started_at").map_err(|e| e.to_string())?;
+            let generation_completed: Option<String> = row.try_get("generation_completed_at").map_err(|e| e.to_string())?;
+            let review_completed: Option<String> = row.try_get("review_completed_at").map_err(|e| e.to_string())?;
+            let backend: Option<String> = row.try_get("backend_instance_id").map_err(|e| e.to_string())?;
+            let owner: Option<String> = row.try_get("owner_instance_id").map_err(|e| e.to_string())?;
+            let fencing: i64 = row.try_get("owner_fencing_token").map_err(|e| e.to_string())?;
+            let lease: Option<String> = row.try_get("lease_expires_at").map_err(|e| e.to_string())?;
+            sqlx::query(
+                "INSERT INTO evidence.query_executions
+                 (id,parent_execution_id,schema_version,query_text,normalized_query,planner_version,normalizer_version,
+                  decomposed,planned_queries_json,project_id,status,outcome_json,message_id,created_at,completed_at,
+                  retrieval_started_at,retrieval_completed_at,generation_started_at,generation_completed_at,
+                  review_completed_at,backend_instance_id,owner_instance_id,owner_fencing_token,lease_expires_at)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14::timestamptz,$15::timestamptz,
+                  $16::timestamptz,$17::timestamptz,$18::timestamptz,$19::timestamptz,$20::timestamptz,$21,$22,$23,$24::timestamptz)
+                 ON CONFLICT(id) DO UPDATE SET parent_execution_id=EXCLUDED.parent_execution_id,
+                  schema_version=EXCLUDED.schema_version,query_text=EXCLUDED.query_text,normalized_query=EXCLUDED.normalized_query,
+                  planner_version=EXCLUDED.planner_version,normalizer_version=EXCLUDED.normalizer_version,
+                  decomposed=EXCLUDED.decomposed,planned_queries_json=EXCLUDED.planned_queries_json,
+                  project_id=EXCLUDED.project_id,status=EXCLUDED.status,outcome_json=EXCLUDED.outcome_json,
+                  message_id=EXCLUDED.message_id,completed_at=EXCLUDED.completed_at,
+                  retrieval_started_at=EXCLUDED.retrieval_started_at,retrieval_completed_at=EXCLUDED.retrieval_completed_at,
+                  generation_started_at=EXCLUDED.generation_started_at,generation_completed_at=EXCLUDED.generation_completed_at,
+                  review_completed_at=EXCLUDED.review_completed_at,backend_instance_id=EXCLUDED.backend_instance_id,
+                  owner_instance_id=EXCLUDED.owner_instance_id,owner_fencing_token=EXCLUDED.owner_fencing_token,
+                  lease_expires_at=EXCLUDED.lease_expires_at",
+            ).bind(id).bind(parent).bind(schema).bind(query).bind(normalized).bind(planner).bind(normalizer)
+             .bind(decomposed != 0).bind(planned).bind(project).bind(status).bind(outcome).bind(message)
+             .bind(created).bind(completed).bind(retrieval_started).bind(retrieval_completed).bind(generation_started)
+             .bind(generation_completed).bind(review_completed).bind(backend).bind(owner).bind(fencing).bind(lease)
+             .execute(&mut *target).await.map_err(|e| e.to_string())?;
+            counts.0 += 1;
+        }
+        offset += 500;
+    }
+
+    offset = 0;
+    loop {
+        let rows = sqlx::query(
+            "SELECT id,parent_execution_id,query_execution_id,schema_version,generation_id,strategy,top_k,
+             status,metadata_json,message_id,created_at FROM retrieval_runs ORDER BY rowid LIMIT 500 OFFSET ?"
+        ).bind(offset).fetch_all(&mut *source).await.map_err(|e| e.to_string())?;
+        if rows.is_empty() { break; }
+        for row in rows {
+            let id: String = row.try_get("id").map_err(|e| e.to_string())?;
+            let parent: Option<String> = row.try_get("parent_execution_id").map_err(|e| e.to_string())?;
+            let execution: String = row.try_get("query_execution_id").map_err(|e| e.to_string())?;
+            let schema: String = row.try_get("schema_version").map_err(|e| e.to_string())?;
+            let generation: Option<String> = row.try_get("generation_id").map_err(|e| e.to_string())?;
+            let strategy: String = row.try_get("strategy").map_err(|e| e.to_string())?;
+            let top_k: i64 = row.try_get("top_k").map_err(|e| e.to_string())?;
+            let status: String = row.try_get("status").map_err(|e| e.to_string())?;
+            let metadata: String = row.try_get("metadata_json").map_err(|e| e.to_string())?;
+            let metadata: serde_json::Value = serde_json::from_str(&metadata).map_err(|e| format!("invalid metadata_json for retrieval {id}: {e}"))?;
+            let message: Option<String> = row.try_get("message_id").map_err(|e| e.to_string())?;
+            let created: String = row.try_get("created_at").map_err(|e| e.to_string())?;
+            sqlx::query(
+                "INSERT INTO evidence.retrieval_runs
+                 (id,parent_execution_id,query_execution_id,schema_version,generation_id,strategy,top_k,status,metadata_json,message_id,created_at)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::timestamptz)
+                 ON CONFLICT(id) DO UPDATE SET parent_execution_id=EXCLUDED.parent_execution_id,
+                 query_execution_id=EXCLUDED.query_execution_id,schema_version=EXCLUDED.schema_version,
+                 generation_id=EXCLUDED.generation_id,strategy=EXCLUDED.strategy,top_k=EXCLUDED.top_k,
+                 status=EXCLUDED.status,metadata_json=EXCLUDED.metadata_json,message_id=EXCLUDED.message_id",
+            ).bind(id).bind(parent).bind(execution).bind(schema).bind(generation).bind(strategy).bind(top_k)
+             .bind(status).bind(metadata).bind(message).bind(created).execute(&mut *target).await.map_err(|e| e.to_string())?;
+            counts.1 += 1;
+        }
+        offset += 500;
+    }
+
+    offset = 0;
+    loop {
+        let rows = sqlx::query(
+            "SELECT id,retrieval_run_id,query_index,channel,chunk_id,rank,score,distance
+             FROM retrieval_channel_hits ORDER BY id LIMIT 500 OFFSET ?"
+        ).bind(offset).fetch_all(&mut *source).await.map_err(|e| e.to_string())?;
+        if rows.is_empty() { break; }
+        for row in rows {
+            let id: i64 = row.try_get("id").map_err(|e| e.to_string())?;
+            let run: String = row.try_get("retrieval_run_id").map_err(|e| e.to_string())?;
+            let query_index: i64 = row.try_get("query_index").map_err(|e| e.to_string())?;
+            let channel: String = row.try_get("channel").map_err(|e| e.to_string())?;
+            let chunk: String = row.try_get("chunk_id").map_err(|e| e.to_string())?;
+            let rank: i64 = row.try_get("rank").map_err(|e| e.to_string())?;
+            let score: Option<f64> = row.try_get("score").map_err(|e| e.to_string())?;
+            let distance: Option<f64> = row.try_get("distance").map_err(|e| e.to_string())?;
+            sqlx::query(
+                "INSERT INTO evidence.retrieval_channel_hits(id,retrieval_run_id,query_index,channel,chunk_id,rank,score,distance)
+                 VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(id) DO UPDATE SET
+                 retrieval_run_id=EXCLUDED.retrieval_run_id,query_index=EXCLUDED.query_index,channel=EXCLUDED.channel,
+                 chunk_id=EXCLUDED.chunk_id,rank=EXCLUDED.rank,score=EXCLUDED.score,distance=EXCLUDED.distance"
+            ).bind(id).bind(run).bind(query_index).bind(channel).bind(chunk).bind(rank).bind(score).bind(distance)
+             .execute(&mut *target).await.map_err(|e| e.to_string())?;
+            counts.2 += 1;
+        }
+        offset += 500;
+    }
+
+    offset = 0;
+    loop {
+        let rows = sqlx::query(
+            "SELECT id,retrieval_run_id,reason,created_at FROM retrieval_fallbacks ORDER BY id LIMIT 500 OFFSET ?"
+        ).bind(offset).fetch_all(&mut *source).await.map_err(|e| e.to_string())?;
+        if rows.is_empty() { break; }
+        for row in rows {
+            let id: i64 = row.try_get("id").map_err(|e| e.to_string())?;
+            let run: String = row.try_get("retrieval_run_id").map_err(|e| e.to_string())?;
+            let reason: String = row.try_get("reason").map_err(|e| e.to_string())?;
+            let created: String = row.try_get("created_at").map_err(|e| e.to_string())?;
+            sqlx::query(
+                "INSERT INTO evidence.retrieval_fallbacks(id,retrieval_run_id,reason,created_at)
+                 VALUES($1,$2,$3,$4::timestamptz) ON CONFLICT(id) DO UPDATE SET
+                 retrieval_run_id=EXCLUDED.retrieval_run_id,reason=EXCLUDED.reason"
+            ).bind(id).bind(run).bind(reason).bind(created).execute(&mut *target).await.map_err(|e| e.to_string())?;
+            counts.3 += 1;
+        }
+        offset += 500;
+    }
+
+    target.commit().await.map_err(|e| e.to_string())?;
+    source.commit().await.map_err(|e| e.to_string())?;
+    Ok(counts)
+}
+
+/// Atomically link a QueryExecution and its RetrievalRun to a persisted message.
+pub async fn pg_link_execution_records_to_message(
+    pool: &PgPool,
+    message_id: &str,
+    query_execution_id: &str,
+    retrieval_run_id: &str,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM evidence.retrieval_runs WHERE id=$1 AND query_execution_id=$2)"
+    ).bind(retrieval_run_id).bind(query_execution_id).fetch_one(&mut *tx).await?;
+    if !exists { return Ok(false); }
+    let query_rows = sqlx::query(
+        "UPDATE evidence.query_executions SET message_id=$1 WHERE id=$2 AND (message_id IS NULL OR message_id=$1)"
+    ).bind(message_id).bind(query_execution_id).execute(&mut *tx).await?.rows_affected();
+    if query_rows != 1 { return Ok(false); }
+    let retrieval_rows = sqlx::query(
+        "UPDATE evidence.retrieval_runs SET message_id=$1 WHERE id=$2 AND query_execution_id=$3 AND (message_id IS NULL OR message_id=$1)"
+    ).bind(message_id).bind(retrieval_run_id).bind(query_execution_id).execute(&mut *tx).await?.rows_affected();
+    if retrieval_rows != 1 { return Ok(false); }
+    tx.commit().await?;
+    Ok(true)
+}
+
 /// A message supplied to the atomic User-domain conversation save operation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PgSaveMessage {
