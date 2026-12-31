@@ -991,6 +991,20 @@ pub async fn pg_publish_agent_inter_message(
    .bind(&a.task_id).bind(&a.producer_role).bind(&a.artifact_locator).bind(&a.sha256)
    .bind(a.byte_length).bind(a.verified_at_unix).execute(&mut *tx).await.map_err(|e|e.to_string())?;
  }
+ let event_id=uuid::Uuid::new_v4().to_string();
+ let event_payload=serde_json::json!({
+  "message_id":message.id,"project_id":message.project_id,"run_id":message.run_id,
+  "task_id":message.task_id,"sequence":sequence,"sender_role":message.sender_role,
+  "recipient_role":message.recipient_role,"message_type":message.message_type,
+  "evidence_attested_count":attestations.len()
+ });
+ sqlx::query(
+  "INSERT INTO agent.agent_outbox(id,project_id,aggregate_type,aggregate_id,event_type,idempotency_key,payload_json,status,available_at_unix,created_at_unix,updated_at_unix)
+   VALUES($1,$2,'agent_message',$3,'agent.message_published',$4,$5,'pending',$6,$6,$6)
+   ON CONFLICT(idempotency_key) DO NOTHING"
+ ).bind(&event_id).bind(&message.project_id).bind(&message.id)
+  .bind(format!("agent.message_published:{}",message.id)).bind(event_payload)
+  .bind(message.created_at_unix).execute(&mut *tx).await.map_err(|e|e.to_string())?;
  tx.commit().await.map_err(|e|e.to_string())?;
  Ok(sequence)
 }
