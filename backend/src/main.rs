@@ -3413,6 +3413,10 @@ fn spawn_agent_outbox_consumer(state: Arc<AppState>) {
                                     let run_id = payload.get("run_id").and_then(Value::as_str).unwrap_or_default();
                                     state.workspace_manager.project_agent_run_started(run_id, &payload).await
                                 }
+                                "agent.run.finalized" => {
+                                    let run_id = payload.get("run_id").and_then(Value::as_str).unwrap_or_default();
+                                    state.workspace_manager.project_agent_run_finalized(run_id, &payload).await
+                                }
                                 _ => Err(format!("Unsupported Agent outbox event: {event_type}"))
                             }
                         };

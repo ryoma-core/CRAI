@@ -3081,6 +3081,100 @@ pub async fn pg_save_agent_checkpoint(
     Ok(true)
 }
 
+/// Load durable Agent action checkpoints in deterministic execution order.
+pub async fn pg_list_agent_checkpoints(
+    pool: &PgPool,
+    run_id: &str,
+    project_id: &str,
+    action_round: Option<i64>,
+    limit: i64,
+) -> Result<Vec<PgAgentCheckpoint>, sqlx::Error> {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        r#"SELECT id,run_id,project_id,action_round,action_index,action_type,
+                  action_json,result_json,created_at_unix
+           FROM agent.agent_run_checkpoints
+           WHERE run_id=$1 AND project_id=$2
+             AND ($3::BIGINT IS NULL OR action_round=$3)
+           ORDER BY action_round,action_index
+           LIMIT $4"#,
+    )
+    .bind(run_id)
+    .bind(project_id)
+    .bind(action_round)
+    .bind(limit.clamp(1, 5000))
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter().map(|row| {
+        Ok(PgAgentCheckpoint {
+            id: row.try_get("id")?,
+            run_id: row.try_get("run_id")?,
+            project_id: row.try_get("project_id")?,
+            action_round: row.try_get("action_round")?,
+            action_index: row.try_get("action_index")?,
+            action_type: row.try_get("action_type")?,
+            action_json: row.try_get("action_json")?,
+            result_json: row.try_get("result_json")?,
+            created_at_unix: row.try_get("created_at_unix")?,
+        })
+    }).collect()
+}
+
+/// Finalize a running Agent Run and publish its terminal event atomically.
+pub async fn pg_finalize_agent_run(
+    pool: &PgPool,
+    run_id: &str,
+    project_id: &str,
+    status: &str,
+    final_answer: &str,
+    actions_json: &serde_json::Value,
+    result_json: &serde_json::Value,
+    error_text: Option<&str>,
+    finished_at_unix: i64,
+) -> Result<bool, String> {
+    if !matches!(status, "completed" | "awaiting_approval" | "awaiting_user_verification" | "failed") {
+        return Err("Unsupported terminal Agent Run status".into());
+    }
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let updated = sqlx::query(
+        r#"UPDATE agent.agent_runs
+           SET status=$3,final_answer=$4,actions_json=$5,result_json=$6,error_text=$7,
+               updated_at_unix=$8,finished_at_unix=$8
+           WHERE id=$1 AND project_id=$2 AND status='running'"#,
+    )
+    .bind(run_id).bind(project_id).bind(status).bind(final_answer)
+    .bind(actions_json).bind(result_json).bind(error_text).bind(finished_at_unix)
+    .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+    if updated.rows_affected() != 1 {
+        tx.rollback().await.map_err(|error| error.to_string())?;
+        return Ok(false);
+    }
+    let parent_execution_id: Option<String> = sqlx::query_scalar(
+        "SELECT parent_execution_id FROM agent.agent_runs WHERE id=$1 AND project_id=$2"
+    ).bind(run_id).bind(project_id).fetch_one(&mut *tx).await
+      .map_err(|error| error.to_string())?;
+    let event_id = uuid::Uuid::new_v4().to_string();
+    let payload = serde_json::json!({
+        "run_id": run_id,
+        "project_id": project_id,
+        "parent_execution_id": parent_execution_id,
+        "status": status,
+        "final_answer": final_answer,
+        "actions": actions_json,
+        "results": result_json,
+        "error": error_text,
+        "finished_at_unix": finished_at_unix
+    });
+    pg_enqueue_domain_outbox(
+        &mut tx, &event_id, "agent", "agent_run", run_id,
+        "agent.run.finalized", &payload,
+        &format!("agent.run.finalized:{run_id}"),
+        finished_at_unix,
+    ).await.map_err(|error| error.to_string())?;
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
 pub struct PgConversation {
     pub id: String,
     pub project_id: Option<String>,

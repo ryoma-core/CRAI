@@ -515,3 +515,8 @@ Agent inter-message publication now inserts `agent.message_published` into the s
 ## Atomic Agent run bootstrap repository
 
 The PostgreSQL Agent repository now exposes an atomic run-bootstrap operation that inserts the Agent run row, its initial execution-state row, and an `agent.run.started` event into `runtime.domain_outbox` in one PostgreSQL transaction. It rejects mismatched run/project identities, non-running initial states, negative stage budgets/cursors, and deadlines preceding stage start. The Agent Elasticsearch consumer handles this lifecycle event with a deterministic `agent-run-<run_id>` document ID and ACKs only after Elasticsearch visibility, using the same lease-fenced digest path as message events. This closes an atomicity gap in the PostgreSQL repository primitives, but the existing SQLite-backed Agent execution entrypoint has not yet been switched to call this operation; application traffic remains on the existing path pending full dependency parity and cutover gates.
+
+
+## Agent checkpoint recovery and finalization primitives
+
+The Agent PostgreSQL repository now exposes deterministic checkpoint reads ordered by action round and action index, with bounded result limits and optional round filtering. It also exposes `pg_finalize_agent_run`, which accepts only supported terminal states, updates only a currently running run, and writes the terminal `agent.run.finalized` event to the shared domain outbox in the same transaction. The consumer projects the terminal snapshot over the deterministic Agent Run Elasticsearch document and ACKs after visibility. These repository and projection primitives do not yet switch the SQLite-backed Agent execution/finalization call sites; no application traffic cutover is implied.

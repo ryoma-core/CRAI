@@ -1636,6 +1636,51 @@ impl WorkspaceManager {
     /// Idempotently project a durable Agent inter-message into Elasticsearch.
     /// The message ID is the stable document ID, so outbox retries are safe.
     /// Idempotently project the Agent run lifecycle start record.
+    /// Project the terminal Agent run snapshot over its start document.
+    pub async fn project_agent_run_finalized(
+        &self,
+        run_id: &str,
+        payload: &Value,
+    ) -> Result<String, String> {
+        if !self.is_enabled() {
+            return Err("Elasticsearch is disabled; Agent finalization cannot be acknowledged".into());
+        }
+        if run_id.trim().is_empty()
+            || !run_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err("Agent finalization projection requires a valid run ID".into());
+        }
+        let index = self.index_name(WorkspaceIndex::AgentResults);
+        let url = self.url(&format!("{index}/_doc/agent-run-{run_id}?refresh=wait_for"))?;
+        let document = json!({
+            "record_kind": "agent_run",
+            "run_id": run_id,
+            "project_id": payload.get("project_id"),
+            "parent_execution_id": payload.get("parent_execution_id"),
+            "status": payload.get("status"),
+            "final_answer": payload.get("final_answer"),
+            "actions": payload.get("actions"),
+            "results": payload.get("results"),
+            "error": payload.get("error"),
+            "finished_at_unix": payload.get("finished_at_unix"),
+            "projection_version": 2
+        });
+        let response = self.authenticated(self.client.put(&url))
+            .json(&document).send().await
+            .map_err(|error| format!("Agent finalization Elasticsearch request failed: {error}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = read_response_prefix_limited(response, MAX_ERROR_RESPONSE_BYTES).await;
+            return Err(format!("Agent finalization projection failed: HTTP {status}: {body}"));
+        }
+        let response = read_json_response_limited(response, MAX_ERROR_RESPONSE_BYTES, "Agent finalization projection").await?;
+        let result = response.get("result").and_then(Value::as_str).unwrap_or("");
+        if !matches!(result, "created" | "updated" | "noop") {
+            return Err(format!("Agent finalization projection returned unexpected result: {result}"));
+        }
+        Ok(format!("{index}/agent-run-{run_id}"))
+    }
+
     pub async fn project_agent_run_started(
         &self,
         run_id: &str,
