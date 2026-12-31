@@ -600,3 +600,8 @@ Mutating conversation endpoints now use `CRAI_POSTGRES_USER_WRITES` rather than 
 ## Agent stale-recovery authority flag
 
 The stale Agent recovery HTTP handler now uses PostgreSQL only when `CRAI_POSTGRES_AGENT_WRITES` is explicitly enabled. Previously, merely configuring `CRAI_POSTGRES_URL` routed recovery to PostgreSQL even while Agent workers continued writing runs to SQLite, which could leave SQLite stale runs unrecovered. With the flag disabled, the handler uses the existing serialized SQLite recovery path. With the flag enabled but no PostgreSQL pools, it fails with `503 Service Unavailable` rather than silently falling back across authorities. This is a routing safety correction, not full Agent Worker cutover; run creation, checkpoints, round plans, and span lifecycle still require coordinated migration.
+
+
+## Startup validation for PostgreSQL routing flags
+
+Backend startup now rejects enabled PostgreSQL User read/write, Agent write, or Knowledge write routing flags when PostgreSQL is not configured and the domain pools have not been initialized. This is a fail-closed configuration guard: a typo or missing `CRAI_POSTGRES_URL` can no longer leave an operator believing a PostgreSQL route is active while the endpoint silently uses SQLite. The guard does not assert data parity and does not enable any routing flag automatically.

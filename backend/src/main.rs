@@ -1246,6 +1246,28 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // migration phase. SQLite remains authoritative until domain repositories
     // and the verified importer are cut over explicitly.
     let postgres_pool = postgres::connect_and_migrate_from_env().await?;
+    let postgres_routing_flags = [
+        "CRAI_POSTGRES_USER_READS",
+        "CRAI_POSTGRES_USER_WRITES",
+        "CRAI_POSTGRES_AGENT_WRITES",
+        "CRAI_POSTGRES_KNOWLEDGE_WRITES",
+    ];
+    let enabled_without_pool: Vec<&str> = postgres_routing_flags
+        .iter()
+        .copied()
+        .filter(|name| {
+            std::env::var(name).is_ok_and(|value| {
+                matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+            })
+        })
+        .filter(|_| postgres_pool.is_none())
+        .collect();
+    if !enabled_without_pool.is_empty() {
+        return Err(format!(
+            "PostgreSQL routing flags require CRAI_POSTGRES_URL and verified domain pools: {}",
+            enabled_without_pool.join(", ")
+        ).into());
+    }
     let databases = database::initialize_split(
         &user_database_path,
         &agent_database_path,
