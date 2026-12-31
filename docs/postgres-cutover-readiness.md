@@ -768,3 +768,8 @@ Live SQLite/PostgreSQL table comparison now verifies the ordered primary-key def
 ## SQLite BLOB checksum normalization
 
 The SQLite live checksum query now converts BLOB values to the PostgreSQL `bytea` JSON representation (`\\x` followed by lowercase/uppercase-insensitive hex digits) before constructing JSON rows. This avoids SQLite JSON1 rejecting raw BLOB values and aligns byte payload representation with PostgreSQL JSONB serialization. This normalization applies to the checksum view only; it does not transform stored data. Timestamp and floating-point cross-engine normalization still require explicit policy and validation before production parity.
+
+
+## Checksum type-contract fail-closed validation
+
+The paired live checksum comparison now reads SQLite declared column types and PostgreSQL `udt_name` values before hashing. It only accepts explicit compatible pairs: SQLite INTEGER affinity to PostgreSQL int2/int4/int8, TEXT/CHAR/CLOB (and undeclared SQLite columns) to text/varchar/bpchar, REAL/FLOAT/DOUBLE to float8, BLOB to bytea, and BOOL to bool. Unsupported mappings such as SQLite DATETIME/NUMERIC or PostgreSQL timestamp/numeric/json types fail with `CHECKSUM_TYPE_NORMALIZATION_UNSUPPORTED` instead of producing a potentially misleading digest comparison. This is intentionally conservative: timestamp and numeric normalization are not claimed complete, and tables using those types need a reviewed canonical mapping before parity can pass.

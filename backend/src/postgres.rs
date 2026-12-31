@@ -3021,6 +3021,38 @@ pub async fn pg_compare_and_record_live_table_checksum(
     if source_columns.is_empty() || source_columns!=target_columns {
         return Err(format!("CHECKSUM_COLUMN_PARITY_FAILED: {target_schema}.{table} source={source_columns:?} target={target_columns:?}"));
     }
+    let source_types:Vec<(String,String)>=sqlx::query_as(
+        "SELECT name,upper(type) FROM pragma_table_info(?) ORDER BY cid"
+    ).bind(table).fetch_all(sqlite_pool).await.map_err(|e|e.to_string())?;
+    let target_types:Vec<(String,String)>=sqlx::query_as(
+        "SELECT column_name,udt_name FROM information_schema.columns
+         WHERE table_schema=$1 AND table_name=$2 ORDER BY ordinal_position"
+    ).bind(target_schema).bind(table).fetch_all(postgres_pool).await.map_err(|e|e.to_string())?;
+    if source_types.len()!=target_types.len() {
+        return Err(format!("CHECKSUM_TYPE_PARITY_FAILED: {target_schema}.{table} column count differs"));
+    }
+    for ((source_name,declared),(target_name,udt)) in source_types.iter().zip(target_types.iter()) {
+        if source_name!=target_name {
+            return Err(format!("CHECKSUM_TYPE_PARITY_FAILED: {target_schema}.{table} column order differs"));
+        }
+        let source=declared.trim();
+        let compatible=if source.contains("INT") {
+            matches!(udt.as_str(),"int2"|"int4"|"int8")
+        } else if source.contains("CHAR") || source.contains("CLOB") || source.contains("TEXT") || source.is_empty() {
+            matches!(udt.as_str(),"text"|"varchar"|"bpchar")
+        } else if source.contains("REAL") || source.contains("FLOA") || source.contains("DOUB") {
+            udt=="float8"
+        } else if source.contains("BLOB") {
+            udt=="bytea"
+        } else if source.contains("BOOL") {
+            udt=="bool"
+        } else {
+            false
+        };
+        if !compatible {
+            return Err(format!("CHECKSUM_TYPE_NORMALIZATION_UNSUPPORTED: {target_schema}.{table}.{source_name} SQLite={declared:?} PostgreSQL={udt:?}"));
+        }
+    }
     let source_primary_key:Vec<String>=sqlx::query_scalar(
         "SELECT name FROM pragma_table_info(?) WHERE pk>0 ORDER BY pk"
     ).bind(table).fetch_all(sqlite_pool).await.map_err(|e|e.to_string())?;
