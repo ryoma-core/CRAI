@@ -3147,11 +3147,22 @@ pub(crate) async fn set_agent_execution_stage_in_writer_transaction(
 
 async fn set_execution_stage_fenced_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
+    postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
     run_id: String,
     stage: String,
     request_payload: Value,
 ) -> Result<(), String> {
+    let postgres_agent_writes = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    if postgres_agent_writes {
+        let pools = postgres.ok_or_else(|| "CRAI_POSTGRES_AGENT_WRITES is enabled but PostgreSQL pools are unavailable".to_owned())?;
+        let now=now_unix();
+        let budget=execution_stage_budget_seconds(&stage);
+        return crate::postgres::pg_set_agent_execution_stage(
+            &pools.agent,&project_id,&run_id,&stage,&request_payload,now,budget
+        ).await;
+    }
     let dispatch_id = request_payload
         .get("crai_task_dispatch_id")
         .and_then(Value::as_str)
@@ -7291,6 +7302,7 @@ async fn run_tool_followup_inner(
     .await?;
     set_execution_stage_fenced_queued(
         &state.agent_writer,
+        state.postgres.as_ref(),
         project_id.to_owned(),
         run_id.to_owned(),
         stage.to_owned(),
@@ -14589,6 +14601,7 @@ async fn execute_resumable_round(request: ExecuteResumableRoundRequest<'_>) -> R
     };
     set_execution_stage_fenced_queued(
         &state.agent_writer,
+        state.postgres.as_ref(),
         project_id.clone(),
         run_id.clone(),
         stage.to_owned(),
@@ -15173,6 +15186,7 @@ pub(crate) async fn resume_run_impl(
     }
     set_execution_stage_fenced_queued(
         &state.agent_writer,
+        state.postgres.as_ref(),
         project_id.clone(),
         run_id.clone(),
         "resume_recovery".to_owned(),

@@ -3467,6 +3467,47 @@ pub async fn pg_save_agent_execution_state(
 
 /// Atomically append an action checkpoint and advance its run/round projection.
 /// Advance a persisted Agent round after the action loop has completed.
+/// Set an Agent execution stage while fencing task-scoped runs against their lease.
+pub async fn pg_set_agent_execution_stage(
+    pool: &PgPool,
+    project_id: &str,
+    run_id: &str,
+    stage: &str,
+    request_payload: &serde_json::Value,
+    now_unix: i64,
+    stage_budget_seconds: i64,
+) -> Result<(), String> {
+    if stage.trim().is_empty() || stage.len()>128 || stage_budget_seconds<0 {
+        return Err("Invalid Agent execution stage".into());
+    }
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    pg_guard_agent_dispatch_lease_tx(&mut tx,project_id,run_id,request_payload,now_unix).await?;
+    sqlx::query(
+        r#"INSERT INTO agent.agent_run_execution_state
+           (run_id,project_id,plan_json,current_stage,current_round,current_action_index,
+            stage_budget_seconds,stage_started_at_unix,deadline_at_unix,updated_at_unix,revision)
+           SELECT id,project_id,$3,'resume_recovery',0,0,$4,$5,$6,$5,1
+           FROM agent.agent_runs WHERE id=$1 AND project_id=$2
+           ON CONFLICT(run_id) DO NOTHING"#
+    ).bind(run_id).bind(project_id).bind(serde_json::json!({}))
+     .bind(stage_budget_seconds).bind(now_unix).bind(now_unix.saturating_add(stage_budget_seconds))
+     .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    let updated=sqlx::query(
+        r#"UPDATE agent.agent_run_execution_state SET
+           current_stage=$3,
+           current_round=CASE WHEN $3='action_round_1' THEN 1 WHEN $3='action_round_2' THEN 2 ELSE current_round END,
+           current_action_index=CASE WHEN $3 IN ('action_round_1','action_round_2') THEN 0 ELSE current_action_index END,
+           stage_budget_seconds=CASE WHEN current_stage<>$3 THEN $4 ELSE stage_budget_seconds END,
+           stage_started_at_unix=CASE WHEN current_stage<>$3 THEN $5 ELSE stage_started_at_unix END,
+           deadline_at_unix=CASE WHEN current_stage<>$3 THEN $6 ELSE deadline_at_unix END,
+           updated_at_unix=$5,revision=revision+1 WHERE run_id=$1 AND project_id=$2"#
+    ).bind(run_id).bind(project_id).bind(stage).bind(stage_budget_seconds).bind(now_unix)
+     .bind(now_unix.saturating_add(stage_budget_seconds))
+     .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    if updated.rows_affected()!=1 { return Err("Agent Run or execution state is missing".into()); }
+    tx.commit().await.map_err(|e|e.to_string())
+}
+
 pub async fn pg_update_agent_round_progress(
     pool: &PgPool,
     project_id: &str,

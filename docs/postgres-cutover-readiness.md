@@ -630,3 +630,8 @@ The action checkpoint orchestration helper now honors `CRAI_POSTGRES_AGENT_WRITE
 ## Agent round-progress Worker routing
 
 Added `pg_update_agent_round_progress` and routed the Agent round-progress helper through it when `CRAI_POSTGRES_AGENT_WRITES` is enabled. The PostgreSQL transaction fences the operation against the current dispatch lease, updates the persisted round status, and advances execution-state round/index when the round remains in progress. Missing round/state rows or invalid indices fail the operation; the SQLite serialized writer remains the disabled-flag fallback. This complements action checkpoint persistence but does not yet migrate stage transitions, resume reads, role-state writes, cancellation, and finalization.
+
+
+## Agent execution-stage transition routing
+
+Added `pg_set_agent_execution_stage` and routed the stage-transition helper through PostgreSQL when `CRAI_POSTGRES_AGENT_WRITES` is enabled. Task-scoped transitions are fenced by the persisted dispatch lease through the shared PostgreSQL lease guard. The transaction initializes missing execution-state rows only for an existing project/run identity, then updates stage, round/index reset semantics, stage budget, start/deadline timestamps, and revision. The three Agent execution/resume call sites pass PostgreSQL pools; SQLite writer remains the disabled-flag path. This does not migrate the Agent read/resume data path: completed checkpoint discovery and execution-state reads still need PostgreSQL routing, and role-state/finalization/cancellation remain separate.
