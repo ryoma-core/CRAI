@@ -80,6 +80,7 @@ pub async fn connect_and_migrate_from_env(
         sqlx::query_as("SELECT COALESCE(MAX(version), 0)::BIGINT FROM _sqlx_migrations")
             .fetch_one(&migration_pool)
             .await?;
+    verify_postgres_foundation(&migration_pool, version).await?;
     migration_pool.close().await;
 
     let pools = PostgresPools {
@@ -102,6 +103,45 @@ pub async fn connect_and_migrate_from_env(
         );
     }
     Ok(Some(pools))
+}
+
+/// Verify the migrated PostgreSQL foundation before opening domain pools.
+/// This is a fail-closed startup contract check, not a SQLite cutover check.
+async fn verify_postgres_foundation(pool: &PgPool, migration_version: i64) -> Result<(), Box<dyn std::error::Error>> {
+    const REQUIRED_SCHEMAS: [&str; 6] = [
+        "user_domain", "agent", "runtime", "evidence", "knowledge", "telemetry",
+    ];
+    if migration_version < 14 {
+        return Err(format!("PostgreSQL migration version {migration_version} is below required version 14").into());
+    }
+    for schema in REQUIRED_SCHEMAS {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.schemata WHERE schema_name=$1)",
+        ).bind(schema).fetch_one(pool).await?;
+        if !exists {
+            return Err(format!("required PostgreSQL schema is missing: {schema}").into());
+        }
+    }
+    for (schema, table) in [
+        ("runtime", "sqlite_source_catalog"),
+        ("runtime", "sqlite_table_contract_reviews"),
+        ("runtime", "migration_table_runs"),
+        ("runtime", "sqlite_ddl_approvals"),
+    ] {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=$1 AND table_name=$2)",
+        ).bind(schema).bind(table).fetch_one(pool).await?;
+        if !exists {
+            return Err(format!("required PostgreSQL migration table is missing: {schema}.{table}").into());
+        }
+    }
+    let pending: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM _sqlx_migrations WHERE success=false",
+    ).fetch_one(pool).await?;
+    if pending != 0 {
+        return Err(format!("PostgreSQL has {pending} failed SQLx migration records").into());
+    }
+    Ok(())
 }
 
 /// Lossless SQLite runtime value representation used by the PostgreSQL importer.
