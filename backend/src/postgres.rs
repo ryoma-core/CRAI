@@ -419,15 +419,29 @@ pub async fn import_user_domain_from_sqlite(
         let rows = sqlx::query(
             "SELECT id,project_id,title,is_archived,created_at,updated_at
              FROM conversations ORDER BY rowid LIMIT 500 OFFSET ?",
-        ).bind(offset).fetch_all(&mut *source_tx).await.map_err(|error| error.to_string())?;
-        if rows.is_empty() { break; }
+        )
+        .bind(offset)
+        .fetch_all(&mut *source_tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        if rows.is_empty() {
+            break;
+        }
         for row in rows {
             let id: String = row.try_get("id").map_err(|error| error.to_string())?;
-            let project: Option<String> = row.try_get("project_id").map_err(|error| error.to_string())?;
+            let project: Option<String> = row
+                .try_get("project_id")
+                .map_err(|error| error.to_string())?;
             let title: String = row.try_get("title").map_err(|error| error.to_string())?;
-            let archived: i64 = row.try_get("is_archived").map_err(|error| error.to_string())?;
-            let created: String = row.try_get("created_at").map_err(|error| error.to_string())?;
-            let updated: String = row.try_get("updated_at").map_err(|error| error.to_string())?;
+            let archived: i64 = row
+                .try_get("is_archived")
+                .map_err(|error| error.to_string())?;
+            let created: String = row
+                .try_get("created_at")
+                .map_err(|error| error.to_string())?;
+            let updated: String = row
+                .try_get("updated_at")
+                .map_err(|error| error.to_string())?;
             let result = sqlx::query(
                 r#"INSERT INTO user_domain.conversations
                    (id,project_id,title,is_archived,created_at,updated_at)
@@ -436,9 +450,16 @@ pub async fn import_user_domain_from_sqlite(
                      is_archived=EXCLUDED.is_archived,updated_at=EXCLUDED.updated_at
                    WHERE user_domain.conversations.project_id
                      IS NOT DISTINCT FROM EXCLUDED.project_id"#,
-            ).bind(id).bind(project).bind(title).bind(archived != 0)
-             .bind(created).bind(updated).execute(&mut *tx).await
-             .map_err(|error| error.to_string())?;
+            )
+            .bind(id)
+            .bind(project)
+            .bind(title)
+            .bind(archived != 0)
+            .bind(created)
+            .bind(updated)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
             if result.rows_affected() == 0 {
                 return Err("USER_IMPORT_CONVERSATION_OWNERSHIP_CONFLICT".into());
             }
@@ -453,19 +474,37 @@ pub async fn import_user_domain_from_sqlite(
             "SELECT id,conversation_id,role,content,evidence_envelope_json,created_at,
                     ROW_NUMBER() OVER (PARTITION BY conversation_id ORDER BY rowid) AS sequence_no
              FROM messages ORDER BY rowid LIMIT 500 OFFSET ?",
-        ).bind(offset).fetch_all(&mut *source_tx).await.map_err(|error| error.to_string())?;
-        if rows.is_empty() { break; }
+        )
+        .bind(offset)
+        .fetch_all(&mut *source_tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        if rows.is_empty() {
+            break;
+        }
         for row in rows {
             let id: String = row.try_get("id").map_err(|error| error.to_string())?;
-            let conversation: String = row.try_get("conversation_id").map_err(|error| error.to_string())?;
+            let conversation: String = row
+                .try_get("conversation_id")
+                .map_err(|error| error.to_string())?;
             let role: String = row.try_get("role").map_err(|error| error.to_string())?;
             let content: String = row.try_get("content").map_err(|error| error.to_string())?;
-            let raw: Option<String> = row.try_get("evidence_envelope_json").map_err(|error| error.to_string())?;
-            let envelope = raw.map(|value| serde_json::from_str::<serde_json::Value>(&value)
-                .map_err(|error| format!("invalid Evidence Envelope for message {id}: {error}")))
+            let raw: Option<String> = row
+                .try_get("evidence_envelope_json")
+                .map_err(|error| error.to_string())?;
+            let envelope = raw
+                .map(|value| {
+                    serde_json::from_str::<serde_json::Value>(&value).map_err(|error| {
+                        format!("invalid Evidence Envelope for message {id}: {error}")
+                    })
+                })
                 .transpose()?;
-            let created: String = row.try_get("created_at").map_err(|error| error.to_string())?;
-            let sequence_no: i64 = row.try_get("sequence_no").map_err(|error| error.to_string())?;
+            let created: String = row
+                .try_get("created_at")
+                .map_err(|error| error.to_string())?;
+            let sequence_no: i64 = row
+                .try_get("sequence_no")
+                .map_err(|error| error.to_string())?;
             let result = sqlx::query(
                 r#"INSERT INTO user_domain.messages
                    (id,conversation_id,role,content,evidence_envelope_json,created_at,sequence_no)
@@ -489,15 +528,29 @@ pub async fn import_user_domain_from_sqlite(
         let rows = sqlx::query(
             "SELECT id,message_id,filename,file_path,mime_type,created_at
              FROM attachments ORDER BY rowid LIMIT 500 OFFSET ?",
-        ).bind(offset).fetch_all(&mut *source_tx).await.map_err(|error| error.to_string())?;
-        if rows.is_empty() { break; }
+        )
+        .bind(offset)
+        .fetch_all(&mut *source_tx)
+        .await
+        .map_err(|error| error.to_string())?;
+        if rows.is_empty() {
+            break;
+        }
         for row in rows {
             let id: String = row.try_get("id").map_err(|error| error.to_string())?;
-            let message: String = row.try_get("message_id").map_err(|error| error.to_string())?;
+            let message: String = row
+                .try_get("message_id")
+                .map_err(|error| error.to_string())?;
             let filename: String = row.try_get("filename").map_err(|error| error.to_string())?;
-            let file_path: String = row.try_get("file_path").map_err(|error| error.to_string())?;
-            let mime: Option<String> = row.try_get("mime_type").map_err(|error| error.to_string())?;
-            let created: String = row.try_get("created_at").map_err(|error| error.to_string())?;
+            let file_path: String = row
+                .try_get("file_path")
+                .map_err(|error| error.to_string())?;
+            let mime: Option<String> = row
+                .try_get("mime_type")
+                .map_err(|error| error.to_string())?;
+            let created: String = row
+                .try_get("created_at")
+                .map_err(|error| error.to_string())?;
             let result = sqlx::query(
                 r#"INSERT INTO user_domain.attachments
                    (id,message_id,filename,file_path,mime_type,created_at)
@@ -505,8 +558,16 @@ pub async fn import_user_domain_from_sqlite(
                    ON CONFLICT (id) DO UPDATE SET filename=EXCLUDED.filename,
                      file_path=EXCLUDED.file_path,mime_type=EXCLUDED.mime_type
                    WHERE user_domain.attachments.message_id=EXCLUDED.message_id"#,
-            ).bind(id).bind(message).bind(filename).bind(file_path).bind(mime)
-             .bind(created).execute(&mut *tx).await.map_err(|error| error.to_string())?;
+            )
+            .bind(id)
+            .bind(message)
+            .bind(filename)
+            .bind(file_path)
+            .bind(mime)
+            .bind(created)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| error.to_string())?;
             if result.rows_affected() == 0 {
                 return Err("USER_IMPORT_ATTACHMENT_OWNERSHIP_CONFLICT".into());
             }
@@ -516,7 +577,10 @@ pub async fn import_user_domain_from_sqlite(
     }
 
     tx.commit().await.map_err(|error| error.to_string())?;
-    source_tx.commit().await.map_err(|error| error.to_string())?;
+    source_tx
+        .commit()
+        .await
+        .map_err(|error| error.to_string())?;
     Ok(counts)
 }
 
@@ -571,7 +635,7 @@ pub async fn pg_save_conversation(
         .await
         .map_err(|error| error.to_string())?;
     let sequence_base: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(MAX(sequence_no),0) FROM user_domain.messages WHERE conversation_id=$1"
+        "SELECT COALESCE(MAX(sequence_no),0) FROM user_domain.messages WHERE conversation_id=$1",
     )
     .bind(&conversation.id)
     .fetch_one(&mut *tx)
@@ -579,7 +643,9 @@ pub async fn pg_save_conversation(
     .map_err(|error| error.to_string())?;
     for (index, message) in messages.iter().enumerate() {
         let sequence_no = sequence_base
-            .checked_add(i64::try_from(index + 1).map_err(|_| "MESSAGE_SEQUENCE_OVERFLOW".to_owned())?)
+            .checked_add(
+                i64::try_from(index + 1).map_err(|_| "MESSAGE_SEQUENCE_OVERFLOW".to_owned())?,
+            )
             .ok_or_else(|| "MESSAGE_SEQUENCE_OVERFLOW".to_owned())?;
         let write = sqlx::query(
             r#"INSERT INTO user_domain.messages
