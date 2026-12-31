@@ -690,3 +690,8 @@ With `CRAI_POSTGRES_AGENT_WRITES=1`, the Agent Run detail endpoint reads the run
 ## Knowledge extraction and version-diff read routing
 
 The structured-knowledge endpoint now reads its extracted-text artifact and source-version digest from PostgreSQL when `CRAI_POSTGRES_KNOWLEDGE_WRITES=1`, matching the existing PostgreSQL structured-artifact/claim write path. The source-version diff endpoint also selects its two latest extracted artifacts from PostgreSQL, ordered by acquisition timestamp and stable version ID. SQLite remains the default when the Knowledge routing flag is disabled. Model execution and evidence-quote validation are unchanged; this change only aligns the input read store with the selected PostgreSQL write store.
+
+
+## Knowledge artifact evaluation routing
+
+The acquisition evaluation endpoint now reads extracted artifacts and persists evaluation reports in `knowledge.acquisition_evaluations` when `CRAI_POSTGRES_KNOWLEDGE_WRITES=1`. The report is parsed to JSONB before insertion and remains keyed by its generated evaluation ID. The SQLite read/write path remains active when the flag is disabled. This closes another Knowledge read/write split for evaluation, but claim review and the remaining evidence-validation lifecycle still need equivalent PostgreSQL routing.

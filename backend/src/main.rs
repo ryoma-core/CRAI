@@ -4801,21 +4801,22 @@ async fn evaluate_knowledge_artifact(
     Json(request): Json<KnowledgeAcquisitionEvaluationRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    let content: String = sqlx::query_scalar(
-        "SELECT content FROM knowledge_artifacts
-         WHERE id = ? AND artifact_type = 'extracted_text'",
-    )
-    .bind(&artifact_id)
-    .fetch_optional(&state.agent_db)
-    .await
-    .map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Evaluation artifact lookup failed", "details": error.to_string() })),
-    ))?
-    .ok_or_else(|| (
-        StatusCode::NOT_FOUND,
-        Json(json!({ "error": "Extracted artifact was not found" })),
-    ))?;
+    let postgres_knowledge=std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v|
+        matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let content:String=if postgres_knowledge {
+        let pool=&state.postgres.as_ref().ok_or_else(||(
+            StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+        ))?.knowledge;
+        sqlx::query_scalar("SELECT content FROM knowledge.artifacts WHERE id=$1 AND artifact_type='extracted_text'")
+            .bind(&artifact_id).fetch_optional(pool).await.map_err(|e|(
+                StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Evaluation artifact lookup failed","details":e.to_string()}))
+            ))?.ok_or_else(||(StatusCode::NOT_FOUND,Json(json!({"error":"Extracted artifact was not found"}))))?
+    } else {
+        sqlx::query_scalar("SELECT content FROM knowledge_artifacts WHERE id=? AND artifact_type='extracted_text'")
+            .bind(&artifact_id).fetch_optional(&state.agent_db).await.map_err(|e|(
+                StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Evaluation artifact lookup failed","details":e.to_string()}))
+            ))?.ok_or_else(||(StatusCode::NOT_FOUND,Json(json!({"error":"Extracted artifact was not found"}))))?
+    };
     let artifact: Value = serde_json::from_str(&content).map_err(|error| (
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({ "error": "Stored extracted artifact is invalid", "details": error.to_string() })),
@@ -4828,21 +4829,33 @@ async fn evaluate_knowledge_artifact(
     ))?;
     let evaluation_id = Uuid::new_v4().to_string();
     let now = unix_timestamp()?;
-    state.agent_writer.execute(
-        "knowledge.save_artifact_evaluation",
-        vec![sqlite_writer::WriteStatement::new(
-            "INSERT INTO knowledge_acquisition_evaluations (id, artifact_id, report_json, created_at_unix) VALUES (?, ?, ?, ?)",
-            vec![
-                sqlite_writer::SqliteValue::Text(evaluation_id.clone()),
-                sqlite_writer::SqliteValue::Text(artifact_id.clone()),
-                sqlite_writer::SqliteValue::Text(report_json.clone()),
-                sqlite_writer::SqliteValue::Integer(now),
-            ],
-        )],
-    ).await.map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Evaluation report could not be saved", "details": error })),
-    ))?;
+    if postgres_knowledge {
+        let pool=&state.postgres.as_ref().ok_or_else(||(
+            StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+        ))?.knowledge;
+        let report_value:Value=serde_json::from_str(&report_json).map_err(|e|(
+            StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Evaluation report JSON is invalid","details":e.to_string()}))
+        ))?;
+        sqlx::query("INSERT INTO knowledge.acquisition_evaluations(id,artifact_id,report_json,created_at_unix) VALUES($1,$2,$3,$4)")
+            .bind(&evaluation_id).bind(&artifact_id).bind(report_value).bind(now).execute(pool).await
+            .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Evaluation report could not be saved","details":e.to_string()}))))?;
+    } else {
+        state.agent_writer.execute(
+            "knowledge.save_artifact_evaluation",
+            vec![sqlite_writer::WriteStatement::new(
+                "INSERT INTO knowledge_acquisition_evaluations (id, artifact_id, report_json, created_at_unix) VALUES (?, ?, ?, ?)",
+                vec![
+                    sqlite_writer::SqliteValue::Text(evaluation_id.clone()),
+                    sqlite_writer::SqliteValue::Text(artifact_id.clone()),
+                    sqlite_writer::SqliteValue::Text(report_json.clone()),
+                    sqlite_writer::SqliteValue::Integer(now),
+                ],
+            )],
+        ).await.map_err(|error| (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": "Evaluation report could not be saved", "details": error })),
+        ))?;
+    }
     Ok(Json(json!({
         "evaluation_id": evaluation_id,
         "artifact_id": artifact_id,
