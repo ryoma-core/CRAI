@@ -16002,6 +16002,41 @@ pub async fn list_runs(
     Path(project_id): Path<String>,
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?.agent;
+        let rows=sqlx::query(
+            r#"SELECT r.id,r.parent_execution_id,r.status,r.request_text,r.started_at_unix,r.updated_at_unix,r.finished_at_unix,
+               (SELECT COUNT(*) FROM agent.agent_run_checkpoints c WHERE c.run_id=r.id AND c.project_id=r.project_id) AS checkpoint_count,
+               (SELECT COUNT(*) FROM agent.agent_run_rounds rr WHERE rr.run_id=r.id AND rr.project_id=r.project_id) AS round_count,
+               (r.request_payload_json <> '{}'::jsonb) AS resume_available,
+               r.repair_attempted,r.cancel_requested_at_unix,
+               (SELECT current_stage FROM agent.agent_run_execution_state e WHERE e.run_id=r.id AND e.project_id=r.project_id) AS execution_stage,
+               (SELECT current_round FROM agent.agent_run_execution_state e WHERE e.run_id=r.id AND e.project_id=r.project_id) AS execution_round,
+               (SELECT current_action_index FROM agent.agent_run_execution_state e WHERE e.run_id=r.id AND e.project_id=r.project_id) AS execution_action_index,
+               (SELECT COUNT(*) FROM agent.agent_run_repair_attempts ra WHERE ra.run_id=r.id AND ra.project_id=r.project_id) AS repair_attempt_count
+               FROM agent.agent_runs r WHERE r.project_id=$1 ORDER BY r.started_at_unix DESC,r.id DESC LIMIT 50"#
+        ).bind(&project_id).fetch_all(pool).await
+          .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let items:Vec<Value>=rows.into_iter().map(|row|json!({
+            "run_id":row.get::<String,_>("id"),
+            "parent_execution_id":row.get::<Option<String>,_>("parent_execution_id"),
+            "status":row.get::<String,_>("status"),
+            "request":row.get::<String,_>("request_text"),
+            "started_at_unix":row.get::<i64,_>("started_at_unix"),
+            "updated_at_unix":row.get::<i64,_>("updated_at_unix"),
+            "finished_at_unix":row.get::<Option<i64>,_>("finished_at_unix"),
+            "checkpoint_count":row.get::<i64,_>("checkpoint_count"),
+            "round_count":row.get::<i64,_>("round_count"),
+            "resume_available":row.get::<bool,_>("resume_available"),
+            "repair_attempted":row.get::<bool,_>("repair_attempted"),
+            "repair_attempt_count":row.get::<i64,_>("repair_attempt_count"),
+            "cancel_requested":row.get::<Option<i64>,_>("cancel_requested_at_unix").is_some(),
+            "execution_stage":row.get::<Option<String>,_>("execution_stage"),
+            "execution_round":row.get::<Option<i64>,_>("execution_round"),
+            "execution_action_index":row.get::<Option<i64>,_>("execution_action_index")
+        })).collect();
+        return Ok(Json(json!({"items":items})));
+    }
     let rows = sqlx::query("SELECT r.id,r.parent_execution_id,r.status,r.request_text,r.started_at_unix,r.updated_at_unix,r.finished_at_unix,(SELECT COUNT(*) FROM agent_run_checkpoints c WHERE c.run_id=r.id) AS checkpoint_count,(SELECT COUNT(*) FROM agent_run_rounds rr WHERE rr.run_id=r.id) AS round_count,(r.request_payload_json != '{}') AS resume_available,r.repair_attempted,r.cancel_requested_at_unix,(SELECT current_stage FROM agent_run_execution_state e WHERE e.run_id=r.id AND e.project_id=r.project_id) AS execution_stage,(SELECT current_round FROM agent_run_execution_state e WHERE e.run_id=r.id AND e.project_id=r.project_id) AS execution_round,(SELECT current_action_index FROM agent_run_execution_state e WHERE e.run_id=r.id AND e.project_id=r.project_id) AS execution_action_index,(SELECT COUNT(*) FROM agent_run_repair_attempts ra WHERE ra.run_id=r.id AND ra.project_id=r.project_id) AS repair_attempt_count FROM agent_runs r WHERE r.project_id=? ORDER BY r.started_at_unix DESC,r.id DESC LIMIT 50")
         .bind(&project_id).fetch_all(&state.agent_db).await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;

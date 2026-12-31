@@ -670,3 +670,8 @@ Run-level Agent role-state writes now use `pg_save_agent_role_state` when `CRAI_
 ## Agent specialist context read routing
 
 With `CRAI_POSTGRES_AGENT_WRITES=1`, same-run specialist context now reads run-level role states from `agent.agent_run_role_states` and task-scoped role states from `agent.agent_task_role_states`. The existing exclusion rules for the current role/stage/cycle and Reviewer/Tester peer isolation are retained, with bounded deterministic retrieval. The SQLite path remains the default when PostgreSQL Agent routing is disabled. Shared task workspace context is not yet included in this PostgreSQL-only branch; that context still needs a PostgreSQL project-task read path before claiming full role-context parity.
+
+
+## Agent Run list HTTP routing
+
+`list_runs` now reads Agent Runs, checkpoint/round counts, resume availability, repair-attempt count, cancellation state, and execution progress from the PostgreSQL Agent schema when `CRAI_POSTGRES_AGENT_WRITES=1`. It fails closed with 503 if the selected PostgreSQL pool is unavailable. The SQLite query remains the default when the flag is unset. Run detail and several auxiliary Agent read paths still need equivalent routing; this is not full Agent HTTP parity.
