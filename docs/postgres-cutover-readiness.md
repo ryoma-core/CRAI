@@ -127,3 +127,20 @@ It is read-only and fails closed on a count mismatch or missing source identity.
 this identity gate. This is an identity/count gate, not a full content checksum:
 field-level digests, concurrent-write freeze, and a final delta pass remain
 required before any handler cutover.
+
+
+## Domain cutover control plane (migration 0019)
+
+Migration 0019 adds a persistent per-domain migration state ledger, an idempotent
+domain outbox with bounded retry/dead-letter fields, consumer delivery receipts,
+and an append-only cutover audit. It creates the Agent, Runtime, Knowledge, and
+Telemetry schemas explicitly. This is control-plane infrastructure only: it
+does not create the complete native domain table set, redirect HTTP handlers,
+or approve a cutover. Application writes remain on SQLite until each domain has
+a complete repository implementation, content-level parity, replay verification,
+and an operator-approved rollback window.
+
+Cross-database atomicity is not claimed. An outbox event must be committed in
+the same database transaction as its owning aggregate; consumers must use the
+unique idempotency key and delivery receipt to make retries safe. Existing
+SQLite writes are not automatically dual-written by this migration.
