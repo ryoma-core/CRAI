@@ -965,7 +965,7 @@ pub struct AppState {
     pub(crate) secondary_embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     pub(crate) retriever_registry: retriever_registry::GenerationRetrieverRegistry,
     /// Optional PostgreSQL pool used during the staged transactional-store migration.
-    pub(crate) postgres_db: Option<sqlx::PgPool>,
+    pub(crate) postgres: Option<postgres::PostgresPools>,
     pub user_db: sqlx::SqlitePool,
     pub agent_db: sqlx::SqlitePool,
     pub(crate) user_writer: sqlite_writer::SqliteWriteQueue,
@@ -1562,7 +1562,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         embedding_provider,
         secondary_embedding_provider,
         retriever_registry: retriever_registry::GenerationRetrieverRegistry::new(),
-        postgres_db: postgres_pool,
+        postgres: postgres_pool,
         user_db: databases.user,
         agent_db: databases.agent,
         user_writer,
