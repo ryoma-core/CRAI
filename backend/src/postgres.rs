@@ -119,9 +119,9 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    if migration_version < 27 {
+    if migration_version < 28 {
         return Err(format!(
-            "PostgreSQL migration version {migration_version} is below required version 27"
+            "PostgreSQL migration version {migration_version} is below required version 28"
         )
         .into());
     }
@@ -1488,6 +1488,64 @@ pub async fn pg_create_knowledge_artifact(pool:&PgPool,a:&PgKnowledgeArtifact)->
  if !digest.eq_ignore_ascii_case(&a.content_sha256){return Err("Knowledge artifact content SHA-256 does not match supplied digest".into());}
  let r=sqlx::query("INSERT INTO knowledge.artifacts(id,source_version_id,artifact_type,format,content,content_sha256,created_at_unix) VALUES($1,$2,$3,$4,$5,lower($6),$7) ON CONFLICT(source_version_id,artifact_type,content_sha256) DO NOTHING")
  .bind(&a.id).bind(&a.source_version_id).bind(&a.artifact_type).bind(&a.format).bind(&a.content).bind(&a.content_sha256).bind(a.created_at_unix).execute(pool).await.map_err(|e|e.to_string())?;Ok(r.rows_affected()==1)
+}
+#[derive(Debug,Clone)]
+pub struct PgNativeRuntimeTelemetry {
+ pub id:String,pub project_id:String,pub runtime_instance_id:String,pub model_fingerprint:String,
+ pub process_id:i64,pub observed_at_unix_ms:i64,pub kv_capacity_bytes:Option<i64>,pub kv_used_bytes:Option<i64>,
+ pub kv_occupied_cells:Option<i64>,pub kv_total_cells:Option<i64>,pub kv_type_k:Option<String>,pub kv_type_v:Option<String>,
+ pub moe_cache_capacity_bytes:Option<i64>,pub moe_cache_resident_bytes:Option<i64>,pub moe_cache_hits:Option<i64>,
+ pub moe_cache_misses:Option<i64>,pub moe_cache_evictions:Option<i64>,pub moe_cpu_fallbacks:Option<i64>,
+ pub moe_transfer_bytes:Option<i64>,pub moe_transfer_duration_us:Option<i64>,pub moe_prefetch_hits:Option<i64>,
+ pub moe_prefetch_misses:Option<i64>,pub created_at_unix:i64,
+}
+#[derive(Debug,Clone)]
+pub struct PgNativeMoeLayerTelemetry {
+ pub layer_index:i64,pub expert_count:i64,pub resident_expert_count:i64,pub invocation_count:i64,
+ pub cache_hit_count:i64,pub cache_miss_count:i64,pub eviction_count:i64,pub transfer_bytes:i64,
+ pub transfer_duration_us:i64,pub cpu_fallback_count:i64,
+}
+pub async fn pg_record_native_runtime_telemetry(
+ pool:&PgPool,t:&PgNativeRuntimeTelemetry,layers:&[PgNativeMoeLayerTelemetry],
+)->Result<bool,String>{
+ if t.process_id<=0||t.observed_at_unix_ms<=0||layers.len()>256
+  ||t.kv_used_bytes.zip(t.kv_capacity_bytes).is_some_and(|(u,c)|u<0||c<0||u>c)
+  ||t.kv_occupied_cells.zip(t.kv_total_cells).is_some_and(|(u,c)|u<0||c<0||u>c)
+  ||t.moe_cache_resident_bytes.zip(t.moe_cache_capacity_bytes).is_some_and(|(u,c)|u<0||c<0||u>c)
+  ||[t.moe_cache_hits,t.moe_cache_misses,t.moe_cache_evictions,t.moe_cpu_fallbacks,t.moe_transfer_bytes,t.moe_transfer_duration_us,t.moe_prefetch_hits,t.moe_prefetch_misses].iter().flatten().any(|v|*v<0){
+  return Err("Invalid native Runtime telemetry values".into());
+ }
+ let mut seen=std::collections::HashSet::new();
+ if layers.iter().any(|l|l.layer_index<0||l.expert_count<0||l.resident_expert_count<0||l.resident_expert_count>l.expert_count||[l.invocation_count,l.cache_hit_count,l.cache_miss_count,l.eviction_count,l.transfer_bytes,l.transfer_duration_us,l.cpu_fallback_count].iter().any(|v|*v<0)||!seen.insert(l.layer_index)){
+  return Err("Invalid or duplicate MoE layer telemetry".into());
+ }
+ let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+ let r=sqlx::query(
+  r#"INSERT INTO telemetry.native_runtime_telemetry
+  (id,project_id,runtime_instance_id,model_fingerprint,process_id,observed_at_unix_ms,
+   kv_capacity_bytes,kv_used_bytes,kv_occupied_cells,kv_total_cells,kv_type_k,kv_type_v,
+   moe_cache_capacity_bytes,moe_cache_resident_bytes,moe_cache_hits,moe_cache_misses,
+   moe_cache_evictions,moe_cpu_fallbacks,moe_transfer_bytes,moe_transfer_duration_us,
+   moe_prefetch_hits,moe_prefetch_misses,layer_count,created_at_unix)
+  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
+  ON CONFLICT(project_id,runtime_instance_id,observed_at_unix_ms) DO NOTHING"#
+ ).bind(&t.id).bind(&t.project_id).bind(&t.runtime_instance_id).bind(&t.model_fingerprint)
+  .bind(t.process_id).bind(t.observed_at_unix_ms).bind(t.kv_capacity_bytes).bind(t.kv_used_bytes)
+  .bind(t.kv_occupied_cells).bind(t.kv_total_cells).bind(&t.kv_type_k).bind(&t.kv_type_v)
+  .bind(t.moe_cache_capacity_bytes).bind(t.moe_cache_resident_bytes).bind(t.moe_cache_hits)
+  .bind(t.moe_cache_misses).bind(t.moe_cache_evictions).bind(t.moe_cpu_fallbacks)
+  .bind(t.moe_transfer_bytes).bind(t.moe_transfer_duration_us).bind(t.moe_prefetch_hits)
+  .bind(t.moe_prefetch_misses).bind(layers.len() as i64).bind(t.created_at_unix)
+  .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+ if r.rows_affected()==0 {tx.commit().await.map_err(|e|e.to_string())?;return Ok(false);}
+ for l in layers {
+  sqlx::query("INSERT INTO telemetry.native_moe_layer_telemetry(telemetry_id,layer_index,expert_count,resident_expert_count,invocation_count,cache_hit_count,cache_miss_count,eviction_count,transfer_bytes,transfer_duration_us,cpu_fallback_count) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
+   .bind(&t.id).bind(l.layer_index).bind(l.expert_count).bind(l.resident_expert_count)
+   .bind(l.invocation_count).bind(l.cache_hit_count).bind(l.cache_miss_count).bind(l.eviction_count)
+   .bind(l.transfer_bytes).bind(l.transfer_duration_us).bind(l.cpu_fallback_count)
+   .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+ }
+ tx.commit().await.map_err(|e|e.to_string())?;Ok(true)
 }
 /// Durable Agent execution identity and lifecycle state.
 #[derive(Debug, Clone, PartialEq)]

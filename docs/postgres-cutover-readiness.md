@@ -336,3 +336,16 @@ Archive payloads remain external files; this migration stores their relative
 locators and metadata only. Knowledge acquisition workers, search/index
 projection, filesystem archive lifecycle, claim-review orchestration, and
 SQLite-to-PostgreSQL import are not switched by this change.
+
+
+## Native Runtime / MoE telemetry repository (migration 0028)
+
+Migration 0028 adds telemetry-native runtime snapshots and per-layer MoE
+counters. The repository validates process/time values, KV and cache capacity
+bounds, non-negative counters, layer index uniqueness, and resident-expert
+bounds. A snapshot and all layer rows are persisted in one transaction;
+duplicate project/runtime/timestamp snapshots are treated as idempotent replays.
+
+The HTTP telemetry endpoint and existing SQLite writer remain authoritative.
+This PostgreSQL repository is not yet connected to the endpoint or RuntimeCore
+telemetry publisher, and retention/partitioning policy remains to be defined.
