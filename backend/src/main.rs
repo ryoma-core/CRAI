@@ -450,11 +450,16 @@ async fn runtime_core_chat_stream_response(
                             if content.trim().is_empty() {
                                 break;
                             }
-                            sink.accumulated_content.push_str(content);
                             let chunk = json!({"choices":[{"index":0,"delta":{"content":content},"finish_reason":null}]});
-                            let _ = sink
-                                .sender
-                                .try_send(Ok(bytes::Bytes::from(format!("data: {}\n\n", chunk))));
+                            let encoded = bytes::Bytes::from(format!("data: {}\n\n", chunk));
+                            let delivered = tokio::select! {
+                                _ = sink.sender.closed() => false,
+                                result = sink.sender.send(Ok(encoded)) => result.is_ok(),
+                            };
+                            if !delivered {
+                                break;
+                            }
+                            sink.accumulated_content.push_str(content);
                             sink.finish_reason = body
                                 .pointer("/choices/0/finish_reason")
                                 .and_then(Value::as_str)
@@ -472,12 +477,17 @@ async fn runtime_core_chat_stream_response(
                     .unwrap_or_else(|| "stop".to_owned());
                 let terminal =
                     json!({"choices":[{"index":0,"delta":{},"finish_reason":terminal_reason}]});
-                let _ = sink
-                    .sender
-                    .try_send(Ok(bytes::Bytes::from(format!("data: {}\n\n", terminal))));
-                let _ = sink
-                    .sender
-                    .try_send(Ok(bytes::Bytes::from("data: [DONE]\n\n")));
+                let terminal = bytes::Bytes::from(format!("data: {}\n\n", terminal));
+                let _ = tokio::select! {
+                    _ = sink.sender.closed() => Err(()),
+                    result = sink.sender.send(Ok(terminal)) => result.map_err(|_| ()),
+                };
+                if !sink.sender.is_closed() {
+                    let _ = tokio::select! {
+                        _ = sink.sender.closed() => Err(()),
+                        result = sink.sender.send(Ok(bytes::Bytes::from("data: [DONE]\n\n"))) => result.map_err(|_| ()),
+                    };
+                }
             }
             Ok(None) => {
                 let payload = json!({"error":{"message":"RuntimeCore did not execute the submitted streaming ticket","type":"runtime_error"}});
