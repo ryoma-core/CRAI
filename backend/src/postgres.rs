@@ -1107,6 +1107,42 @@ pub async fn pg_create_agent_evidence_attestation(
 /// epoch is issued. The partial unique index is the final concurrency guard.
 /// Request cancellation without replaying or mutating Agent execution checkpoints.
 /// The run flag and active dispatch fencing are committed with the outbox event.
+/// Recover stale PostgreSQL Agent runs without replaying checkpoints or actions.
+/// Each selected run, its dispatch fencing, and its recovery event are committed atomically.
+pub async fn pg_recover_stale_agent_runs(
+ pool:&PgPool,project_id:&str,stale_before_unix:i64,now_unix:i64,limit:i64
+)->Result<u64,String>{
+ if project_id.trim().is_empty()||stale_before_unix>now_unix||limit<=0{
+  return Err("Invalid Agent stale-recovery bounds".into());
+ }
+ let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+ let rows=sqlx::query(
+  "SELECT id FROM agent.agent_runs WHERE project_id=$1 AND status='running' AND updated_at_unix<=$2 AND cancel_requested_at_unix IS NULL ORDER BY updated_at_unix,id FOR UPDATE SKIP LOCKED LIMIT $3"
+ ).bind(project_id).bind(stale_before_unix).bind(limit.clamp(1,500))
+  .fetch_all(&mut *tx).await.map_err(|e|e.to_string())?;
+ use sqlx::Row;
+ let mut recovered=0_u64;
+ for row in rows{
+  let run_id:String=row.try_get("id").map_err(|e|e.to_string())?;
+  let updated=sqlx::query(
+   "UPDATE agent.agent_runs SET status='failed',error_text='Recovered stale execution; checkpoint replay requires explicit resume',updated_at_unix=$3,finished_at_unix=$3 WHERE id=$1 AND project_id=$2 AND status='running'"
+  ).bind(&run_id).bind(project_id).bind(now_unix).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+  if updated.rows_affected()!=1{continue;}
+  sqlx::query(
+   "UPDATE agent.agent_task_dispatches SET status='expired',updated_at_unix=$3,lease_expires_at_unix=$3 WHERE agent_run_id=$1 AND project_id=$2 AND status IN ('claimed','running')"
+  ).bind(&run_id).bind(project_id).bind(now_unix).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+  let payload=serde_json::json!({"run_id":run_id,"project_id":project_id,"recovered_at_unix":now_unix,"checkpoint_replay":false});
+  sqlx::query(
+   "INSERT INTO runtime.domain_outbox(event_id,domain,aggregate_type,aggregate_id,event_type,idempotency_key,source_revision,payload,occurred_at,available_at) VALUES($1,'agent','agent_run',$2,'agent.run.stale_recovered',$3,$4,$5,to_timestamp($4),to_timestamp($4)) ON CONFLICT(idempotency_key) DO NOTHING"
+  ).bind(uuid::Uuid::new_v4().to_string()).bind(&run_id)
+   .bind(format!("agent.run.stale_recovered:{run_id}:{now_unix}")).bind(now_unix).bind(payload)
+   .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+  recovered+=1;
+ }
+ tx.commit().await.map_err(|e|e.to_string())?;
+ Ok(recovered)
+}
+
 pub async fn pg_request_agent_run_cancel(
     pool:&PgPool,project_id:&str,run_id:&str,now_unix:i64
 )->Result<(bool,String,Option<i64>),String>{

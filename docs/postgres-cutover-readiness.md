@@ -438,3 +438,8 @@ Knowledge acquisition now emits `knowledge.source_acquired` only when a new sour
 ## Agent cancellation persistence primitive
 
 Migration `0030_agent_cancel_fence.sql` adds a durable cancellation-request timestamp to PostgreSQL Agent runs. `pg_request_agent_run_cancel` locks the run row, rejects non-running runs, records the request, fences active task dispatches, and writes an idempotent `agent.run.cancel_requested` event in one transaction. This is a repository primitive only: the Agent execution loop still reads SQLite cancellation state, so the HTTP cancellation route must not select this PostgreSQL path until worker polling, resume/recovery, and parity are switched together. The migration is not applied to any live database by this change.
+
+
+## PostgreSQL Agent stale-run recovery primitive
+
+Migration `0031_agent_stale_recovery_index.sql` adds a partial index for bounded stale-run scans. `pg_recover_stale_agent_runs` selects stale running rows using `FOR UPDATE SKIP LOCKED`, marks each run failed without replaying actions/checkpoints, expires its active dispatch leases, and emits an idempotent `agent.run.stale_recovered` event in the same transaction. This primitive is not yet wired to the HTTP recovery route or the execution worker. The current worker and resume path still use SQLite state; switching only the route would create split-brain recovery semantics and is intentionally not enabled.
