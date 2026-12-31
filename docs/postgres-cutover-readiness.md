@@ -816,3 +816,12 @@ This is a per-process, per-queue primitive. It is not yet wired to `pg_freeze_do
 Added `SqliteDomainWriteFreeze`, a coordinator over the User and Agent `SqliteWriteQueue` instances, plus a serializable `SqliteDomainFreezeReport`. It closes both admission gates before draining either queue, then drains/checkpoints both queues under one overall timeout budget. If either drain fails, the coordinator does not reopen either queue; this is intentionally fail-closed. `resume_for_rollback` reopens both queues and re-freezes User if Agent resume fails, avoiding a split admission state. The coordinator reports each queue's acceptance state and WAL checkpoint counters.
 
 The coordinator is a reusable primitive and is not yet wired into a privileged operational endpoint or distributed backend-instance barrier. `lock_transaction()` and direct SQLx transactions can still bypass the queue admission gate, so this must not be described as a global SQLite freeze. Full freeze still requires routing every direct write through a shared gate or adding transaction-level enforcement, plus cross-instance coordination and PostgreSQL cutover-state orchestration.
+
+
+## Agent project-root read routing
+
+`agent_execution::project_root` now reads the registered project root from `agent.projects` when `CRAI_POSTGRES_AGENT_WRITES` is enabled, and does not fall back to SQLite if the PostgreSQL pool or lookup is unavailable. The legacy SQLite query remains only when the Agent PostgreSQL routing flag is disabled. This is a small, explicit Agent worker read-path migration; it does not complete Agent Worker conversion because semantic scan, asset-job, task, and other Agent reads/writes still contain SQLite call sites. The flag is currently a staged routing switch, not a global PostgreSQL-only mode.
+
+## Target storage architecture clarification
+
+The intended end state is PostgreSQL as the only transactional database. SQLite freeze/drain code exists solely as a one-time migration barrier: freeze source writes, drain admitted writes, perform final import/checksum, then cut traffic over. It is not an intended permanent runtime dependency. SQLite crates, pools, writer queues, and fallback branches must only be removed after all domain handlers/workers and startup initialization have been moved to PostgreSQL and the final parity/rollback gates are satisfied. Removing them earlier would silently break still-unmigrated subsystems or risk data loss.

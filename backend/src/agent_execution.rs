@@ -4534,14 +4534,28 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
 }
 
 async fn project_root(state: Arc<AppState>, project_id: String) -> Result<PathBuf, String> {
-    let agent_db = state.agent_db.clone();
-    let row = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
-        .bind(project_id.to_owned())
-        .fetch_optional(&agent_db)
-        .await
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| "Project not found".to_string())?;
-    let root: Option<String> = row.get("root_path");
+    let postgres_agent = std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|value| {
+        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    });
+    let root: Option<String> = if postgres_agent {
+        let pool = &state.postgres.as_ref()
+            .ok_or_else(|| "PostgreSQL Agent storage is required but unavailable".to_owned())?
+            .agent;
+        sqlx::query_scalar("SELECT root_path FROM agent.projects WHERE id=$1")
+            .bind(&project_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| format!("PostgreSQL project root lookup failed: {error}"))?
+            .flatten()
+    } else {
+        let row = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
+            .bind(&project_id)
+            .fetch_optional(&state.agent_db)
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "Project not found".to_string())?;
+        row.get("root_path")
+    };
     let root = root.ok_or_else(|| "Project directory is not connected".to_string())?;
     tokio::fs::canonicalize(root)
         .await
