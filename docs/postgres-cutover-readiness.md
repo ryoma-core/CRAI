@@ -321,3 +321,18 @@ The outbox is a durable delivery primitive; it is not yet connected to every
 Agent/Asset/Knowledge write transaction. Existing SQLite workflows remain
 authoritative, and cross-domain event producers/consumers still require
 transaction-boundary integration and reconciliation.
+
+
+## Knowledge acquisition repository foundation (migration 0027)
+
+Migration 0027 adds PostgreSQL metadata tables for research requests/candidates,
+sources, source versions, extracted/structured artifacts, artifact terms,
+claims/reviews, acquisition evaluation datasets/cases/results, and refresh
+schedules. Repository primitives now upsert source metadata, register immutable
+source versions by content digest, and persist artifacts only when the supplied
+SHA-256 matches the content bytes.
+
+Archive payloads remain external files; this migration stores their relative
+locators and metadata only. Knowledge acquisition workers, search/index
+projection, filesystem archive lifecycle, claim-review orchestration, and
+SQLite-to-PostgreSQL import are not switched by this change.

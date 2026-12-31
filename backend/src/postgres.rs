@@ -119,9 +119,9 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    if migration_version < 26 {
+    if migration_version < 27 {
         return Err(format!(
-            "PostgreSQL migration version {migration_version} is below required version 26"
+            "PostgreSQL migration version {migration_version} is below required version 27"
         )
         .into());
     }
@@ -1455,6 +1455,39 @@ pub async fn pg_record_agent_arbitration_label(pool:&PgPool,id:&str,project_id:&
  if !["accept","reject","defer"].contains(&expected)||!["accept","reject","defer"].contains(&actual){return Err("Invalid arbitration decision".into());}
  let r=sqlx::query("INSERT INTO agent.agent_arbitration_labels(id,project_id,run_id,finding_id,expected_decision,actual_decision,labeler_id,rationale,evidence_refs_json,created_at_unix) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10 WHERE EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$3 AND project_id=$2) ON CONFLICT(id) DO NOTHING")
  .bind(id).bind(project_id).bind(run_id).bind(finding_id).bind(expected).bind(actual).bind(labeler).bind(rationale).bind(evidence).bind(created_at).execute(pool).await.map_err(|e|e.to_string())?;Ok(r.rows_affected()==1)
+}
+#[derive(Debug,Clone)]
+pub struct PgKnowledgeSource {
+ pub id:String,pub canonical_url:String,pub title:Option<String>,pub publisher:Option<String>,
+ pub domain:Option<String>,pub document_type:Option<String>,pub created_at_unix:i64,
+}
+#[derive(Debug,Clone)]
+pub struct PgKnowledgeSourceVersion {
+ pub id:String,pub source_id:String,pub research_request_id:Option<String>,
+ pub predecessor_version_id:Option<String>,pub content_sha256:String,
+ pub archive_relative_path:String,pub acquisition_status:String,pub acquired_at_unix:i64,
+}
+#[derive(Debug,Clone)]
+pub struct PgKnowledgeArtifact {
+ pub id:String,pub source_version_id:String,pub artifact_type:String,pub format:String,
+ pub content:String,pub content_sha256:String,pub created_at_unix:i64,
+}
+pub async fn pg_upsert_knowledge_source(pool:&PgPool,s:&PgKnowledgeSource)->Result<bool,String>{
+ let r=sqlx::query("INSERT INTO knowledge.sources(id,canonical_url,title,publisher,domain,document_type,created_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(canonical_url) DO UPDATE SET title=COALESCE(EXCLUDED.title,knowledge.sources.title),publisher=COALESCE(EXCLUDED.publisher,knowledge.sources.publisher),domain=COALESCE(EXCLUDED.domain,knowledge.sources.domain),document_type=COALESCE(EXCLUDED.document_type,knowledge.sources.document_type)")
+ .bind(&s.id).bind(&s.canonical_url).bind(&s.title).bind(&s.publisher).bind(&s.domain).bind(&s.document_type).bind(s.created_at_unix).execute(pool).await.map_err(|e|e.to_string())?;Ok(r.rows_affected()==1)
+}
+pub async fn pg_create_knowledge_source_version(pool:&PgPool,v:&PgKnowledgeSourceVersion)->Result<bool,String>{
+ if v.content_sha256.len()!=64||!v.content_sha256.bytes().all(|b|b.is_ascii_hexdigit())||!matches!(v.acquisition_status.as_str(),"complete"|"partial"|"failed"){return Err("Invalid Knowledge source version digest or status".into());}
+ let r=sqlx::query("INSERT INTO knowledge.source_versions(id,source_id,research_request_id,predecessor_version_id,acquired_at_unix,content_sha256,archive_relative_path,acquisition_status) VALUES($1,$2,$3,$4,$5,lower($6),$7,$8) ON CONFLICT(source_id,content_sha256) DO NOTHING")
+ .bind(&v.id).bind(&v.source_id).bind(&v.research_request_id).bind(&v.predecessor_version_id).bind(v.acquired_at_unix).bind(&v.content_sha256).bind(&v.archive_relative_path).bind(&v.acquisition_status).execute(pool).await.map_err(|e|e.to_string())?;Ok(r.rows_affected()==1)
+}
+pub async fn pg_create_knowledge_artifact(pool:&PgPool,a:&PgKnowledgeArtifact)->Result<bool,String>{
+ use sha2::Digest;
+ if a.content_sha256.len()!=64||!a.content_sha256.bytes().all(|b|b.is_ascii_hexdigit())||!matches!(a.artifact_type.as_str(),"extracted_text"|"structured_knowledge"){return Err("Invalid Knowledge artifact type or digest".into());}
+ let digest=format!("{:x}",sha2::Sha256::digest(a.content.as_bytes()));
+ if !digest.eq_ignore_ascii_case(&a.content_sha256){return Err("Knowledge artifact content SHA-256 does not match supplied digest".into());}
+ let r=sqlx::query("INSERT INTO knowledge.artifacts(id,source_version_id,artifact_type,format,content,content_sha256,created_at_unix) VALUES($1,$2,$3,$4,$5,lower($6),$7) ON CONFLICT(source_version_id,artifact_type,content_sha256) DO NOTHING")
+ .bind(&a.id).bind(&a.source_version_id).bind(&a.artifact_type).bind(&a.format).bind(&a.content).bind(&a.content_sha256).bind(a.created_at_unix).execute(pool).await.map_err(|e|e.to_string())?;Ok(r.rows_affected()==1)
 }
 /// Durable Agent execution identity and lifecycle state.
 #[derive(Debug, Clone, PartialEq)]
