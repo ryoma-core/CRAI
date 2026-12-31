@@ -368,3 +368,11 @@ reads its history from the same store. Without PostgreSQL configuration, the
 existing SQLite writer/read path remains the compatibility fallback. This is
 a domain-scoped storage switch for telemetry only; it does not imply that the
 other SQLite-backed Agent or Knowledge workflows have been migrated.
+
+
+Knowledge repository coverage was extended with research-request creation and
+state transitions, candidate upsert, refresh-schedule upsert, bounded due
+schedule listing, and compare-and-set refresh completion. Refresh failures
+increment a bounded backoff counter; successful refreshes reset it. These
+primitives are not yet invoked by the existing SQLite-backed acquisition and
+refresh workers.
