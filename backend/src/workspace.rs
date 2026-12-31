@@ -2589,6 +2589,32 @@ pub async fn save_conversation(
     }
     let is_archived =
         project_conversation_is_archived(payload.project_id.as_deref(), payload.is_archived);
+    if std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"))
+        && payload.messages.iter().all(|message| message.evidence_envelope.is_none())
+    {
+        if let Some(postgres)=state.postgres.as_ref(){
+            let messages=payload.messages.iter().map(|message|crate::postgres::PgSaveMessage{
+                id:message.id.clone().unwrap_or_else(||Uuid::new_v4().to_string()),
+                role:message.role.clone(),content:message.content.clone(),
+                evidence_envelope_json:None,
+            }).collect::<Vec<_>>();
+            let conversation=crate::postgres::PgConversation{
+                id:id.clone(),project_id:payload.project_id.clone(),
+                title:title.to_owned(),is_archived,
+            };
+            crate::postgres::pg_save_conversation(&postgres.user,&conversation,&messages)
+                .await.map_err(|error|{
+                    if error.contains("CONVERSATION_PROJECT_CONFLICT")||error.contains("MESSAGE_OWNER_CONFLICT"){
+                        api_error(StatusCode::CONFLICT,error)
+                    }else{api_error(StatusCode::INTERNAL_SERVER_ERROR,error)}
+                })?;
+            return Ok(Json(json!({
+                "success":true,"id":id,"project_id":payload.project_id,
+                "title":title,"is_archived":is_archived,
+                "message_count":messages.len(),"storage":"postgresql"
+            })));
+        }
+    }
     let command = SaveConversationCommand {
         id,
         project_id: payload.project_id,

@@ -404,3 +404,10 @@ Task-scoped Agent message listing now reads from the PostgreSQL Agent repository
 ## Opt-in User-domain HTTP read/archive integration
 
 Workspace conversation listing, conversation detail/message reads, archive listing, archive/restore, and personal archive deletion can use PostgreSQL when `CRAI_POSTGRES_USER_READS=1` (also accepts true/yes/on) and PostgreSQL is configured. The default remains SQLite to prevent an empty or partially imported PostgreSQL schema from silently hiding existing conversations. Operators must complete User-domain import and parity verification before enabling this flag. Conversation save and personal conversation delete remain on SQLite because evidence execution links and the project lifecycle lock still need a single-store transaction design; this change does not claim full User-domain cutover.
+
+
+## Opt-in Agent publication and User save writes
+
+`CRAI_POSTGRES_AGENT_WRITES=1` routes Agent inter-role message publication to PostgreSQL. The dispatch lease is locked and fenced in the same transaction as sequence allocation, message insertion, and all verified producer evidence attestations. Existing evidence file hashing/path verification still runs before the transaction using the project's configured filesystem root. Existing message types are mapped to the PostgreSQL contract (`task`→`request`, `result`→`response`, `evidence`→`finding`, `delegation`→`handoff`, `status`→`status`).
+
+`CRAI_POSTGRES_USER_WRITES=1` routes conversation saves without Evidence Envelope metadata through the PostgreSQL atomic conversation save. Saves carrying Evidence Envelope metadata remain on the SQLite Writer path because cross-domain QueryExecution/RetrievalRun links have not yet been migrated atomically. These flags are opt-in and require prior data import/parity; they do not perform migration or traffic-wide cutover.

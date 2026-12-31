@@ -933,6 +933,68 @@ pub async fn pg_append_agent_inter_message(
     Ok(sequence)
 }
 
+/// Publish an Agent message and all verified producer attestations atomically.
+/// The dispatch lease is locked and checked in the same transaction as the
+/// sequence allocation, message insert, and evidence rows.
+pub async fn pg_publish_agent_inter_message(
+ pool:&PgPool,message:&PgAgentInterMessage,lease_owner:&str,
+ attestations:&[PgAgentEvidenceAttestation],
+)->Result<i64,String>{
+ if !matches!(message.sender_role.as_str(),"Architect"|"Developer"|"Reviewer"|"Tester")
+  || !matches!(message.recipient_role.as_str(),"Architect"|"Developer"|"Reviewer"|"Tester")
+  || !matches!(message.message_type.as_str(),"request"|"response"|"finding"|"decision"|"handoff"|"status")
+  || lease_owner.trim().is_empty()||message.lease_epoch<1||message.body.len()>65536
+  ||attestations.len()>256{
+  return Err("Invalid Agent message publication contract".into());
+ }
+ for a in attestations{
+  if a.message_id!=message.id||a.project_id!=message.project_id||a.run_id!=message.run_id
+   ||a.task_id!=message.task_id||a.producer_role!=message.sender_role
+   ||a.artifact_locator.trim().is_empty()||a.byte_length<0||a.sha256.len()!=64
+   ||!a.sha256.bytes().all(|b|b.is_ascii_hexdigit()){
+   return Err("Invalid producer evidence attestation".into());
+  }
+ }
+ let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+ let valid=sqlx::query(
+  "SELECT d.id FROM agent.agent_task_dispatches d
+   JOIN agent.project_tasks t ON t.id=d.task_id AND t.project_id=d.project_id
+   JOIN agent.agent_runs r ON r.id=d.agent_run_id AND r.project_id=d.project_id
+   WHERE d.id=$1 AND d.project_id=$2 AND d.task_id=$3 AND d.agent_run_id=$4
+    AND d.agent_role=$5 AND d.status='running' AND d.lease_owner=$6
+    AND d.lease_epoch=$7 AND d.lease_expires_at_unix>$8
+    AND t.status='in_progress' AND r.status='running' AND r.cancel_requested_at_unix IS NULL
+   FOR UPDATE OF d"
+ ).bind(&message.dispatch_id).bind(&message.project_id).bind(&message.task_id)
+  .bind(&message.run_id).bind(&message.sender_role).bind(lease_owner)
+  .bind(message.lease_epoch).bind(message.created_at_unix)
+  .fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+ if valid.is_none(){return Err("MESSAGE_LEASE_CONFLICT: stale or expired Agent dispatch".into());}
+ let sequence:i64=sqlx::query_scalar(
+  "INSERT INTO agent.agent_inter_message_cursors(run_id,task_id,last_sequence) VALUES($1,$2,1)
+   ON CONFLICT(run_id,task_id) DO UPDATE SET last_sequence=agent.agent_inter_message_cursors.last_sequence+1
+   RETURNING last_sequence"
+ ).bind(&message.run_id).bind(&message.task_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+ sqlx::query(
+  "INSERT INTO agent.agent_inter_messages(id,project_id,run_id,task_id,dispatch_id,lease_epoch,sequence,sender_role,recipient_role,message_type,body,evidence_refs_json,created_at_unix)
+   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)"
+ ).bind(&message.id).bind(&message.project_id).bind(&message.run_id).bind(&message.task_id)
+  .bind(&message.dispatch_id).bind(message.lease_epoch).bind(sequence).bind(&message.sender_role)
+  .bind(&message.recipient_role).bind(&message.message_type).bind(&message.body)
+  .bind(&message.evidence_refs_json).bind(message.created_at_unix)
+  .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+ for a in attestations{
+  sqlx::query(
+   "INSERT INTO agent.agent_evidence_attestations(attestation_id,message_id,project_id,run_id,task_id,producer_role,artifact_locator,sha256,byte_length,verified_at_unix)
+    VALUES($1,$2,$3,$4,$5,$6,$7,lower($8),$9,$10)"
+  ).bind(&a.attestation_id).bind(&a.message_id).bind(&a.project_id).bind(&a.run_id)
+   .bind(&a.task_id).bind(&a.producer_role).bind(&a.artifact_locator).bind(&a.sha256)
+   .bind(a.byte_length).bind(a.verified_at_unix).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+ }
+ tx.commit().await.map_err(|e|e.to_string())?;
+ Ok(sequence)
+}
+
 pub async fn pg_list_agent_inter_messages(
     pool: &PgPool,
     project_id: &str,

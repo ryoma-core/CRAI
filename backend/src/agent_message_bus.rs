@@ -501,6 +501,52 @@ pub async fn send_message(
             })
             .count()
     });
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        if let Some(postgres)=state.postgres.as_ref() {
+            let message_id=Uuid::new_v4().to_string();
+            let created=now_unix();
+            let mapped_type=match input.message_type.as_str(){
+                "task"=>"request","result"=>"response","evidence"=>"finding",
+                "status"=>"status","delegation"=>"handoff",_=>"status"
+            };
+            let refs=producer_evidence_refs.clone();
+            let message=crate::postgres::PgAgentInterMessage{
+                id:message_id.clone(),project_id:project_id.clone(),run_id:run_id.clone(),
+                task_id:input.task_id.clone(),dispatch_id:input.dispatch_id.clone(),
+                lease_epoch:input.lease_epoch,sequence:0,sender_role:input.sender_role.clone(),
+                recipient_role:input.recipient_role.clone(),message_type:mapped_type.into(),
+                body:input.body.clone(),evidence_refs_json:refs.clone(),created_at_unix:created,
+            };
+            let mut attestations=Vec::new();
+            if let Some(items)=refs.as_array(){
+                for item in items{
+                    let Some(a)=item.get("producer_attestation") else{continue;};
+                    if a.get("status").and_then(Value::as_str)!=Some("verified"){continue;}
+                    attestations.push(crate::postgres::PgAgentEvidenceAttestation{
+                        attestation_id:a.get("attestation_id").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                        message_id:message_id.clone(),project_id:project_id.clone(),run_id:run_id.clone(),
+                        task_id:input.task_id.clone(),producer_role:input.sender_role.clone(),
+                        artifact_locator:item.get("locator").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                        sha256:a.get("sha256").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                        byte_length:a.get("byte_length").and_then(Value::as_i64).unwrap_or(0),
+                        verified_at_unix:a.get("verified_at_unix").and_then(Value::as_i64).unwrap_or(created),
+                    });
+                }
+            }
+            let sequence=crate::postgres::pg_publish_agent_inter_message(
+                &postgres.agent,&message,&input.lease_owner,&attestations
+            ).await.map_err(|error|{
+                if error.contains("MESSAGE_LEASE_CONFLICT"){err(StatusCode::CONFLICT,error)}
+                else{err(StatusCode::INTERNAL_SERVER_ERROR,error)}
+            })?;
+            return Ok(Json(json!({
+                "id":message_id,"project_id":project_id,"run_id":run_id,
+                "task_id":input.task_id,"sequence":sequence,
+                "evidence_attested_count":attestations.len(),
+                "append_only":true,"lease_fenced":true,"storage":"postgresql"
+            })));
+        }
+    }
     let command = MessagePublishCommand {
         project_id,
         run_id,
