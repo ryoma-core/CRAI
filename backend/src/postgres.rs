@@ -1787,6 +1787,70 @@ pub async fn pg_upsert_knowledge_source(
  .bind(&s.id).bind(&s.canonical_url).bind(&s.title).bind(&s.publisher).bind(&s.domain).bind(&s.document_type).bind(s.created_at_unix).execute(pool).await.map_err(|e|e.to_string())?;
     Ok(r.rows_affected() == 1)
 }
+#[derive(Debug,Clone)]
+pub struct PgKnowledgeAcquisitionCommit {
+ pub source:PgKnowledgeSource,pub version_id:String,pub research_request_id:Option<String>,
+ pub version_label:Option<String>,pub published_at:Option<String>,pub updated_at:Option<String>,
+ pub content_type:Option<String>,pub content_sha256:String,pub archive_relative_path:String,
+ pub acquired_at_unix:i64,pub candidate_id:Option<String>,
+}
+/// Atomically publish acquired source metadata, request/candidate state, and an outbox event.
+pub async fn pg_commit_knowledge_acquisition(
+ pool:&PgPool,c:&PgKnowledgeAcquisitionCommit
+)->Result<(String,bool),String>{
+ if c.source.id.trim().is_empty()||c.source.canonical_url.trim().is_empty()||c.version_id.trim().is_empty()
+  ||c.archive_relative_path.trim().is_empty()||!valid_sha256(&c.content_sha256){
+  return Err("Invalid Knowledge acquisition commit contract".into());
+ }
+ let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+ let existing:Option<String>=sqlx::query_scalar("SELECT id FROM knowledge.sources WHERE canonical_url=$1 FOR UPDATE")
+  .bind(&c.source.canonical_url).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+ let source_id=existing.unwrap_or_else(||c.source.id.clone());
+ let source_write=sqlx::query(
+  "INSERT INTO knowledge.sources(id,canonical_url,title,publisher,domain,document_type,created_at_unix)
+   VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(canonical_url) DO UPDATE SET
+   title=COALESCE(EXCLUDED.title,knowledge.sources.title),publisher=COALESCE(EXCLUDED.publisher,knowledge.sources.publisher),
+   domain=COALESCE(EXCLUDED.domain,knowledge.sources.domain),document_type=COALESCE(EXCLUDED.document_type,knowledge.sources.document_type)
+   WHERE knowledge.sources.id=EXCLUDED.id"
+ ).bind(&source_id).bind(&c.source.canonical_url).bind(&c.source.title).bind(&c.source.publisher)
+  .bind(&c.source.domain).bind(&c.source.document_type).bind(c.source.created_at_unix)
+  .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+ if source_write.rows_affected()!=1{return Err("KNOWLEDGE_SOURCE_IDENTITY_CONFLICT".into());}
+ let predecessor:Option<String>=sqlx::query_scalar(
+  "SELECT id FROM knowledge.source_versions WHERE source_id=$1 ORDER BY acquired_at_unix DESC,id DESC LIMIT 1"
+ ).bind(&source_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+ let version=sqlx::query(
+  "INSERT INTO knowledge.source_versions(id,source_id,research_request_id,predecessor_version_id,version_label,published_at,updated_at,acquired_at_unix,content_type,content_sha256,archive_relative_path,acquisition_status)
+   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,lower($10),$11,'complete') ON CONFLICT(source_id,content_sha256) DO NOTHING"
+ ).bind(&c.version_id).bind(&source_id).bind(&c.research_request_id).bind(&predecessor)
+  .bind(&c.version_label).bind(&c.published_at).bind(&c.updated_at).bind(c.acquired_at_unix)
+  .bind(&c.content_type).bind(&c.content_sha256).bind(&c.archive_relative_path)
+  .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+ let duplicate=version.rows_affected()==0;
+ let persisted_version=if duplicate{
+  sqlx::query_scalar("SELECT id FROM knowledge.source_versions WHERE source_id=$1 AND content_sha256=lower($2)")
+   .bind(&source_id).bind(&c.content_sha256).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?
+ }else{c.version_id.clone()};
+ if let Some(request_id)=c.research_request_id.as_deref(){
+  let r=sqlx::query("UPDATE knowledge.research_requests SET status='completed',error=NULL,updated_at_unix=$2 WHERE id=$1 AND status IN ('pending','searching','completed')")
+   .bind(request_id).bind(c.acquired_at_unix).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+  if r.rows_affected()!=1{return Err("KNOWLEDGE_REQUEST_CONFLICT: request missing or not completable".into());}
+ }
+ if let Some(candidate_id)=c.candidate_id.as_deref(){
+  let r=sqlx::query("UPDATE knowledge.research_candidates SET status='acquired' WHERE id=$1 AND research_request_id IS NOT DISTINCT FROM $2 AND canonical_url=$3 AND status IN ('discovered','selected','acquired')")
+   .bind(candidate_id).bind(&c.research_request_id).bind(&c.source.canonical_url)
+   .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+  if r.rows_affected()!=1{return Err("KNOWLEDGE_CANDIDATE_CONFLICT: candidate identity mismatch".into());}
+ }
+ let event_id=uuid::Uuid::new_v4().to_string();
+ let payload=serde_json::json!({"source_id":source_id,"source_version_id":persisted_version,
+  "canonical_url":c.source.canonical_url,"sha256":c.content_sha256,"archive_relative_path":c.archive_relative_path});
+ sqlx::query("INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,available_at,created_at) VALUES($1,'knowledge_source',$2,'knowledge.source_acquired',$3,now(),now())")
+  .bind(event_id).bind(&source_id).bind(payload).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+ tx.commit().await.map_err(|e|e.to_string())?;
+ Ok((persisted_version,duplicate))
+}
+
 pub async fn pg_create_knowledge_source_version(
     pool: &PgPool,
     v: &PgKnowledgeSourceVersion,
