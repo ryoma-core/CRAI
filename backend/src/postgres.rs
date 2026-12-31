@@ -3340,9 +3340,7 @@ pub async fn import_all_reviewed_sqlite_domains(
     }
     let user = import_reviewed_database(user_sqlite, &pools.user, "user", batch_size).await?;
     let agent = import_reviewed_database(agent_sqlite, &pools.agent, "agent", batch_size).await?;
-    if user.is_empty() && agent.is_empty() {
-        return Err("NO_REVIEWED_IMPORTS: no approved resumable table imports were found".into());
-    }
+    // Empty results are valid when all reviewed imports are already complete.
     Ok((user, agent))
 }
 
