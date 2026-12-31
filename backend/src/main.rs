@@ -15242,7 +15242,11 @@ mod runtime_core_chat_adapter_tests {
     #[tokio::test]
     async fn runtime_sse_sink_is_bounded_and_reports_disconnect() {
         let (sender, _receiver) = tokio::sync::mpsc::channel(1);
-        let mut sink = RuntimeChannelTokenSink { sender };
+        let mut sink = RuntimeChannelTokenSink {
+            sender,
+            accumulated_content: String::new(),
+            finish_reason: None,
+        };
         sink.push(RuntimeGenerationEvent::Finished)
             .expect("first event should fit");
         let error = sink
