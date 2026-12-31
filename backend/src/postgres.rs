@@ -1787,26 +1787,42 @@ pub async fn pg_upsert_knowledge_source(
  .bind(&s.id).bind(&s.canonical_url).bind(&s.title).bind(&s.publisher).bind(&s.domain).bind(&s.document_type).bind(s.created_at_unix).execute(pool).await.map_err(|e|e.to_string())?;
     Ok(r.rows_affected() == 1)
 }
-#[derive(Debug,Clone)]
+#[derive(Debug, Clone)]
 pub struct PgKnowledgeAcquisitionCommit {
- pub source:PgKnowledgeSource,pub version_id:String,pub research_request_id:Option<String>,
- pub version_label:Option<String>,pub published_at:Option<String>,pub updated_at:Option<String>,
- pub content_type:Option<String>,pub content_sha256:String,pub archive_relative_path:String,
- pub acquired_at_unix:i64,pub candidate_id:Option<String>,
+    pub source: PgKnowledgeSource,
+    pub version_id: String,
+    pub research_request_id: Option<String>,
+    pub version_label: Option<String>,
+    pub published_at: Option<String>,
+    pub updated_at: Option<String>,
+    pub content_type: Option<String>,
+    pub content_sha256: String,
+    pub archive_relative_path: String,
+    pub acquired_at_unix: i64,
+    pub candidate_id: Option<String>,
 }
 /// Atomically publish acquired source metadata, request/candidate state, and an outbox event.
 pub async fn pg_commit_knowledge_acquisition(
- pool:&PgPool,c:&PgKnowledgeAcquisitionCommit
-)->Result<(String,bool),String>{
- if c.source.id.trim().is_empty()||c.source.canonical_url.trim().is_empty()||c.version_id.trim().is_empty()
-  ||c.archive_relative_path.trim().is_empty()||!valid_sha256(&c.content_sha256){
-  return Err("Invalid Knowledge acquisition commit contract".into());
- }
- let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
- let existing:Option<String>=sqlx::query_scalar("SELECT id FROM knowledge.sources WHERE canonical_url=$1 FOR UPDATE")
-  .bind(&c.source.canonical_url).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
- let source_id=existing.unwrap_or_else(||c.source.id.clone());
- let source_write=sqlx::query(
+    pool: &PgPool,
+    c: &PgKnowledgeAcquisitionCommit,
+) -> Result<(String, bool), String> {
+    if c.source.id.trim().is_empty()
+        || c.source.canonical_url.trim().is_empty()
+        || c.version_id.trim().is_empty()
+        || c.archive_relative_path.trim().is_empty()
+        || !valid_sha256(&c.content_sha256)
+    {
+        return Err("Invalid Knowledge acquisition commit contract".into());
+    }
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let existing: Option<String> =
+        sqlx::query_scalar("SELECT id FROM knowledge.sources WHERE canonical_url=$1 FOR UPDATE")
+            .bind(&c.source.canonical_url)
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    let source_id = existing.unwrap_or_else(|| c.source.id.clone());
+    let source_write=sqlx::query(
   "INSERT INTO knowledge.sources(id,canonical_url,title,publisher,domain,document_type,created_at_unix)
    VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(canonical_url) DO UPDATE SET
    title=COALESCE(EXCLUDED.title,knowledge.sources.title),publisher=COALESCE(EXCLUDED.publisher,knowledge.sources.publisher),
@@ -1815,40 +1831,48 @@ pub async fn pg_commit_knowledge_acquisition(
  ).bind(&source_id).bind(&c.source.canonical_url).bind(&c.source.title).bind(&c.source.publisher)
   .bind(&c.source.domain).bind(&c.source.document_type).bind(c.source.created_at_unix)
   .execute(&mut *tx).await.map_err(|e|e.to_string())?;
- if source_write.rows_affected()!=1{return Err("KNOWLEDGE_SOURCE_IDENTITY_CONFLICT".into());}
- let predecessor:Option<String>=sqlx::query_scalar(
+    if source_write.rows_affected() != 1 {
+        return Err("KNOWLEDGE_SOURCE_IDENTITY_CONFLICT".into());
+    }
+    let predecessor:Option<String>=sqlx::query_scalar(
   "SELECT id FROM knowledge.source_versions WHERE source_id=$1 ORDER BY acquired_at_unix DESC,id DESC LIMIT 1"
  ).bind(&source_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
- let version=sqlx::query(
+    let version=sqlx::query(
   "INSERT INTO knowledge.source_versions(id,source_id,research_request_id,predecessor_version_id,version_label,published_at,updated_at,acquired_at_unix,content_type,content_sha256,archive_relative_path,acquisition_status)
    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,lower($10),$11,'complete') ON CONFLICT(source_id,content_sha256) DO NOTHING"
  ).bind(&c.version_id).bind(&source_id).bind(&c.research_request_id).bind(&predecessor)
   .bind(&c.version_label).bind(&c.published_at).bind(&c.updated_at).bind(c.acquired_at_unix)
   .bind(&c.content_type).bind(&c.content_sha256).bind(&c.archive_relative_path)
   .execute(&mut *tx).await.map_err(|e|e.to_string())?;
- let duplicate=version.rows_affected()==0;
- let persisted_version=if duplicate{
-  sqlx::query_scalar("SELECT id FROM knowledge.source_versions WHERE source_id=$1 AND content_sha256=lower($2)")
+    let duplicate = version.rows_affected() == 0;
+    let persisted_version = if duplicate {
+        sqlx::query_scalar("SELECT id FROM knowledge.source_versions WHERE source_id=$1 AND content_sha256=lower($2)")
    .bind(&source_id).bind(&c.content_sha256).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?
- }else{c.version_id.clone()};
- if let Some(request_id)=c.research_request_id.as_deref(){
-  let r=sqlx::query("UPDATE knowledge.research_requests SET status='completed',error=NULL,updated_at_unix=$2 WHERE id=$1 AND status IN ('pending','searching','completed')")
+    } else {
+        c.version_id.clone()
+    };
+    if let Some(request_id) = c.research_request_id.as_deref() {
+        let r=sqlx::query("UPDATE knowledge.research_requests SET status='completed',error=NULL,updated_at_unix=$2 WHERE id=$1 AND status IN ('pending','searching','completed')")
    .bind(request_id).bind(c.acquired_at_unix).execute(&mut *tx).await.map_err(|e|e.to_string())?;
-  if r.rows_affected()!=1{return Err("KNOWLEDGE_REQUEST_CONFLICT: request missing or not completable".into());}
- }
- if let Some(candidate_id)=c.candidate_id.as_deref(){
-  let r=sqlx::query("UPDATE knowledge.research_candidates SET status='acquired' WHERE id=$1 AND research_request_id IS NOT DISTINCT FROM $2 AND canonical_url=$3 AND status IN ('discovered','selected','acquired')")
+        if r.rows_affected() != 1 {
+            return Err("KNOWLEDGE_REQUEST_CONFLICT: request missing or not completable".into());
+        }
+    }
+    if let Some(candidate_id) = c.candidate_id.as_deref() {
+        let r=sqlx::query("UPDATE knowledge.research_candidates SET status='acquired' WHERE id=$1 AND research_request_id IS NOT DISTINCT FROM $2 AND canonical_url=$3 AND status IN ('discovered','selected','acquired')")
    .bind(candidate_id).bind(&c.research_request_id).bind(&c.source.canonical_url)
    .execute(&mut *tx).await.map_err(|e|e.to_string())?;
-  if r.rows_affected()!=1{return Err("KNOWLEDGE_CANDIDATE_CONFLICT: candidate identity mismatch".into());}
- }
- let event_id=uuid::Uuid::new_v4().to_string();
- let payload=serde_json::json!({"source_id":source_id,"source_version_id":persisted_version,
+        if r.rows_affected() != 1 {
+            return Err("KNOWLEDGE_CANDIDATE_CONFLICT: candidate identity mismatch".into());
+        }
+    }
+    let event_id = uuid::Uuid::new_v4().to_string();
+    let payload = serde_json::json!({"source_id":source_id,"source_version_id":persisted_version,
   "canonical_url":c.source.canonical_url,"sha256":c.content_sha256,"archive_relative_path":c.archive_relative_path});
- sqlx::query("INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,available_at,created_at) VALUES($1,'knowledge_source',$2,'knowledge.source_acquired',$3,now(),now())")
+    sqlx::query("INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,available_at,created_at) VALUES($1,'knowledge_source',$2,'knowledge.source_acquired',$3,now(),now())")
   .bind(event_id).bind(&source_id).bind(payload).execute(&mut *tx).await.map_err(|e|e.to_string())?;
- tx.commit().await.map_err(|e|e.to_string())?;
- Ok((persisted_version,duplicate))
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok((persisted_version, duplicate))
 }
 
 pub async fn pg_create_knowledge_source_version(
@@ -2169,74 +2193,131 @@ pub async fn pg_set_domain_cutover_requirements(
 /// This does not trust row counts alone: every committed batch digest is
 /// included in order, together with its batch number and row count.
 pub async fn pg_generate_domain_table_checksums(
- pool:&PgPool,domain:&str
-)->Result<Vec<PgDomainTableChecksum>,String>{
- if !matches!(domain,"user"|"agent"|"runtime"|"evidence"|"knowledge"|"telemetry"){
-  return Err("Invalid checksum domain".into());
- }
- let schemas:&[&str]=match domain{
-  "user"=>&["user_domain"],"agent"=>&["agent"],"runtime"=>&["runtime"],
-  "evidence"=>&["evidence"],"knowledge"=>&["knowledge"],"telemetry"=>&["telemetry"],_=>unreachable!()
- };
- let rows=sqlx::query(
-  "SELECT r.migration_key,r.target_schema,r.target_table,r.status,r.rows_read,r.rows_written,
+    pool: &PgPool,
+    domain: &str,
+) -> Result<Vec<PgDomainTableChecksum>, String> {
+    if !matches!(
+        domain,
+        "user" | "agent" | "runtime" | "evidence" | "knowledge" | "telemetry"
+    ) {
+        return Err("Invalid checksum domain".into());
+    }
+    let schemas: &[&str] = match domain {
+        "user" => &["user_domain"],
+        "agent" => &["agent"],
+        "runtime" => &["runtime"],
+        "evidence" => &["evidence"],
+        "knowledge" => &["knowledge"],
+        "telemetry" => &["telemetry"],
+        _ => unreachable!(),
+    };
+    let rows = sqlx::query(
+        "SELECT r.migration_key,r.target_schema,r.target_table,r.status,r.rows_read,r.rows_written,
           r.source_fingerprint,l.batch_number,l.rows_read AS batch_rows,
           l.source_checksum_sha256,l.target_checksum_sha256,l.status AS batch_status
    FROM runtime.migration_table_runs r
    LEFT JOIN runtime.migration_batch_ledger l ON l.migration_key=r.migration_key
    WHERE r.target_schema=ANY($1) AND r.import_mode IN ('copy','rebuild')
-   ORDER BY r.target_schema,r.target_table,l.batch_number"
- ).bind(schemas).fetch_all(pool).await.map_err(|e|e.to_string())?;
- use sqlx::Row;
- use sha2::Digest;
- let mut grouped:std::collections::BTreeMap<(String,String),Vec<sqlx::postgres::PgRow>>=std::collections::BTreeMap::new();
- for row in rows{
-  let key=(row.try_get::<String,_>("target_schema").map_err(|e|e.to_string())?,
-           row.try_get::<String,_>("target_table").map_err(|e|e.to_string())?);
-  grouped.entry(key).or_default().push(row);
- }
- let mut results=Vec::new();
- for ((schema,table),items) in grouped{
-  let first=&items[0];
-  let run_status:String=first.try_get("status").map_err(|e|e.to_string())?;
-  if run_status!="completed"{return Err(format!("DOMAIN_CHECKSUM_INCOMPLETE: {schema}.{table} import status is {run_status}"));}
-  let source_rows:i64=first.try_get("rows_read").map_err(|e|e.to_string())?;
-  let target_rows:i64=first.try_get("rows_written").map_err(|e|e.to_string())?;
-  let fingerprint:String=first.try_get("source_fingerprint").map_err(|e|e.to_string())?;
-  let mut hasher=sha2::Sha256::new();
-  hasher.update(b"CRAI-DOMAIN-TABLE-BATCH-CHECKSUM-V1");
-  hasher.update(schema.as_bytes());hasher.update([0]);hasher.update(table.as_bytes());hasher.update([0]);
-  hasher.update(fingerprint.as_bytes());
-  let mut batch_count=0_i64;let mut batch_rows=0_i64;
-  for row in &items{
-   let number:Option<i64>=row.try_get("batch_number").map_err(|e|e.to_string())?;
-   let Some(number)=number else{continue;};
-   let status:String=row.try_get("batch_status").map_err(|e|e.to_string())?;
-   let source:Option<String>=row.try_get("source_checksum_sha256").map_err(|e|e.to_string())?;
-   let target:Option<String>=row.try_get("target_checksum_sha256").map_err(|e|e.to_string())?;
-   let count:i64=row.try_get("batch_rows").map_err(|e|e.to_string())?;
-   if status!="committed"&&status!="validated"{return Err(format!("DOMAIN_CHECKSUM_INCOMPLETE: {schema}.{table} batch {number} status {status}"));}
-   let (Some(source),Some(target))=(source,target) else{return Err(format!("DOMAIN_CHECKSUM_MISSING: {schema}.{table} batch {number} has no digest"));};
-   if source!=target||!valid_sha256(&source){return Err(format!("DOMAIN_CHECKSUM_MISMATCH: {schema}.{table} batch {number}"));}
-   hasher.update(number.to_be_bytes());hasher.update(count.to_be_bytes());hasher.update(source.as_bytes());
-   batch_count+=1;batch_rows+=count;
-  }
-  if batch_count==0||batch_rows!=source_rows||source_rows!=target_rows{
-   return Err(format!("DOMAIN_CHECKSUM_INCOMPLETE: {schema}.{table} batches={batch_count} batch_rows={batch_rows} source_rows={source_rows} target_rows={target_rows}"));
-  }
-  let digest=hex::encode(hasher.finalize());
-  let table_domain=domain.to_owned();
-  let checksum=PgDomainTableChecksum{
-   domain:table_domain,table_name:format!("{schema}.{table}"),
-   source_row_count:source_rows,target_row_count:target_rows,
-   source_digest:digest.clone(),target_digest:digest,
-   source_revision:source_rows,imported_revision:target_rows,
-  };
-  pg_record_domain_table_checksum(pool,&checksum).await?;
-  results.push(checksum);
- }
- if results.is_empty(){return Err(format!("DOMAIN_CHECKSUM_EMPTY: no completed imported tables for {domain}"));}
- Ok(results)
+   ORDER BY r.target_schema,r.target_table,l.batch_number",
+    )
+    .bind(schemas)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    use sha2::Digest;
+    use sqlx::Row;
+    let mut grouped: std::collections::BTreeMap<(String, String), Vec<sqlx::postgres::PgRow>> =
+        std::collections::BTreeMap::new();
+    for row in rows {
+        let key = (
+            row.try_get::<String, _>("target_schema")
+                .map_err(|e| e.to_string())?,
+            row.try_get::<String, _>("target_table")
+                .map_err(|e| e.to_string())?,
+        );
+        grouped.entry(key).or_default().push(row);
+    }
+    let mut results = Vec::new();
+    for ((schema, table), items) in grouped {
+        let first = &items[0];
+        let run_status: String = first.try_get("status").map_err(|e| e.to_string())?;
+        if run_status != "completed" {
+            return Err(format!(
+                "DOMAIN_CHECKSUM_INCOMPLETE: {schema}.{table} import status is {run_status}"
+            ));
+        }
+        let source_rows: i64 = first.try_get("rows_read").map_err(|e| e.to_string())?;
+        let target_rows: i64 = first.try_get("rows_written").map_err(|e| e.to_string())?;
+        let fingerprint: String = first
+            .try_get("source_fingerprint")
+            .map_err(|e| e.to_string())?;
+        let mut hasher = sha2::Sha256::new();
+        hasher.update(b"CRAI-DOMAIN-TABLE-BATCH-CHECKSUM-V1");
+        hasher.update(schema.as_bytes());
+        hasher.update([0]);
+        hasher.update(table.as_bytes());
+        hasher.update([0]);
+        hasher.update(fingerprint.as_bytes());
+        let mut batch_count = 0_i64;
+        let mut batch_rows = 0_i64;
+        for row in &items {
+            let number: Option<i64> = row.try_get("batch_number").map_err(|e| e.to_string())?;
+            let Some(number) = number else {
+                continue;
+            };
+            let status: String = row.try_get("batch_status").map_err(|e| e.to_string())?;
+            let source: Option<String> = row
+                .try_get("source_checksum_sha256")
+                .map_err(|e| e.to_string())?;
+            let target: Option<String> = row
+                .try_get("target_checksum_sha256")
+                .map_err(|e| e.to_string())?;
+            let count: i64 = row.try_get("batch_rows").map_err(|e| e.to_string())?;
+            if status != "committed" && status != "validated" {
+                return Err(format!(
+                    "DOMAIN_CHECKSUM_INCOMPLETE: {schema}.{table} batch {number} status {status}"
+                ));
+            }
+            let (Some(source), Some(target)) = (source, target) else {
+                return Err(format!(
+                    "DOMAIN_CHECKSUM_MISSING: {schema}.{table} batch {number} has no digest"
+                ));
+            };
+            if source != target || !valid_sha256(&source) {
+                return Err(format!(
+                    "DOMAIN_CHECKSUM_MISMATCH: {schema}.{table} batch {number}"
+                ));
+            }
+            hasher.update(number.to_be_bytes());
+            hasher.update(count.to_be_bytes());
+            hasher.update(source.as_bytes());
+            batch_count += 1;
+            batch_rows += count;
+        }
+        if batch_count == 0 || batch_rows != source_rows || source_rows != target_rows {
+            return Err(format!("DOMAIN_CHECKSUM_INCOMPLETE: {schema}.{table} batches={batch_count} batch_rows={batch_rows} source_rows={source_rows} target_rows={target_rows}"));
+        }
+        let digest = hex::encode(hasher.finalize());
+        let table_domain = domain.to_owned();
+        let checksum = PgDomainTableChecksum {
+            domain: table_domain,
+            table_name: format!("{schema}.{table}"),
+            source_row_count: source_rows,
+            target_row_count: target_rows,
+            source_digest: digest.clone(),
+            target_digest: digest,
+            source_revision: source_rows,
+            imported_revision: target_rows,
+        };
+        pg_record_domain_table_checksum(pool, &checksum).await?;
+        results.push(checksum);
+    }
+    if results.is_empty() {
+        return Err(format!(
+            "DOMAIN_CHECKSUM_EMPTY: no completed imported tables for {domain}"
+        ));
+    }
+    Ok(results)
 }
 
 pub async fn pg_record_domain_table_checksum(

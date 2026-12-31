@@ -3494,8 +3494,13 @@ async fn acquire_knowledge_source(
     Json(request): Json<KnowledgeSourceAcquireRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    let postgres_knowledge_writes = std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES")
-        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    let postgres_knowledge_writes =
+        std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v| {
+            matches!(
+                v.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        });
     if let Some(candidate_id) = request.candidate_id.as_deref() {
         let request_id = request.research_request_id.as_deref().ok_or_else(|| (
             StatusCode::BAD_REQUEST,
@@ -3504,10 +3509,13 @@ async fn acquire_knowledge_source(
         let submitted_url = knowledge_acquisition::validate_source_url(&request.url)
             .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({"error":error}))))?
             .to_string();
-        let matches:i64=if postgres_knowledge_writes {
-            let postgres=state.postgres.as_ref().ok_or_else(||(
-                StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
-            ))?;
+        let matches: i64 = if postgres_knowledge_writes {
+            let postgres = state.postgres.as_ref().ok_or_else(|| {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"})),
+                )
+            })?;
             sqlx::query_scalar("SELECT COUNT(*) FROM knowledge.research_candidates WHERE id=$1 AND research_request_id=$2 AND canonical_url=$3")
                 .bind(candidate_id).bind(request_id).bind(&submitted_url).fetch_one(&postgres.knowledge).await
                 .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"PostgreSQL candidate lookup failed","details":error.to_string()}))))?
@@ -3516,13 +3524,23 @@ async fn acquire_knowledge_source(
                 .bind(candidate_id).bind(request_id).bind(&submitted_url).fetch_one(&state.agent_db).await
                 .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Search candidate lookup failed","details":error.to_string()}))))?
         };
-        if matches==0{return Err((StatusCode::CONFLICT,Json(json!({"error":"Candidate, research request, and submitted URL do not match"}))));}
+        if matches == 0 {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(
+                    json!({"error":"Candidate, research request, and submitted URL do not match"}),
+                ),
+            ));
+        }
     }
-    if let Some(request_id)=request.research_request_id.as_deref(){
-        let exists:i64=if postgres_knowledge_writes {
-            let postgres=state.postgres.as_ref().ok_or_else(||(
-                StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
-            ))?;
+    if let Some(request_id) = request.research_request_id.as_deref() {
+        let exists: i64 = if postgres_knowledge_writes {
+            let postgres = state.postgres.as_ref().ok_or_else(|| {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"})),
+                )
+            })?;
             sqlx::query_scalar("SELECT COUNT(*) FROM knowledge.research_requests WHERE id=$1")
                 .bind(request_id).fetch_one(&postgres.knowledge).await
                 .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"PostgreSQL research request lookup failed","details":error.to_string()}))))?
@@ -3531,7 +3549,12 @@ async fn acquire_knowledge_source(
                 .bind(request_id).fetch_one(&state.agent_db).await
                 .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Research request lookup failed","details":error.to_string()}))))?
         };
-        if exists==0{return Err((StatusCode::NOT_FOUND,Json(json!({"error":"Research request was not found"}))));}
+        if exists == 0 {
+            return Err((
+                StatusCode::NOT_FOUND,
+                Json(json!({"error":"Research request was not found"})),
+            ));
+        }
     }
 
     // Keep the permit alive through archive persistence, not just the HTTP
@@ -3575,16 +3598,26 @@ async fn acquire_knowledge_source(
                     "error":"Existing PostgreSQL Knowledge source lookup failed","details":error.to_string()
                 }))))?
         } else {
-            return Err((StatusCode::SERVICE_UNAVAILABLE, Json(json!({
-                "error":"PostgreSQL Knowledge writes were enabled but PostgreSQL is not configured"
-            }))));
+            return Err((
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({
+                    "error":"PostgreSQL Knowledge writes were enabled but PostgreSQL is not configured"
+                })),
+            ));
         }
     } else {
         sqlx::query_scalar("SELECT id FROM knowledge_sources WHERE canonical_url = ?")
-            .bind(&canonical_url).fetch_optional(&state.agent_db).await
-            .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
-                "error":"Existing source lookup failed","details":error.to_string()
-            }))))?
+            .bind(&canonical_url)
+            .fetch_optional(&state.agent_db)
+            .await
+            .map_err(|error| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({
+                        "error":"Existing source lookup failed","details":error.to_string()
+                    })),
+                )
+            })?
     };
     let source_id = existing_source_id.unwrap_or_else(|| Uuid::new_v4().to_string());
     let archive_source_id = source_id.clone();
@@ -3611,10 +3644,12 @@ async fn acquire_knowledge_source(
     })?;
 
     if postgres_knowledge_writes {
-        let postgres = state.postgres.as_ref().ok_or_else(|| (
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
-        ))?;
+        let postgres = state.postgres.as_ref().ok_or_else(|| {
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"})),
+            )
+        })?;
         let now = unix_timestamp()?;
         let version_id = Uuid::new_v4().to_string();
         let commit = crate::postgres::PgKnowledgeAcquisitionCommit {
@@ -3624,7 +3659,10 @@ async fn acquire_knowledge_source(
                 title: request.title.clone(),
                 publisher: request.publisher.clone(),
                 domain: Some(domain.clone()),
-                document_type: request.document_type.clone().or_else(|| Some(archive.content_type.clone())),
+                document_type: request
+                    .document_type
+                    .clone()
+                    .or_else(|| Some(archive.content_type.clone())),
                 created_at_unix: now,
             },
             version_id: version_id.clone(),
