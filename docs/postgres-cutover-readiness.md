@@ -414,3 +414,6 @@ Workspace conversation listing, conversation detail/message reads, archive listi
 
 
 Agent publication now also inserts an idempotent `agent.message_published` event into `agent.agent_outbox` inside the same PostgreSQL transaction as the message and producer attestations. The event is pending durable delivery; this does not claim that every downstream consumer has been moved to PostgreSQL or that outbox delivery is operationally enabled end-to-end.
+
+
+The opt-in User save path now supports Evidence Envelope links as well: conversation/messages and their QueryExecution/RetrievalRun `message_id` links are committed in one PostgreSQL transaction. The handler validates that both execution identifiers are present together and only permits linked envelopes on assistant messages. This removes the prior limitation that PostgreSQL saves were available only when no Evidence Envelope was attached. It still requires the corresponding evidence records to have been imported into PostgreSQL before enabling the write flag.

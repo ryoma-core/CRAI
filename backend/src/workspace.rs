@@ -2589,29 +2589,50 @@ pub async fn save_conversation(
     }
     let is_archived =
         project_conversation_is_archived(payload.project_id.as_deref(), payload.is_archived);
-    if std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"))
-        && payload.messages.iter().all(|message| message.evidence_envelope.is_none())
-    {
-        if let Some(postgres)=state.postgres.as_ref(){
-            let messages=payload.messages.iter().map(|message|crate::postgres::PgSaveMessage{
-                id:message.id.clone().unwrap_or_else(||Uuid::new_v4().to_string()),
-                role:message.role.clone(),content:message.content.clone(),
-                evidence_envelope_json:None,
-            }).collect::<Vec<_>>();
-            let conversation=crate::postgres::PgConversation{
-                id:id.clone(),project_id:payload.project_id.clone(),
-                title:title.to_owned(),is_archived,
+    if std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")) {
+        if let Some(postgres) = state.postgres.as_ref() {
+            let mut evidence_links = Vec::new();
+            let mut messages = Vec::with_capacity(payload.messages.len());
+            for message in &payload.messages {
+                let message_id = message.id.clone().unwrap_or_else(|| Uuid::new_v4().to_string());
+                if let Some(envelope) = message.evidence_envelope.as_ref() {
+                    let query_id = envelope.get("query_execution_id").and_then(Value::as_str);
+                    let retrieval_id = envelope.get("retrieval_run_id").and_then(Value::as_str);
+                    match (query_id, retrieval_id) {
+                        (Some(query_id), Some(retrieval_id)) if message.role == "assistant" =>
+                            evidence_links.push((message_id.clone(), query_id.to_owned(), retrieval_id.to_owned())),
+                        (None, None) => {},
+                        _ => return Err(api_error(StatusCode::CONFLICT, "EVIDENCE_LINK_CONFLICT: Evidence Envelope must link both execution IDs on an assistant message")),
+                    }
+                }
+                messages.push(crate::postgres::PgSaveMessage {
+                    id: message_id,
+                    role: message.role.clone(),
+                    content: message.content.clone(),
+                    evidence_envelope_json: message.evidence_envelope.clone(),
+                });
+            }
+            let conversation = crate::postgres::PgConversation {
+                id: id.clone(),
+                project_id: payload.project_id.clone(),
+                title: title.to_owned(),
+                is_archived,
             };
-            crate::postgres::pg_save_conversation(&postgres.user,&conversation,&messages)
-                .await.map_err(|error|{
-                    if error.contains("CONVERSATION_PROJECT_CONFLICT")||error.contains("MESSAGE_OWNER_CONFLICT"){
-                        api_error(StatusCode::CONFLICT,error)
-                    }else{api_error(StatusCode::INTERNAL_SERVER_ERROR,error)}
-                })?;
+            crate::postgres::pg_save_conversation_with_evidence(
+                &postgres.user, &conversation, &messages, &evidence_links
+            ).await.map_err(|error| {
+                if error.contains("CONVERSATION_PROJECT_CONFLICT")
+                    || error.contains("MESSAGE_OWNER_CONFLICT")
+                    || error.contains("EVIDENCE_LINK_CONFLICT") {
+                    api_error(StatusCode::CONFLICT, error)
+                } else {
+                    api_error(StatusCode::INTERNAL_SERVER_ERROR, error)
+                }
+            })?;
             return Ok(Json(json!({
-                "success":true,"id":id,"project_id":payload.project_id,
-                "title":title,"is_archived":is_archived,
-                "message_count":messages.len(),"storage":"postgresql"
+                "success": true, "id": id, "project_id": payload.project_id,
+                "title": title, "is_archived": is_archived,
+                "message_count": messages.len(), "storage": "postgresql"
             })));
         }
     }

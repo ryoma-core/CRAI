@@ -3261,10 +3261,11 @@ pub struct PgSaveMessage {
 /// Existing conversation ownership is immutable. Message IDs are globally unique
 /// and cannot be reassigned to another conversation. Messages omitted from the
 /// input are retained, matching the current SQLite save contract.
-pub async fn pg_save_conversation(
+pub async fn pg_save_conversation_with_evidence(
     pool: &PgPool,
     conversation: &PgConversation,
     messages: &[PgSaveMessage],
+    evidence_links: &[(String, String, String)],
 ) -> Result<(), String> {
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
     let conversation_write = sqlx::query(
@@ -3337,7 +3338,27 @@ pub async fn pg_save_conversation(
         }
     }
 
+    for (message_id,query_execution_id,retrieval_run_id) in evidence_links {
+        let query_link=sqlx::query(
+            "UPDATE evidence.query_executions SET message_id=$1 WHERE id=$2 AND (message_id IS NULL OR message_id=$1)"
+        ).bind(message_id).bind(query_execution_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        if query_link.rows_affected()!=1 {
+            return Err("EVIDENCE_LINK_CONFLICT: QueryExecution is missing or already linked to another message".into());
+        }
+        let retrieval_link=sqlx::query(
+            "UPDATE evidence.retrieval_runs SET message_id=$1 WHERE id=$2 AND query_execution_id=$3 AND (message_id IS NULL OR message_id=$1)"
+        ).bind(message_id).bind(retrieval_run_id).bind(query_execution_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        if retrieval_link.rows_affected()!=1 {
+            return Err("EVIDENCE_LINK_CONFLICT: RetrievalRun is missing, mismatched, or already linked to another message".into());
+        }
+    }
     tx.commit().await.map_err(|error| error.to_string())
+}
+
+pub async fn pg_save_conversation(
+    pool:&PgPool,conversation:&PgConversation,messages:&[PgSaveMessage],
+)->Result<(),String>{
+    pg_save_conversation_with_evidence(pool,conversation,messages,&[]).await
 }
 
 /// Archive-only User-domain listing. Ordering matches the SQLite archive API.
