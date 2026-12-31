@@ -279,6 +279,8 @@ impl Drop for RuntimeTicketCancellationGuard {
 
 struct RuntimeChannelTokenSink {
     sender: tokio::sync::mpsc::Sender<Result<bytes::Bytes, std::io::Error>>,
+    accumulated_content: String,
+    finish_reason: Option<String>,
 }
 impl RuntimeTokenSink for RuntimeChannelTokenSink {
     fn push(
@@ -287,6 +289,7 @@ impl RuntimeTokenSink for RuntimeChannelTokenSink {
     ) -> Result<(), crazy_ai_runtime_core::BackendError> {
         let payload = match event {
             RuntimeGenerationEvent::Token(token) => {
+                self.accumulated_content.push_str(&token);
                 format!(
                     "data: {}\n\n",
                     serde_json::to_string(&json!({
@@ -295,8 +298,27 @@ impl RuntimeTokenSink for RuntimeChannelTokenSink {
                     .unwrap_or_else(|_| "{}".to_owned())
                 )
             }
-            RuntimeGenerationEvent::OpenAiChunk(chunk) => format!("data: {chunk}\n\n"),
-            RuntimeGenerationEvent::Finished => "data: [DONE]\n\n".to_owned(),
+            RuntimeGenerationEvent::OpenAiChunk(chunk) => {
+                if let Ok(value) = serde_json::from_str::<Value>(&chunk) {
+                    if let Some(content) = value.pointer("/choices/0/delta/content").and_then(Value::as_str) {
+                        self.accumulated_content.push_str(content);
+                    }
+                    if let Some(reason) = value.pointer("/choices/0/finish_reason").and_then(Value::as_str) {
+                        self.finish_reason = Some(reason.to_owned());
+                        // Keep the stream open while an internally truncated answer is continued.
+                        if reason == "length" {
+                            return Ok(());
+                        }
+                    }
+                }
+                format!("data: {chunk}\n\n")
+            }
+            RuntimeGenerationEvent::Finished => {
+                if self.finish_reason.as_deref() == Some("length") {
+                    return Ok(());
+                }
+                "data: [DONE]\n\n".to_owned()
+            }
         };
         self.sender
             .try_send(Ok(bytes::Bytes::from(payload)))
@@ -320,6 +342,8 @@ async fn runtime_core_chat_stream_response(
     request_id: String,
     class: RuntimeRequestClass,
     lease_guard: Option<runtime_manager::RuntimeLease>,
+    context_client: reqwest::Client,
+    runtime_url: String,
 ) -> Result<Response, String> {
     if let Some(lease) = lease_guard.as_ref() {
         lease.ensure_admission_valid()?;
@@ -345,44 +369,84 @@ async fn runtime_core_chat_stream_response(
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     });
+    let continuation_payload = payload.clone();
+    let continuation_model_id = model_id.to_owned();
     tokio::spawn(async move {
         let mut cancellation_guard = RuntimeTicketCancellationGuard {
             core: worker_core.clone(),
             ticket,
             completed: false,
         };
-        let mut sink = RuntimeChannelTokenSink { sender };
+        let mut sink = RuntimeChannelTokenSink {
+            sender,
+            accumulated_content: String::new(),
+            finish_reason: None,
+        };
         match worker_core.run_ticket(ticket, &mut sink).await {
             Ok(Some(_)) => {
                 cancellation_guard.completed = true;
+                const MAX_CONTINUATION_ROUNDS: u32 = 8;
+                const CONTINUATION_MAX_TOKENS: u64 = 1_024;
+                let mut rounds = 0_u32;
+                while sink.finish_reason.as_deref() == Some("length")
+                    && rounds < MAX_CONTINUATION_ROUNDS
+                    && !sink.sender.is_closed()
+                {
+                    rounds += 1;
+                    let mut next_payload = continuation_payload.clone();
+                    next_payload["stream"] = json!(false);
+                    if let Some(messages) = next_payload.get_mut("messages").and_then(Value::as_array_mut) {
+                        let tail = sink.accumulated_content.chars().rev().take(16_000)
+                            .collect::<Vec<_>>().into_iter().rev().collect::<String>();
+                        messages.push(json!({"role":"assistant","content":tail}));
+                        messages.push(json!({"role":"user","content":"Continue the previous answer from exactly where it ended. Do not repeat completed content. Finish the entire response."}));
+                    } else {
+                        break;
+                    }
+                    let budget = context_budget::apply_owned(
+                        context_client.clone(),
+                        runtime_url.clone(),
+                        &mut next_payload,
+                        CONTINUATION_MAX_TOKENS,
+                    ).await;
+                    if budget.get("within_budget").and_then(Value::as_bool) != Some(true) {
+                        break;
+                    }
+                    match runtime_core_chat_completion(
+                        worker_core.clone(),
+                        &next_payload,
+                        &continuation_model_id,
+                        format!("{}-continuation-{rounds}", next_payload.get("request_id").and_then(Value::as_str).unwrap_or("chat")),
+                        RuntimeRequestClass::InteractiveChat,
+                    ).await {
+                        Ok((body, _stats)) => {
+                            let content = body.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or_default();
+                            if content.trim().is_empty() { break; }
+                            sink.accumulated_content.push_str(content);
+                            let chunk = json!({"choices":[{"index":0,"delta":{"content":content},"finish_reason":null}]});
+                            let _ = sink.sender.try_send(Ok(bytes::Bytes::from(format!("data: {}\n\n", chunk))));
+                            sink.finish_reason = body.pointer("/choices/0/finish_reason").and_then(Value::as_str).map(str::to_owned);
+                        }
+                        Err(error) => {
+                            eprintln!("CRAI RuntimeCore streaming continuation failed: round={rounds}, error={error}");
+                            break;
+                        }
+                    }
+                }
+                let terminal_reason = sink.finish_reason.clone().unwrap_or_else(|| "stop".to_owned());
+                let terminal = json!({"choices":[{"index":0,"delta":{},"finish_reason":terminal_reason}]});
+                let _ = sink.sender.try_send(Ok(bytes::Bytes::from(format!("data: {}\n\n", terminal))));
+                let _ = sink.sender.try_send(Ok(bytes::Bytes::from("data: [DONE]\n\n")));
             }
             Ok(None) => {
-                let payload = json!({
-                    "error": {
-                        "message": "RuntimeCore did not execute the submitted streaming ticket",
-                        "type": "runtime_error"
-                    }
-                });
-                let _ = sink.sender.try_send(Ok(bytes::Bytes::from(format!(
-                    "data: {}\n\n",
-                    serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_owned())
-                ))));
+                let payload = json!({"error":{"message":"RuntimeCore did not execute the submitted streaming ticket","type":"runtime_error"}});
+                let _ = sink.sender.try_send(Ok(bytes::Bytes::from(format!("data: {}\n\n", payload))));
             }
             Err(error) => {
                 let _ = worker_core.cancel(ticket);
-                eprintln!(
-                    "CRAI RuntimeCore streaming worker failed: ticket={ticket:?}, error={error}"
-                );
-                let payload = json!({
-                    "error": {
-                        "message": error.to_string(),
-                        "type": "runtime_error"
-                    }
-                });
-                let _ = sink.sender.try_send(Ok(bytes::Bytes::from(format!(
-                    "data: {}\n\n",
-                    serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_owned())
-                ))));
+                eprintln!("CRAI RuntimeCore streaming worker failed: ticket={ticket:?}, error={error}");
+                let payload = json!({"error":{"message":error.to_string(),"type":"runtime_error"}});
+                let _ = sink.sender.try_send(Ok(bytes::Bytes::from(format!("data: {}\n\n", payload))));
             }
         }
         cancellation_task.abort();
@@ -11859,6 +11923,8 @@ async fn chat(
             chat_request_id.clone(),
             class,
             runtime_lease,
+            state.client.clone(),
+            chat_runtime_url.clone(),
         )
         .await
         .map_err(|error| {
