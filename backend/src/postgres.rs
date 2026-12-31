@@ -114,6 +114,7 @@ async fn inventory_one_sqlite_database(
     .fetch_all(sqlite)
     .await?;
 
+    let table_count = tables.len();
     for table_row in tables {
         let table_name: String = table_row.try_get("name")?;
         let escaped_table = table_name.replace('"', """");
@@ -162,8 +163,8 @@ async fn inventory_one_sqlite_database(
         )
         .bind(source_name)
         .bind(&table_name)
-        .bind(columns_json)
-        .bind(primary_key_json)
+        .bind(sqlx::types::Json(columns_json))
+        .bind(sqlx::types::Json(primary_key_json))
         .bind(fingerprint)
         .execute(postgres)
         .await?;
@@ -171,7 +172,7 @@ async fn inventory_one_sqlite_database(
 
     println!(
         "CRAI PostgreSQL migration inventory [{source_name}]: {} SQLite tables inspected",
-        tables.len()
+        table_count
     );
     Ok(())
 }
