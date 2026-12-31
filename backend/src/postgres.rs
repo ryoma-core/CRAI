@@ -656,6 +656,75 @@ pub async fn fetch_postgres_rows_by_source_keys(
     Ok(ordered)
 }
 
+/// Fail before the first write if the target table's column types or primary
+/// key do not match the currently supported lossless readback contract.
+pub async fn preflight_import_target_contract(
+    pool: &PgPool,
+    target_schema: &str,
+    target_table: &str,
+    columns: &[String],
+    primary_key_columns: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
+    use sqlx::Row;
+    const ALLOWED_SCHEMAS: [&str; 6] = [
+        "user_domain", "agent", "runtime", "evidence", "knowledge", "telemetry",
+    ];
+    if !ALLOWED_SCHEMAS.contains(&target_schema) || columns.is_empty() || primary_key_columns.is_empty() {
+        return Err("invalid target preflight contract".into());
+    }
+    let rows = sqlx::query(
+        r#"SELECT column_name,data_type,udt_name
+           FROM information_schema.columns
+           WHERE table_schema=$1 AND table_name=$2
+           ORDER BY ordinal_position"#,
+    ).bind(target_schema).bind(target_table).fetch_all(pool).await?;
+    if rows.is_empty() {
+        return Err(format!("target table does not exist: {target_schema}.{target_table}").into());
+    }
+    let mut types = std::collections::HashMap::new();
+    for row in rows {
+        let name: String = row.try_get("column_name")?;
+        let data_type: String = row.try_get("data_type")?;
+        let udt_name: String = row.try_get("udt_name")?;
+        let supported = matches!(udt_name.as_str(),
+            "int2" | "int4" | "int8" | "float4" | "float8" |
+            "text" | "varchar" | "bpchar" | "name" | "bytea"
+        );
+        if !supported {
+            return Err(format!(
+                "unsupported target type for {target_schema}.{target_table}.{name}: {data_type} ({udt_name}); import blocked before writes"
+            ).into());
+        }
+        types.insert(name, udt_name);
+    }
+    for column in columns {
+        if !types.contains_key(column) {
+            return Err(format!("target column is missing: {target_schema}.{target_table}.{column}").into());
+        }
+    }
+    let pk_rows = sqlx::query(
+        r#"SELECT kcu.column_name
+           FROM information_schema.table_constraints tc
+           JOIN information_schema.key_column_usage kcu
+             ON kcu.constraint_catalog=tc.constraint_catalog
+            AND kcu.constraint_schema=tc.constraint_schema
+            AND kcu.constraint_name=tc.constraint_name
+            AND kcu.table_name=tc.table_name
+           WHERE tc.constraint_type='PRIMARY KEY'
+             AND tc.table_schema=$1 AND tc.table_name=$2
+           ORDER BY kcu.ordinal_position"#,
+    ).bind(target_schema).bind(target_table).fetch_all(pool).await?;
+    let actual_pk = pk_rows.iter().map(|row| row.try_get::<String,_>("column_name"))
+        .collect::<Result<Vec<_>,_>>()?;
+    if actual_pk != primary_key_columns {
+        return Err(format!(
+            "target primary-key order mismatch: expected {:?}, found {:?}",
+            primary_key_columns, actual_pk
+        ).into());
+    }
+    Ok(())
+}
+
 /// Import one reviewed SQLite table using keyset pagination, typed upsert,
 /// target readback checksum verification, and durable batch checkpoints.
 /// A crash after upsert but before checkpoint is safe to retry because the
@@ -699,6 +768,10 @@ pub async fn import_reviewed_sqlite_table(
     if primary_key_columns.iter().any(|key| !columns.contains(key)) {
         return Err("automatic import cannot write a generated/hidden primary-key column".into());
     }
+    preflight_import_target_contract(
+        postgres, &checkpoint.target_schema, &checkpoint.target_table,
+        &columns, &primary_key_columns,
+    ).await?;
     let cursor = checkpoint.last_source_key.as_ref()
         .map(sqlite_key_from_json).transpose()?;
     let mut cursor = cursor;
