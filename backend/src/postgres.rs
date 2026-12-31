@@ -143,14 +143,7 @@ async fn inventory_one_sqlite_database(
                 .fetch_one(sqlite)
                 .await?;
         let table_definition: Option<String> = definition_row.try_get("sql")?;
-        let normalized_definition = table_definition
-            .as_deref()
-            .unwrap_or_default()
-            .to_ascii_uppercase();
-        let table_options = serde_json::json!({
-            "without_rowid": normalized_definition.contains("WITHOUT ROWID"),
-            "strict": normalized_definition.trim_end().ends_with("STRICT")
-        });
+        let table_options = sqlite_table_options(table_definition.as_deref());
 
         let mut columns = Vec::with_capacity(column_rows.len());
         let mut primary_key_columns = Vec::new();
@@ -298,4 +291,27 @@ async fn inventory_one_sqlite_database(
         objects.len()
     );
     Ok(())
+}
+
+
+/// Parse SQLite's trailing table options independently of their order.
+/// SQLite permits both "STRICT, WITHOUT ROWID" and "WITHOUT ROWID, STRICT".
+fn sqlite_table_options(definition: Option<&str>) -> serde_json::Value {
+    let suffix = definition
+        .and_then(|sql| sql.rfind(')').map(|close| &sql[close + 1..]))
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let tokens = suffix
+        .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
+        .filter(|token| !token.is_empty())
+        .collect::<Vec<_>>();
+    let without_rowid = tokens
+        .windows(2)
+        .any(|pair| pair == ["WITHOUT", "ROWID"]);
+    let strict = tokens.iter().any(|token| *token == "STRICT");
+
+    serde_json::json!({
+        "without_rowid": without_rowid,
+        "strict": strict
+    })
 }
