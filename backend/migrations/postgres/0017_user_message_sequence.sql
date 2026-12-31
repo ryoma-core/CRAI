@@ -21,5 +21,5 @@ WHERE message.id = ranked.id
 ALTER TABLE user_domain.messages
     ALTER COLUMN sequence_no SET NOT NULL;
 
-CREATE UNIQUE INDEX IF NOT EXISTS uq_pg_messages_conversation_sequence
+CREATE INDEX IF NOT EXISTS idx_pg_messages_conversation_sequence
     ON user_domain.messages(conversation_id, sequence_no);

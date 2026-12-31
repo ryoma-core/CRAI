@@ -540,6 +540,19 @@ pub async fn pg_save_conversation(
     messages: &[PgSaveMessage],
 ) -> Result<(), String> {
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    // Serialize message sequence allocation per conversation.
+    sqlx::query("SELECT id FROM user_domain.conversations WHERE id=$1 FOR UPDATE")
+        .bind(&conversation.id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| error.to_string())?;
+    let sequence_base: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(sequence_no),0) FROM user_domain.messages WHERE conversation_id=$1"
+    )
+    .bind(&conversation.id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
     let conversation_write = sqlx::query(
         r#"INSERT INTO user_domain.conversations
            (id,project_id,title,is_archived)
@@ -565,8 +578,9 @@ pub async fn pg_save_conversation(
     }
 
     for (index, message) in messages.iter().enumerate() {
-        let sequence_no = i64::try_from(index + 1)
-            .map_err(|_| "MESSAGE_SEQUENCE_OVERFLOW".to_owned())?;
+        let sequence_no = sequence_base
+            .checked_add(i64::try_from(index + 1).map_err(|_| "MESSAGE_SEQUENCE_OVERFLOW".to_owned())?)
+            .ok_or_else(|| "MESSAGE_SEQUENCE_OVERFLOW".to_owned())?;
         let write = sqlx::query(
             r#"INSERT INTO user_domain.messages
                (id,conversation_id,role,content,evidence_envelope_json,sequence_no)
