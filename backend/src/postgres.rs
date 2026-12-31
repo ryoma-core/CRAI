@@ -2059,8 +2059,18 @@ pub async fn pg_commit_knowledge_acquisition(
         let event_id = uuid::Uuid::new_v4().to_string();
         let payload = serde_json::json!({"source_id":source_id,"source_version_id":persisted_version,
       "canonical_url":c.source.canonical_url,"sha256":c.content_sha256,"archive_relative_path":c.archive_relative_path});
-        sqlx::query("INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,available_at,created_at) VALUES($1,'knowledge_source',$2,'knowledge.source_acquired',$3,now(),now())")
-          .bind(event_id).bind(&source_id).bind(payload).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        let idempotency_key = format!("knowledge.source_acquired:{}:{}", source_id, persisted_version);
+        pg_enqueue_domain_outbox(
+            &mut tx,
+            &event_id,
+            "knowledge",
+            "knowledge_source",
+            &source_id,
+            "knowledge.source_acquired",
+            &payload,
+            &idempotency_key,
+            c.acquired_at_unix,
+        ).await.map_err(|e| e.to_string())?;
     }
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok((source_id, persisted_version, duplicate))
