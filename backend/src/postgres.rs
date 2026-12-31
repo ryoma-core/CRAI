@@ -246,14 +246,20 @@ pub async fn write_typed_import_batch(
         return Err("typed import row width does not match target column count".into());
     }
     if columns.len() > 60000 || rows.len().saturating_mul(columns.len()) > 60000 {
-        return Err("batch exceeds the conservative PostgreSQL bind-parameter budget; split the batch".into());
+        return Err(
+            "batch exceeds the conservative PostgreSQL bind-parameter budget; split the batch"
+                .into(),
+        );
     }
     let mut unique_columns = std::collections::HashSet::new();
     if columns.iter().any(|column| !unique_columns.insert(column)) {
         return Err("duplicate target column in import contract".into());
     }
     let mut unique_keys = std::collections::HashSet::new();
-    if primary_key_columns.iter().any(|key| !unique_keys.insert(key)) {
+    if primary_key_columns
+        .iter()
+        .any(|key| !unique_keys.insert(key))
+    {
         return Err("duplicate primary-key column in import contract".into());
     }
 
@@ -364,15 +370,21 @@ pub async fn fetch_sqlite_keyset_batch(
         return Err("invalid SQLite column or primary-key contract".into());
     }
     if let Some(cursor) = after_key {
-        if cursor.len() != primary_key_columns.len() || cursor.iter().any(|cell| matches!(cell, SqliteCell::Null)) {
-            return Err("keyset cursor must contain one non-NULL value per primary-key column".into());
+        if cursor.len() != primary_key_columns.len()
+            || cursor.iter().any(|cell| matches!(cell, SqliteCell::Null))
+        {
+            return Err(
+                "keyset cursor must contain one non-NULL value per primary-key column".into(),
+            );
         }
     }
 
     let quote = |identifier: &str| format!("\"{}\"", identifier.replace('"', "\"\""));
     let mut builder = QueryBuilder::<sqlx::Sqlite>::new("SELECT ");
     for (index, column) in columns.iter().enumerate() {
-        if index > 0 { builder.push(", "); }
+        if index > 0 {
+            builder.push(", ");
+        }
         builder.push(quote(column));
     }
     builder.push(" FROM ").push(quote(source_table));
@@ -380,15 +392,25 @@ pub async fn fetch_sqlite_keyset_batch(
     if let Some(cursor) = after_key {
         builder.push(" WHERE ");
         for key_index in 0..primary_key_columns.len() {
-            if key_index > 0 { builder.push(" OR "); }
+            if key_index > 0 {
+                builder.push(" OR ");
+            }
             builder.push("(");
             for equal_index in 0..key_index {
-                if equal_index > 0 { builder.push(" AND "); }
-                builder.push(quote(&primary_key_columns[equal_index])).push(" = ");
+                if equal_index > 0 {
+                    builder.push(" AND ");
+                }
+                builder
+                    .push(quote(&primary_key_columns[equal_index]))
+                    .push(" = ");
                 push_sqlite_cell(&mut builder, &cursor[equal_index]);
             }
-            if key_index > 0 { builder.push(" AND "); }
-            builder.push(quote(&primary_key_columns[key_index])).push(" > ");
+            if key_index > 0 {
+                builder.push(" AND ");
+            }
+            builder
+                .push(quote(&primary_key_columns[key_index]))
+                .push(" > ");
             push_sqlite_cell(&mut builder, &cursor[key_index]);
             builder.push(")");
         }
@@ -396,7 +418,9 @@ pub async fn fetch_sqlite_keyset_batch(
 
     builder.push(" ORDER BY ");
     for (index, key) in primary_key_columns.iter().enumerate() {
-        if index > 0 { builder.push(", "); }
+        if index > 0 {
+            builder.push(", ");
+        }
         builder.push(quote(key)).push(" ASC");
     }
     builder.push(" LIMIT ").push_bind(batch_size as i64);
@@ -418,11 +442,21 @@ fn push_sqlite_cell<'args>(
     cell: &'args SqliteCell,
 ) {
     match cell {
-        SqliteCell::Null => { builder.push_bind(Option::<String>::None); }
-        SqliteCell::Integer(value) => { builder.push_bind(*value); }
-        SqliteCell::Real(value) => { builder.push_bind(*value); }
-        SqliteCell::Text(value) => { builder.push_bind(value); }
-        SqliteCell::Blob(value) => { builder.push_bind(value); }
+        SqliteCell::Null => {
+            builder.push_bind(Option::<String>::None);
+        }
+        SqliteCell::Integer(value) => {
+            builder.push_bind(*value);
+        }
+        SqliteCell::Real(value) => {
+            builder.push_bind(*value);
+        }
+        SqliteCell::Text(value) => {
+            builder.push_bind(value);
+        }
+        SqliteCell::Blob(value) => {
+            builder.push_bind(value);
+        }
     }
 }
 
@@ -446,20 +480,37 @@ pub async fn finalize_reviewed_sqlite_table_import(
         return Ok(false);
     }
     validate_import_table_structure(
-        sqlite, postgres, migration_key, &source_table,
-        &target_schema, &target_table, expected_foreign_key_count,
-    ).await?;
+        sqlite,
+        postgres,
+        migration_key,
+        &source_table,
+        &target_schema,
+        &target_table,
+        expected_foreign_key_count,
+    )
+    .await?;
     let source_database: String = sqlx::query_scalar(
         "SELECT source_database FROM runtime.migration_table_runs WHERE migration_key=$1",
-    ).bind(migration_key).fetch_one(postgres).await?;
+    )
+    .bind(migration_key)
+    .fetch_one(postgres)
+    .await?;
     let fk_mapping_passed = validate_import_foreign_key_mappings(
-        sqlite, postgres, migration_key, &source_database, &source_table,
-        &target_schema, &target_table,
-    ).await?;
+        sqlite,
+        postgres,
+        migration_key,
+        &source_database,
+        &source_table,
+        &target_schema,
+        &target_table,
+    )
+    .await?;
     if !fk_mapping_passed {
         return Ok(false);
     }
-    complete_table_import(postgres, migration_key).await.map_err(Into::into)
+    complete_table_import(postgres, migration_key)
+        .await
+        .map_err(Into::into)
 }
 
 /// Durable cursor and counters loaded before resuming a table import.
@@ -520,7 +571,9 @@ pub async fn load_import_checkpoint(
         status: row.try_get("status")?,
         rows_read: row.try_get("rows_read")?,
         rows_written: row.try_get("rows_written")?,
-        last_source_key: row.try_get::<Option<sqlx::types::Json<serde_json::Value>>, _>("last_source_key")?.map(|value| value.0),
+        last_source_key: row
+            .try_get::<Option<sqlx::types::Json<serde_json::Value>>, _>("last_source_key")?
+            .map(|value| value.0),
         next_batch_number,
     })
 }
@@ -538,9 +591,12 @@ pub fn sqlite_batch_last_key(
     let last = rows.last().expect("non-empty rows checked");
     let mut key = Vec::with_capacity(primary_key_columns.len());
     for column in primary_key_columns {
-        let index = columns.iter().position(|candidate| candidate == column)
+        let index = columns
+            .iter()
+            .position(|candidate| candidate == column)
             .ok_or_else(|| format!("primary-key column missing from selected columns: {column}"))?;
-        let value = last.get(index)
+        let value = last
+            .get(index)
             .ok_or_else(|| format!("row is missing selected column index {index}"))?;
         if matches!(value, SqliteCell::Null) {
             return Err(format!("primary-key column {column} contains NULL").into());
@@ -553,13 +609,21 @@ pub fn sqlite_batch_last_key(
 /// Encode a cursor as JSON for the durable checkpoint ledger without losing
 /// SQLite storage-class distinctions.
 pub fn sqlite_key_to_json(key: &[SqliteCell]) -> serde_json::Value {
-    serde_json::Value::Array(key.iter().map(|cell| match cell {
-        SqliteCell::Null => serde_json::json!({"type":"null"}),
-        SqliteCell::Integer(value) => serde_json::json!({"type":"integer","value":value}),
-        SqliteCell::Real(value) => serde_json::json!({"type":"real","bits":value.to_bits()}),
-        SqliteCell::Text(value) => serde_json::json!({"type":"text","value":value}),
-        SqliteCell::Blob(value) => serde_json::json!({"type":"blob","hex":hex::encode(value)}),
-    }).collect())
+    serde_json::Value::Array(
+        key.iter()
+            .map(|cell| match cell {
+                SqliteCell::Null => serde_json::json!({"type":"null"}),
+                SqliteCell::Integer(value) => serde_json::json!({"type":"integer","value":value}),
+                SqliteCell::Real(value) => {
+                    serde_json::json!({"type":"real","bits":value.to_bits()})
+                }
+                SqliteCell::Text(value) => serde_json::json!({"type":"text","value":value}),
+                SqliteCell::Blob(value) => {
+                    serde_json::json!({"type":"blob","hex":hex::encode(value)})
+                }
+            })
+            .collect(),
+    )
 }
 
 /// Read back exactly the rows addressed by the source batch primary keys.
@@ -575,43 +639,79 @@ pub async fn fetch_postgres_rows_by_source_keys(
 ) -> Result<Vec<Vec<SqliteCell>>, Box<dyn std::error::Error>> {
     use sqlx::{QueryBuilder, Row, TypeInfo, ValueRef};
     const ALLOWED_SCHEMAS: [&str; 6] = [
-        "user_domain", "agent", "runtime", "evidence", "knowledge", "telemetry",
+        "user_domain",
+        "agent",
+        "runtime",
+        "evidence",
+        "knowledge",
+        "telemetry",
     ];
-    if !ALLOWED_SCHEMAS.contains(&target_schema) || target_table.trim().is_empty()
-        || columns.is_empty() || primary_key_columns.is_empty()
+    if !ALLOWED_SCHEMAS.contains(&target_schema)
+        || target_table.trim().is_empty()
+        || columns.is_empty()
+        || primary_key_columns.is_empty()
         || source_rows.iter().any(|row| row.len() != columns.len())
         || primary_key_columns.iter().any(|key| !columns.contains(key))
     {
         return Err("invalid PostgreSQL target readback contract".into());
     }
-    if source_rows.is_empty() { return Ok(Vec::new()); }
-    if source_rows.len().saturating_mul(primary_key_columns.len()) > 60000 {
-        return Err("target readback exceeds the conservative PostgreSQL bind-parameter budget".into());
+    if source_rows.is_empty() {
+        return Ok(Vec::new());
     }
-    let key_indexes = primary_key_columns.iter().map(|key| {
-        columns.iter().position(|column| column == key)
-            .ok_or_else(|| format!("primary-key column missing: {key}"))
-    }).collect::<Result<Vec<_>, _>>()?;
+    if source_rows.len().saturating_mul(primary_key_columns.len()) > 60000 {
+        return Err(
+            "target readback exceeds the conservative PostgreSQL bind-parameter budget".into(),
+        );
+    }
+    let key_indexes = primary_key_columns
+        .iter()
+        .map(|key| {
+            columns
+                .iter()
+                .position(|column| column == key)
+                .ok_or_else(|| format!("primary-key column missing: {key}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let quote = |value: &str| format!("\"{}\"", value.replace('"', "\"\""));
     let mut builder = QueryBuilder::<sqlx::Postgres>::new("SELECT ");
     for (index, column) in columns.iter().enumerate() {
-        if index > 0 { builder.push(", "); }
+        if index > 0 {
+            builder.push(", ");
+        }
         builder.push(quote(column));
     }
-    builder.push(" FROM ").push(quote(target_schema)).push(".").push(quote(target_table));
+    builder
+        .push(" FROM ")
+        .push(quote(target_schema))
+        .push(".")
+        .push(quote(target_table));
     builder.push(" WHERE ");
     for (row_index, row) in source_rows.iter().enumerate() {
-        if row_index > 0 { builder.push(" OR "); }
+        if row_index > 0 {
+            builder.push(" OR ");
+        }
         builder.push("(");
         for (key_index, column_index) in key_indexes.iter().enumerate() {
-            if key_index > 0 { builder.push(" AND "); }
+            if key_index > 0 {
+                builder.push(" AND ");
+            }
             builder.push(quote(&columns[*column_index])).push(" = ");
             match &row[*column_index] {
-                SqliteCell::Null => return Err("NULL primary keys cannot be used for target readback".into()),
-                SqliteCell::Integer(value) => { builder.push_bind(*value); }
-                SqliteCell::Real(value) => { builder.push_bind(*value); }
-                SqliteCell::Text(value) => { builder.push_bind(value); }
-                SqliteCell::Blob(value) => { builder.push_bind(value); }
+                SqliteCell::Null => {
+                    return Err("NULL primary keys cannot be used for target readback".into())
+                }
+                SqliteCell::Integer(value) => {
+                    builder.push_bind(*value);
+                }
+                SqliteCell::Real(value) => {
+                    builder.push_bind(*value);
+                }
+                SqliteCell::Text(value) => {
+                    builder.push_bind(value);
+                }
+                SqliteCell::Blob(value) => {
+                    builder.push_bind(value);
+                }
             }
         }
         builder.push(")");
@@ -622,7 +722,10 @@ pub async fn fetch_postgres_rows_by_source_keys(
         let mut values = Vec::with_capacity(columns.len());
         for index in 0..columns.len() {
             let raw = row.try_get_raw(index)?;
-            if raw.is_null() { values.push(SqliteCell::Null); continue; }
+            if raw.is_null() {
+                values.push(SqliteCell::Null);
+                continue;
+            }
             let kind = raw.type_info().name().to_ascii_lowercase();
             let cell = match kind.as_str() {
                 "int2" | "int4" | "int8" => SqliteCell::Integer(row.try_get::<i64, _>(index)?),
@@ -635,7 +738,11 @@ pub async fn fetch_postgres_rows_by_source_keys(
                 }
                 "text" | "varchar" | "bpchar" | "name" => SqliteCell::Text(row.try_get(index)?),
                 "bytea" => SqliteCell::Blob(row.try_get(index)?),
-                other => return Err(format!("unsupported PostgreSQL target storage type: {other}").into()),
+                other => {
+                    return Err(
+                        format!("unsupported PostgreSQL target storage type: {other}").into(),
+                    )
+                }
             };
             values.push(cell);
         }
@@ -645,11 +752,20 @@ pub async fn fetch_postgres_rows_by_source_keys(
     // Reorder by source key order. A missing or duplicate key is a hard parity failure.
     let mut ordered = Vec::with_capacity(source_rows.len());
     for source in source_rows {
-        let matching = decoded.iter().filter(|target| {
-            key_indexes.iter().all(|index| target[*index] == source[*index])
-        }).collect::<Vec<_>>();
+        let matching = decoded
+            .iter()
+            .filter(|target| {
+                key_indexes
+                    .iter()
+                    .all(|index| target[*index] == source[*index])
+            })
+            .collect::<Vec<_>>();
         if matching.len() != 1 {
-            return Err(format!("target readback expected one row for source key, found {}", matching.len()).into());
+            return Err(format!(
+                "target readback expected one row for source key, found {}",
+                matching.len()
+            )
+            .into());
         }
         ordered.push(matching[0].clone());
     }
@@ -667,9 +783,17 @@ pub async fn preflight_import_target_contract(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use sqlx::Row;
     const ALLOWED_SCHEMAS: [&str; 6] = [
-        "user_domain", "agent", "runtime", "evidence", "knowledge", "telemetry",
+        "user_domain",
+        "agent",
+        "runtime",
+        "evidence",
+        "knowledge",
+        "telemetry",
     ];
-    if !ALLOWED_SCHEMAS.contains(&target_schema) || columns.is_empty() || primary_key_columns.is_empty() {
+    if !ALLOWED_SCHEMAS.contains(&target_schema)
+        || columns.is_empty()
+        || primary_key_columns.is_empty()
+    {
         return Err("invalid target preflight contract".into());
     }
     let rows = sqlx::query(
@@ -677,7 +801,11 @@ pub async fn preflight_import_target_contract(
            FROM information_schema.columns
            WHERE table_schema=$1 AND table_name=$2
            ORDER BY ordinal_position"#,
-    ).bind(target_schema).bind(target_table).fetch_all(pool).await?;
+    )
+    .bind(target_schema)
+    .bind(target_table)
+    .fetch_all(pool)
+    .await?;
     if rows.is_empty() {
         return Err(format!("target table does not exist: {target_schema}.{target_table}").into());
     }
@@ -686,9 +814,18 @@ pub async fn preflight_import_target_contract(
         let name: String = row.try_get("column_name")?;
         let data_type: String = row.try_get("data_type")?;
         let udt_name: String = row.try_get("udt_name")?;
-        let supported = matches!(udt_name.as_str(),
-            "int2" | "int4" | "int8" | "float4" | "float8" |
-            "text" | "varchar" | "bpchar" | "name" | "bytea"
+        let supported = matches!(
+            udt_name.as_str(),
+            "int2"
+                | "int4"
+                | "int8"
+                | "float4"
+                | "float8"
+                | "text"
+                | "varchar"
+                | "bpchar"
+                | "name"
+                | "bytea"
         );
         if !supported {
             return Err(format!(
@@ -699,7 +836,10 @@ pub async fn preflight_import_target_contract(
     }
     for column in columns {
         if !types.contains_key(column) {
-            return Err(format!("target column is missing: {target_schema}.{target_table}.{column}").into());
+            return Err(format!(
+                "target column is missing: {target_schema}.{target_table}.{column}"
+            )
+            .into());
         }
     }
     let pk_rows = sqlx::query(
@@ -713,14 +853,21 @@ pub async fn preflight_import_target_contract(
            WHERE tc.constraint_type='PRIMARY KEY'
              AND tc.table_schema=$1 AND tc.table_name=$2
            ORDER BY kcu.ordinal_position"#,
-    ).bind(target_schema).bind(target_table).fetch_all(pool).await?;
-    let actual_pk = pk_rows.iter().map(|row| row.try_get::<String,_>("column_name"))
-        .collect::<Result<Vec<_>,_>>()?;
+    )
+    .bind(target_schema)
+    .bind(target_table)
+    .fetch_all(pool)
+    .await?;
+    let actual_pk = pk_rows
+        .iter()
+        .map(|row| row.try_get::<String, _>("column_name"))
+        .collect::<Result<Vec<_>, _>>()?;
     if actual_pk != primary_key_columns {
         return Err(format!(
             "target primary-key order mismatch: expected {:?}, found {:?}",
             primary_key_columns, actual_pk
-        ).into());
+        )
+        .into());
     }
     Ok(())
 }
@@ -742,25 +889,53 @@ pub async fn import_reviewed_sqlite_table(
     }
     let checkpoint = load_import_checkpoint(postgres, migration_key, source_fingerprint).await?;
     if checkpoint.status != "pending" && checkpoint.status != "running" {
-        return Err(format!("import run is not resumable from status {}", checkpoint.status).into());
+        return Err(format!(
+            "import run is not resumable from status {}",
+            checkpoint.status
+        )
+        .into());
     }
     let contract = sqlx::query(
         r#"SELECT columns, primary_key_columns
            FROM runtime.sqlite_source_catalog
            WHERE source_database=$1 AND table_name=$2 AND schema_fingerprint=$3"#,
-    ).bind(&checkpoint.source_database).bind(&checkpoint.source_table)
-      .bind(source_fingerprint).fetch_one(postgres).await?;
+    )
+    .bind(&checkpoint.source_database)
+    .bind(&checkpoint.source_table)
+    .bind(source_fingerprint)
+    .fetch_one(postgres)
+    .await?;
     let columns_json: sqlx::types::Json<serde_json::Value> = contract.try_get("columns")?;
     let pk_json: sqlx::types::Json<serde_json::Value> = contract.try_get("primary_key_columns")?;
-    let columns = columns_json.0.as_array().ok_or("catalog columns must be an array")?
+    let columns = columns_json
+        .0
+        .as_array()
+        .ok_or("catalog columns must be an array")?
         .iter()
         // Generated/hidden SQLite columns are not writable import targets.
-        .filter(|item| item.get("hidden").and_then(serde_json::Value::as_i64).unwrap_or(0) == 0)
-        .map(|item| item.get("name").and_then(serde_json::Value::as_str)
-            .map(str::to_owned).ok_or("catalog column has no name"))
+        .filter(|item| {
+            item.get("hidden")
+                .and_then(serde_json::Value::as_i64)
+                .unwrap_or(0)
+                == 0
+        })
+        .map(|item| {
+            item.get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .ok_or("catalog column has no name")
+        })
         .collect::<Result<Vec<_>, _>>()?;
-    let primary_key_columns = pk_json.0.as_array().ok_or("catalog PK must be an array")?
-        .iter().map(|item| item.as_str().map(str::to_owned).ok_or("invalid catalog PK entry"))
+    let primary_key_columns = pk_json
+        .0
+        .as_array()
+        .ok_or("catalog PK must be an array")?
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .map(str::to_owned)
+                .ok_or("invalid catalog PK entry")
+        })
         .collect::<Result<Vec<_>, _>>()?;
     if primary_key_columns.is_empty() {
         return Err("automatic import requires a reviewed non-empty primary key".into());
@@ -769,30 +944,54 @@ pub async fn import_reviewed_sqlite_table(
         return Err("automatic import cannot write a generated/hidden primary-key column".into());
     }
     preflight_import_target_contract(
-        postgres, &checkpoint.target_schema, &checkpoint.target_table,
-        &columns, &primary_key_columns,
-    ).await?;
-    let cursor = checkpoint.last_source_key.as_ref()
-        .map(sqlite_key_from_json).transpose()?;
+        postgres,
+        &checkpoint.target_schema,
+        &checkpoint.target_table,
+        &columns,
+        &primary_key_columns,
+    )
+    .await?;
+    let cursor = checkpoint
+        .last_source_key
+        .as_ref()
+        .map(sqlite_key_from_json)
+        .transpose()?;
     let mut cursor = cursor;
     let mut batch_number = checkpoint.next_batch_number;
     let mut total_written = 0_u64;
 
     loop {
         let rows = fetch_sqlite_keyset_batch(
-            sqlite, &checkpoint.source_table, &columns, &primary_key_columns,
-            cursor.as_deref(), batch_size,
-        ).await?;
-        if rows.is_empty() { break; }
+            sqlite,
+            &checkpoint.source_table,
+            &columns,
+            &primary_key_columns,
+            cursor.as_deref(),
+            batch_size,
+        )
+        .await?;
+        if rows.is_empty() {
+            break;
+        }
         let source_checksum = sqlite_rows_checksum(&rows);
         write_typed_import_batch(
-            postgres, &checkpoint.target_schema, &checkpoint.target_table,
-            &columns, &primary_key_columns, &rows,
-        ).await?;
+            postgres,
+            &checkpoint.target_schema,
+            &checkpoint.target_table,
+            &columns,
+            &primary_key_columns,
+            &rows,
+        )
+        .await?;
         let target_rows = fetch_postgres_rows_by_source_keys(
-            postgres, &checkpoint.target_schema, &checkpoint.target_table,
-            &columns, &primary_key_columns, &rows,
-        ).await?;
+            postgres,
+            &checkpoint.target_schema,
+            &checkpoint.target_table,
+            &columns,
+            &primary_key_columns,
+            &rows,
+        )
+        .await?;
         let target_checksum = sqlite_rows_checksum(&target_rows);
         if source_checksum != target_checksum {
             return Err(format!("batch {batch_number} target readback checksum mismatch").into());
@@ -801,13 +1000,20 @@ pub async fn import_reviewed_sqlite_table(
         let last_key = sqlite_batch_last_key(&rows, &columns, &primary_key_columns)?
             .ok_or("non-empty batch did not produce a last key")?;
         let written = write_and_checkpoint_import_batch(
-            postgres, migration_key, batch_number,
-            &checkpoint.target_schema, &checkpoint.target_table,
-            &columns, &primary_key_columns, &rows,
+            postgres,
+            migration_key,
+            batch_number,
+            &checkpoint.target_schema,
+            &checkpoint.target_table,
+            &columns,
+            &primary_key_columns,
+            &rows,
             Some(sqlite_key_to_json(&first_key)),
             Some(sqlite_key_to_json(&last_key)),
-            &source_checksum, &target_checksum,
-        ).await?;
+            &source_checksum,
+            &target_checksum,
+        )
+        .await?;
         total_written += written;
         cursor = Some(last_key);
         batch_number += 1;
@@ -820,10 +1026,14 @@ pub fn sqlite_batch_first_key(
     columns: &[String],
     primary_key_columns: &[String],
 ) -> Result<Vec<SqliteCell>, Box<dyn std::error::Error>> {
-    let first = rows.first().ok_or("cannot extract a key from an empty batch")?;
+    let first = rows
+        .first()
+        .ok_or("cannot extract a key from an empty batch")?;
     let mut key = Vec::with_capacity(primary_key_columns.len());
     for column in primary_key_columns {
-        let index = columns.iter().position(|candidate| candidate == column)
+        let index = columns
+            .iter()
+            .position(|candidate| candidate == column)
             .ok_or_else(|| format!("primary-key column missing: {column}"))?;
         let value = first.get(index).ok_or("source row width mismatch")?;
         if matches!(value, SqliteCell::Null) {
@@ -863,8 +1073,10 @@ pub async fn write_and_checkpoint_import_batch(
     if rows.is_empty() {
         return Err("empty batches cannot advance an import checkpoint".into());
     }
-    if target_schema.trim().is_empty() || target_table.trim().is_empty()
-        || columns.is_empty() || primary_key_columns.is_empty()
+    if target_schema.trim().is_empty()
+        || target_table.trim().is_empty()
+        || columns.is_empty()
+        || primary_key_columns.is_empty()
         || rows.iter().any(|row| row.len() != columns.len())
         || columns.len().saturating_mul(rows.len()) > 60000
         || primary_key_columns.iter().any(|key| !columns.contains(key))
@@ -959,9 +1171,15 @@ pub async fn write_and_checkpoint_import_batch(
             if index > 0 {
                 builder.push(", ");
             }
-            builder.push('"').push(column.replace('"', "\"\"")).push('"');
+            builder
+                .push('"')
+                .push(column.replace('"', "\"\""))
+                .push('"');
             builder.push(" = EXCLUDED.");
-            builder.push('"').push(column.replace('"', "\"\"")).push('"');
+            builder
+                .push('"')
+                .push(column.replace('"', "\"\""))
+                .push('"');
         }
     }
     let write_result = builder.build().execute(&mut *tx).await?;
@@ -1273,33 +1491,49 @@ pub async fn record_import_batch(
 pub fn sqlite_key_from_json(
     value: &serde_json::Value,
 ) -> Result<Vec<SqliteCell>, Box<dyn std::error::Error>> {
-    let entries = value.as_array().ok_or("SQLite cursor must be a JSON array")?;
-    entries.iter().map(|entry| {
-        let kind = entry.get("type").and_then(serde_json::Value::as_str)
-            .ok_or("SQLite cursor cell is missing its type tag")?;
-        match kind {
-            "null" => Ok(SqliteCell::Null),
-            "integer" => Ok(SqliteCell::Integer(
-                entry.get("value").and_then(serde_json::Value::as_i64)
-                    .ok_or("invalid integer cursor value")?
-            )),
-            "real" => {
-                let bits = entry.get("bits").and_then(serde_json::Value::as_u64)
-                    .ok_or("invalid real cursor bits")?;
-                Ok(SqliteCell::Real(f64::from_bits(bits)))
+    let entries = value
+        .as_array()
+        .ok_or("SQLite cursor must be a JSON array")?;
+    entries
+        .iter()
+        .map(|entry| {
+            let kind = entry
+                .get("type")
+                .and_then(serde_json::Value::as_str)
+                .ok_or("SQLite cursor cell is missing its type tag")?;
+            match kind {
+                "null" => Ok(SqliteCell::Null),
+                "integer" => Ok(SqliteCell::Integer(
+                    entry
+                        .get("value")
+                        .and_then(serde_json::Value::as_i64)
+                        .ok_or("invalid integer cursor value")?,
+                )),
+                "real" => {
+                    let bits = entry
+                        .get("bits")
+                        .and_then(serde_json::Value::as_u64)
+                        .ok_or("invalid real cursor bits")?;
+                    Ok(SqliteCell::Real(f64::from_bits(bits)))
+                }
+                "text" => Ok(SqliteCell::Text(
+                    entry
+                        .get("value")
+                        .and_then(serde_json::Value::as_str)
+                        .ok_or("invalid text cursor value")?
+                        .to_owned(),
+                )),
+                "blob" => {
+                    let encoded = entry
+                        .get("hex")
+                        .and_then(serde_json::Value::as_str)
+                        .ok_or("invalid blob cursor value")?;
+                    Ok(SqliteCell::Blob(hex::decode(encoded)?))
+                }
+                other => Err(format!("unsupported SQLite cursor cell type: {other}").into()),
             }
-            "text" => Ok(SqliteCell::Text(
-                entry.get("value").and_then(serde_json::Value::as_str)
-                    .ok_or("invalid text cursor value")?.to_owned()
-            )),
-            "blob" => {
-                let encoded = entry.get("hex").and_then(serde_json::Value::as_str)
-                    .ok_or("invalid blob cursor value")?;
-                Ok(SqliteCell::Blob(hex::decode(encoded)?))
-            }
-            other => Err(format!("unsupported SQLite cursor cell type: {other}").into()),
-        }
-    }).collect()
+        })
+        .collect()
 }
 
 /// Move a table import into validation only after all recorded batches have
@@ -1322,7 +1556,10 @@ pub async fn begin_import_validation(
                  WHERE b.migration_key=runtime.migration_table_runs.migration_key
                    AND b.status <> 'committed'
              )"#,
-    ).bind(migration_key).execute(pool).await?;
+    )
+    .bind(migration_key)
+    .execute(pool)
+    .await?;
     Ok(result.rows_affected() == 1)
 }
 
@@ -1335,13 +1572,19 @@ pub async fn fail_import_run(
 ) -> Result<bool, sqlx::Error> {
     let reason = reason.trim();
     if reason.is_empty() {
-        return Err(sqlx::Error::Protocol("failure reason must not be empty".into()));
+        return Err(sqlx::Error::Protocol(
+            "failure reason must not be empty".into(),
+        ));
     }
     let result = sqlx::query(
         r#"UPDATE runtime.migration_table_runs
            SET status='failed', last_error=$2, updated_at=now()
            WHERE migration_key=$1 AND status IN ('pending','running','validating')"#,
-    ).bind(migration_key).bind(reason).execute(pool).await?;
+    )
+    .bind(migration_key)
+    .bind(reason)
+    .execute(pool)
+    .await?;
     Ok(result.rows_affected() == 1)
 }
 
@@ -1417,15 +1660,25 @@ pub async fn validate_import_table_structure(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use sqlx::Row;
     const ALLOWED_SCHEMAS: [&str; 6] = [
-        "user_domain", "agent", "runtime", "evidence", "knowledge", "telemetry",
+        "user_domain",
+        "agent",
+        "runtime",
+        "evidence",
+        "knowledge",
+        "telemetry",
     ];
-    if !ALLOWED_SCHEMAS.contains(&target_schema) || source_table.trim().is_empty() || target_table.trim().is_empty() {
+    if !ALLOWED_SCHEMAS.contains(&target_schema)
+        || source_table.trim().is_empty()
+        || target_table.trim().is_empty()
+    {
         return Err("invalid source/target table identity".into());
     }
     let escaped_source = source_table.replace('"', "\"\"");
     let source_count_sql = format!("SELECT COUNT(*) AS row_count FROM \"{escaped_source}\"");
     let source_count: i64 = sqlx::query(&source_count_sql)
-        .fetch_one(sqlite).await?.try_get("row_count")?;
+        .fetch_one(sqlite)
+        .await?
+        .try_get("row_count")?;
     let target_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM information_schema.tables t WHERE t.table_schema=$1 AND t.table_name=$2",
     )
@@ -1437,33 +1690,53 @@ pub async fn validate_import_table_structure(
         "SELECT COUNT(*) FROM \"{}\".\"{}\"",
         target_schema.replace('"', "\"\""),
         target_table.replace('"', "\"\"")
-    )).fetch_one(postgres).await?;
+    ))
+    .fetch_one(postgres)
+    .await?;
 
     let primary_key_count: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM information_schema.table_constraints
            WHERE constraint_schema=$1 AND table_name=$2 AND constraint_type='PRIMARY KEY'"#,
-    ).bind(target_schema).bind(target_table).fetch_one(postgres).await?;
+    )
+    .bind(target_schema)
+    .bind(target_table)
+    .fetch_one(postgres)
+    .await?;
     let foreign_key_count: i64 = sqlx::query_scalar(
         r#"SELECT COUNT(*) FROM information_schema.table_constraints
            WHERE constraint_schema=$1 AND table_name=$2 AND constraint_type='FOREIGN KEY'"#,
-    ).bind(target_schema).bind(target_table).fetch_one(postgres).await?;
+    )
+    .bind(target_schema)
+    .bind(target_table)
+    .fetch_one(postgres)
+    .await?;
 
     let row_count_passed = source_count == target_rows;
     record_import_validation(
-        postgres, migration_key, "row_count",
+        postgres,
+        migration_key,
+        "row_count",
         if row_count_passed { "passed" } else { "failed" },
         Some(serde_json::json!(source_count)),
         Some(serde_json::json!(target_rows)),
         serde_json::json!({"check":"exact_table_row_count"}),
-    ).await?;
+    )
+    .await?;
     let primary_key_passed = primary_key_count == 1;
     record_import_validation(
-        postgres, migration_key, "primary_key",
-        if primary_key_passed { "passed" } else { "failed" },
+        postgres,
+        migration_key,
+        "primary_key",
+        if primary_key_passed {
+            "passed"
+        } else {
+            "failed"
+        },
         Some(serde_json::json!({"expected":"one primary key"})),
         Some(serde_json::json!({"constraint_count":primary_key_count})),
         serde_json::json!({"check":"target_primary_key_constraint_exists"}),
-    ).await?;
+    )
+    .await?;
     let foreign_key_passed = foreign_key_count as usize == expected_foreign_key_count;
     record_import_validation(
         postgres, migration_key, "foreign_key",
@@ -1486,9 +1759,14 @@ pub async fn validate_import_table_structure(
                       COALESCE(SUM(rows_written),0)::BIGINT
                FROM runtime.migration_batch_ledger
                WHERE migration_key=$1 AND status='committed'"#,
-        ).bind(migration_key).fetch_one(postgres).await?;
-    let checksum_passed = batch_count > 0 && mismatch_count == 0
-        && ledger_rows_read == source_count && ledger_rows_written == target_rows;
+        )
+        .bind(migration_key)
+        .fetch_one(postgres)
+        .await?;
+    let checksum_passed = batch_count > 0
+        && mismatch_count == 0
+        && ledger_rows_read == source_count
+        && ledger_rows_written == target_rows;
     record_import_validation(
         postgres, migration_key, "checksum",
         if checksum_passed { "passed" } else { "failed" },
@@ -1513,14 +1791,20 @@ pub async fn validate_import_foreign_key_mappings(
 ) -> Result<bool, Box<dyn std::error::Error>> {
     use sqlx::Row;
     const ALLOWED_SCHEMAS: [&str; 6] = [
-        "user_domain", "agent", "runtime", "evidence", "knowledge", "telemetry",
+        "user_domain",
+        "agent",
+        "runtime",
+        "evidence",
+        "knowledge",
+        "telemetry",
     ];
     if !matches!(source_database, "user" | "agent") || !ALLOWED_SCHEMAS.contains(&target_schema) {
         return Err("unsupported target schema".into());
     }
     let escaped = source_table.replace('"', "\"\"");
     let source_fk_rows = sqlx::query(&format!("PRAGMA foreign_key_list(\"{escaped}\")"))
-        .fetch_all(sqlite).await?;
+        .fetch_all(sqlite)
+        .await?;
     let mut source = Vec::with_capacity(source_fk_rows.len());
     for row in source_fk_rows {
         let referenced_table: String = row.try_get("table")?;
@@ -1528,8 +1812,13 @@ pub async fn validate_import_foreign_key_mappings(
         let to_column: Option<String> = row.try_get("to")?;
         let on_update: String = row.try_get("on_update")?;
         let on_delete: String = row.try_get("on_delete")?;
-        source.push((from_column, referenced_table, to_column.unwrap_or_default(),
-            normalize_fk_action(&on_update), normalize_fk_action(&on_delete)));
+        source.push((
+            from_column,
+            referenced_table,
+            to_column.unwrap_or_default(),
+            normalize_fk_action(&on_update),
+            normalize_fk_action(&on_delete),
+        ));
     }
     let target_rows = sqlx::query(
         r#"SELECT kcu.column_name, ccu.table_schema AS referenced_schema,
@@ -1552,7 +1841,11 @@ pub async fn validate_import_foreign_key_mappings(
            WHERE tc.constraint_type='FOREIGN KEY'
              AND tc.table_schema=$1 AND tc.table_name=$2
            ORDER BY kcu.ordinal_position"#,
-    ).bind(target_schema).bind(target_table).fetch_all(postgres).await?;
+    )
+    .bind(target_schema)
+    .bind(target_table)
+    .fetch_all(postgres)
+    .await?;
     let mut target = Vec::with_capacity(target_rows.len());
     for row in target_rows {
         let referenced_schema: String = row.try_get("referenced_schema")?;
@@ -1564,26 +1857,35 @@ pub async fn validate_import_foreign_key_mappings(
                  ON c.source_database=r.source_database AND c.table_name=r.table_name
                WHERE r.source_database=$1 AND r.owner_schema=$2 AND c.table_name=$3
                LIMIT 1"#,
-        ).bind(source_database).bind(&referenced_schema).bind(&referenced_table)
-          .fetch_optional(postgres).await?.flatten().unwrap_or(referenced_table);
+        )
+        .bind(source_database)
+        .bind(&referenced_schema)
+        .bind(&referenced_table)
+        .fetch_optional(postgres)
+        .await?
+        .flatten()
+        .unwrap_or(referenced_table);
         target.push((
-            row.try_get::<String,_>("column_name")?,
+            row.try_get::<String, _>("column_name")?,
             target_source_name,
-            row.try_get::<String,_>("referenced_column")?,
-            normalize_fk_action(&row.try_get::<String,_>("update_rule")?),
-            normalize_fk_action(&row.try_get::<String,_>("delete_rule")?),
+            row.try_get::<String, _>("referenced_column")?,
+            normalize_fk_action(&row.try_get::<String, _>("update_rule")?),
+            normalize_fk_action(&row.try_get::<String, _>("delete_rule")?),
         ));
     }
     source.sort();
     target.sort();
     let passed = source == target;
     record_import_validation(
-        postgres, migration_key, "foreign_key",
+        postgres,
+        migration_key,
+        "foreign_key",
         if passed { "passed" } else { "failed" },
         Some(serde_json::json!(source)),
         Some(serde_json::json!(target)),
         serde_json::json!({"check":"fk_column_pair_and_action_mapping"}),
-    ).await?;
+    )
+    .await?;
     Ok(passed)
 }
 
@@ -1608,10 +1910,14 @@ pub async fn register_sqlite_ddl_candidate(
     target_table: &str,
 ) -> Result<String, Box<dyn std::error::Error>> {
     use sha2::{Digest, Sha256};
-    let ddl: String = sqlx::query_scalar(
-        "SELECT runtime.render_sqlite_table_ddl_candidate($1,$2,$3,$4)",
-    ).bind(source_database).bind(source_table).bind(target_schema).bind(target_table)
-      .fetch_one(pool).await?;
+    let ddl: String =
+        sqlx::query_scalar("SELECT runtime.render_sqlite_table_ddl_candidate($1,$2,$3,$4)")
+            .bind(source_database)
+            .bind(source_table)
+            .bind(target_schema)
+            .bind(target_table)
+            .fetch_one(pool)
+            .await?;
     let digest = hex::encode(Sha256::digest(ddl.as_bytes()));
     sqlx::query(
         r#"INSERT INTO runtime.sqlite_ddl_approvals
@@ -1620,8 +1926,15 @@ pub async fn register_sqlite_ddl_candidate(
            ON CONFLICT (source_database,source_table,target_schema,target_table)
            DO UPDATE SET ddl_candidate=EXCLUDED.ddl_candidate, ddl_sha256=EXCLUDED.ddl_sha256,
                          status='pending', approved_by=NULL, approved_at=NULL, updated_at=now()"#,
-    ).bind(source_database).bind(source_table).bind(target_schema).bind(target_table)
-     .bind(&ddl).bind(&digest).execute(pool).await?;
+    )
+    .bind(source_database)
+    .bind(source_table)
+    .bind(target_schema)
+    .bind(target_table)
+    .bind(&ddl)
+    .bind(&digest)
+    .execute(pool)
+    .await?;
     Ok(digest)
 }
 
@@ -1644,9 +1957,16 @@ pub async fn apply_approved_sqlite_ddl_candidate(
            WHERE source_database=$1 AND source_table=$2
              AND target_schema=$3 AND target_table=$4
            FOR UPDATE"#,
-    ).bind(source_database).bind(source_table).bind(target_schema).bind(target_table)
-      .fetch_optional(&mut *tx).await?;
-    let Some(row) = row else { return Ok(false); };
+    )
+    .bind(source_database)
+    .bind(source_table)
+    .bind(target_schema)
+    .bind(target_table)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(row) = row else {
+        return Ok(false);
+    };
     use sqlx::Row;
     let ddl: String = row.try_get("ddl_candidate")?;
     let stored_hash: String = row.try_get("ddl_sha256")?;
@@ -1662,8 +1982,14 @@ pub async fn apply_approved_sqlite_ddl_candidate(
            WHERE source_database=$1 AND source_table=$2
              AND target_schema=$3 AND target_table=$4 AND status='approved'
              AND ddl_sha256=$5"#,
-    ).bind(source_database).bind(source_table).bind(target_schema).bind(target_table)
-      .bind(expected_sha256).execute(&mut *tx).await?;
+    )
+    .bind(source_database)
+    .bind(source_table)
+    .bind(target_schema)
+    .bind(target_table)
+    .bind(expected_sha256)
+    .execute(&mut *tx)
+    .await?;
     if result.rows_affected() != 1 {
         return Err("DDL approval changed while applying candidate".into());
     }
@@ -1712,7 +2038,10 @@ pub async fn import_reviewed_database(
              AND d.has_cycle=false
              AND run.status IN ('pending','running','validating')
            ORDER BY d.creation_order, c.table_name"#,
-    ).bind(source_database).fetch_all(postgres).await?;
+    )
+    .bind(source_database)
+    .fetch_all(postgres)
+    .await?;
 
     let mut completed = Vec::with_capacity(tables.len());
     for row in tables {
@@ -1728,7 +2057,10 @@ pub async fn import_reviewed_database(
         }
         let target_table_row = sqlx::query(
             "SELECT target_table FROM runtime.migration_table_runs WHERE migration_key=$1",
-        ).bind(&migration_key).fetch_one(postgres).await?;
+        )
+        .bind(&migration_key)
+        .fetch_one(postgres)
+        .await?;
         let target_table: String = target_table_row.try_get("target_table")?;
         let target_exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=$1 AND table_name=$2)",
@@ -1741,13 +2073,17 @@ pub async fn import_reviewed_database(
         let written = if status == "validating" {
             0
         } else {
-            import_reviewed_sqlite_table(
-                sqlite, postgres, &migration_key, &fingerprint, batch_size,
-            ).await?
+            import_reviewed_sqlite_table(sqlite, postgres, &migration_key, &fingerprint, batch_size)
+                .await?
         };
         if !finalize_reviewed_sqlite_table_import(
-            sqlite, postgres, &migration_key, fk_count as usize,
-        ).await? {
+            sqlite,
+            postgres,
+            &migration_key,
+            fk_count as usize,
+        )
+        .await?
+        {
             return Err(format!("table finalization failed for {source_database}.{table}").into());
         }
         completed.push((table, written));
