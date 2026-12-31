@@ -598,6 +598,48 @@ pub async fn list_messages(
     authorize(&headers)?;
     validate_list_cursor(&query).map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
     let limit = query.limit.unwrap_or(100).clamp(1, 200);
+    if let (Some(postgres), Some(task_id)) = (state.postgres.as_ref(), query.task_id.as_deref()) {
+        let run_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$1 AND project_id=$2)"
+        )
+        .bind(&run_id)
+        .bind(&project_id)
+        .fetch_one(&postgres.agent)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if !run_exists {
+            return Err(err(StatusCode::NOT_FOUND, "Agent Run not found"));
+        }
+        let rows = crate::postgres::pg_list_agent_inter_messages(
+            &postgres.agent,
+            &project_id,
+            &run_id,
+            task_id,
+            query.after_sequence.unwrap_or(0),
+            limit + 1,
+        )
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let page_len = rows.len().min(limit as usize);
+        let has_more = rows.len() > page_len;
+        let next_cursor = rows.get(page_len.saturating_sub(1))
+            .filter(|_| page_len > 0)
+            .map(|row| json!({"after_sequence":row.sequence}));
+        let messages: Vec<Value> = rows.into_iter().take(page_len).map(|row| json!({
+            "id":row.id,"task_id":row.task_id,"sequence":row.sequence,
+            "sender_role":row.sender_role,"recipient_role":row.recipient_role,
+            "message_type":row.message_type,"body":row.body,
+            "evidence_refs":row.evidence_refs_json,"dispatch_id":row.dispatch_id,
+            "lease_epoch":row.lease_epoch,"created_at_unix":row.created_at_unix
+        })).collect();
+        return Ok(Json(json!({
+            "project_id":project_id,"run_id":run_id,"messages":messages,
+            "has_more":has_more,"next_cursor":next_cursor,
+            "append_only":true,"sequence_scope":"per_run_and_task","lease_fenced":true,
+            "storage":"postgresql"
+        })));
+    }
+
     let run_exists: Option<i64> =
         sqlx::query_scalar("SELECT 1 FROM agent_runs WHERE id=? AND project_id=?")
             .bind(&run_id)

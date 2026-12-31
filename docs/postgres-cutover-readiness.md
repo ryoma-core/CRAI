@@ -394,3 +394,8 @@ over by this change.
 
 
 The cutover control plane also exposes an audited rollback transition. It permits cutover to rollback only while the configured rollback window is still open; it does not itself restore application traffic or replay data.
+
+
+## Agent inter-role message read integration
+
+Task-scoped Agent message listing now reads from the PostgreSQL Agent repository when PostgreSQL is configured. It preserves per-task sequence pagination and the existing response envelope. Global cross-task pagination still uses the SQLite rowid cursor and remains on the SQLite compatibility path until a stable global append-order key is added to PostgreSQL; message publication and producer evidence attestation also remain on the SQLite writer path.
