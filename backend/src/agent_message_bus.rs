@@ -600,7 +600,7 @@ pub async fn list_messages(
     let limit = query.limit.unwrap_or(100).clamp(1, 200);
     if let (Some(postgres), Some(task_id)) = (state.postgres.as_ref(), query.task_id.as_deref()) {
         let run_exists: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$1 AND project_id=$2)"
+            "SELECT EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$1 AND project_id=$2)",
         )
         .bind(&run_id)
         .bind(&project_id)
@@ -622,16 +622,23 @@ pub async fn list_messages(
         .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         let page_len = rows.len().min(limit as usize);
         let has_more = rows.len() > page_len;
-        let next_cursor = rows.get(page_len.saturating_sub(1))
+        let next_cursor = rows
+            .get(page_len.saturating_sub(1))
             .filter(|_| page_len > 0)
             .map(|row| json!({"after_sequence":row.sequence}));
-        let messages: Vec<Value> = rows.into_iter().take(page_len).map(|row| json!({
-            "id":row.id,"task_id":row.task_id,"sequence":row.sequence,
-            "sender_role":row.sender_role,"recipient_role":row.recipient_role,
-            "message_type":row.message_type,"body":row.body,
-            "evidence_refs":row.evidence_refs_json,"dispatch_id":row.dispatch_id,
-            "lease_epoch":row.lease_epoch,"created_at_unix":row.created_at_unix
-        })).collect();
+        let messages: Vec<Value> = rows
+            .into_iter()
+            .take(page_len)
+            .map(|row| {
+                json!({
+                    "id":row.id,"task_id":row.task_id,"sequence":row.sequence,
+                    "sender_role":row.sender_role,"recipient_role":row.recipient_role,
+                    "message_type":row.message_type,"body":row.body,
+                    "evidence_refs":row.evidence_refs_json,"dispatch_id":row.dispatch_id,
+                    "lease_epoch":row.lease_epoch,"created_at_unix":row.created_at_unix
+                })
+            })
+            .collect();
         return Ok(Json(json!({
             "project_id":project_id,"run_id":run_id,"messages":messages,
             "has_more":has_more,"next_cursor":next_cursor,
