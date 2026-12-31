@@ -87,3 +87,91 @@ pub async fn connect_and_migrate_from_env(
     }
     Ok(Some(pools))
 }
+
+/// Capture the current SQLite schema inventory in PostgreSQL without modifying
+/// either SQLite source. Row counts are deliberately not collected at startup:
+/// large knowledge/telemetry tables must not delay service availability.
+pub async fn inventory_sqlite_schema(
+    pools: &PostgresPools,
+    user: &sqlx::SqlitePool,
+    agent: &sqlx::SqlitePool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    inventory_one_sqlite_database(&pools.runtime, "user", user).await?;
+    inventory_one_sqlite_database(&pools.runtime, "agent", agent).await?;
+    Ok(())
+}
+
+async fn inventory_one_sqlite_database(
+    postgres: &PgPool,
+    source_name: &str,
+    sqlite: &sqlx::SqlitePool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use sqlx::Row;
+
+    let tables = sqlx::query(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name",
+    )
+    .fetch_all(sqlite)
+    .await?;
+
+    for table_row in tables {
+        let table_name: String = table_row.try_get("name")?;
+        let escaped_table = table_name.replace('"', """");
+        let pragma = format!("PRAGMA table_info(\"{escaped_table}\")");
+        let column_rows = sqlx::query(&pragma).fetch_all(sqlite).await?;
+
+        let mut columns = Vec::with_capacity(column_rows.len());
+        let mut primary_key_columns = Vec::new();
+        for column_row in column_rows {
+            let name: String = column_row.try_get("name")?;
+            let declared_type: String = column_row.try_get("type")?;
+            let not_null: i64 = column_row.try_get("notnull")?;
+            let primary_key_order: i64 = column_row.try_get("pk")?;
+            columns.push(serde_json::json!({
+                "name": name,
+                "declared_type": declared_type,
+                "not_null": not_null != 0,
+                "primary_key_order": primary_key_order
+            }));
+            if primary_key_order > 0 {
+                primary_key_columns.push((primary_key_order, name));
+            }
+        }
+        primary_key_columns.sort_by_key(|(order, _)| *order);
+        let primary_key_columns = primary_key_columns
+            .into_iter()
+            .map(|(_, name)| name)
+            .collect::<Vec<_>>();
+        let columns_json = serde_json::to_value(columns)?;
+        let primary_key_json = serde_json::to_value(primary_key_columns)?;
+        let fingerprint = {
+            use sha2::{Digest, Sha256};
+            let encoded = serde_json::to_vec(&columns_json)?;
+            hex::encode(Sha256::digest(encoded))
+        };
+
+        sqlx::query(
+            r#"INSERT INTO runtime.sqlite_source_catalog
+               (source_database, table_name, columns, primary_key_columns, schema_fingerprint, discovered_at)
+               VALUES ($1, $2, $3, $4, $5, now())
+               ON CONFLICT (source_database, table_name) DO UPDATE SET
+                 columns = EXCLUDED.columns,
+                 primary_key_columns = EXCLUDED.primary_key_columns,
+                 schema_fingerprint = EXCLUDED.schema_fingerprint,
+                 discovered_at = EXCLUDED.discovered_at"#,
+        )
+        .bind(source_name)
+        .bind(&table_name)
+        .bind(columns_json)
+        .bind(primary_key_json)
+        .bind(fingerprint)
+        .execute(postgres)
+        .await?;
+    }
+
+    println!(
+        "CRAI PostgreSQL migration inventory [{source_name}]: {} SQLite tables inspected",
+        tables.len()
+    );
+    Ok(())
+}
