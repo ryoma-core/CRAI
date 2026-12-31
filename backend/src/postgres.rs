@@ -526,6 +526,196 @@ pub fn sqlite_key_to_json(key: &[SqliteCell]) -> serde_json::Value {
     }).collect())
 }
 
+/// Read back exactly the rows addressed by the source batch primary keys.
+/// The returned order follows the supplied key order, so canonical checksums
+/// compare source and persisted target rows without depending on heap order.
+pub async fn fetch_postgres_rows_by_source_keys(
+    pool: &PgPool,
+    target_schema: &str,
+    target_table: &str,
+    columns: &[String],
+    primary_key_columns: &[String],
+    source_rows: &[Vec<SqliteCell>],
+) -> Result<Vec<Vec<SqliteCell>>, Box<dyn std::error::Error>> {
+    use sqlx::{QueryBuilder, Row, TypeInfo, ValueRef};
+    const ALLOWED_SCHEMAS: [&str; 6] = [
+        "user_domain", "agent", "runtime", "evidence", "knowledge", "telemetry",
+    ];
+    if !ALLOWED_SCHEMAS.contains(&target_schema) || target_table.trim().is_empty()
+        || columns.is_empty() || primary_key_columns.is_empty()
+        || source_rows.iter().any(|row| row.len() != columns.len())
+        || primary_key_columns.iter().any(|key| !columns.contains(key))
+    {
+        return Err("invalid PostgreSQL target readback contract".into());
+    }
+    if source_rows.is_empty() { return Ok(Vec::new()); }
+    let key_indexes = primary_key_columns.iter().map(|key| {
+        columns.iter().position(|column| column == key)
+            .ok_or_else(|| format!("primary-key column missing: {key}"))
+    }).collect::<Result<Vec<_>, _>>()?;
+    let quote = |value: &str| format!("\"{}\"", value.replace('"', "\"\""));
+    let mut builder = QueryBuilder::<sqlx::Postgres>::new("SELECT ");
+    for (index, column) in columns.iter().enumerate() {
+        if index > 0 { builder.push(", "); }
+        builder.push(quote(column));
+    }
+    builder.push(" FROM ").push(quote(target_schema)).push(".").push(quote(target_table));
+    builder.push(" WHERE ");
+    for (row_index, row) in source_rows.iter().enumerate() {
+        if row_index > 0 { builder.push(" OR "); }
+        builder.push("(");
+        for (key_index, column_index) in key_indexes.iter().enumerate() {
+            if key_index > 0 { builder.push(" AND "); }
+            builder.push(quote(&columns[*column_index])).push(" = ");
+            match &row[*column_index] {
+                SqliteCell::Null => return Err("NULL primary keys cannot be used for target readback".into()),
+                SqliteCell::Integer(value) => { builder.push_bind(*value); }
+                SqliteCell::Real(value) => { builder.push_bind(*value); }
+                SqliteCell::Text(value) => { builder.push_bind(value); }
+                SqliteCell::Blob(value) => { builder.push_bind(value); }
+            }
+        }
+        builder.push(")");
+    }
+    let mut rows = builder.build().fetch_all(pool).await?;
+    let mut decoded = Vec::with_capacity(rows.len());
+    for row in rows.drain(..) {
+        let mut values = Vec::with_capacity(columns.len());
+        for index in 0..columns.len() {
+            let raw = row.try_get_raw(index)?;
+            if raw.is_null() { values.push(SqliteCell::Null); continue; }
+            let kind = raw.type_info().name().to_ascii_lowercase();
+            let cell = match kind.as_str() {
+                "int2" | "int4" | "int8" => SqliteCell::Integer(row.try_get::<i64, _>(index)?),
+                "float4" => SqliteCell::Real(row.try_get::<f32, _>(index)? as f64),
+                "float8" | "numeric" => {
+                    if kind == "numeric" {
+                        return Err("NUMERIC target values require an explicit reviewed canonical conversion".into());
+                    }
+                    SqliteCell::Real(row.try_get::<f64, _>(index)?)
+                }
+                "text" | "varchar" | "bpchar" | "name" => SqliteCell::Text(row.try_get(index)?),
+                "bytea" => SqliteCell::Blob(row.try_get(index)?),
+                other => return Err(format!("unsupported PostgreSQL target storage type: {other}").into()),
+            };
+            values.push(cell);
+        }
+        decoded.push(values);
+    }
+
+    // Reorder by source key order. A missing or duplicate key is a hard parity failure.
+    let mut ordered = Vec::with_capacity(source_rows.len());
+    for source in source_rows {
+        let matching = decoded.iter().filter(|target| {
+            key_indexes.iter().all(|index| target[*index] == source[*index])
+        }).collect::<Vec<_>>();
+        if matching.len() != 1 {
+            return Err(format!("target readback expected one row for source key, found {}", matching.len()).into());
+        }
+        ordered.push(matching[0].clone());
+    }
+    Ok(ordered)
+}
+
+/// Import one reviewed SQLite table using keyset pagination, typed upsert,
+/// target readback checksum verification, and durable batch checkpoints.
+/// A crash after upsert but before checkpoint is safe to retry because the
+/// target write is primary-key idempotent.
+pub async fn import_reviewed_sqlite_table(
+    sqlite: &sqlx::SqlitePool,
+    postgres: &PgPool,
+    migration_key: &str,
+    source_fingerprint: &str,
+    batch_size: usize,
+) -> Result<u64, Box<dyn std::error::Error>> {
+    use sqlx::Row;
+    if batch_size == 0 || batch_size > 1000 {
+        return Err("batch size must be between 1 and 1000".into());
+    }
+    let checkpoint = load_import_checkpoint(postgres, migration_key, source_fingerprint).await?;
+    if checkpoint.status != "pending" && checkpoint.status != "running" {
+        return Err(format!("import run is not resumable from status {}", checkpoint.status).into());
+    }
+    let contract = sqlx::query(
+        r#"SELECT columns, primary_key_columns
+           FROM runtime.sqlite_source_catalog
+           WHERE source_database=$1 AND table_name=$2 AND schema_fingerprint=$3"#,
+    ).bind(&checkpoint.source_database).bind(&checkpoint.source_table)
+      .bind(source_fingerprint).fetch_one(postgres).await?;
+    let columns_json: sqlx::types::Json<serde_json::Value> = contract.try_get("columns")?;
+    let pk_json: sqlx::types::Json<serde_json::Value> = contract.try_get("primary_key_columns")?;
+    let columns = columns_json.0.as_array().ok_or("catalog columns must be an array")?
+        .iter().map(|item| item.get("name").and_then(serde_json::Value::as_str)
+            .map(str::to_owned).ok_or("catalog column has no name"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let primary_key_columns = pk_json.0.as_array().ok_or("catalog PK must be an array")?
+        .iter().map(|item| item.as_str().map(str::to_owned).ok_or("invalid catalog PK entry"))
+        .collect::<Result<Vec<_>, _>>()?;
+    if primary_key_columns.is_empty() {
+        return Err("automatic import requires a reviewed non-empty primary key".into());
+    }
+    let cursor = checkpoint.last_source_key.as_ref()
+        .map(sqlite_key_from_json).transpose()?;
+    let mut cursor = cursor;
+    let mut batch_number = checkpoint.next_batch_number;
+    let mut total_written = 0_u64;
+
+    loop {
+        let rows = fetch_sqlite_keyset_batch(
+            sqlite, &checkpoint.source_table, &columns, &primary_key_columns,
+            cursor.as_deref(), batch_size,
+        ).await?;
+        if rows.is_empty() { break; }
+        let source_checksum = sqlite_rows_checksum(&rows);
+        write_typed_import_batch(
+            postgres, &checkpoint.target_schema, &checkpoint.target_table,
+            &columns, &primary_key_columns, &rows,
+        ).await?;
+        let target_rows = fetch_postgres_rows_by_source_keys(
+            postgres, &checkpoint.target_schema, &checkpoint.target_table,
+            &columns, &primary_key_columns, &rows,
+        ).await?;
+        let target_checksum = sqlite_rows_checksum(&target_rows);
+        if source_checksum != target_checksum {
+            return Err(format!("batch {batch_number} target readback checksum mismatch").into());
+        }
+        let first_key = sqlite_batch_first_key(&rows, &columns, &primary_key_columns)?;
+        let last_key = sqlite_batch_last_key(&rows, &columns, &primary_key_columns)?
+            .ok_or("non-empty batch did not produce a last key")?;
+        let written = write_and_checkpoint_import_batch(
+            postgres, migration_key, batch_number,
+            &checkpoint.target_schema, &checkpoint.target_table,
+            &columns, &primary_key_columns, &rows,
+            Some(sqlite_key_to_json(&first_key)),
+            Some(sqlite_key_to_json(&last_key)),
+            &source_checksum, &target_checksum,
+        ).await?;
+        total_written += written;
+        cursor = Some(last_key);
+        batch_number += 1;
+    }
+    Ok(total_written)
+}
+
+pub fn sqlite_batch_first_key(
+    rows: &[Vec<SqliteCell>],
+    columns: &[String],
+    primary_key_columns: &[String],
+) -> Result<Vec<SqliteCell>, Box<dyn std::error::Error>> {
+    let first = rows.first().ok_or("cannot extract a key from an empty batch")?;
+    let mut key = Vec::with_capacity(primary_key_columns.len());
+    for column in primary_key_columns {
+        let index = columns.iter().position(|candidate| candidate == column)
+            .ok_or_else(|| format!("primary-key column missing: {column}"))?;
+        let value = first.get(index).ok_or("source row width mismatch")?;
+        if matches!(value, SqliteCell::Null) {
+            return Err(format!("primary-key column {column} contains NULL").into());
+        }
+        key.push(value.clone());
+    }
+    Ok(key)
+}
+
 /// Execute a batch insert and append its ledger/checkpoint in one PostgreSQL
 /// transaction. The caller supplies a checksum computed from the exact ordered
 /// source batch and the corresponding target batch. A mismatch aborts commit.
