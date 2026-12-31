@@ -358,3 +358,13 @@ share a transaction. Supported assessments mark a claim verified; contradicted
 or conflicted assessments mark it conflicted; insufficient evidence leaves it
 unverified. This is repository behavior only and does not change the live
 Knowledge HTTP/worker path.
+
+
+## Native Runtime telemetry endpoint integration
+
+When PostgreSQL is configured, the native Runtime telemetry HTTP endpoint now
+writes snapshots and layer counters through the PostgreSQL telemetry pool and
+reads its history from the same store. Without PostgreSQL configuration, the
+existing SQLite writer/read path remains the compatibility fallback. This is
+a domain-scoped storage switch for telemetry only; it does not imply that the
+other SQLite-backed Agent or Knowledge workflows have been migrated.

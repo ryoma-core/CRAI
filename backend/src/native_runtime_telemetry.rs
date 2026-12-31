@@ -195,6 +195,56 @@ pub async fn initialize(pool: &SqlitePool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
+async fn postgres_history(pool:&sqlx::PgPool,project_id:&str)->Result<Value,String>{
+ let rows=sqlx::query("SELECT * FROM telemetry.native_runtime_telemetry WHERE project_id=$1 ORDER BY observed_at_unix_ms DESC,id DESC LIMIT 300")
+  .bind(project_id).fetch_all(pool).await.map_err(|e|e.to_string())?;
+ let ids=rows.iter().map(|r|r.get::<String,_>("id")).collect::<Vec<_>>();
+ let mut layers_by_id=HashMap::<String,Vec<Value>>::new();
+ for batch in ids.chunks(25){
+  if batch.is_empty(){continue;}
+  let layer_rows=sqlx::query("SELECT telemetry_id,layer_index,expert_count,resident_expert_count,invocation_count,cache_hit_count,cache_miss_count,eviction_count,transfer_bytes,transfer_duration_us,cpu_fallback_count FROM telemetry.native_moe_layer_telemetry WHERE telemetry_id=ANY($1) ORDER BY telemetry_id,layer_index")
+   .bind(batch).fetch_all(pool).await.map_err(|e|e.to_string())?;
+  for l in layer_rows{
+   let id:String=l.get("telemetry_id");
+   layers_by_id.entry(id).or_default().push(json!({
+    "layer_index":l.get::<i64,_>("layer_index"),"expert_count":l.get::<i64,_>("expert_count"),
+    "resident_expert_count":l.get::<i64,_>("resident_expert_count"),"invocation_count":l.get::<i64,_>("invocation_count"),
+    "cache_hit_count":l.get::<i64,_>("cache_hit_count"),"cache_miss_count":l.get::<i64,_>("cache_miss_count"),
+    "eviction_count":l.get::<i64,_>("eviction_count"),"transfer_bytes":l.get::<i64,_>("transfer_bytes"),
+    "transfer_duration_us":l.get::<i64,_>("transfer_duration_us"),"cpu_fallback_count":l.get::<i64,_>("cpu_fallback_count")
+   }));
+  }
+ }
+ let mut samples=Vec::with_capacity(rows.len());
+ for r in rows{
+  let id:String=r.get("id");
+  samples.push(json!({
+   "id":id,"runtime_instance_id":r.get::<String,_>("runtime_instance_id"),
+   "model_fingerprint":r.get::<String,_>("model_fingerprint"),"process_id":r.get::<i64,_>("process_id"),
+   "observed_at_unix_ms":r.get::<i64,_>("observed_at_unix_ms"),
+   "kv":{"capacity_bytes":r.try_get::<Option<i64>,_>("kv_capacity_bytes").unwrap_or(None),
+    "used_bytes":r.try_get::<Option<i64>,_>("kv_used_bytes").unwrap_or(None),
+    "occupied_cells":r.try_get::<Option<i64>,_>("kv_occupied_cells").unwrap_or(None),
+    "total_cells":r.try_get::<Option<i64>,_>("kv_total_cells").unwrap_or(None),
+    "type_k":r.try_get::<Option<String>,_>("kv_type_k").unwrap_or(None),
+    "type_v":r.try_get::<Option<String>,_>("kv_type_v").unwrap_or(None)},
+   "moe":{"cache_capacity_bytes":r.try_get::<Option<i64>,_>("moe_cache_capacity_bytes").unwrap_or(None),
+    "cache_resident_bytes":r.try_get::<Option<i64>,_>("moe_cache_resident_bytes").unwrap_or(None),
+    "cache_hits":r.try_get::<Option<i64>,_>("moe_cache_hits").unwrap_or(None),
+    "cache_misses":r.try_get::<Option<i64>,_>("moe_cache_misses").unwrap_or(None),
+    "cache_evictions":r.try_get::<Option<i64>,_>("moe_cache_evictions").unwrap_or(None),
+    "cpu_fallbacks":r.try_get::<Option<i64>,_>("moe_cpu_fallbacks").unwrap_or(None),
+    "transfer_bytes":r.try_get::<Option<i64>,_>("moe_transfer_bytes").unwrap_or(None),
+    "transfer_duration_us":r.try_get::<Option<i64>,_>("moe_transfer_duration_us").unwrap_or(None),
+    "prefetch_hits":r.try_get::<Option<i64>,_>("moe_prefetch_hits").unwrap_or(None),
+    "prefetch_misses":r.try_get::<Option<i64>,_>("moe_prefetch_misses").unwrap_or(None)},
+   "layers":layers_by_id.remove(&id).unwrap_or_default()
+  }));
+ }
+ samples.reverse();
+ Ok(json!({"samples":samples,"count":samples.len()}))
+}
+
 pub async fn record(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
@@ -208,6 +258,33 @@ pub async fn record(
             StatusCode::BAD_REQUEST,
             "Invalid native runtime telemetry payload",
         ));
+    }
+    if let Some(postgres)=state.postgres.as_ref(){
+        let telemetry_id=Uuid::new_v4().to_string();
+        let snapshot=crate::postgres::PgNativeRuntimeTelemetry{
+            id:telemetry_id.clone(),project_id:project_id.clone(),
+            runtime_instance_id:input.runtime_instance_id.clone(),model_fingerprint:input.model_fingerprint.clone(),
+            process_id:input.process_id,observed_at_unix_ms:input.observed_at_unix_ms,
+            kv_capacity_bytes:input.kv_capacity_bytes,kv_used_bytes:input.kv_used_bytes,
+            kv_occupied_cells:input.kv_occupied_cells,kv_total_cells:input.kv_total_cells,
+            kv_type_k:input.kv_type_k.clone(),kv_type_v:input.kv_type_v.clone(),
+            moe_cache_capacity_bytes:input.moe_cache_capacity_bytes,moe_cache_resident_bytes:input.moe_cache_resident_bytes,
+            moe_cache_hits:input.moe_cache_hits,moe_cache_misses:input.moe_cache_misses,
+            moe_cache_evictions:input.moe_cache_evictions,moe_cpu_fallbacks:input.moe_cpu_fallbacks,
+            moe_transfer_bytes:input.moe_transfer_bytes,moe_transfer_duration_us:input.moe_transfer_duration_us,
+            moe_prefetch_hits:input.moe_prefetch_hits,moe_prefetch_misses:input.moe_prefetch_misses,
+            created_at_unix:chrono_unix(),
+        };
+        let layers=input.layers.iter().map(|l|crate::postgres::PgNativeMoeLayerTelemetry{
+            layer_index:l.layer_index,expert_count:l.expert_count,resident_expert_count:l.resident_expert_count,
+            invocation_count:l.invocation_count,cache_hit_count:l.cache_hit_count,cache_miss_count:l.cache_miss_count,
+            eviction_count:l.eviction_count,transfer_bytes:l.transfer_bytes,transfer_duration_us:l.transfer_duration_us,
+            cpu_fallback_count:l.cpu_fallback_count,
+        }).collect::<Vec<_>>();
+        let inserted=crate::postgres::pg_record_native_runtime_telemetry(&postgres.telemetry,&snapshot,&layers)
+            .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        return Ok(Json(if inserted{json!({"success":true,"duplicate":false,"telemetry_id":telemetry_id,"layer_count":input.layers.len(),"storage":"postgresql"})}
+        else{json!({"success":true,"duplicate":true,"runtime_instance_id":input.runtime_instance_id,"observed_at_unix_ms":input.observed_at_unix_ms,"storage":"postgresql"})}));
     }
 
     let telemetry_id = Uuid::new_v4().to_string();
@@ -358,6 +435,11 @@ pub async fn history(
     Path(project_id): Path<String>,
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    if let Some(postgres)=state.postgres.as_ref(){
+        let result=postgres_history(&postgres.telemetry,&project_id).await
+            .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        return Ok(Json(result));
+    }
     let rows = sqlx::query(
         r#"SELECT * FROM (
             SELECT * FROM native_runtime_telemetry
