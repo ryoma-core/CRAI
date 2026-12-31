@@ -1080,6 +1080,62 @@ pub async fn preflight_import_target_contract(
     Ok(())
 }
 
+/// Reject implicit SQLite-to-PostgreSQL coercions before a batch is written.
+/// SQLite affinity is advisory, so compatibility is checked against each
+/// decoded runtime storage class rather than only the declared column type.
+pub async fn validate_import_batch_type_compatibility(
+    pool: &PgPool,
+    target_schema: &str,
+    target_table: &str,
+    columns: &[String],
+    rows: &[Vec<SqliteCell>],
+) -> Result<(), Box<dyn std::error::Error>> {
+    use sqlx::Row;
+    const TEXT_TYPES: [&str; 4] = ["text", "varchar", "bpchar", "name"];
+    let target_rows = sqlx::query(
+        r#"SELECT column_name,udt_name
+           FROM information_schema.columns
+           WHERE table_schema=$1 AND table_name=$2"#,
+    )
+    .bind(target_schema).bind(target_table).fetch_all(pool).await?;
+    let mut target_types = std::collections::HashMap::new();
+    for row in target_rows {
+        target_types.insert(
+            row.try_get::<String, _>("column_name")?,
+            row.try_get::<String, _>("udt_name")?,
+        );
+    }
+    for (column_index, column) in columns.iter().enumerate() {
+        let target_type = target_types.get(column)
+            .ok_or_else(|| format!("target column is missing: {target_schema}.{target_table}.{column}"))?;
+        for (row_index, row) in rows.iter().enumerate() {
+            let cell = row.get(column_index)
+                .ok_or("SQLite import row width does not match column contract")?;
+            let compatible = match cell {
+                SqliteCell::Null => true,
+                SqliteCell::Integer(_) => matches!(target_type.as_str(), "int2" | "int4" | "int8"),
+                // SQLite REAL is an IEEE-754 f64. float4 would lose precision.
+                SqliteCell::Real(_) => target_type == "float8",
+                SqliteCell::Text(_) => TEXT_TYPES.contains(&target_type.as_str()),
+                SqliteCell::Blob(_) => target_type == "bytea",
+            };
+            if !compatible {
+                return Err(format!(
+                    "lossy or unsupported SQLite value mapping at row {row_index}, column {column}: storage_class={} target_type={target_type}; batch rejected before writes",
+                    match cell {
+                        SqliteCell::Null => "NULL",
+                        SqliteCell::Integer(_) => "INTEGER",
+                        SqliteCell::Real(_) => "REAL",
+                        SqliteCell::Text(_) => "TEXT",
+                        SqliteCell::Blob(_) => "BLOB",
+                    }
+                ).into());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Import one reviewed SQLite table using keyset pagination, typed upsert,
 /// target readback checksum verification, and durable batch checkpoints.
 /// A crash after upsert but before checkpoint is safe to retry because the
@@ -1181,6 +1237,13 @@ pub async fn import_reviewed_sqlite_table(
         if rows.is_empty() {
             break;
         }
+        validate_import_batch_type_compatibility(
+            postgres,
+            &checkpoint.target_schema,
+            &checkpoint.target_table,
+            &columns,
+            &rows,
+        ).await?;
         let source_checksum = sqlite_rows_checksum(&rows);
         write_typed_import_batch(
             postgres,
