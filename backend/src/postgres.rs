@@ -828,84 +828,163 @@ pub async fn pg_save_fenced_agent_task_role_state(
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PgAgentInterMessage {
-    pub id:String,pub project_id:String,pub run_id:String,pub task_id:String,
-    pub dispatch_id:String,pub lease_epoch:i64,pub sequence:i64,pub sender_role:String,
-    pub recipient_role:String,pub message_type:String,pub body:String,
-    pub evidence_refs_json:serde_json::Value,pub created_at_unix:i64,
+    pub id: String,
+    pub project_id: String,
+    pub run_id: String,
+    pub task_id: String,
+    pub dispatch_id: String,
+    pub lease_epoch: i64,
+    pub sequence: i64,
+    pub sender_role: String,
+    pub recipient_role: String,
+    pub message_type: String,
+    pub body: String,
+    pub evidence_refs_json: serde_json::Value,
+    pub created_at_unix: i64,
 }
 #[derive(Debug, Clone)]
 pub struct PgAgentEvidenceAttestation {
-    pub attestation_id:String,pub message_id:String,pub project_id:String,pub run_id:String,
-    pub task_id:String,pub producer_role:String,pub artifact_locator:String,
-    pub sha256:String,pub byte_length:i64,pub verified_at_unix:i64,
+    pub attestation_id: String,
+    pub message_id: String,
+    pub project_id: String,
+    pub run_id: String,
+    pub task_id: String,
+    pub producer_role: String,
+    pub artifact_locator: String,
+    pub sha256: String,
+    pub byte_length: i64,
+    pub verified_at_unix: i64,
 }
 
 /// Allocate a task-local sequence and append a message under the current dispatch
 /// lease fence. The cursor and message are committed atomically.
 pub async fn pg_append_agent_inter_message(
-    pool:&PgPool,message:&PgAgentInterMessage,lease_owner:&str,
-) -> Result<i64,String> {
-    if !matches!(message.sender_role.as_str(),"Architect"|"Developer"|"Reviewer"|"Tester")
-        || !matches!(message.recipient_role.as_str(),"Architect"|"Developer"|"Reviewer"|"Tester")
-        || !matches!(message.message_type.as_str(),"request"|"response"|"finding"|"decision"|"handoff"|"status")
-        || lease_owner.trim().is_empty() || message.lease_epoch<1 {
+    pool: &PgPool,
+    message: &PgAgentInterMessage,
+    lease_owner: &str,
+) -> Result<i64, String> {
+    if !matches!(
+        message.sender_role.as_str(),
+        "Architect" | "Developer" | "Reviewer" | "Tester"
+    ) || !matches!(
+        message.recipient_role.as_str(),
+        "Architect" | "Developer" | "Reviewer" | "Tester"
+    ) || !matches!(
+        message.message_type.as_str(),
+        "request" | "response" | "finding" | "decision" | "handoff" | "status"
+    ) || lease_owner.trim().is_empty()
+        || message.lease_epoch < 1
+    {
         return Err("Invalid Agent message or dispatch fence".into());
     }
-    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
-    let valid=sqlx::query(
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let valid = sqlx::query(
         "SELECT id FROM agent.agent_task_dispatches WHERE id=$1 AND project_id=$2 AND task_id=$3
          AND agent_run_id=$4 AND status='running' AND lease_owner=$5 AND lease_epoch=$6
-         AND lease_expires_at_unix>$7 FOR UPDATE"
-    ).bind(&message.dispatch_id).bind(&message.project_id).bind(&message.task_id)
-     .bind(&message.run_id).bind(lease_owner).bind(message.lease_epoch)
-     .bind(message.created_at_unix).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
-    if valid.is_none(){return Err("Stale or expired Agent dispatch cannot publish messages".into());}
-    let sequence:i64=sqlx::query_scalar(
+         AND lease_expires_at_unix>$7 FOR UPDATE",
+    )
+    .bind(&message.dispatch_id)
+    .bind(&message.project_id)
+    .bind(&message.task_id)
+    .bind(&message.run_id)
+    .bind(lease_owner)
+    .bind(message.lease_epoch)
+    .bind(message.created_at_unix)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    if valid.is_none() {
+        return Err("Stale or expired Agent dispatch cannot publish messages".into());
+    }
+    let sequence: i64 = sqlx::query_scalar(
         r#"INSERT INTO agent.agent_inter_message_cursors(run_id,task_id,last_sequence)
            VALUES($1,$2,1) ON CONFLICT(run_id,task_id) DO UPDATE
            SET last_sequence=agent.agent_inter_message_cursors.last_sequence+1
-           RETURNING last_sequence"#
-    ).bind(&message.run_id).bind(&message.task_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+           RETURNING last_sequence"#,
+    )
+    .bind(&message.run_id)
+    .bind(&message.task_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
     sqlx::query(
         r#"INSERT INTO agent.agent_inter_messages
            (id,project_id,run_id,task_id,dispatch_id,lease_epoch,sequence,sender_role,
             recipient_role,message_type,body,evidence_refs_json,created_at_unix)
-           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)"#
-    ).bind(&message.id).bind(&message.project_id).bind(&message.run_id).bind(&message.task_id)
-     .bind(&message.dispatch_id).bind(message.lease_epoch).bind(sequence).bind(&message.sender_role)
-     .bind(&message.recipient_role).bind(&message.message_type).bind(&message.body)
-     .bind(&message.evidence_refs_json).bind(message.created_at_unix)
-     .execute(&mut *tx).await.map_err(|e|e.to_string())?;
-    tx.commit().await.map_err(|e|e.to_string())?;
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)"#,
+    )
+    .bind(&message.id)
+    .bind(&message.project_id)
+    .bind(&message.run_id)
+    .bind(&message.task_id)
+    .bind(&message.dispatch_id)
+    .bind(message.lease_epoch)
+    .bind(sequence)
+    .bind(&message.sender_role)
+    .bind(&message.recipient_role)
+    .bind(&message.message_type)
+    .bind(&message.body)
+    .bind(&message.evidence_refs_json)
+    .bind(message.created_at_unix)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
     Ok(sequence)
 }
 
 pub async fn pg_list_agent_inter_messages(
-    pool:&PgPool,project_id:&str,run_id:&str,task_id:&str,after_sequence:i64,limit:i64,
-) -> Result<Vec<PgAgentInterMessage>,sqlx::Error> {
+    pool: &PgPool,
+    project_id: &str,
+    run_id: &str,
+    task_id: &str,
+    after_sequence: i64,
+    limit: i64,
+) -> Result<Vec<PgAgentInterMessage>, sqlx::Error> {
     use sqlx::Row;
-    let rows=sqlx::query(
+    let rows = sqlx::query(
         r#"SELECT id,project_id,run_id,task_id,dispatch_id,lease_epoch,sequence,sender_role,
            recipient_role,message_type,body,evidence_refs_json,created_at_unix
            FROM agent.agent_inter_messages WHERE project_id=$1 AND run_id=$2 AND task_id=$3
-             AND sequence>$4 ORDER BY sequence LIMIT $5"#
-    ).bind(project_id).bind(run_id).bind(task_id).bind(after_sequence.max(0))
-     .bind(limit.clamp(1,1000)).fetch_all(pool).await?;
-    rows.into_iter().map(|r|Ok(PgAgentInterMessage{
-        id:r.try_get("id")?,project_id:r.try_get("project_id")?,run_id:r.try_get("run_id")?,
-        task_id:r.try_get("task_id")?,dispatch_id:r.try_get("dispatch_id")?,
-        lease_epoch:r.try_get("lease_epoch")?,sequence:r.try_get("sequence")?,
-        sender_role:r.try_get("sender_role")?,recipient_role:r.try_get("recipient_role")?,
-        message_type:r.try_get("message_type")?,body:r.try_get("body")?,
-        evidence_refs_json:r.try_get("evidence_refs_json")?,created_at_unix:r.try_get("created_at_unix")?,
-    })).collect()
+             AND sequence>$4 ORDER BY sequence LIMIT $5"#,
+    )
+    .bind(project_id)
+    .bind(run_id)
+    .bind(task_id)
+    .bind(after_sequence.max(0))
+    .bind(limit.clamp(1, 1000))
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter()
+        .map(|r| {
+            Ok(PgAgentInterMessage {
+                id: r.try_get("id")?,
+                project_id: r.try_get("project_id")?,
+                run_id: r.try_get("run_id")?,
+                task_id: r.try_get("task_id")?,
+                dispatch_id: r.try_get("dispatch_id")?,
+                lease_epoch: r.try_get("lease_epoch")?,
+                sequence: r.try_get("sequence")?,
+                sender_role: r.try_get("sender_role")?,
+                recipient_role: r.try_get("recipient_role")?,
+                message_type: r.try_get("message_type")?,
+                body: r.try_get("body")?,
+                evidence_refs_json: r.try_get("evidence_refs_json")?,
+                created_at_unix: r.try_get("created_at_unix")?,
+            })
+        })
+        .collect()
 }
 
 pub async fn pg_create_agent_evidence_attestation(
-    pool:&PgPool,a:&PgAgentEvidenceAttestation,
-) -> Result<bool,String> {
-    if a.sha256.len()!=64 || !a.sha256.bytes().all(|b|b.is_ascii_hexdigit())
-        || a.byte_length<0 || a.artifact_locator.trim().is_empty() {
+    pool: &PgPool,
+    a: &PgAgentEvidenceAttestation,
+) -> Result<bool, String> {
+    if a.sha256.len() != 64
+        || !a.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        || a.byte_length < 0
+        || a.artifact_locator.trim().is_empty()
+    {
         return Err("Invalid Agent evidence attestation digest, size, or locator".into());
     }
     let result=sqlx::query(
@@ -918,98 +997,190 @@ pub async fn pg_create_agent_evidence_attestation(
     ).bind(&a.attestation_id).bind(&a.message_id).bind(&a.project_id).bind(&a.run_id)
      .bind(&a.task_id).bind(&a.producer_role).bind(&a.artifact_locator).bind(&a.sha256)
      .bind(a.byte_length).bind(a.verified_at_unix).execute(pool).await.map_err(|e|e.to_string())?;
-    Ok(result.rows_affected()==1)
+    Ok(result.rows_affected() == 1)
 }
 
 /// Claim a task dispatch. Expired active leases are fenced off before a new
 /// epoch is issued. The partial unique index is the final concurrency guard.
 pub async fn pg_claim_agent_task_dispatch(
-    pool:&PgPool,dispatch_id:&str,project_id:&str,task_id:&str,role:&str,
-    lease_owner:&str,now_unix:i64,lease_expires_at_unix:i64,
-) -> Result<Option<i64>,String> {
-    if !matches!(role,"Architect"|"Developer"|"Reviewer"|"Tester")
-        || dispatch_id.trim().is_empty() || lease_owner.trim().is_empty()
-        || lease_expires_at_unix<=now_unix {
+    pool: &PgPool,
+    dispatch_id: &str,
+    project_id: &str,
+    task_id: &str,
+    role: &str,
+    lease_owner: &str,
+    now_unix: i64,
+    lease_expires_at_unix: i64,
+) -> Result<Option<i64>, String> {
+    if !matches!(role, "Architect" | "Developer" | "Reviewer" | "Tester")
+        || dispatch_id.trim().is_empty()
+        || lease_owner.trim().is_empty()
+        || lease_expires_at_unix <= now_unix
+    {
         return Err("Invalid Agent dispatch claim".into());
     }
-    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
-    let task_exists:bool=sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM agent.project_tasks WHERE id=$1 AND project_id=$2 FOR UPDATE)"
-    ).bind(task_id).bind(project_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
-    if !task_exists {return Ok(None);}
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let task_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent.project_tasks WHERE id=$1 AND project_id=$2 FOR UPDATE)",
+    )
+    .bind(task_id)
+    .bind(project_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    if !task_exists {
+        return Ok(None);
+    }
     sqlx::query(
         "UPDATE agent.agent_task_dispatches SET status='expired',updated_at_unix=$3
          WHERE project_id=$1 AND task_id=$2 AND status IN ('claimed','running')
-           AND lease_expires_at_unix<=$3"
-    ).bind(project_id).bind(task_id).bind(now_unix).execute(&mut *tx)
-     .await.map_err(|e|e.to_string())?;
-    let existing:Option<(i64,String)>=sqlx::query_as(
+           AND lease_expires_at_unix<=$3",
+    )
+    .bind(project_id)
+    .bind(task_id)
+    .bind(now_unix)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    let existing: Option<(i64, String)> = sqlx::query_as(
         "SELECT lease_epoch,lease_owner FROM agent.agent_task_dispatches
-         WHERE project_id=$1 AND task_id=$2 AND status IN ('claimed','running') FOR UPDATE"
-    ).bind(project_id).bind(task_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
-    if existing.is_some(){return Ok(None);}
+         WHERE project_id=$1 AND task_id=$2 AND status IN ('claimed','running') FOR UPDATE",
+    )
+    .bind(project_id)
+    .bind(task_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    if existing.is_some() {
+        return Ok(None);
+    }
     let prior_epoch:Option<i64>=sqlx::query_scalar(
         "SELECT MAX(lease_epoch) FROM agent.agent_task_dispatches WHERE project_id=$1 AND task_id=$2"
     ).bind(project_id).bind(task_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
-    let epoch=prior_epoch.unwrap_or(0).saturating_add(1).max(1);
+    let epoch = prior_epoch.unwrap_or(0).saturating_add(1).max(1);
     sqlx::query(
         r#"INSERT INTO agent.agent_task_dispatches
            (id,project_id,task_id,agent_role,status,attempt,lease_epoch,lease_owner,
             lease_expires_at_unix,retry_after_unix,created_at_unix,updated_at_unix)
-           VALUES($1,$2,$3,$4,'claimed',1,$5,$6,$7,0,$8,$8)"#
-    ).bind(dispatch_id).bind(project_id).bind(task_id).bind(role).bind(epoch)
-     .bind(lease_owner).bind(lease_expires_at_unix).bind(now_unix)
-     .execute(&mut *tx).await.map_err(|e|e.to_string())?;
-    tx.commit().await.map_err(|e|e.to_string())?;
+           VALUES($1,$2,$3,$4,'claimed',1,$5,$6,$7,0,$8,$8)"#,
+    )
+    .bind(dispatch_id)
+    .bind(project_id)
+    .bind(task_id)
+    .bind(role)
+    .bind(epoch)
+    .bind(lease_owner)
+    .bind(lease_expires_at_unix)
+    .bind(now_unix)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
     Ok(Some(epoch))
 }
 
 pub async fn pg_transition_agent_dispatch(
-    pool:&PgPool,dispatch_id:&str,project_id:&str,lease_owner:&str,lease_epoch:i64,
-    expected_status:&str,next_status:&str,now_unix:i64,new_expiry:Option<i64>,
-) -> Result<bool,String> {
-    if !matches!(expected_status,"claimed"|"running")
-        || !matches!(next_status,"running"|"completed"|"failed"|"cancelled"|"expired") {
+    pool: &PgPool,
+    dispatch_id: &str,
+    project_id: &str,
+    lease_owner: &str,
+    lease_epoch: i64,
+    expected_status: &str,
+    next_status: &str,
+    now_unix: i64,
+    new_expiry: Option<i64>,
+) -> Result<bool, String> {
+    if !matches!(expected_status, "claimed" | "running")
+        || !matches!(
+            next_status,
+            "running" | "completed" | "failed" | "cancelled" | "expired"
+        )
+    {
         return Err("Invalid Agent dispatch state transition".into());
     }
-    let result=sqlx::query(
+    let result = sqlx::query(
         r#"UPDATE agent.agent_task_dispatches SET status=$7,updated_at_unix=$8,
            lease_expires_at_unix=COALESCE($9,lease_expires_at_unix)
            WHERE id=$1 AND project_id=$2 AND lease_owner=$3 AND lease_epoch=$4
-             AND status=$5 AND lease_expires_at_unix>$8"#
-    ).bind(dispatch_id).bind(project_id).bind(lease_owner).bind(lease_epoch)
-     .bind(expected_status).bind(now_unix).bind(next_status).bind(now_unix).bind(new_expiry)
-     .execute(pool).await.map_err(|e|e.to_string())?;
-    Ok(result.rows_affected()==1)
+             AND status=$5 AND lease_expires_at_unix>$8"#,
+    )
+    .bind(dispatch_id)
+    .bind(project_id)
+    .bind(lease_owner)
+    .bind(lease_epoch)
+    .bind(expected_status)
+    .bind(now_unix)
+    .bind(next_status)
+    .bind(now_unix)
+    .bind(new_expiry)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(result.rows_affected() == 1)
 }
 
 pub async fn pg_record_agent_message_delivery(
-    pool:&PgPool,id:&str,run_id:&str,task_id:&str,dispatch_id:&str,
-    sender_role:&str,stage:&str,cycle:i64,status:&str,message_id:Option<&str>,now_unix:i64,
-) -> Result<bool,String> {
-    if cycle<0 || !matches!(sender_role,"Architect"|"Developer"|"Reviewer"|"Tester")
-        || stage.trim().is_empty() || status.trim().is_empty() {
+    pool: &PgPool,
+    id: &str,
+    run_id: &str,
+    task_id: &str,
+    dispatch_id: &str,
+    sender_role: &str,
+    stage: &str,
+    cycle: i64,
+    status: &str,
+    message_id: Option<&str>,
+    now_unix: i64,
+) -> Result<bool, String> {
+    if cycle < 0
+        || !matches!(
+            sender_role,
+            "Architect" | "Developer" | "Reviewer" | "Tester"
+        )
+        || stage.trim().is_empty()
+        || status.trim().is_empty()
+    {
         return Err("Invalid Agent message delivery identity".into());
     }
-    let result=sqlx::query(
+    let result = sqlx::query(
         r#"INSERT INTO agent.agent_inter_message_deliveries
            (id,run_id,task_id,dispatch_id,sender_role,stage,cycle,status,message_id,created_at_unix)
            SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10
            WHERE EXISTS(SELECT 1 FROM agent.agent_task_dispatches
              WHERE id=$4 AND task_id=$3 AND agent_run_id=$2)
-           ON CONFLICT(run_id,task_id,dispatch_id,sender_role,stage,cycle,status) DO NOTHING"#
-    ).bind(id).bind(run_id).bind(task_id).bind(dispatch_id).bind(sender_role).bind(stage)
-     .bind(cycle).bind(status).bind(message_id).bind(now_unix)
-     .execute(pool).await.map_err(|e|e.to_string())?;
-    Ok(result.rows_affected()==1)
+           ON CONFLICT(run_id,task_id,dispatch_id,sender_role,stage,cycle,status) DO NOTHING"#,
+    )
+    .bind(id)
+    .bind(run_id)
+    .bind(task_id)
+    .bind(dispatch_id)
+    .bind(sender_role)
+    .bind(stage)
+    .bind(cycle)
+    .bind(status)
+    .bind(message_id)
+    .bind(now_unix)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(result.rows_affected() == 1)
 }
 
 pub async fn pg_create_agent_repair_attempt(
- pool:&PgPool,id:&str,project_id:&str,run_id:&str,parent_execution_id:Option<&str>,
- attempt_number:i64,error_fingerprint:&str,error_summary:&str,now:i64,
-)->Result<bool,String>{
- if !(1..=3).contains(&attempt_number)||error_fingerprint.trim().is_empty(){return Err("Invalid Agent repair attempt".into());}
- let r=sqlx::query(
+    pool: &PgPool,
+    id: &str,
+    project_id: &str,
+    run_id: &str,
+    parent_execution_id: Option<&str>,
+    attempt_number: i64,
+    error_fingerprint: &str,
+    error_summary: &str,
+    now: i64,
+) -> Result<bool, String> {
+    if !(1..=3).contains(&attempt_number) || error_fingerprint.trim().is_empty() {
+        return Err("Invalid Agent repair attempt".into());
+    }
+    let r=sqlx::query(
   r#"INSERT INTO agent.agent_run_repair_attempts
      (id,project_id,run_id,parent_execution_id,attempt_number,error_fingerprint,error_summary,created_at_unix)
      SELECT $1,$2,$3,$4,$5,$6,$7,$8 WHERE EXISTS(
@@ -1017,19 +1188,39 @@ pub async fn pg_create_agent_repair_attempt(
      ON CONFLICT DO NOTHING"#
  ).bind(id).bind(project_id).bind(run_id).bind(parent_execution_id).bind(attempt_number)
   .bind(error_fingerprint).bind(error_summary).bind(now).execute(pool).await.map_err(|e|e.to_string())?;
- Ok(r.rows_affected()==1)
+    Ok(r.rows_affected() == 1)
 }
 
 pub async fn pg_upsert_agent_repair_lifecycle(
- pool:&PgPool,id:&str,project_id:&str,run_id:&str,status:&str,current_attempt_id:Option<&str>,
- now:i64,interrupted_at:Option<i64>,recovery_count:i64,last_error:&str,
- evidence_json:&serde_json::Value,evidence_sha256:&str,
-)->Result<bool,String>{
- if !matches!(status,"active"|"interrupted"|"awaiting_approval"|"awaiting_verification"|"verified_success"|"unresolved")
-   || recovery_count<0 || (!evidence_sha256.is_empty() && (evidence_sha256.len()!=64 || !evidence_sha256.bytes().all(|b|b.is_ascii_hexdigit()))) {
-  return Err("Invalid Agent repair lifecycle state".into());
- }
- let r=sqlx::query(
+    pool: &PgPool,
+    id: &str,
+    project_id: &str,
+    run_id: &str,
+    status: &str,
+    current_attempt_id: Option<&str>,
+    now: i64,
+    interrupted_at: Option<i64>,
+    recovery_count: i64,
+    last_error: &str,
+    evidence_json: &serde_json::Value,
+    evidence_sha256: &str,
+) -> Result<bool, String> {
+    if !matches!(
+        status,
+        "active"
+            | "interrupted"
+            | "awaiting_approval"
+            | "awaiting_verification"
+            | "verified_success"
+            | "unresolved"
+    ) || recovery_count < 0
+        || (!evidence_sha256.is_empty()
+            && (evidence_sha256.len() != 64
+                || !evidence_sha256.bytes().all(|b| b.is_ascii_hexdigit())))
+    {
+        return Err("Invalid Agent repair lifecycle state".into());
+    }
+    let r=sqlx::query(
   r#"INSERT INTO agent.agent_repair_runs
      (id,project_id,run_id,status,current_attempt_id,started_at_unix,updated_at_unix,interrupted_at_unix,recovery_count,last_error,verification_evidence_json,verification_evidence_sha256)
      SELECT $1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11
@@ -1043,53 +1234,93 @@ pub async fn pg_upsert_agent_repair_lifecycle(
  ).bind(id).bind(project_id).bind(run_id).bind(status).bind(current_attempt_id).bind(now)
   .bind(interrupted_at).bind(recovery_count).bind(last_error).bind(evidence_json)
   .bind(evidence_sha256).execute(pool).await.map_err(|e|e.to_string())?;
- Ok(r.rows_affected()==1)
+    Ok(r.rows_affected() == 1)
 }
 
 pub async fn pg_record_agent_experience(
- pool:&PgPool,id:&str,project_id:&str,run_id:&str,action_type:&str,outcome:&str,
- summary:&str,confidence:f64,created_at:i64,
-)->Result<bool,String>{
- if !confidence.is_finite()||!(0.0..=1.0).contains(&confidence){return Err("Invalid Agent experience confidence".into());}
- let r=sqlx::query(
+    pool: &PgPool,
+    id: &str,
+    project_id: &str,
+    run_id: &str,
+    action_type: &str,
+    outcome: &str,
+    summary: &str,
+    confidence: f64,
+    created_at: i64,
+) -> Result<bool, String> {
+    if !confidence.is_finite() || !(0.0..=1.0).contains(&confidence) {
+        return Err("Invalid Agent experience confidence".into());
+    }
+    let r=sqlx::query(
   r#"INSERT INTO agent.agent_experiences(id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix)
      SELECT $1,$2,$3,$4,$5,$6,$7,$8 WHERE EXISTS(
        SELECT 1 FROM agent.agent_runs WHERE id=$3 AND project_id=$2)
      ON CONFLICT(id) DO NOTHING"#
  ).bind(id).bind(project_id).bind(run_id).bind(action_type).bind(outcome)
   .bind(summary).bind(confidence).bind(created_at).execute(pool).await.map_err(|e|e.to_string())?;
- Ok(r.rows_affected()==1)
+    Ok(r.rows_affected() == 1)
 }
 
 pub async fn pg_save_agent_experience_consolidation(
- pool:&PgPool,project_id:&str,source_count:i64,source_digest:&str,
- consolidated_json:&serde_json::Value,consolidated_at:i64,source_revision:i64,
-)->Result<bool,String>{
- if source_count<0||source_revision<0||source_digest.len()!=64
-  || !source_digest.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Invalid Agent experience consolidation digest or revision".into());}
- let r=sqlx::query(
-  r#"INSERT INTO agent.agent_experience_consolidations
+    pool: &PgPool,
+    project_id: &str,
+    source_count: i64,
+    source_digest: &str,
+    consolidated_json: &serde_json::Value,
+    consolidated_at: i64,
+    source_revision: i64,
+) -> Result<bool, String> {
+    if source_count < 0
+        || source_revision < 0
+        || source_digest.len() != 64
+        || !source_digest.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err("Invalid Agent experience consolidation digest or revision".into());
+    }
+    let r = sqlx::query(
+        r#"INSERT INTO agent.agent_experience_consolidations
      (project_id,source_count,source_digest,consolidated_json,consolidated_at_unix,source_revision)
      VALUES($1,$2,lower($3),$4,$5,$6)
      ON CONFLICT(project_id) DO UPDATE SET source_count=EXCLUDED.source_count,
        source_digest=EXCLUDED.source_digest,consolidated_json=EXCLUDED.consolidated_json,
        consolidated_at_unix=EXCLUDED.consolidated_at_unix,source_revision=EXCLUDED.source_revision
-     WHERE agent.agent_experience_consolidations.source_revision<=EXCLUDED.source_revision"#
- ).bind(project_id).bind(source_count).bind(source_digest).bind(consolidated_json)
-  .bind(consolidated_at).bind(source_revision).execute(pool).await.map_err(|e|e.to_string())?;
- Ok(r.rows_affected()==1)
+     WHERE agent.agent_experience_consolidations.source_revision<=EXCLUDED.source_revision"#,
+    )
+    .bind(project_id)
+    .bind(source_count)
+    .bind(source_digest)
+    .bind(consolidated_json)
+    .bind(consolidated_at)
+    .bind(source_revision)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    Ok(r.rows_affected() == 1)
 }
 
 pub async fn pg_upsert_agent_repair_strategy_attempt(
- pool:&PgPool,attempt_id:&str,project_id:&str,run_id:&str,failure_class:&str,
- strategy_id:&str,strategy_text:&str,outcome:&str,outcome_summary:&str,
- evidence_json:&serde_json::Value,evidence_sha256:&str,updated_at:i64,
-)->Result<bool,String>{
- if !matches!(outcome,"pending"|"verified_success"|"unresolved"|"awaiting_user_verification"|"unverified")
-  || (!evidence_sha256.is_empty()&&(evidence_sha256.len()!=64||!evidence_sha256.bytes().all(|b|b.is_ascii_hexdigit()))){
-  return Err("Invalid Agent repair strategy outcome or evidence digest".into());
- }
- let r=sqlx::query(
+    pool: &PgPool,
+    attempt_id: &str,
+    project_id: &str,
+    run_id: &str,
+    failure_class: &str,
+    strategy_id: &str,
+    strategy_text: &str,
+    outcome: &str,
+    outcome_summary: &str,
+    evidence_json: &serde_json::Value,
+    evidence_sha256: &str,
+    updated_at: i64,
+) -> Result<bool, String> {
+    if !matches!(
+        outcome,
+        "pending" | "verified_success" | "unresolved" | "awaiting_user_verification" | "unverified"
+    ) || (!evidence_sha256.is_empty()
+        && (evidence_sha256.len() != 64 || !evidence_sha256.bytes().all(|b| b.is_ascii_hexdigit())))
+    {
+        return Err("Invalid Agent repair strategy outcome or evidence digest".into());
+    }
+    let r=sqlx::query(
   r#"INSERT INTO agent.agent_repair_strategy_attempts
      (attempt_id,project_id,run_id,failure_class,strategy_id,strategy_text,outcome,outcome_summary,
       verification_evidence_json,verification_evidence_sha256,updated_at_unix)
@@ -1103,18 +1334,30 @@ pub async fn pg_upsert_agent_repair_strategy_attempt(
  ).bind(attempt_id).bind(project_id).bind(run_id).bind(failure_class).bind(strategy_id)
   .bind(strategy_text).bind(outcome).bind(outcome_summary).bind(evidence_json)
   .bind(evidence_sha256).bind(updated_at).execute(pool).await.map_err(|e|e.to_string())?;
- Ok(r.rows_affected()==1)
+    Ok(r.rows_affected() == 1)
 }
 
 pub async fn pg_update_agent_repair_strategy_memory(
- pool:&PgPool,project_id:&str,failure_class:&str,strategy_id:&str,strategy_text:&str,
- outcome:&str,summary:&str,verified_run_id:Option<&str>,evidence_sha256:&str,now:i64,
-)->Result<(),String>{
- if !matches!(outcome,"pending"|"verified_success"|"unresolved"|"awaiting_user_verification"|"unverified")
-  || (!evidence_sha256.is_empty()&&(evidence_sha256.len()!=64||!evidence_sha256.bytes().all(|b|b.is_ascii_hexdigit()))){
-  return Err("Invalid Agent strategy memory outcome or evidence digest".into());
- }
- sqlx::query(
+    pool: &PgPool,
+    project_id: &str,
+    failure_class: &str,
+    strategy_id: &str,
+    strategy_text: &str,
+    outcome: &str,
+    summary: &str,
+    verified_run_id: Option<&str>,
+    evidence_sha256: &str,
+    now: i64,
+) -> Result<(), String> {
+    if !matches!(
+        outcome,
+        "pending" | "verified_success" | "unresolved" | "awaiting_user_verification" | "unverified"
+    ) || (!evidence_sha256.is_empty()
+        && (evidence_sha256.len() != 64 || !evidence_sha256.bytes().all(|b| b.is_ascii_hexdigit())))
+    {
+        return Err("Invalid Agent strategy memory outcome or evidence digest".into());
+    }
+    sqlx::query(
   r#"INSERT INTO agent.agent_repair_strategy_memory
      (project_id,failure_class,strategy_id,strategy_text,attempts,verified_successes,unresolved_count,
       last_outcome,last_summary,last_verified_run_id,last_verification_evidence_sha256,updated_at_unix)
@@ -1134,17 +1377,24 @@ pub async fn pg_update_agent_repair_strategy_memory(
  ).bind(project_id).bind(failure_class).bind(strategy_id).bind(strategy_text).bind(outcome)
   .bind(summary).bind(verified_run_id).bind(evidence_sha256).bind(now)
   .execute(pool).await.map_err(|e|e.to_string())?;
- Ok(())
+    Ok(())
 }
 
 pub async fn pg_save_agent_experience_embedding_consolidation(
- pool:&PgPool,project_id:&str,source_digest:&str,model_id:&str,
- clusters_json:&serde_json::Value,created_at:i64,
-)->Result<bool,String>{
- if source_digest.len()!=64||!source_digest.bytes().all(|b|b.is_ascii_hexdigit())||model_id.trim().is_empty(){
-  return Err("Invalid Agent embedding consolidation digest or model".into());
- }
- let r=sqlx::query(
+    pool: &PgPool,
+    project_id: &str,
+    source_digest: &str,
+    model_id: &str,
+    clusters_json: &serde_json::Value,
+    created_at: i64,
+) -> Result<bool, String> {
+    if source_digest.len() != 64
+        || !source_digest.bytes().all(|b| b.is_ascii_hexdigit())
+        || model_id.trim().is_empty()
+    {
+        return Err("Invalid Agent embedding consolidation digest or model".into());
+    }
+    let r=sqlx::query(
   r#"INSERT INTO agent.agent_experience_embedding_consolidations
      (project_id,source_digest,model_id,clusters_json,created_at_unix)
      VALUES($1,lower($2),$3,$4,$5)
@@ -1153,7 +1403,7 @@ pub async fn pg_save_agent_experience_embedding_consolidation(
      WHERE agent.agent_experience_embedding_consolidations.created_at_unix<=EXCLUDED.created_at_unix"#
  ).bind(project_id).bind(source_digest).bind(model_id).bind(clusters_json).bind(created_at)
   .execute(pool).await.map_err(|e|e.to_string())?;
- Ok(r.rows_affected()==1)
+    Ok(r.rows_affected() == 1)
 }
 
 /// Durable Agent execution identity and lifecycle state.
