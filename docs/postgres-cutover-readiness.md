@@ -565,3 +565,8 @@ Added `pg_renew_agent_dispatch_lease`, which renews only a currently running, un
 ## PostgreSQL Agent execution span persistence
 
 Migration `0034_agent_execution_spans.sql` adds the durable PostgreSQL span table and indexes for dispatch history, active spans, and run history. `pg_start_agent_execution_span` inserts only when the referenced dispatch matches project/task, owner, epoch, active status, expiry, and optional run identity. `pg_finish_agent_execution_span` finalizes only a running span under the original dispatch fencing identity. Stale-run recovery now marks all running spans for the recovered run as `interrupted`, records end time/duration, and sets `stale_agent_run_recovery` in the same transaction as run/dispatch/task changes and outbox events. Existing Agent orchestration and HTTP recovery call sites still use SQLite; these PostgreSQL APIs are not yet connected to the worker lifecycle. Migration 0034 must be applied by the normal migration runner before using these APIs.
+
+
+## Agent span startup contract and finalizer correction
+
+The PostgreSQL startup verifier now requires migration version 34 and explicitly checks for `agent.agent_execution_spans` and `agent.agent_task_dispatches` before opening domain pools. This prevents a deployment from starting with an Agent repository API whose backing tables are absent. The execution-span finalizer's SQL placeholder now references the supplied end timestamp consistently and binds only the parameters used by the statement, avoiding an unused positional parameter in the prepared query. These changes strengthen startup fail-closed behavior; they do not switch the existing SQLite Agent worker.

@@ -119,9 +119,9 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    if migration_version < 29 {
+    if migration_version < 34 {
         return Err(format!(
-            "PostgreSQL migration version {migration_version} is below required version 29"
+            "PostgreSQL migration version {migration_version} is below required version 34 (Agent execution spans)"
         )
         .into());
     }
@@ -145,6 +145,8 @@ async fn verify_postgres_foundation(
         ("user_domain", "conversations"),
         ("user_domain", "messages"),
         ("user_domain", "attachments"),
+        ("agent", "agent_execution_spans"),
+        ("agent", "agent_task_dispatches"),
         ("evidence", "query_executions"),
         ("evidence", "retrieval_runs"),
         ("evidence", "retrieval_channel_hits"),
@@ -1177,8 +1179,8 @@ pub async fn pg_finish_agent_execution_span(
     }
     let result=sqlx::query(
         r#"UPDATE agent.agent_execution_spans s
-           SET status=$6,ended_at_unix_ms=$8,
-               duration_ms=GREATEST(0,$8-s.started_at_unix_ms),failure_stage=$7
+           SET status=$6,ended_at_unix_ms=$5,
+               duration_ms=GREATEST(0,$5-s.started_at_unix_ms),failure_stage=$7
            WHERE s.span_id=$1 AND s.dispatch_id=$2 AND s.lease_owner=$3
              AND s.lease_epoch=$4 AND s.status='running'
              AND EXISTS(SELECT 1 FROM agent.agent_task_dispatches d
@@ -1188,7 +1190,7 @@ pub async fn pg_finish_agent_execution_span(
                  AND d.status IN ('claimed','running','completed','failed','cancelled'))"#
     ).bind(span_id).bind(dispatch_id).bind(lease_owner).bind(lease_epoch)
       .bind(ended_at_unix_ms).bind(status).bind(failure_stage.map(|s|s.chars().take(128).collect::<String>()))
-      .bind(ended_at_unix_ms).execute(pool).await.map_err(|e|e.to_string())?;
+      .execute(pool).await.map_err(|e|e.to_string())?;
     Ok(result.rows_affected()==1)
 }
 
