@@ -154,3 +154,9 @@ Retries use bounded exponential backoff; exhausted events are not silently
 dropped and require an explicit requeue action. These primitives are not yet
 wired to every existing SQLite writer or projection consumer. No existing
 domain is considered migrated merely because these operations are available.
+
+
+Migration 0020 adds an explicit required-consumer count to each outbox event.
+Acknowledgement records a consumer receipt and only marks the event processed
+after the configured number of distinct consumers have acknowledged it. The
+default remains one consumer for backward compatibility.

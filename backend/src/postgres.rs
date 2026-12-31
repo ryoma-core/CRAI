@@ -261,7 +261,12 @@ pub async fn pg_ack_domain_outbox(
     .execute(&mut *tx)
     .await?;
     sqlx::query(
-        "UPDATE runtime.domain_outbox SET processed_at=now(),lease_owner=NULL,lease_expires_at=NULL
+        "UPDATE runtime.domain_outbox AS event
+         SET processed_at=CASE WHEN (
+               SELECT COUNT(*) FROM runtime.domain_outbox_deliveries AS delivery
+               WHERE delivery.event_id=event.event_id
+             ) >= event.required_consumer_count THEN now() ELSE NULL END,
+             lease_owner=NULL,lease_expires_at=NULL
          WHERE event_id=$1 AND lease_owner=$2",
     )
     .bind(event_id)
