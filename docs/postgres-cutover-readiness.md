@@ -443,3 +443,8 @@ Migration `0030_agent_cancel_fence.sql` adds a durable cancellation-request time
 ## PostgreSQL Agent stale-run recovery primitive
 
 Migration `0031_agent_stale_recovery_index.sql` adds a partial index for bounded stale-run scans. `pg_recover_stale_agent_runs` selects stale running rows using `FOR UPDATE SKIP LOCKED`, marks each run failed without replaying actions/checkpoints, expires its active dispatch leases, and emits an idempotent `agent.run.stale_recovered` event in the same transaction. This primitive is not yet wired to the HTTP recovery route or the execution worker. The current worker and resume path still use SQLite state; switching only the route would create split-brain recovery semantics and is intentionally not enabled.
+
+
+## Outbox lease fencing and delivery quorum
+
+Migration `0032_domain_outbox_lease_fencing.sql` adds `required_consumer_count` (default 1 for existing events) and a monotonic `lease_generation`. Claim increments and returns the generation. ACK and NACK now require the exact generation, preventing a stale worker using a reused worker name from acknowledging or releasing a later lease. ACK validates an unexpired lease, records the consumer idempotently, and completes only after the configured delivery quorum is met. The repository API signature changed accordingly; any future consumer must pass the generation returned by claim. No outbox consumer is claimed to be wired merely by this repository change.

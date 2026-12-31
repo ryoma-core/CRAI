@@ -208,6 +208,9 @@ pub async fn pg_claim_domain_outbox(
     limit: i64,
     lease_seconds: i64,
 ) -> Result<Vec<serde_json::Value>, sqlx::Error> {
+    if domain.trim().is_empty() || worker.trim().is_empty() {
+        return Err(sqlx::Error::Protocol("outbox domain and worker must be non-empty".into()));
+    }
     let rows = sqlx::query_scalar::<_, serde_json::Value>(
         "WITH candidates AS (
             SELECT event_id FROM runtime.domain_outbox
@@ -219,84 +222,85 @@ pub async fn pg_claim_domain_outbox(
             FOR UPDATE SKIP LOCKED LIMIT $3
          )
          UPDATE runtime.domain_outbox AS event
-         SET lease_owner=$2,lease_expires_at=now()+make_interval(secs => $4::INT),
+         SET lease_owner=$2, lease_generation=lease_generation+1,
+             lease_expires_at=now()+make_interval(secs => $4::INT),
              attempt_count=attempt_count+1
          FROM candidates WHERE event.event_id=candidates.event_id
          RETURNING jsonb_build_object(
            'event_id',event.event_id,'domain',event.domain,'aggregate_type',event.aggregate_type,
            'aggregate_id',event.aggregate_id,'event_type',event.event_type,
            'schema_version',event.schema_version,'payload',event.payload,
-           'idempotency_key',event.idempotency_key,'source_revision',event.source_revision
+           'idempotency_key',event.idempotency_key,'source_revision',event.source_revision,
+           'lease_generation',event.lease_generation,'required_consumer_count',event.required_consumer_count
          )",
     )
-    .bind(domain)
-    .bind(worker)
-    .bind(limit.clamp(1, 250) as i32)
+    .bind(domain).bind(worker).bind(limit.clamp(1, 250) as i32)
     .bind(lease_seconds.clamp(5, 3600) as i32)
-    .fetch_all(pool)
-    .await?;
+    .fetch_all(pool).await?;
     Ok(rows)
 }
 
-/// Record idempotent consumer delivery and mark the event complete for this
-/// consumer. Multiple consumers can independently acknowledge the same event.
+/// Acknowledge delivery only for the exact lease generation returned by claim.
 pub async fn pg_ack_domain_outbox(
     pool: &PgPool,
     event_id: &str,
     worker: &str,
+    lease_generation: i64,
     consumer: &str,
     result_digest: Option<&str>,
 ) -> Result<bool, sqlx::Error> {
+    if consumer.trim().is_empty() { return Ok(false); }
     let mut tx = pool.begin().await?;
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM runtime.domain_outbox WHERE event_id=$1 AND lease_owner=$2 AND processed_at IS NULL)"
-    ).bind(event_id).bind(worker).fetch_one(&mut *tx).await?;
-    if !exists {
-        return Ok(false);
-    }
+    let required: Option<i32> = sqlx::query_scalar(
+        "SELECT required_consumer_count FROM runtime.domain_outbox
+         WHERE event_id=$1 AND lease_owner=$2 AND lease_generation=$3
+           AND processed_at IS NULL AND dead_lettered_at IS NULL
+           AND lease_expires_at > now()
+         FOR UPDATE"
+    ).bind(event_id).bind(worker).bind(lease_generation)
+      .fetch_optional(&mut *tx).await?;
+    let Some(required) = required else { return Ok(false); };
     sqlx::query(
         "INSERT INTO runtime.domain_outbox_deliveries(event_id,consumer,result_digest)
-         VALUES($1,$2,$3) ON CONFLICT(event_id,consumer) DO NOTHING",
-    )
-    .bind(event_id)
-    .bind(consumer)
-    .bind(result_digest)
-    .execute(&mut *tx)
-    .await?;
-    sqlx::query(
-        "UPDATE runtime.domain_outbox AS event
-         SET processed_at=CASE WHEN (
-               SELECT COUNT(*) FROM runtime.domain_outbox_deliveries AS delivery
-               WHERE delivery.event_id=event.event_id
-             ) >= event.required_consumer_count THEN now() ELSE NULL END,
-             lease_owner=NULL,lease_expires_at=NULL
-         WHERE event_id=$1 AND lease_owner=$2",
-    )
-    .bind(event_id)
-    .bind(worker)
-    .execute(&mut *tx)
-    .await?;
+         VALUES($1,$2,$3) ON CONFLICT(event_id,consumer) DO NOTHING"
+    ).bind(event_id).bind(consumer).bind(result_digest)
+      .execute(&mut *tx).await?;
+    let delivered: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM runtime.domain_outbox_deliveries WHERE event_id=$1"
+    ).bind(event_id).fetch_one(&mut *tx).await?;
+    let complete=delivered >= i64::from(required);
+    let updated=sqlx::query(
+        "UPDATE runtime.domain_outbox SET
+           processed_at=CASE WHEN $4 THEN now() ELSE NULL END,
+           lease_owner=NULL,lease_expires_at=NULL
+         WHERE event_id=$1 AND lease_owner=$2 AND lease_generation=$3
+           AND processed_at IS NULL"
+    ).bind(event_id).bind(worker).bind(lease_generation).bind(complete)
+      .execute(&mut *tx).await?;
+    if updated.rows_affected()!=1 { return Ok(false); }
     tx.commit().await?;
     Ok(true)
 }
 
-/// Release a failed delivery with bounded exponential backoff. The final
-/// failed attempt is moved to the dead-letter state and cannot be reclaimed.
+/// Release a failed delivery only when the caller still owns the exact lease generation.
 pub async fn pg_nack_domain_outbox(
     pool: &PgPool,
     event_id: &str,
     worker: &str,
+    lease_generation: i64,
     error: &str,
 ) -> Result<bool, sqlx::Error> {
     let result = sqlx::query(
         "UPDATE runtime.domain_outbox
-         SET last_error=left($3,4000),
+         SET last_error=left($4,4000),
              dead_lettered_at=CASE WHEN attempt_count >= max_attempts THEN now() ELSE NULL END,
              available_at=CASE WHEN attempt_count >= max_attempts THEN available_at
                  ELSE now() + make_interval(secs => LEAST(3600, (5 * power(2, LEAST(attempt_count,9)))::INT)) END,
              lease_owner=NULL,lease_expires_at=NULL
-         WHERE event_id=$1 AND lease_owner=$2 AND processed_at IS NULL AND dead_lettered_at IS NULL"
-    ).bind(event_id).bind(worker).bind(error).execute(pool).await?;
+         WHERE event_id=$1 AND lease_owner=$2 AND lease_generation=$3
+           AND processed_at IS NULL AND dead_lettered_at IS NULL"
+    ).bind(event_id).bind(worker).bind(lease_generation).bind(error)
+      .execute(pool).await?;
     Ok(result.rows_affected() == 1)
 }
 
