@@ -575,6 +575,9 @@ pub async fn fetch_postgres_rows_by_source_keys(
         return Err("invalid PostgreSQL target readback contract".into());
     }
     if source_rows.is_empty() { return Ok(Vec::new()); }
+    if source_rows.len().saturating_mul(primary_key_columns.len()) > 60000 {
+        return Err("target readback exceeds the conservative PostgreSQL bind-parameter budget".into());
+    }
     let key_indexes = primary_key_columns.iter().map(|key| {
         columns.iter().position(|column| column == key)
             .ok_or_else(|| format!("primary-key column missing: {key}"))
@@ -671,7 +674,10 @@ pub async fn import_reviewed_sqlite_table(
     let columns_json: sqlx::types::Json<serde_json::Value> = contract.try_get("columns")?;
     let pk_json: sqlx::types::Json<serde_json::Value> = contract.try_get("primary_key_columns")?;
     let columns = columns_json.0.as_array().ok_or("catalog columns must be an array")?
-        .iter().map(|item| item.get("name").and_then(serde_json::Value::as_str)
+        .iter()
+        // Generated/hidden SQLite columns are not writable import targets.
+        .filter(|item| item.get("hidden").and_then(serde_json::Value::as_i64).unwrap_or(0) == 0)
+        .map(|item| item.get("name").and_then(serde_json::Value::as_str)
             .map(str::to_owned).ok_or("catalog column has no name"))
         .collect::<Result<Vec<_>, _>>()?;
     let primary_key_columns = pk_json.0.as_array().ok_or("catalog PK must be an array")?
@@ -679,6 +685,9 @@ pub async fn import_reviewed_sqlite_table(
         .collect::<Result<Vec<_>, _>>()?;
     if primary_key_columns.is_empty() {
         return Err("automatic import requires a reviewed non-empty primary key".into());
+    }
+    if primary_key_columns.iter().any(|key| !columns.contains(key)) {
+        return Err("automatic import cannot write a generated/hidden primary-key column".into());
     }
     let cursor = checkpoint.last_source_key.as_ref()
         .map(sqlite_key_from_json).transpose()?;
