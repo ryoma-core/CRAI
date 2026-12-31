@@ -1416,6 +1416,190 @@ pub async fn validate_import_table_structure(
     Ok(())
 }
 
+/// Compare SQLite FK column mappings and actions against PostgreSQL constraints.
+/// This checks semantic column pairs, referenced table/columns and update/delete
+/// actions. Cross-schema target references are resolved through information_schema.
+pub async fn validate_import_foreign_key_mappings(
+    sqlite: &sqlx::SqlitePool,
+    postgres: &PgPool,
+    migration_key: &str,
+    source_table: &str,
+    target_schema: &str,
+    target_table: &str,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    use sqlx::Row;
+    const ALLOWED_SCHEMAS: [&str; 6] = [
+        "user_domain", "agent", "runtime", "evidence", "knowledge", "telemetry",
+    ];
+    if !ALLOWED_SCHEMAS.contains(&target_schema) {
+        return Err("unsupported target schema".into());
+    }
+    let escaped = source_table.replace('"', "\"\"");
+    let source_fk_rows = sqlx::query(&format!("PRAGMA foreign_key_list(\"{escaped}\")"))
+        .fetch_all(sqlite).await?;
+    let mut source = Vec::with_capacity(source_fk_rows.len());
+    for row in source_fk_rows {
+        let referenced_table: String = row.try_get("table")?;
+        let from_column: String = row.try_get("from")?;
+        let to_column: Option<String> = row.try_get("to")?;
+        let on_update: String = row.try_get("on_update")?;
+        let on_delete: String = row.try_get("on_delete")?;
+        source.push((from_column, referenced_table, to_column.unwrap_or_default(),
+            normalize_fk_action(&on_update), normalize_fk_action(&on_delete)));
+    }
+    let target_rows = sqlx::query(
+        r#"SELECT kcu.column_name, ccu.table_name AS referenced_table,
+                  ccu.column_name AS referenced_column, rc.update_rule, rc.delete_rule
+           FROM information_schema.table_constraints tc
+           JOIN information_schema.key_column_usage kcu
+             ON kcu.constraint_catalog=tc.constraint_catalog
+            AND kcu.constraint_schema=tc.constraint_schema
+            AND kcu.constraint_name=tc.constraint_name
+            AND kcu.table_name=tc.table_name
+           JOIN information_schema.constraint_column_usage ccu
+             ON ccu.constraint_catalog=tc.constraint_catalog
+            AND ccu.constraint_schema=tc.constraint_schema
+            AND ccu.constraint_name=tc.constraint_name
+           JOIN information_schema.referential_constraints rc
+             ON rc.constraint_catalog=tc.constraint_catalog
+            AND rc.constraint_schema=tc.constraint_schema
+            AND rc.constraint_name=tc.constraint_name
+           WHERE tc.constraint_type='FOREIGN KEY'
+             AND tc.table_schema=$1 AND tc.table_name=$2
+           ORDER BY kcu.ordinal_position"#,
+    ).bind(target_schema).bind(target_table).fetch_all(postgres).await?;
+    let mut target = Vec::with_capacity(target_rows.len());
+    for row in target_rows {
+        let referenced_schema: String = sqlx::query_scalar(
+            r#"SELECT ccu.table_schema
+               FROM information_schema.constraint_column_usage ccu
+               JOIN information_schema.table_constraints tc
+                 ON tc.constraint_catalog=ccu.constraint_catalog
+                AND tc.constraint_schema=ccu.constraint_schema
+                AND tc.constraint_name=ccu.constraint_name
+               WHERE tc.constraint_type='FOREIGN KEY'
+                 AND tc.table_schema=$1 AND tc.table_name=$2
+                 AND ccu.table_name=$3 AND ccu.column_name=$4
+               LIMIT 1"#,
+        ).bind(target_schema).bind(target_table)
+         .bind(row.try_get::<String,_>("referenced_table")?)
+         .bind(row.try_get::<String,_>("referenced_column")?)
+         .fetch_one(postgres).await?;
+        let referenced_table: String = row.try_get("referenced_table")?;
+        let target_source_name = sqlx::query_scalar::<_, Option<String>>(
+            r#"SELECT c.table_name
+               FROM runtime.sqlite_table_contract_reviews r
+               JOIN runtime.sqlite_source_catalog c
+                 ON c.source_database=r.source_database AND c.table_name=r.table_name
+               WHERE r.owner_schema=$1 AND c.table_name=$2
+               LIMIT 1"#,
+        ).bind(&referenced_schema).bind(&referenced_table).fetch_optional(postgres).await?.flatten()
+          .unwrap_or(referenced_table);
+        target.push((
+            row.try_get::<String,_>("column_name")?,
+            target_source_name,
+            row.try_get::<String,_>("referenced_column")?,
+            normalize_fk_action(&row.try_get::<String,_>("update_rule")?),
+            normalize_fk_action(&row.try_get::<String,_>("delete_rule")?),
+        ));
+    }
+    source.sort();
+    target.sort();
+    let passed = source == target;
+    record_import_validation(
+        postgres, migration_key, "foreign_key",
+        if passed { "passed" } else { "failed" },
+        Some(serde_json::json!(source)),
+        Some(serde_json::json!(target)),
+        serde_json::json!({"check":"fk_column_pair_and_action_mapping"}),
+    ).await?;
+    Ok(passed)
+}
+
+fn normalize_fk_action(action: &str) -> String {
+    match action.trim().to_ascii_uppercase().as_str() {
+        "NO ACTION" => "NO ACTION".to_owned(),
+        "RESTRICT" => "RESTRICT".to_owned(),
+        "CASCADE" => "CASCADE".to_owned(),
+        "SET NULL" => "SET NULL".to_owned(),
+        "SET DEFAULT" => "SET DEFAULT".to_owned(),
+        other => other.to_owned(),
+    }
+}
+
+/// Generate a DDL candidate, record its exact SHA-256 and require an explicit
+/// approval status before execution. This function never auto-approves DDL.
+pub async fn register_sqlite_ddl_candidate(
+    pool: &PgPool,
+    source_database: &str,
+    source_table: &str,
+    target_schema: &str,
+    target_table: &str,
+) -> Result<String, Box<dyn std::error::Error>> {
+    use sha2::{Digest, Sha256};
+    let ddl: String = sqlx::query_scalar(
+        "SELECT runtime.render_sqlite_table_ddl_candidate($1,$2,$3,$4)",
+    ).bind(source_database).bind(source_table).bind(target_schema).bind(target_table)
+      .fetch_one(pool).await?;
+    let digest = hex::encode(Sha256::digest(ddl.as_bytes()));
+    sqlx::query(
+        r#"INSERT INTO runtime.sqlite_ddl_approvals
+           (source_database,source_table,target_schema,target_table,ddl_candidate,ddl_sha256,status)
+           VALUES ($1,$2,$3,$4,$5,$6,'pending')
+           ON CONFLICT (source_database,source_table,target_schema,target_table)
+           DO UPDATE SET ddl_candidate=EXCLUDED.ddl_candidate, ddl_sha256=EXCLUDED.ddl_sha256,
+                         status='pending', approved_by=NULL, approved_at=NULL, updated_at=now()"#,
+    ).bind(source_database).bind(source_table).bind(target_schema).bind(target_table)
+     .bind(&ddl).bind(&digest).execute(pool).await?;
+    Ok(digest)
+}
+
+/// Execute only the exact DDL candidate whose checksum has been explicitly
+/// approved in runtime.sqlite_ddl_approvals. DDL and status transition commit
+/// together. This creates an empty target table; it does not import data.
+pub async fn apply_approved_sqlite_ddl_candidate(
+    pool: &PgPool,
+    source_database: &str,
+    source_table: &str,
+    target_schema: &str,
+    target_table: &str,
+    expected_sha256: &str,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    use sha2::{Digest, Sha256};
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query(
+        r#"SELECT ddl_candidate,ddl_sha256,status
+           FROM runtime.sqlite_ddl_approvals
+           WHERE source_database=$1 AND source_table=$2
+             AND target_schema=$3 AND target_table=$4
+           FOR UPDATE"#,
+    ).bind(source_database).bind(source_table).bind(target_schema).bind(target_table)
+      .fetch_optional(&mut *tx).await?;
+    let Some(row) = row else { return Ok(false); };
+    use sqlx::Row;
+    let ddl: String = row.try_get("ddl_candidate")?;
+    let stored_hash: String = row.try_get("ddl_sha256")?;
+    let status: String = row.try_get("status")?;
+    let actual_hash = hex::encode(Sha256::digest(ddl.as_bytes()));
+    if status != "approved" || stored_hash != expected_sha256 || actual_hash != stored_hash {
+        return Ok(false);
+    }
+    sqlx::query(&ddl).execute(&mut *tx).await?;
+    let result = sqlx::query(
+        r#"UPDATE runtime.sqlite_ddl_approvals
+           SET status='applied', applied_at=now(), updated_at=now()
+           WHERE source_database=$1 AND source_table=$2
+             AND target_schema=$3 AND target_table=$4 AND status='approved'
+             AND ddl_sha256=$5"#,
+    ).bind(source_database).bind(source_table).bind(target_schema).bind(target_table)
+      .bind(expected_sha256).execute(&mut *tx).await?;
+    if result.rows_affected() != 1 {
+        return Err("DDL approval changed while applying candidate".into());
+    }
+    tx.commit().await?;
+    Ok(true)
+}
+
 /// Capture the current SQLite schema inventory in PostgreSQL without modifying
 /// either SQLite source. Row counts are deliberately not collected at startup:
 /// large knowledge/telemetry tables must not delay service availability.
