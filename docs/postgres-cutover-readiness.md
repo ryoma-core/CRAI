@@ -426,3 +426,10 @@ The opt-in User save path now supports Evidence Envelope links as well: conversa
 ## Domain checksum generation
 
 `pg_generate_domain_table_checksums` aggregates the immutable per-batch SHA-256 digests produced by the reviewed importer, verifies every batch is committed/validated and source/target digests match, checks batch row totals against completed import counters, then records a deterministic table digest. These are ledger-derived digests of actual row readbacks, not a fresh full-table scan. The function fails closed on missing batches, incomplete imports, mismatches, or empty domains. Runtime invocation and complete six-domain inventory are still pending; no checksum was generated against the user's live databases in this change.
+
+
+## Agent message storage selection hardening
+
+When `CRAI_POSTGRES_AGENT_WRITES=1`, Agent message publication now fails with `503 Service Unavailable` if the PostgreSQL pool is not configured; it no longer silently falls through to SQLite. Agent message reads use the same storage-selection flag. PostgreSQL message listing requires a task-scoped `task_id`/`after_sequence` cursor because the current PostgreSQL schema does not preserve SQLite's global `rowid` cursor semantics. Requests without a task scope are rejected rather than returning potentially stale SQLite data. The legacy SQLite path remains available when the flag is unset.
+
+Knowledge acquisition now emits `knowledge.source_acquired` only when a new source-version row is inserted. Re-acquiring identical content reuses the existing version and does not create duplicate downstream outbox work. Research request/candidate state updates remain part of the same PostgreSQL transaction.
