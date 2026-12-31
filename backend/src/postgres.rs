@@ -303,7 +303,7 @@ async fn inventory_one_sqlite_database(
     // Remove catalog entries that disappeared from this source only after the
     // complete scan succeeded. This also handles dropped tables/views/triggers.
     sqlx::query(
-        "DELETE FROM runtime.sqlite_source_catalog WHERE source_database = $1 AND inventory_generation <> $2",
+        "DELETE FROM runtime.sqlite_source_catalog WHERE source_database = $1 AND inventory_generation IS DISTINCT FROM $2",
     )
     .bind(source_name)
     .bind(generation)
