@@ -16133,7 +16133,7 @@ pub async fn get_run(
         let row=sqlx::query(
             "SELECT r.id,r.parent_execution_id,r.status,r.request_text,r.request_payload_json,
              r.initial_answer,r.tool_feedback_text,r.actions_json,r.result_json,r.error_text,r.final_answer,
-             r.repair_attempted,r.cancel_requested_at_unix,r.started_at_unix,r.updated_at_unix,r.finished_at_unix,
+             r.cancel_requested_at_unix,r.started_at_unix,r.updated_at_unix,r.finished_at_unix,
              (SELECT COUNT(*) FROM agent.agent_run_repair_attempts ra WHERE ra.run_id=r.id AND ra.project_id=r.project_id) AS repair_attempt_count
              FROM agent.agent_runs r WHERE r.id=$1 AND r.project_id=$2"
         ).bind(&run_id).bind(&project_id).fetch_optional(pool).await
@@ -16237,7 +16237,7 @@ pub async fn get_run(
             "actions":actions,"results":results,"rounds":rounds,"role_states":role_states,
             "task_dispatch":dispatch,"execution_state":execution_state,"patch_batches":patch_batches,
             "checkpoints":checkpoints,"resume_available":row.get::<Value,_>("request_payload_json")!=json!({}),
-            "repair_attempted":row.get::<bool,_>("repair_attempted"),
+            "repair_attempted":row.get::<i64,_>("repair_attempt_count")>0,
             "repair_attempt_count":row.get::<i64,_>("repair_attempt_count"),
             "cancel_requested":row.get::<Option<i64>,_>("cancel_requested_at_unix").is_some(),
             "error":row.get::<Option<String>,_>("error_text"),

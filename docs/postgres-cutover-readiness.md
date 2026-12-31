@@ -838,3 +838,8 @@ When `CRAI_POSTGRES_USER_WRITES` is enabled, `workspace::save_conversation` now 
 ## PostgreSQL routing startup contract
 
 The startup routing-flag validation now includes `CRAI_POSTGRES_EVIDENCE_WRITES`, so enabling the Evidence Chat PostgreSQL path without a configured PostgreSQL foundation fails at startup rather than waiting for the first request to return 503.
+
+
+## Agent Run Detail PostgreSQL schema mismatch corrected
+
+The PostgreSQL `get_run` endpoint no longer selects the legacy `agent_runs.repair_attempted` column, which is not part of the PostgreSQL Agent schema. It derives the response boolean from the already-selected `agent_run_repair_attempts` count (`repair_attempt_count > 0`). This prevents the PostgreSQL detail route from failing with an undefined-column error and keeps the response contract consistent with the durable repair-attempt ledger.
