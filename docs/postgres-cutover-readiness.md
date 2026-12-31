@@ -79,3 +79,18 @@ The PostgreSQL foundation and import-control primitives are implemented, but
 application cutover is incomplete. Overall CRAI completion cannot be inferred
 from this database work alone; it requires a separate inventory of product
 phases and acceptance criteria.
+
+## Explicit User-domain import operation
+
+`postgres::import_user_domain_from_sqlite` copies the SQLite User-domain
+`conversations`, `messages`, and `attachments` tables into PostgreSQL in one
+transaction, reading source rows in pages of 500. It preserves IDs, project and
+message ownership, archive state, timestamps, Evidence Envelope JSON, and
+attachment metadata. Replays update rows only when their ownership relation is
+unchanged; ownership conflicts abort the transaction. Invalid Evidence Envelope
+JSON or timestamps that PostgreSQL cannot parse also abort the transaction.
+
+This operation is deliberately not called automatically at startup and does not
+delete or modify SQLite data. It is an import primitive, not proof of parity:
+row counts and deterministic content checksums must still be compared, and
+cross-store Evidence linkage must be migrated before HTTP handlers can switch.
