@@ -11275,6 +11275,7 @@ struct FinalizeAgentRunRequest<'a> {
 
 async fn finalize_agent_run(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
+    postgres: Option<&crate::postgres::PostgresPools>,
     request: FinalizeAgentRunRequest<'_>,
 ) -> Result<(String, bool), String> {
     let FinalizeAgentRunRequest {
@@ -11287,6 +11288,32 @@ async fn finalize_agent_run(
         final_answer,
         dispatch_lease,
     } = request;
+    let postgres_agent_writes = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    if postgres_agent_writes {
+        let pools = postgres.ok_or_else(|| "CRAI_POSTGRES_AGENT_WRITES is enabled but PostgreSQL pools are unavailable".to_owned())?;
+        let mut status=requested_status.clone();
+        if status=="completed" {
+            if let Some((gate_status,reason))=completion_gate_block(results) {
+                status=gate_status.to_owned();
+                *error_text=Some(reason.to_owned());
+                *final_answer=format!("Agent Run did not pass the completion gate. {reason}");
+                results.push(json!({
+                    "type":"completion_gate","status":gate_status,"reason":reason,
+                    "required_evidence":["independent_post_change_review","controlled_verification_or_successful_toolchain"]
+                }));
+            }
+        }
+        let actions:Value=serde_json::from_str(&actions_json)
+            .map_err(|error|format!("Invalid Agent actions JSON during finalization: {error}"))?;
+        let persisted_results=Value::Array(compact_action_results(results));
+        let (updated,cancelled)=crate::postgres::pg_finalize_agent_run(
+            &pools.agent,&run_id,&project_id,&status,final_answer,&actions,&persisted_results,
+            error_text.as_deref(),now_unix(),dispatch_lease.as_ref()
+        ).await?;
+        if !updated { return Err("Agent Run stopped accepting PostgreSQL finalization".into()); }
+        return Ok((if cancelled {"failed".to_owned()} else {status},cancelled));
+    }
     let command = FinalizeAgentRunCommand {
         project_id,
         run_id,
@@ -13330,6 +13357,7 @@ pub async fn process_chat_response(
     };
     let (status, cancelled) = finalize_agent_run(
         &state.agent_writer,
+        state.postgres.as_ref(),
         FinalizeAgentRunRequest {
             project_id: project_id.clone(),
             run_id: run_id.clone(),

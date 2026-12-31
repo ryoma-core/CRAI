@@ -655,3 +655,8 @@ The Agent cancellation endpoint now calls `pg_request_agent_run_cancel` when `CR
 ## Agent resume checkpoint read routing
 
 The resumable action-round executor now loads completed action indices from `pg_list_agent_checkpoints` when `CRAI_POSTGRES_AGENT_WRITES=1`, using the PostgreSQL Agent pool and deterministic action-round ordering. The legacy SQLite checkpoint query remains the disabled-flag path. This aligns the resume skip/replay decision with the same PostgreSQL checkpoint store used by action writes; it does not yet migrate all resume metadata, run snapshots, role-state history, or finalization reads/writes.
+
+
+## Agent finalization Worker routing
+
+`finalize_agent_run` now selects `pg_finalize_agent_run` under `CRAI_POSTGRES_AGENT_WRITES=1`. The PostgreSQL transaction locks the running Run, honors cancellation as a terminal failed/cancelled result, validates the exact dispatch lease owner/epoch/expiry when task-scoped, updates the Run snapshot and terminal execution stage, updates dispatch state, and writes `agent.run.finalized` to the outbox. The Worker wrapper retains the deterministic completion-gate check before invoking PostgreSQL and preserves the SQLite writer path when the flag is disabled. This closes the normal Run finalization route, but task completion judgement/audit parity for dispatched tasks still needs explicit integration before declaring full Agent lifecycle parity.

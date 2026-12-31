@@ -3319,6 +3319,29 @@ pub async fn pg_create_agent_run_with_dispatch(
         return Err("CONFLICT: Agent dispatch lease expired, reassigned, or does not match the run".into());
     }
 
+    if let Some((dispatch_id, lease_owner, lease_epoch)) = dispatch_lease {
+        let dispatch_status=match final_status {
+            "awaiting_approval"=>"running",
+            "completed"|"awaiting_user_verification"=>"completed",
+            "failed"=>"failed",
+            _=>"running",
+        };
+        let changed=sqlx::query(
+            "UPDATE agent.agent_task_dispatches SET status=$4,
+             lease_expires_at_unix=CASE WHEN $4='running' THEN 9223372036854775807 ELSE lease_expires_at_unix END,
+             updated_at_unix=$5 WHERE id=$1 AND project_id=$2 AND agent_run_id=$3
+             AND status='running' AND lease_owner=$6 AND lease_epoch=$7"
+        ).bind(dispatch_id).bind(project_id).bind(run_id).bind(dispatch_status)
+         .bind(finished_at_unix).bind(lease_owner).bind(*lease_epoch)
+         .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        if changed.rows_affected()!=1 { return Err("Task dispatch fencing token changed during finalization".into()); }
+    }
+    sqlx::query(
+        "UPDATE agent.agent_run_execution_state SET current_stage=$3,stage_budget_seconds=0,
+         stage_started_at_unix=$4,deadline_at_unix=$4,updated_at_unix=$4,revision=revision+1
+         WHERE run_id=$1 AND project_id=$2"
+    ).bind(run_id).bind(project_id).bind(if cancelled {"cancelled"} else {final_status})
+     .bind(finished_at_unix).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     let event_id = uuid::Uuid::new_v4().to_string();
     let payload = serde_json::json!({
         "run_id": run.id,
@@ -4004,38 +4027,84 @@ pub async fn pg_finalize_agent_run(
     result_json: &serde_json::Value,
     error_text: Option<&str>,
     finished_at_unix: i64,
-) -> Result<bool, String> {
+    dispatch_lease: Option<&(String, String, i64)>,
+) -> Result<(bool, bool), String> {
     if !matches!(status, "completed" | "awaiting_approval" | "awaiting_user_verification" | "failed") {
         return Err("Unsupported terminal Agent Run status".into());
     }
     let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    if let Some((dispatch_id, lease_owner, lease_epoch)) = dispatch_lease {
+        let checked = sqlx::query(
+            "UPDATE agent.agent_task_dispatches SET updated_at_unix=updated_at_unix
+             WHERE id=$1 AND project_id=$2 AND agent_run_id=$3 AND status='running'
+               AND lease_owner=$4 AND lease_epoch=$5 AND lease_expires_at_unix>$6"
+        ).bind(dispatch_id).bind(project_id).bind(run_id).bind(lease_owner)
+         .bind(*lease_epoch).bind(finished_at_unix).execute(&mut *tx).await
+         .map_err(|e|e.to_string())?;
+        if checked.rows_affected()!=1 {
+            return Err("Task dispatch lease expired or was reassigned; stale Agent Run finalization rejected".into());
+        }
+    }
+    let cancel_requested: Option<Option<i64>> = sqlx::query_scalar(
+        "SELECT cancel_requested_at_unix FROM agent.agent_runs
+         WHERE id=$1 AND project_id=$2 AND status='running' FOR UPDATE"
+    ).bind(run_id).bind(project_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+    let cancel_requested = cancel_requested.ok_or_else(||"Agent Run stopped before finalization".to_owned())?;
+    let cancelled=cancel_requested.is_some();
+    let final_status=if cancelled {"failed"} else {status};
+    let final_error=if cancelled {Some("Agent Run cancelled by user")} else {error_text};
+    let final_answer=if cancelled {"Agent Run cancelled by user"} else {final_answer};
     let updated = sqlx::query(
         r#"UPDATE agent.agent_runs
            SET status=$3,final_answer=$4,actions_json=$5,result_json=$6,error_text=$7,
                updated_at_unix=$8,finished_at_unix=$8
            WHERE id=$1 AND project_id=$2 AND status='running'"#,
     )
-    .bind(run_id).bind(project_id).bind(status).bind(final_answer)
-    .bind(actions_json).bind(result_json).bind(error_text).bind(finished_at_unix)
+    .bind(run_id).bind(project_id).bind(final_status).bind(final_answer)
+    .bind(actions_json).bind(result_json).bind(final_error).bind(finished_at_unix)
     .execute(&mut *tx).await.map_err(|error| error.to_string())?;
     if updated.rows_affected() != 1 {
         tx.rollback().await.map_err(|error| error.to_string())?;
-        return Ok(false);
+        return Ok((false, cancelled));
     }
-    let parent_execution_id: Option<String> = sqlx::query_scalar(
+    let parent_execution_id: = sqlx::query_scalar(
         "SELECT parent_execution_id FROM agent.agent_runs WHERE id=$1 AND project_id=$2"
     ).bind(run_id).bind(project_id).fetch_one(&mut *tx).await
       .map_err(|error| error.to_string())?;
+    if let Some((dispatch_id, lease_owner, lease_epoch)) = dispatch_lease {
+        let dispatch_status=match final_status {
+            "awaiting_approval"=>"running",
+            "completed"|"awaiting_user_verification"=>"completed",
+            "failed"=>"failed",
+            _=>"running",
+        };
+        let changed=sqlx::query(
+            "UPDATE agent.agent_task_dispatches SET status=$4,
+             lease_expires_at_unix=CASE WHEN $4='running' THEN 9223372036854775807 ELSE lease_expires_at_unix END,
+             updated_at_unix=$5 WHERE id=$1 AND project_id=$2 AND agent_run_id=$3
+             AND status='running' AND lease_owner=$6 AND lease_epoch=$7"
+        ).bind(dispatch_id).bind(project_id).bind(run_id).bind(dispatch_status)
+         .bind(finished_at_unix).bind(lease_owner).bind(*lease_epoch)
+         .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        if changed.rows_affected()!=1 { return Err("Task dispatch fencing token changed during finalization".into()); }
+    }
+    sqlx::query(
+        "UPDATE agent.agent_run_execution_state SET current_stage=$3,stage_budget_seconds=0,
+         stage_started_at_unix=$4,deadline_at_unix=$4,updated_at_unix=$4,revision=revision+1
+         WHERE run_id=$1 AND project_id=$2"
+    ).bind(run_id).bind(project_id).bind(if cancelled {"cancelled"} else {final_status})
+     .bind(finished_at_unix).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     let event_id = uuid::Uuid::new_v4().to_string();
     let payload = serde_json::json!({
         "run_id": run_id,
         "project_id": project_id,
         "parent_execution_id": parent_execution_id,
-        "status": status,
+        "status": final_status,
+        "cancelled": cancelled,
         "final_answer": final_answer,
         "actions": actions_json,
         "results": result_json,
-        "error": error_text,
+        "error": final_error,
         "finished_at_unix": finished_at_unix
     });
     pg_enqueue_domain_outbox(
@@ -4045,7 +4114,7 @@ pub async fn pg_finalize_agent_run(
         finished_at_unix,
     ).await.map_err(|error| error.to_string())?;
     tx.commit().await.map_err(|error| error.to_string())?;
-    Ok(true)
+    Ok((true, cancelled))
 }
 
 pub struct PgConversation {
