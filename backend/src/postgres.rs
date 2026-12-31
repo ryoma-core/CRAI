@@ -386,7 +386,6 @@ pub async fn pg_assert_domain_cutover_ready(pool: &PgPool, domain: &str) -> Resu
     }
 }
 
-
 /// Shared Runtime admission request, equivalent to the SQLite RuntimeManager
 /// command. Priority uses the existing Background=0, Normal=1, Interactive=2.
 #[derive(Debug, Clone)]
@@ -417,9 +416,15 @@ pub async fn pg_enqueue_runtime_admission_waiter(
          VALUES($1,$2,$3,$4,$5)
          ON CONFLICT(waiter_id) DO UPDATE SET
            endpoint_key=EXCLUDED.endpoint_key,
-           expires_at_unix=EXCLUDED.expires_at_unix"
-    ).bind(waiter_id).bind(endpoint_key).bind(priority.clamp(0,2))
-     .bind(now_unix).bind(expires_at_unix).execute(pool).await?;
+           expires_at_unix=EXCLUDED.expires_at_unix",
+    )
+    .bind(waiter_id)
+    .bind(endpoint_key)
+    .bind(priority.clamp(0, 2))
+    .bind(now_unix)
+    .bind(expires_at_unix)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -438,26 +443,45 @@ pub async fn pg_runtime_admission_attempt(
     }
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     sqlx::query("DELETE FROM runtime.runtime_admission_leases WHERE expires_at_unix <= $1")
-        .bind(command.now_unix).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+        .bind(command.now_unix)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
     sqlx::query("DELETE FROM runtime.runtime_admission_waiters WHERE expires_at_unix <= $1")
-        .bind(command.now_unix).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+        .bind(command.now_unix)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
 
     sqlx::query(
         "INSERT INTO runtime.runtime_admission_limits(endpoint_key,max_in_flight,updated_at_unix)
-         VALUES($1,$2,$3) ON CONFLICT(endpoint_key) DO NOTHING"
-    ).bind(&command.endpoint_key).bind(command.limit).bind(command.now_unix)
-     .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+         VALUES($1,$2,$3) ON CONFLICT(endpoint_key) DO NOTHING",
+    )
+    .bind(&command.endpoint_key)
+    .bind(command.limit)
+    .bind(command.now_unix)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
 
     let persisted: i32 = sqlx::query_scalar(
         "SELECT max_in_flight FROM runtime.runtime_admission_limits
-         WHERE endpoint_key=$1 FOR UPDATE"
-    ).bind(&command.endpoint_key).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+         WHERE endpoint_key=$1 FOR UPDATE",
+    )
+    .bind(&command.endpoint_key)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
     if persisted != command.limit {
         let active: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM runtime.runtime_admission_leases
-             WHERE endpoint_key=$1 AND expires_at_unix>$2"
-        ).bind(&command.endpoint_key).bind(command.now_unix)
-         .fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+             WHERE endpoint_key=$1 AND expires_at_unix>$2",
+        )
+        .bind(&command.endpoint_key)
+        .bind(command.now_unix)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
         if active > 0 {
             return Err(format!(
                 "Runtime admission capacity mismatch: database={persisted}, process={}",
@@ -466,9 +490,14 @@ pub async fn pg_runtime_admission_attempt(
         }
         sqlx::query(
             "UPDATE runtime.runtime_admission_limits SET max_in_flight=$2,updated_at_unix=$3
-             WHERE endpoint_key=$1"
-        ).bind(&command.endpoint_key).bind(command.limit).bind(command.now_unix)
-         .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+             WHERE endpoint_key=$1",
+        )
+        .bind(&command.endpoint_key)
+        .bind(command.limit)
+        .bind(command.now_unix)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
     }
 
     let queue_head: Option<String> = sqlx::query_scalar(
@@ -476,9 +505,13 @@ pub async fn pg_runtime_admission_attempt(
          WHERE endpoint_key=$1
          ORDER BY LEAST(2,priority + GREATEST(0,$2-enqueued_at_unix)/30) DESC,
                   enqueued_at_unix,waiter_id
-         LIMIT 1"
-    ).bind(&command.endpoint_key).bind(command.now_unix)
-     .fetch_optional(&mut *tx).await.map_err(|e| e.to_string())?;
+         LIMIT 1",
+    )
+    .bind(&command.endpoint_key)
+    .bind(command.now_unix)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
     if queue_head.as_deref() != Some(command.waiter_id.as_str()) {
         tx.commit().await.map_err(|e| e.to_string())?;
         return Ok(false);
@@ -494,17 +527,30 @@ pub async fn pg_runtime_admission_attempt(
            WHERE lease.endpoint_key=$1 AND lease.slot_index=slots.slot_index
          )
          ORDER BY slots.slot_index LIMIT 1
-         ON CONFLICT(endpoint_key,slot_index) DO NOTHING"
-    ).bind(&command.endpoint_key).bind(&command.lease_id)
-     .bind(command.lease_expires_at_unix).bind(command.now_unix).bind(command.limit)
-     .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+         ON CONFLICT(endpoint_key,slot_index) DO NOTHING",
+    )
+    .bind(&command.endpoint_key)
+    .bind(&command.lease_id)
+    .bind(command.lease_expires_at_unix)
+    .bind(command.now_unix)
+    .bind(command.limit)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
 
     let owns_lease: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM runtime.runtime_admission_leases WHERE lease_id=$1)"
-    ).bind(&command.lease_id).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+        "SELECT EXISTS(SELECT 1 FROM runtime.runtime_admission_leases WHERE lease_id=$1)",
+    )
+    .bind(&command.lease_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
     if owns_lease {
         sqlx::query("DELETE FROM runtime.runtime_admission_waiters WHERE waiter_id=$1")
-            .bind(&command.waiter_id).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+            .bind(&command.waiter_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
     }
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok(owns_lease && acquired.rows_affected() > 0)
@@ -519,8 +565,13 @@ pub async fn pg_renew_runtime_admission_lease(
 ) -> Result<bool, sqlx::Error> {
     let result = sqlx::query(
         "UPDATE runtime.runtime_admission_leases SET expires_at_unix=$3
-         WHERE lease_id=$1 AND expires_at_unix>$2"
-    ).bind(lease_id).bind(now_unix).bind(expires_at_unix).execute(pool).await?;
+         WHERE lease_id=$1 AND expires_at_unix>$2",
+    )
+    .bind(lease_id)
+    .bind(now_unix)
+    .bind(expires_at_unix)
+    .execute(pool)
+    .await?;
     Ok(result.rows_affected() == 1)
 }
 
@@ -529,9 +580,10 @@ pub async fn pg_release_runtime_admission_lease(
     pool: &PgPool,
     lease_id: &str,
 ) -> Result<bool, sqlx::Error> {
-    let result = sqlx::query(
-        "DELETE FROM runtime.runtime_admission_leases WHERE lease_id=$1"
-    ).bind(lease_id).execute(pool).await?;
+    let result = sqlx::query("DELETE FROM runtime.runtime_admission_leases WHERE lease_id=$1")
+        .bind(lease_id)
+        .execute(pool)
+        .await?;
     Ok(result.rows_affected() == 1)
 }
 
