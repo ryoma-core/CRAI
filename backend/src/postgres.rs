@@ -1680,7 +1680,7 @@ pub async fn pg_upsert_knowledge_source(
     pool: &PgPool,
     s: &PgKnowledgeSource,
 ) -> Result<bool, String> {
-    let r=sqlx::query("INSERT INTO knowledge.sources(id,canonical_url,title,publisher,domain,document_type,created_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(canonical_url) DO UPDATE SET title=COALESCE(EXCLUDED.title,knowledge.sources.title),publisher=COALESCE(EXCLUDED.publisher,knowledge.sources.publisher),domain=COALESCE(EXCLUDED.domain,knowledge.sources.domain),document_type=COALESCE(EXCLUDED.document_type,knowledge.sources.document_type)")
+    let r=sqlx::query("INSERT INTO knowledge.sources(id,canonical_url,title,publisher,domain,document_type,created_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(canonical_url) DO UPDATE SET title=COALESCE(EXCLUDED.title,knowledge.sources.title),publisher=COALESCE(EXCLUDED.publisher,knowledge.sources.publisher),domain=COALESCE(EXCLUDED.domain,knowledge.sources.domain),document_type=COALESCE(EXCLUDED.document_type,knowledge.sources.document_type) WHERE knowledge.sources.id=EXCLUDED.id")
  .bind(&s.id).bind(&s.canonical_url).bind(&s.title).bind(&s.publisher).bind(&s.domain).bind(&s.document_type).bind(s.created_at_unix).execute(pool).await.map_err(|e|e.to_string())?;
     Ok(r.rows_affected() == 1)
 }
