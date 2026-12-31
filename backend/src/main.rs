@@ -1250,6 +1250,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "CRAI_POSTGRES_USER_READS",
         "CRAI_POSTGRES_USER_WRITES",
         "CRAI_POSTGRES_AGENT_WRITES",
+        "CRAI_POSTGRES_EVIDENCE_WRITES",
         "CRAI_POSTGRES_KNOWLEDGE_WRITES",
     ];
     let enabled_without_pool: Vec<&str> = postgres_routing_flags

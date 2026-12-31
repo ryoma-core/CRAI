@@ -3882,37 +3882,45 @@ fn parse_action_envelope(content: &str) -> Result<Option<(ActionEnvelope, String
 }
 
 async fn latest_semantic_scan_id(
-    pool: sqlx::SqlitePool,
+    state: Arc<AppState>,
     project_id: String,
 ) -> Result<String, String> {
-    let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
-    let row = sqlx::query(
-        "SELECT s.id,s.root_path,p.root_path AS project_root
-         FROM workspace_scan_runs s JOIN projects p ON p.id=s.project_id
-         WHERE s.project_id=? ORDER BY s.scanned_at_unix DESC,s.rowid DESC LIMIT 1",
-    )
-    .bind(project_id.clone())
-    .fetch_optional(&mut *connection)
-    .await
-    .map_err(|error| error.to_string())?
-    .ok_or_else(|| {
-        "Project has no semantic workspace scan; run a project scan first".to_string()
-    })?;
-    drop(connection);
-    let scan_root: String = row.get("root_path");
-    let project_root: Option<String> = row.get("project_root");
-    let project_root =
-        project_root.ok_or_else(|| "Project directory is not connected".to_string())?;
-    let canonical_scan = tokio::fs::canonicalize(scan_root)
-        .await
+    let postgres_agent = std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|value| {
+        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    });
+    let (scan_id, scan_root, project_root): (String, String, Option<String>) =
+        if postgres_agent {
+            let pool = &state.postgres.as_ref()
+                .ok_or_else(|| "PostgreSQL Agent storage is required but unavailable".to_owned())?
+                .agent;
+            sqlx::query_as(
+                "SELECT s.id,s.root_path,p.root_path
+                 FROM agent.workspace_scan_runs s
+                 JOIN agent.projects p ON p.id=s.project_id
+                 WHERE s.project_id=$1
+                 ORDER BY s.scanned_at_unix DESC,s.id DESC LIMIT 1"
+            ).bind(&project_id).fetch_optional(pool).await
+                .map_err(|error| format!("PostgreSQL semantic scan lookup failed: {error}"))?
+                .ok_or_else(|| "Project has no semantic workspace scan; run a project scan first".to_owned())?
+        } else {
+            let mut connection = state.agent_db.acquire().await.map_err(|error| error.to_string())?;
+            sqlx::query_as(
+                "SELECT s.id,s.root_path,p.root_path
+                 FROM workspace_scan_runs s JOIN projects p ON p.id=s.project_id
+                 WHERE s.project_id=? ORDER BY s.scanned_at_unix DESC,s.rowid DESC LIMIT 1"
+            ).bind(&project_id).fetch_optional(&mut *connection).await
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "Project has no semantic workspace scan; run a project scan first".to_owned())?
+        };
+    let project_root = project_root.ok_or_else(|| "Project directory is not connected".to_owned())?;
+    let canonical_scan = tokio::fs::canonicalize(scan_root).await
         .map_err(|error| format!("Indexed project root is unavailable: {error}"))?;
-    let canonical_project = tokio::fs::canonicalize(project_root)
-        .await
+    let canonical_project = tokio::fs::canonicalize(project_root).await
         .map_err(|error| format!("Registered project root is unavailable: {error}"))?;
     if canonical_scan != canonical_project {
         return Err("Latest semantic scan belongs to a different project root; rescan the connected project".to_string());
     }
-    Ok(row.get("id"))
+    Ok(scan_id)
 }
 
 pub(crate) async fn search_project_symbols(
@@ -3921,29 +3929,40 @@ pub(crate) async fn search_project_symbols(
     query: String,
     limit: usize,
 ) -> Result<Value, String> {
-    let scan_id = latest_semantic_scan_id(state.agent_db.clone(), project_id.to_owned()).await?;
-    let mut connection = state
-        .agent_db
-        .acquire()
-        .await
-        .map_err(|error| error.to_string())?;
-    let rows = sqlx::query(
-        "SELECT path,language,analysis_json FROM workspace_semantic_files
-         WHERE scan_id=? AND analysis_json IS NOT NULL AND length(CAST(analysis_json AS BLOB)) <= 32768 ORDER BY path LIMIT 2048"
-    ).bind(scan_id.clone()).fetch_all(&mut *connection).await.map_err(|error| error.to_string())?;
+    let scan_id = latest_semantic_scan_id(state.clone(), project_id.to_owned()).await?;
+    let postgres_agent = std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|value| {
+        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    });
+    let rows: Vec<(String,String,String)> = if postgres_agent {
+        let pool = &state.postgres.as_ref()
+            .ok_or_else(|| "PostgreSQL Agent storage is required but unavailable".to_owned())?
+            .agent;
+        sqlx::query_as(
+            "SELECT path,language,analysis_json FROM agent.workspace_semantic_files
+             WHERE scan_id=$1 AND analysis_json IS NOT NULL
+               AND octet_length(analysis_json)<=32768
+             ORDER BY path LIMIT 2048"
+        ).bind(&scan_id).fetch_all(pool).await
+            .map_err(|error| format!("PostgreSQL semantic file lookup failed: {error}"))?
+    } else {
+        sqlx::query_as(
+            "SELECT path,language,analysis_json FROM workspace_semantic_files
+             WHERE scan_id=? AND analysis_json IS NOT NULL
+               AND length(CAST(analysis_json AS BLOB))<=32768
+             ORDER BY path LIMIT 2048"
+        ).bind(&scan_id).fetch_all(&state.agent_db).await
+            .map_err(|error| error.to_string())?
+    };
     let scanned_files = rows.len();
     let terms = query_terms(&query);
     let mut top_matches = BTreeMap::<(usize, Reverse<String>, usize), Value>::new();
     let mut total_matches = 0usize;
     let mut candidate_sequence = 0usize;
     let mut malformed = 0usize;
-    for row in rows {
-        let path: String = row.get("path");
+    for (path, language, raw) in rows {
         if !valid_relative_path(&path) || sensitive_project_path(&path) {
             continue;
         }
-        let language: String = row.get("language");
-        let raw: String = row.get("analysis_json");
         let Ok(analysis) = serde_json::from_str::<Value>(&raw) else {
             malformed += 1;
             continue;
@@ -4006,21 +4025,40 @@ async fn inspect_project_architecture(
     state: Arc<AppState>,
     project_id: String,
 ) -> Result<Value, String> {
-    let scan_id = latest_semantic_scan_id(state.agent_db.clone(), project_id.to_owned()).await?;
-    let mut connection = state
-        .agent_db
-        .acquire()
-        .await
-        .map_err(|error| error.to_string())?;
-    let scan = sqlx::query(
-        "SELECT root_path,scanned_at_unix,total_files,total_bytes,hashed_files,skipped_hash_files,scan_errors,truncated
-         FROM workspace_scan_runs WHERE id=? AND project_id=?"
-    ).bind(scan_id.clone()).bind(project_id.to_owned()).fetch_one(&mut *connection).await
-        .map_err(|error| error.to_string())?;
-    let rows = sqlx::query(
-        "SELECT path,language,analysis_json FROM workspace_semantic_files
-         WHERE scan_id=? AND (analysis_json IS NULL OR length(CAST(analysis_json AS BLOB)) <= 32768) ORDER BY path LIMIT 2048"
-    ).bind(scan_id.clone()).fetch_all(&mut *connection).await.map_err(|error| error.to_string())?;
+    let scan_id = latest_semantic_scan_id(state.clone(), project_id.to_owned()).await?;
+    let postgres_agent = std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|value| {
+        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    });
+    let (scan_root,scanned_at,total_files,total_bytes,hashed_files,skipped_hash_files,scan_errors,truncated):
+        (String,i64,i64,i64,i64,i64,i64,i64) = if postgres_agent {
+        let pool=&state.postgres.as_ref()
+            .ok_or_else(||"PostgreSQL Agent storage is required but unavailable".to_owned())?.agent;
+        sqlx::query_as(
+            "SELECT root_path,scanned_at_unix,total_files,total_bytes,hashed_files,skipped_hash_files,scan_errors,truncated
+             FROM agent.workspace_scan_runs WHERE id=$1 AND project_id=$2"
+        ).bind(&scan_id).bind(&project_id).fetch_one(pool).await
+            .map_err(|error|format!("PostgreSQL workspace scan lookup failed: {error}"))?
+    } else {
+        sqlx::query_as(
+            "SELECT root_path,scanned_at_unix,total_files,total_bytes,hashed_files,skipped_hash_files,scan_errors,truncated
+             FROM workspace_scan_runs WHERE id=? AND project_id=?"
+        ).bind(&scan_id).bind(&project_id).fetch_one(&state.agent_db).await
+            .map_err(|error|error.to_string())?
+    };
+    let rows:Vec<(String,String,Option<String>)>=if postgres_agent {
+        let pool=&state.postgres.as_ref().expect("PostgreSQL Agent pool checked").agent;
+        sqlx::query_as(
+            "SELECT path,language,analysis_json FROM agent.workspace_semantic_files
+             WHERE scan_id=$1 AND (analysis_json IS NULL OR octet_length(analysis_json)<=32768)
+             ORDER BY path LIMIT 2048"
+        ).bind(&scan_id).fetch_all(pool).await.map_err(|e|format!("PostgreSQL semantic files lookup failed: {e}"))?
+    } else {
+        sqlx::query_as(
+            "SELECT path,language,analysis_json FROM workspace_semantic_files
+             WHERE scan_id=? AND (analysis_json IS NULL OR length(CAST(analysis_json AS BLOB))<=32768)
+             ORDER BY path LIMIT 2048"
+        ).bind(&scan_id).fetch_all(&state.agent_db).await.map_err(|e|e.to_string())?
+    };
     let mut languages = std::collections::BTreeMap::<String, usize>::new();
     let mut top_directories = std::collections::BTreeMap::<String, usize>::new();
     let mut symbol_kinds = std::collections::BTreeMap::<String, usize>::new();
@@ -4028,17 +4066,15 @@ async fn inspect_project_architecture(
     let mut symbols = 0usize;
     let mut dependencies = 0usize;
     let mut malformed = 0usize;
-    for row in &rows {
-        let path: String = row.get("path");
+    for (path, language, raw) in &rows {
+        let path: String = path.clone();
         if !valid_relative_path(&path) || sensitive_project_path(&path) {
             continue;
         }
-        let language: String = row.get("language");
-        *languages.entry(language).or_default() += 1;
+        *languages.entry(language.clone()).or_default() += 1;
         let directory = path.split('/').next().unwrap_or(".").to_string();
         *top_directories.entry(directory).or_default() += 1;
-        let raw: Option<String> = row.get("analysis_json");
-        let Some(raw) = raw else {
+        let Some(raw) = raw.as_ref() else {
             continue;
         };
         let Ok(analysis) = serde_json::from_str::<Value>(&raw) else {
@@ -4072,14 +4108,14 @@ async fn inspect_project_architecture(
     Ok(json!({
         "scan_id":scan_id,
         "scan":{
-            "root_path":scan.get::<String,_>("root_path"),
-            "scanned_at_unix":scan.get::<i64,_>("scanned_at_unix"),
-            "total_files":scan.get::<i64,_>("total_files"),
-            "total_bytes":scan.get::<i64,_>("total_bytes"),
-            "hashed_files":scan.get::<i64,_>("hashed_files"),
-            "skipped_hash_files":scan.get::<i64,_>("skipped_hash_files"),
-            "scan_errors":scan.get::<i64,_>("scan_errors"),
-            "truncated":scan.get::<i64,_>("truncated") != 0
+            "root_path":scan_root,
+            "scanned_at_unix":scanned_at,
+            "total_files":total_files,
+            "total_bytes":total_bytes,
+            "hashed_files":hashed_files,
+            "skipped_hash_files":skipped_hash_files,
+            "scan_errors":scan_errors,
+            "truncated":truncated != 0
         },
         "semantic_index":{
             "semantic_files":rows.len(),"languages":languages,
@@ -4099,17 +4135,27 @@ async fn analyze_symbol_impact(
     symbol: String,
     limit: usize,
 ) -> Result<Value, String> {
-    let scan_id = latest_semantic_scan_id(state.agent_db.clone(), project_id.to_owned()).await?;
-    let mut connection = state
-        .agent_db
-        .acquire()
-        .await
-        .map_err(|error| error.to_string())?;
-    let rows = sqlx::query(
-        "SELECT path,language,analysis_json FROM workspace_semantic_files
-         WHERE scan_id=? AND analysis_json IS NOT NULL AND length(CAST(analysis_json AS BLOB)) <= 32768 ORDER BY path LIMIT 2048"
-    ).bind(scan_id.clone()).fetch_all(&mut *connection).await.map_err(|error| error.to_string())?;
-    drop(connection);
+    let scan_id = latest_semantic_scan_id(state.clone(), project_id.to_owned()).await?;
+    let postgres_agent = std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|value| {
+        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    });
+    let rows:Vec<(String,String,String)>=if postgres_agent {
+        let pool=&state.postgres.as_ref()
+            .ok_or_else(||"PostgreSQL Agent storage is required but unavailable".to_owned())?.agent;
+        sqlx::query_as(
+            "SELECT path,language,analysis_json FROM agent.workspace_semantic_files
+             WHERE scan_id=$1 AND analysis_json IS NOT NULL AND octet_length(analysis_json)<=32768
+             ORDER BY path LIMIT 2048"
+        ).bind(&scan_id).fetch_all(pool).await
+            .map_err(|error|format!("PostgreSQL semantic impact lookup failed: {error}"))?
+    }else{
+        sqlx::query_as(
+            "SELECT path,language,analysis_json FROM workspace_semantic_files
+             WHERE scan_id=? AND analysis_json IS NOT NULL
+               AND length(CAST(analysis_json AS BLOB))<=32768
+             ORDER BY path LIMIT 2048"
+        ).bind(&scan_id).fetch_all(&state.agent_db).await.map_err(|e|e.to_string())?
+    };
     let needle = symbol.trim();
     let matches_symbol = |candidate: &str| {
         candidate == needle
@@ -4123,13 +4169,10 @@ async fn analyze_symbol_impact(
     let mut impacted = BTreeSet::<String>::new();
     let mut malformed = 0usize;
     let semantic_record_count = rows.len();
-    for row in rows {
-        let path: String = row.get("path");
+    for (path, language, raw) in rows {
         if !valid_relative_path(&path) || sensitive_project_path(&path) {
             continue;
         }
-        let language: String = row.get("language");
-        let raw: String = row.get("analysis_json");
         let Ok(analysis) = serde_json::from_str::<Value>(&raw) else {
             malformed += 1;
             continue;

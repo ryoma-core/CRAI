@@ -2588,25 +2588,37 @@ pub async fn save_conversation(
     // Hold the project lifecycle lock across the Agent DB ownership check and
     // the User Writer commit so project deletion cannot race conversation save.
     let _lifecycle_guard = state.project_lifecycle_lock.lock().await;
+    let postgres_user_writes = std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|value| {
+        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    });
     if let Some(project_id) = payload.project_id.as_ref() {
-        let exists = sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
-            .bind(project_id)
-            .fetch_one(&state.agent_db)
-            .await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        if exists == 0 {
+        let exists: bool = if postgres_user_writes {
+            let postgres = state.postgres.as_ref().ok_or_else(|| {
+                api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL is required for User writes but unavailable")
+            })?;
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.projects WHERE id=$1)")
+                .bind(project_id)
+                .fetch_one(&postgres.agent)
+                .await
+                .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+        } else {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
+                .bind(project_id)
+                .fetch_one(&state.agent_db)
+                .await
+                .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))? > 0
+        };
+        if !exists {
             return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
         }
     }
     let is_archived =
         project_conversation_is_archived(payload.project_id.as_deref(), payload.is_archived);
-    if std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|v| {
-        matches!(
-            v.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    }) {
-        if let Some(postgres) = state.postgres.as_ref() {
+    if postgres_user_writes {
+        {
+            let postgres = state.postgres.as_ref().ok_or_else(|| {
+                api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL is required for User writes but unavailable")
+            })?;
             let mut evidence_links = Vec::new();
             let mut messages = Vec::with_capacity(payload.messages.len());
             for message in &payload.messages {

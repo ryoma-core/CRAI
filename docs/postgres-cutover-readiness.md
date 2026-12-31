@@ -825,3 +825,16 @@ The coordinator is a reusable primitive and is not yet wired into a privileged o
 ## Target storage architecture clarification
 
 The intended end state is PostgreSQL as the only transactional database. SQLite freeze/drain code exists solely as a one-time migration barrier: freeze source writes, drain admitted writes, perform final import/checksum, then cut traffic over. It is not an intended permanent runtime dependency. SQLite crates, pools, writer queues, and fallback branches must only be removed after all domain handlers/workers and startup initialization have been moved to PostgreSQL and the final parity/rollback gates are satisfied. Removing them earlier would silently break still-unmigrated subsystems or risk data loss.
+
+
+## Agent semantic workspace read APIs routed to PostgreSQL
+
+The Agent semantic workspace query path now supports PostgreSQL routing under `CRAI_POSTGRES_AGENT_WRITES`: latest scan selection reads `agent.workspace_scan_runs` joined to `agent.projects`, symbol search reads `agent.workspace_semantic_files`, architecture inspection reads the scan metadata and semantic file snapshot, and symbol-impact analysis reads the same PostgreSQL semantic index. The existing project-root canonicalization guard remains in place. PostgreSQL mode fails closed when its pool or queries are unavailable; it does not fall back to SQLite. SQLite query paths remain only for the staged legacy mode.
+
+## User conversation save project ownership source corrected
+
+When `CRAI_POSTGRES_USER_WRITES` is enabled, `workspace::save_conversation` now validates project ownership against `agent.projects` through the PostgreSQL Agent pool instead of querying the SQLite `projects` table. Missing PostgreSQL storage returns 503 rather than silently falling through to the SQLite writer. The conversation and Evidence link writes remain in `pg_save_conversation_with_evidence`'s single User-pool transaction, preserving atomic message/Evidence linkage. This closes a cross-store validation split in the User Save API.
+
+## PostgreSQL routing startup contract
+
+The startup routing-flag validation now includes `CRAI_POSTGRES_EVIDENCE_WRITES`, so enabling the Evidence Chat PostgreSQL path without a configured PostgreSQL foundation fails at startup rather than waiting for the first request to return 503.
