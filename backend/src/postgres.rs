@@ -181,6 +181,92 @@ pub struct PgMessage {
     pub evidence_envelope_json: Option<serde_json::Value>,
 }
 
+/// PostgreSQL attachment metadata. File bytes remain in the configured
+/// storage backend; this row records the durable ownership and locator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PgAttachment {
+    pub id: String,
+    pub message_id: String,
+    pub filename: String,
+    pub file_path: String,
+    pub mime_type: Option<String>,
+}
+
+pub async fn pg_update_conversation_title(
+    pool: &PgPool,
+    id: &str,
+    title: &str,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE user_domain.conversations SET title=$2,updated_at=now() WHERE id=$1",
+    )
+    .bind(id)
+    .bind(title)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+pub async fn pg_create_attachment(
+    pool: &PgPool,
+    attachment: &PgAttachment,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO user_domain.attachments
+           (id,message_id,filename,file_path,mime_type)
+           VALUES ($1,$2,$3,$4,$5)"#,
+    )
+    .bind(&attachment.id)
+    .bind(&attachment.message_id)
+    .bind(&attachment.filename)
+    .bind(&attachment.file_path)
+    .bind(&attachment.mime_type)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn pg_list_attachments(
+    pool: &PgPool,
+    message_id: &str,
+    limit: i64,
+) -> Result<Vec<PgAttachment>, sqlx::Error> {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        r#"SELECT id,message_id,filename,file_path,mime_type
+           FROM user_domain.attachments
+           WHERE message_id=$1
+           ORDER BY created_at,id
+           LIMIT $2"#,
+    )
+    .bind(message_id)
+    .bind(limit.clamp(1, 500))
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(PgAttachment {
+                id: row.try_get("id")?,
+                message_id: row.try_get("message_id")?,
+                filename: row.try_get("filename")?,
+                file_path: row.try_get("file_path")?,
+                mime_type: row.try_get("mime_type")?,
+            })
+        })
+        .collect()
+}
+
+pub async fn pg_delete_attachment(
+    pool: &PgPool,
+    id: &str,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query("DELETE FROM user_domain.attachments WHERE id=$1")
+        .bind(id)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() == 1)
+}
+
 pub async fn pg_create_conversation(
     pool: &PgPool,
     conversation: &PgConversation,
