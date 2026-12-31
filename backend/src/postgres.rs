@@ -276,7 +276,7 @@ pub async fn register_reviewed_table_import(
             import_mode, status, source_fingerprint, started_at, updated_at)
            VALUES ($1,$2,$3,$4,$5,$6,'pending',$7,now(),now())
            ON CONFLICT (migration_key) DO UPDATE SET
-             updated_at = now()
+             status = 'pending', last_error = NULL, updated_at = now()
            WHERE runtime.migration_table_runs.source_database = EXCLUDED.source_database
              AND runtime.migration_table_runs.source_table = EXCLUDED.source_table
              AND runtime.migration_table_runs.target_schema = EXCLUDED.target_schema
@@ -294,6 +294,9 @@ pub async fn register_reviewed_table_import(
     .bind(fingerprint)
     .execute(&pools.runtime)
     .await?;
+    if result.rows_affected() != 1 {
+        return Err("migration key already exists with a different contract or non-resumable status".into());
+    }
     Ok(())
 }
 
