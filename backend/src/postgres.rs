@@ -329,6 +329,92 @@ pub async fn write_typed_import_batch(
     Ok(result.rows_affected())
 }
 
+/// Read a bounded SQLite batch in deterministic primary-key order.
+/// Composite keys use a lexicographic seek predicate, avoiding OFFSET scans.
+pub async fn fetch_sqlite_keyset_batch(
+    pool: &sqlx::SqlitePool,
+    source_table: &str,
+    columns: &[String],
+    primary_key_columns: &[String],
+    after_key: Option<&[SqliteCell]>,
+    batch_size: usize,
+) -> Result<Vec<Vec<SqliteCell>>, Box<dyn std::error::Error>> {
+    use sqlx::QueryBuilder;
+
+    if source_table.trim().is_empty() || columns.is_empty() || primary_key_columns.is_empty() {
+        return Err("source table, selected columns, and primary key are required".into());
+    }
+    if batch_size == 0 || batch_size > 1000 {
+        return Err("batch size must be between 1 and 1000".into());
+    }
+    if columns.iter().any(|column| column.trim().is_empty())
+        || primary_key_columns.iter().any(|key| !columns.contains(key))
+    {
+        return Err("invalid SQLite column or primary-key contract".into());
+    }
+    if let Some(cursor) = after_key {
+        if cursor.len() != primary_key_columns.len() || cursor.iter().any(|cell| matches!(cell, SqliteCell::Null)) {
+            return Err("keyset cursor must contain one non-NULL value per primary-key column".into());
+        }
+    }
+
+    let quote = |identifier: &str| format!("\"{}\"", identifier.replace('"', "\"\""));
+    let mut builder = QueryBuilder::<sqlx::Sqlite>::new("SELECT ");
+    for (index, column) in columns.iter().enumerate() {
+        if index > 0 { builder.push(", "); }
+        builder.push(quote(column));
+    }
+    builder.push(" FROM ").push(quote(source_table));
+
+    if let Some(cursor) = after_key {
+        builder.push(" WHERE ");
+        for key_index in 0..primary_key_columns.len() {
+            if key_index > 0 { builder.push(" OR "); }
+            builder.push("(");
+            for equal_index in 0..key_index {
+                if equal_index > 0 { builder.push(" AND "); }
+                builder.push(quote(&primary_key_columns[equal_index])).push(" = ");
+                push_sqlite_cell(&mut builder, &cursor[equal_index]);
+            }
+            if key_index > 0 { builder.push(" AND "); }
+            builder.push(quote(&primary_key_columns[key_index])).push(" > ");
+            push_sqlite_cell(&mut builder, &cursor[key_index]);
+            builder.push(")");
+        }
+    }
+
+    builder.push(" ORDER BY ");
+    for (index, key) in primary_key_columns.iter().enumerate() {
+        if index > 0 { builder.push(", "); }
+        builder.push(quote(key)).push(" ASC");
+    }
+    builder.push(" LIMIT ").push_bind(batch_size as i64);
+
+    let rows = builder.build().fetch_all(pool).await?;
+    let mut batch = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut values = Vec::with_capacity(columns.len());
+        for index in 0..columns.len() {
+            values.push(SqliteCell::from_row(&row, index)?);
+        }
+        batch.push(values);
+    }
+    Ok(batch)
+}
+
+fn push_sqlite_cell<'args>(
+    builder: &mut sqlx::QueryBuilder<'args, sqlx::Sqlite>,
+    cell: &'args SqliteCell,
+) {
+    match cell {
+        SqliteCell::Null => { builder.push_bind(Option::<String>::None); }
+        SqliteCell::Integer(value) => { builder.push_bind(*value); }
+        SqliteCell::Real(value) => { builder.push_bind(*value); }
+        SqliteCell::Text(value) => { builder.push_bind(value); }
+        SqliteCell::Blob(value) => { builder.push_bind(value); }
+    }
+}
+
 /// Execute a batch insert and append its ledger/checkpoint in one PostgreSQL
 /// transaction. The caller supplies a checksum computed from the exact ordered
 /// source batch and the corresponding target batch. A mismatch aborts commit.
@@ -431,29 +517,22 @@ pub async fn write_and_checkpoint_import_batch(
         }
         builder.push('"').push(key.replace('"', "\"\"")).push('"');
     }
-    builder.push(") DO UPDATE SET ");
     let updates = columns
         .iter()
         .filter(|column| !primary_key_columns.contains(column))
         .collect::<Vec<_>>();
     if updates.is_empty() {
-        // PostgreSQL accepts DO NOTHING when a table consists only of its key.
-        // Replace the trailing clause to avoid generating an empty SET list.
-        return Err("primary-key-only imports must use write_typed_import_batch".into());
-    }
-    for (index, column) in updates.iter().enumerate() {
-        if index > 0 {
-            builder.push(", ");
+        builder.push(") DO NOTHING");
+    } else {
+        builder.push(") DO UPDATE SET ");
+        for (index, column) in updates.iter().enumerate() {
+            if index > 0 {
+                builder.push(", ");
+            }
+            builder.push('"').push(column.replace('"', "\"\"")).push('"');
+            builder.push(" = EXCLUDED.");
+            builder.push('"').push(column.replace('"', "\"\"")).push('"');
         }
-        builder
-            .push('"')
-            .push(column.replace('"', "\"\""))
-            .push('"');
-        builder.push(" = EXCLUDED.");
-        builder
-            .push('"')
-            .push(column.replace('"', "\"\""))
-            .push('"');
     }
     let write_result = builder.build().execute(&mut *tx).await?;
     let rows_written = rows.len() as i64;
@@ -461,7 +540,7 @@ pub async fn write_and_checkpoint_import_batch(
         r#"INSERT INTO runtime.migration_batch_ledger
            (migration_key,batch_number,first_source_key,last_source_key,rows_read,rows_written,
             source_checksum_sha256,target_checksum_sha256,status)
-           VALUES ($1,$2,$3,$4,$5,$5,$6,$7,'validated')"#,
+           VALUES ($1,$2,$3,$4,$5,$5,$6,$7,'committed')"#,
     )
     .bind(migration_key)
     .bind(batch_number)
