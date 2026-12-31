@@ -585,3 +585,8 @@ The Agent Elasticsearch outbox consumer now recognizes `agent.run.stale_recovere
 ## Agent dispatch outbox projection
 
 Added an idempotent Elasticsearch projection for Agent dispatch lifecycle events. The Agent outbox consumer now handles `agent.dispatch.stale_failed` and `agent.dispatch.expired` by upserting a stable `agent-dispatch-{dispatch_id}` document containing project/task/run identity, lease epoch, retry time, and recovery/expiry timestamps. This closes the prior unsupported-event dead-letter path for these two dispatch lifecycle events. The projection remains an Elasticsearch read-model operation; PostgreSQL remains the durable source for the outbox event.
+
+
+## User conversation read/delete parity
+
+The PostgreSQL-backed conversation detail response now returns each message's persisted `created_at` timestamp instead of a null placeholder. `PgMessage` and `pg_list_messages` expose the timestamp from `user_domain.messages`. The personal conversation DELETE handler now routes to `pg_delete_personal_conversation` when PostgreSQL User reads are enabled, matching the existing PostgreSQL list/get/archive/restore/delete-archive routing and preserving the personal-only deletion guard. Project-owned conversations remain protected by the repository predicate. The User Save path remains separately controlled by `CRAI_POSTGRES_USER_WRITES`; deployments must coordinate read/write flags only after parity is verified.

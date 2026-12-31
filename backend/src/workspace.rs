@@ -2746,7 +2746,7 @@ pub async fn get_conversation(
                 .map(|m| {
                     json!({
                         "id":m.id,"role":m.role,"content":m.content,
-                        "evidence_envelope":m.evidence_envelope_json,"created_at":Value::Null
+                        "evidence_envelope":m.evidence_envelope_json,"created_at":m.created_at.to_rfc3339()
                     })
                 })
                 .collect();
@@ -2810,6 +2810,17 @@ pub async fn delete_conversation(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if postgres_user_reads_enabled() {
+        if let Some(postgres) = state.postgres.as_ref() {
+            let changed = crate::postgres::pg_delete_personal_conversation(&postgres.user, &id)
+                .await
+                .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+            if !changed {
+                return Err(api_error(StatusCode::NOT_FOUND, "Conversation not found"));
+            }
+            return Ok(Json(json!({"deleted":true,"id":id,"storage":"postgresql"})));
+        }
+    }
     let result = state
         .user_writer
         .execute(

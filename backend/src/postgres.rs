@@ -3785,6 +3785,7 @@ pub struct PgMessage {
     pub role: String,
     pub content: String,
     pub evidence_envelope_json: Option<serde_json::Value>,
+    pub created_at: chrono::DateTime<chrono::Utc>,
 }
 
 /// PostgreSQL attachment metadata. File bytes remain in the configured
@@ -3980,7 +3981,7 @@ pub async fn pg_list_messages(
 ) -> Result<Vec<PgMessage>, sqlx::Error> {
     use sqlx::Row;
     let rows = sqlx::query(
-        r#"SELECT id,conversation_id,role,content,evidence_envelope_json
+        r#"SELECT id,conversation_id,role,content,evidence_envelope_json,created_at
            FROM user_domain.messages WHERE conversation_id=$1
            ORDER BY sequence_no,id LIMIT $2"#,
     )
@@ -3996,6 +3997,7 @@ pub async fn pg_list_messages(
                 role: row.try_get("role")?,
                 content: row.try_get("content")?,
                 evidence_envelope_json: row.try_get("evidence_envelope_json")?,
+                created_at: row.try_get("created_at")?,
             })
         })
         .collect()
