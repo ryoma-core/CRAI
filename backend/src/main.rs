@@ -414,13 +414,17 @@ async fn runtime_core_chat_stream_response(
                     if budget.get("within_budget").and_then(Value::as_bool) != Some(true) {
                         break;
                     }
-                    match runtime_core_chat_completion(
-                        worker_core.clone(),
-                        &next_payload,
-                        &continuation_model_id,
-                        format!("{continuation_request_id}-continuation-{rounds}"),
-                        continuation_class.clone(),
-                    ).await {
+                    let continuation = tokio::select! {
+                        _ = sink.sender.closed() => break,
+                        result = runtime_core_chat_completion(
+                            worker_core.clone(),
+                            &next_payload,
+                            &continuation_model_id,
+                            format!("{continuation_request_id}-continuation-{rounds}"),
+                            continuation_class,
+                        ) => result,
+                    };
+                    match continuation {
                         Ok((body, _stats)) => {
                             let content = body.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or_default();
                             if content.trim().is_empty() { break; }
