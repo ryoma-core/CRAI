@@ -2087,21 +2087,33 @@ pub async fn validate_import_foreign_key_mappings(
             normalize_fk_action(&row.try_get::<String, _>("delete_rule")?),
         ));
     }
-    let mut source_grouped = source.into_iter().map(|(id,seq,from,table,to,update,delete)|
-        (id.to_string(),seq,from,table,to,update,delete)).collect::<Vec<_>>();
-    source_grouped.sort();
-    target.sort();
-    let passed = source_grouped.len() == target.len()
-        && source_grouped.iter().zip(target.iter()).all(|(left,right)|
-            left.1 == right.1 && left.2 == right.2 && left.3 == right.3
-            && left.4 == right.4 && left.5 == right.5 && left.6 == right.6);
+    type ForeignKeyPair = (i64, String, String, String, String, String);
+    let mut source_groups = std::collections::BTreeMap::<i64, Vec<ForeignKeyPair>>::new();
+    for (id, sequence, from, table, to, update, delete) in source {
+        source_groups.entry(id).or_default().push((
+            sequence, from, table, to, update, delete,
+        ));
+    }
+    let mut target_groups = std::collections::BTreeMap::<String, Vec<ForeignKeyPair>>::new();
+    for (constraint, sequence, column, table, referenced_column, update, delete) in target {
+        target_groups.entry(constraint).or_default().push((
+            sequence, column, table, referenced_column, update, delete,
+        ));
+    }
+    let mut source_shapes = source_groups.into_values().collect::<Vec<_>>();
+    let mut target_shapes = target_groups.into_values().collect::<Vec<_>>();
+    for group in &mut source_shapes { group.sort(); }
+    for group in &mut target_shapes { group.sort(); }
+    source_shapes.sort();
+    target_shapes.sort();
+    let passed = source_shapes == target_shapes;
 
     record_import_validation(
         postgres, migration_key, "foreign_key",
         if passed { "passed" } else { "failed" },
-        Some(serde_json::json!(source_grouped)),
-        Some(serde_json::json!(target)),
-        serde_json::json!({"check":"ordered_composite_fk_pairs_and_actions","source_constraint_ids_preserved":true}),
+        Some(serde_json::json!(source_shapes)),
+        Some(serde_json::json!(target_shapes)),
+        serde_json::json!({"check":"ordered_composite_fk_groups_pairs_and_actions","constraint_group_boundaries_preserved":true}),
     ).await?;
     Ok(passed)
 }
