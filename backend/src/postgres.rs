@@ -3032,8 +3032,78 @@ pub async fn pg_compare_and_record_live_table_checksum(
         source_row_count,target_row_count,source_digest,target_digest,
         source_revision,imported_revision:source_revision,
     };
-    pg_record_domain_table_checksum(postgres_pool,&result).await?;
+    let recorded=pg_record_domain_table_checksum(postgres_pool,&result).await?;
+    if !recorded {
+        return Err(format!("CHECKSUM_REVISION_NOT_ADVANCED: {domain}.{table} revision={source_revision}"));
+    }
     Ok(result)
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PgLiveParityTable {
+    pub table_name: String,
+    pub primary_key_columns: Vec<String>,
+}
+
+/// Compare an explicit, reviewed inventory of tables for one domain. The
+/// inventory is supplied by the caller because SQLite split-file placement and
+/// approved import mappings are deployment-specific. A domain is verified only
+/// when every requested table was compared successfully at the same revision.
+pub async fn pg_compare_live_domain_tables(
+    sqlite_pool: &sqlx::SqlitePool,
+    postgres_pool: &PgPool,
+    domain: &str,
+    target_schema: &str,
+    source_instance: &str,
+    source_revision: i64,
+    tables: &[PgLiveParityTable],
+) -> Result<serde_json::Value, String> {
+    if !matches!(domain,"user"|"agent"|"runtime"|"evidence"|"knowledge"|"telemetry")
+        || source_instance.trim().is_empty()
+        || source_revision < 0
+        || tables.is_empty()
+        || tables.len() > 512 {
+        return Err("Invalid live domain parity request".into());
+    }
+    let expected_schema=match domain{
+        "user"=>"user_domain","agent"=>"agent","runtime"=>"runtime",
+        "evidence"=>"evidence","knowledge"=>"knowledge","telemetry"=>"telemetry",
+        _=>unreachable!()
+    };
+    if target_schema!=expected_schema {
+        return Err(format!("DOMAIN_SCHEMA_MISMATCH: {domain} expects {expected_schema}"));
+    }
+    let mut seen=std::collections::BTreeSet::new();
+    let mut results=Vec::with_capacity(tables.len());
+    let mut all_match=true;
+    for table in tables {
+        if !seen.insert(table.table_name.clone()) {
+            return Err(format!("DUPLICATE_PARITY_TABLE: {}",table.table_name));
+        }
+        let comparison=pg_compare_and_record_live_table_checksum(
+            sqlite_pool,postgres_pool,domain,target_schema,&table.table_name,
+            &table.primary_key_columns,source_revision
+        ).await?;
+        let matched=comparison.source_row_count==comparison.target_row_count
+            && comparison.source_digest.eq_ignore_ascii_case(&comparison.target_digest);
+        all_match &= matched;
+        results.push(serde_json::json!({
+            "table":comparison.table_name,
+            "source_rows":comparison.source_row_count,
+            "target_rows":comparison.target_row_count,
+            "source_sha256":comparison.source_digest,
+            "target_sha256":comparison.target_digest,
+            "matched":matched
+        }));
+    }
+    let verified=if all_match{
+        pg_verify_domain_content_parity(postgres_pool,domain,source_instance,source_revision).await?
+    }else{false};
+    Ok(serde_json::json!({
+        "domain":domain,"schema":target_schema,"source_instance":source_instance,
+        "source_revision":source_revision,"tables_compared":results.len(),
+        "all_tables_match":all_match,"domain_parity_verified":verified,"tables":results
+    }))
 }
 
 pub async fn pg_record_domain_table_checksum(

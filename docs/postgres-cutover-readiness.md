@@ -746,3 +746,10 @@ Added `pg_compare_and_record_live_table_checksum`, which reads the current SQLit
 This is a callable per-table comparison primitive, not yet a six-domain automated inventory runner. It assumes SQLite and PostgreSQL row JSON values have equivalent representations; BLOB/bytea, timestamp/time-zone, floating-point, generated columns, and transformed import tables require explicit mapping or exclusion before a production parity claim. No cutover gate is automatically opened by this helper.
 
 The paired comparison also checks that the SQLite source and PostgreSQL target expose the same column-name set before hashing. Missing or extra columns fail closed with `CHECKSUM_COLUMN_PARITY_FAILED`; a digest match is never recorded for a structurally different table.
+
+
+## Reviewed-inventory live Domain Parity runner
+
+Added `pg_compare_live_domain_tables` and the `PgLiveParityTable` inventory contract. The caller supplies the explicit table/ordered-PK inventory for a domain and the matching SQLite split pool; the runner validates the domain-to-PostgreSQL-schema mapping, rejects duplicate table entries, compares live source/target counts and digests, records each result, and invokes the domain parity gate only when all supplied tables match. It returns per-table diagnostics and the final gate result. A checksum ledger write that is rejected because its revision is stale now fails the comparison instead of being silently treated as recorded.
+
+The runner intentionally does not guess SQLite file placement or table mappings. Operators must supply a reviewed inventory that covers every `required_tables` entry configured for that domain. Domain parity remains false if any required table is missing or any checksum differs. This is not yet a six-domain unattended scheduler or proof of production parity; type normalization and table inventory completeness remain deployment-specific prerequisites.
