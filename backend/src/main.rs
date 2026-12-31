@@ -3321,23 +3321,28 @@ async fn diff_knowledge_source_versions(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(source_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let rows = sqlx::query(
-        "SELECT v.id AS version_id, v.content_sha256,
-                a.content AS extracted_content
-         FROM knowledge_source_versions v
-         JOIN knowledge_artifacts a
-           ON a.source_version_id = v.id AND a.artifact_type = 'extracted_text'
-         WHERE v.source_id = ?
-         ORDER BY v.acquired_at_unix DESC, v.rowid DESC
-         LIMIT 2",
-    )
-    .bind(&source_id)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Source version diff lookup failed", "details": error.to_string() })),
-    ))?;
+    let postgres_knowledge=std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v|
+        matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let rows:Vec<(String,String,String)>=if postgres_knowledge {
+        let pool=&state.postgres.as_ref().ok_or_else(||(
+            StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+        ))?.knowledge;
+        sqlx::query("SELECT v.id AS version_id,v.content_sha256,a.content AS extracted_content
+            FROM knowledge.source_versions v JOIN knowledge.artifacts a
+            ON a.source_version_id=v.id AND a.artifact_type='extracted_text'
+            WHERE v.source_id=$1 ORDER BY v.acquired_at_unix DESC,v.id DESC LIMIT 2")
+            .bind(&source_id).fetch_all(pool).await.map_err(|e|(
+                StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Source version diff lookup failed","details":e.to_string()}))
+            ))?.into_iter().map(|r|(sqlx::Row::get(&r,"version_id"),sqlx::Row::get(&r,"content_sha256"),sqlx::Row::get(&r,"extracted_content"))).collect()
+    } else {
+        sqlx::query("SELECT v.id AS version_id,v.content_sha256,a.content AS extracted_content
+            FROM knowledge_source_versions v JOIN knowledge_artifacts a
+            ON a.source_version_id=v.id AND a.artifact_type='extracted_text'
+            WHERE v.source_id=? ORDER BY v.acquired_at_unix DESC,v.rowid DESC LIMIT 2")
+            .bind(&source_id).fetch_all(&state.agent_db).await.map_err(|e|(
+                StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Source version diff lookup failed","details":e.to_string()}))
+            ))?.into_iter().map(|r|(sqlx::Row::get(&r,"version_id"),sqlx::Row::get(&r,"content_sha256"),sqlx::Row::get(&r,"extracted_content"))).collect()
+    };
     if rows.len() < 2 {
         return Err((
             StatusCode::CONFLICT,
@@ -3347,17 +3352,13 @@ async fn diff_knowledge_source_versions(
         ));
     }
 
-    let latest_id: String = sqlx::Row::get(&rows[0], "version_id");
-    let latest_hash: String = sqlx::Row::get(&rows[0], "content_sha256");
-    let previous_id: String = sqlx::Row::get(&rows[1], "version_id");
-    let previous_hash: String = sqlx::Row::get(&rows[1], "content_sha256");
-    let latest_content: String = sqlx::Row::get(&rows[0], "extracted_content");
-    let previous_content: String = sqlx::Row::get(&rows[1], "extracted_content");
-    let latest: Value = serde_json::from_str(&latest_content).map_err(|error| (
+    let (latest_id,latest_hash,latest_content)=&rows[0];
+    let (previous_id,previous_hash,previous_content)=&rows[1];
+    let latest: Value = serde_json::from_str(latest_content).map_err(|error| (
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({ "error": "Latest extraction artifact is invalid", "details": error.to_string() })),
     ))?;
-    let previous: Value = serde_json::from_str(&previous_content).map_err(|error| (
+    let previous: Value = serde_json::from_str(previous_content).map_err(|error| (
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({ "error": "Previous extraction artifact is invalid", "details": error.to_string() })),
     ))?;
@@ -4855,24 +4856,35 @@ async fn structure_knowledge_artifact(
     axum::extract::Path(artifact_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    let row = sqlx::query(
-        "SELECT a.content, a.source_version_id, v.content_sha256
-         FROM knowledge_artifacts a
-         JOIN knowledge_source_versions v ON v.id = a.source_version_id
-         WHERE a.id = ? AND a.artifact_type = 'extracted_text'",
-    )
-    .bind(&artifact_id)
-    .fetch_optional(&state.agent_db)
-    .await
-    .map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Extracted artifact lookup failed", "details": error.to_string() })),
-    ))?
-    .ok_or_else(|| (
-        StatusCode::NOT_FOUND,
-        Json(json!({ "error": "Extracted text artifact was not found" })),
-    ))?;
-    let extracted_json: String = sqlx::Row::get(&row, "content");
+    let postgres_knowledge_writes=std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v|
+        matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let (extracted_json,source_version_id,source_sha256):(String,String,String)=if postgres_knowledge_writes {
+        let pool=&state.postgres.as_ref().ok_or_else(||(
+            StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+        ))?.knowledge;
+        let row=sqlx::query(
+            "SELECT a.content,a.source_version_id,v.content_sha256
+             FROM knowledge.artifacts a JOIN knowledge.source_versions v ON v.id=a.source_version_id
+             WHERE a.id=$1 AND a.artifact_type='extracted_text'"
+        ).bind(&artifact_id).fetch_optional(pool).await.map_err(|e|(
+            StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Extracted artifact lookup failed","details":e.to_string()}))
+        ))?.ok_or_else(||(
+            StatusCode::NOT_FOUND,Json(json!({"error":"Extracted text artifact was not found"}))
+        ))?;
+        (sqlx::Row::get(&row,"content"),sqlx::Row::get(&row,"source_version_id"),sqlx::Row::get(&row,"content_sha256"))
+    } else {
+        let row=sqlx::query(
+            "SELECT a.content,a.source_version_id,v.content_sha256
+             FROM knowledge_artifacts a JOIN knowledge_source_versions v ON v.id=a.source_version_id
+             WHERE a.id=? AND a.artifact_type='extracted_text'"
+        ).bind(&artifact_id).fetch_optional(&state.agent_db).await.map_err(|e|(
+            StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Extracted artifact lookup failed","details":e.to_string()}))
+        ))?.ok_or_else(||(
+            StatusCode::NOT_FOUND,Json(json!({"error":"Extracted text artifact was not found"}))
+        ))?;
+        (sqlx::Row::get(&row,"content"),sqlx::Row::get(&row,"source_version_id"),sqlx::Row::get(&row,"content_sha256"))
+    };
+    let extracted_json: String = extracted_json;
     let extracted: Value = serde_json::from_str(&extracted_json).map_err(|error| (
         StatusCode::INTERNAL_SERVER_ERROR,
         Json(json!({ "error": "Stored extracted artifact is invalid", "details": error.to_string() })),
@@ -4886,8 +4898,8 @@ async fn structure_knowledge_artifact(
                 Json(json!({ "error": "Extracted artifact has no sections" })),
             )
         })?;
-    let source_version_id: String = sqlx::Row::get(&row, "source_version_id");
-    let source_sha256: String = sqlx::Row::get(&row, "content_sha256");
+    let source_version_id: String = source_version_id;
+    let source_sha256: String = source_sha256;
 
     let mut prompt_sections = Vec::new();
     let mut prompt_characters = 0usize;

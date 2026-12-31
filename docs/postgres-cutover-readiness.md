@@ -685,3 +685,8 @@ When `CRAI_POSTGRES_KNOWLEDGE_WRITES=1`, the source-version list, source list, a
 ## Agent Run detail HTTP routing
 
 With `CRAI_POSTGRES_AGENT_WRITES=1`, the Agent Run detail endpoint reads the run snapshot, run/task role-state history, latest task dispatch, execution state, action rounds, checkpoints, repair-attempt count, and patch-batch ledger from the PostgreSQL Agent schema. Action/result payloads use the existing response compaction helpers. Repair-attempt presence is derived from the PostgreSQL repair ledger rather than assuming a legacy boolean column exists. The SQLite detail path remains active when the routing flag is disabled. Full repair strategy state and shared task workspace artifacts remain separate parity work.
+
+
+## Knowledge extraction and version-diff read routing
+
+The structured-knowledge endpoint now reads its extracted-text artifact and source-version digest from PostgreSQL when `CRAI_POSTGRES_KNOWLEDGE_WRITES=1`, matching the existing PostgreSQL structured-artifact/claim write path. The source-version diff endpoint also selects its two latest extracted artifacts from PostgreSQL, ordered by acquisition timestamp and stable version ID. SQLite remains the default when the Knowledge routing flag is disabled. Model execution and evidence-quote validation are unchanged; this change only aligns the input read store with the selected PostgreSQL write store.
