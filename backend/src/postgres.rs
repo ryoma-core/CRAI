@@ -162,6 +162,125 @@ async fn verify_postgres_foundation(
     Ok(())
 }
 
+/// PostgreSQL User-domain repository primitives. These remain opt-in until
+/// call sites are migrated and data parity is verified.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PgConversation {
+    pub id: String,
+    pub project_id: Option<String>,
+    pub title: String,
+    pub is_archived: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PgMessage {
+    pub id: String,
+    pub conversation_id: String,
+    pub role: String,
+    pub content: String,
+    pub evidence_envelope_json: Option<serde_json::Value>,
+}
+
+pub async fn pg_create_conversation(
+    pool: &PgPool,
+    conversation: &PgConversation,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO user_domain.conversations
+           (id,project_id,title,is_archived) VALUES ($1,$2,$3,$4)"#,
+    ).bind(&conversation.id).bind(&conversation.project_id)
+     .bind(&conversation.title).bind(conversation.is_archived)
+     .execute(pool).await?;
+    Ok(())
+}
+
+pub async fn pg_get_conversation(
+    pool: &PgPool,
+    id: &str,
+) -> Result<Option<PgConversation>, sqlx::Error> {
+    use sqlx::Row;
+    let row = sqlx::query(
+        r#"SELECT id,project_id,title,is_archived
+           FROM user_domain.conversations WHERE id=$1"#,
+    ).bind(id).fetch_optional(pool).await?;
+    row.map(|row| Ok(PgConversation {
+        id: row.try_get("id")?,
+        project_id: row.try_get("project_id")?,
+        title: row.try_get("title")?,
+        is_archived: row.try_get("is_archived")?,
+    })).transpose()
+}
+
+pub async fn pg_list_conversations(
+    pool: &PgPool,
+    project_id: Option<&str>,
+    include_archived: bool,
+    limit: i64,
+) -> Result<Vec<PgConversation>, sqlx::Error> {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        r#"SELECT id,project_id,title,is_archived
+           FROM user_domain.conversations
+           WHERE ($1::TEXT IS NULL OR project_id=$1)
+             AND ($2::BOOLEAN OR is_archived=FALSE)
+           ORDER BY updated_at DESC,id
+           LIMIT $3"#,
+    ).bind(project_id).bind(include_archived).bind(limit.clamp(1,500))
+     .fetch_all(pool).await?;
+    rows.into_iter().map(|row| Ok(PgConversation {
+        id: row.try_get("id")?,
+        project_id: row.try_get("project_id")?,
+        title: row.try_get("title")?,
+        is_archived: row.try_get("is_archived")?,
+    })).collect()
+}
+
+pub async fn pg_set_conversation_archived(
+    pool: &PgPool,
+    id: &str,
+    archived: bool,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE user_domain.conversations SET is_archived=$2,updated_at=now() WHERE id=$1",
+    ).bind(id).bind(archived).execute(pool).await?;
+    Ok(result.rows_affected() == 1)
+}
+
+pub async fn pg_create_message(
+    pool: &PgPool,
+    message: &PgMessage,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO user_domain.messages
+           (id,conversation_id,role,content,evidence_envelope_json)
+           VALUES ($1,$2,$3,$4,$5)"#,
+    ).bind(&message.id).bind(&message.conversation_id).bind(&message.role)
+     .bind(&message.content).bind(&message.evidence_envelope_json)
+     .execute(pool).await?;
+    Ok(())
+}
+
+pub async fn pg_list_messages(
+    pool: &PgPool,
+    conversation_id: &str,
+    limit: i64,
+) -> Result<Vec<PgMessage>, sqlx::Error> {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        r#"SELECT id,conversation_id,role,content,evidence_envelope_json
+           FROM user_domain.messages WHERE conversation_id=$1
+           ORDER BY created_at,id LIMIT $2"#,
+    ).bind(conversation_id).bind(limit.clamp(1,2000))
+     .fetch_all(pool).await?;
+    rows.into_iter().map(|row| Ok(PgMessage {
+        id: row.try_get("id")?,
+        conversation_id: row.try_get("conversation_id")?,
+        role: row.try_get("role")?,
+        content: row.try_get("content")?,
+        evidence_envelope_json: row.try_get("evidence_envelope_json")?,
+    })).collect()
+}
+
 /// Lossless SQLite runtime value representation used by the PostgreSQL importer.
 /// SQLite affinity is not a runtime type: each cell is decoded from its actual
 /// storage class so NUMERIC columns do not silently coerce text or blobs.
