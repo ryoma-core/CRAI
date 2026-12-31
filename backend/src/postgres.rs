@@ -449,6 +449,12 @@ pub async fn finalize_reviewed_sqlite_table_import(
         sqlite, postgres, migration_key, &source_table,
         &target_schema, &target_table, expected_foreign_key_count,
     ).await?;
+    let fk_mapping_passed = validate_import_foreign_key_mappings(
+        sqlite, postgres, migration_key, &source_table, &target_schema, &target_table,
+    ).await?;
+    if !fk_mapping_passed {
+        return Ok(false);
+    }
     complete_table_import(postgres, migration_key).await.map_err(Into::into)
 }
 
@@ -1598,6 +1604,86 @@ pub async fn apply_approved_sqlite_ddl_candidate(
     }
     tx.commit().await?;
     Ok(true)
+}
+
+/// Import every explicitly reviewed and registered table for one source
+/// database in dependency order. Tables without a reviewed copy/rebuild policy
+/// are skipped, never inferred. Each table must already have an approved,
+/// applied target DDL and a registered migration run.
+pub async fn import_reviewed_database(
+    sqlite: &sqlx::SqlitePool,
+    postgres: &PgPool,
+    source_database: &str,
+    batch_size: usize,
+) -> Result<Vec<(String, u64)>, Box<dyn std::error::Error>> {
+    use sqlx::Row;
+    if !matches!(source_database, "user" | "agent") {
+        return Err("unsupported SQLite source database".into());
+    }
+    if batch_size == 0 || batch_size > 1000 {
+        return Err("batch size must be between 1 and 1000".into());
+    }
+    let tables = sqlx::query(
+        r#"SELECT c.table_name, c.schema_fingerprint, r.owner_schema, r.import_mode,
+                  coalesce(fk.foreign_key_count,0)::BIGINT AS foreign_key_count,
+                  run.migration_key, run.status,
+                  d.creation_order
+           FROM runtime.sqlite_source_catalog c
+           JOIN runtime.sqlite_table_contract_reviews r
+             ON r.source_database=c.source_database AND r.table_name=c.table_name
+           JOIN runtime.sqlite_contract_dependency_order d
+             ON d.source_database=c.source_database AND d.table_name=c.table_name
+           LEFT JOIN (
+               SELECT source_database,table_name,count(*) AS foreign_key_count
+               FROM runtime.sqlite_contract_foreign_key_groups
+               GROUP BY source_database,table_name
+           ) fk ON fk.source_database=c.source_database AND fk.table_name=c.table_name
+           JOIN runtime.migration_table_runs run
+             ON run.source_database=c.source_database AND run.source_table=c.table_name
+            AND run.source_fingerprint=c.schema_fingerprint
+           WHERE c.source_database=$1
+             AND r.ownership_status='reviewed'
+             AND r.import_mode IN ('copy','rebuild')
+             AND d.has_cycle=false
+             AND run.status IN ('pending','running')
+           ORDER BY d.creation_order, c.table_name"#,
+    ).bind(source_database).fetch_all(postgres).await?;
+
+    let mut completed = Vec::with_capacity(tables.len());
+    for row in tables {
+        let table: String = row.try_get("table_name")?;
+        let fingerprint: String = row.try_get("schema_fingerprint")?;
+        let target_schema: String = row.try_get("owner_schema")?;
+        let mode: String = row.try_get("import_mode")?;
+        let fk_count: i64 = row.try_get("foreign_key_count")?;
+        let migration_key: String = row.try_get("migration_key")?;
+        let status: String = row.try_get("status")?;
+        if status != "pending" && status != "running" {
+            continue;
+        }
+        let target_table_row = sqlx::query(
+            "SELECT target_table FROM runtime.migration_table_runs WHERE migration_key=$1",
+        ).bind(&migration_key).fetch_one(postgres).await?;
+        let target_table: String = target_table_row.try_get("target_table")?;
+        let target_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=$1 AND table_name=$2)",
+        ).bind(&target_schema).bind(&target_table).fetch_one(postgres).await?;
+        if !target_exists {
+            return Err(format!(
+                "target DDL is not applied for reviewed table {source_database}.{table} -> {target_schema}.{target_table} ({mode})"
+            ).into());
+        }
+        let written = import_reviewed_sqlite_table(
+            sqlite, postgres, &migration_key, &fingerprint, batch_size,
+        ).await?;
+        if !finalize_reviewed_sqlite_table_import(
+            sqlite, postgres, &migration_key, fk_count as usize,
+        ).await? {
+            return Err(format!("table finalization failed for {source_database}.{table}").into());
+        }
+        completed.push((table, written));
+    }
+    Ok(completed)
 }
 
 /// Capture the current SQLite schema inventory in PostgreSQL without modifying
