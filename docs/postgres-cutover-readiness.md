@@ -448,3 +448,8 @@ Migration `0031_agent_stale_recovery_index.sql` adds a partial index for bounded
 ## Outbox lease fencing and delivery quorum
 
 Migration `0032_domain_outbox_lease_fencing.sql` adds `required_consumer_count` (default 1 for existing events) and a monotonic `lease_generation`. Claim increments and returns the generation. ACK and NACK now require the exact generation, preventing a stale worker using a reused worker name from acknowledging or releasing a later lease. ACK validates an unexpired lease, records the consumer idempotently, and completes only after the configured delivery quorum is met. The repository API signature changed accordingly; any future consumer must pass the generation returned by claim. No outbox consumer is claimed to be wired merely by this repository change.
+
+
+## Knowledge Research Request HTTP integration
+
+When `CRAI_POSTGRES_KNOWLEDGE_WRITES=1`, the research-request create/list and candidate-list HTTP handlers now use the PostgreSQL Knowledge pool. Create validates the request scope JSON before insertion; list endpoints use deterministic ordering and bounded limits. If PostgreSQL is enabled but unavailable, handlers return 503 instead of silently reading/writing SQLite. The legacy SQLite path remains the default when the flag is unset. This is limited to request/candidate metadata APIs: the search, extraction, refresh workers and their status transitions still require separate integration and parity verification.

@@ -1774,6 +1774,46 @@ pub async fn pg_create_knowledge_research_request(
  .bind(id).bind(query).bind(scope).bind(now).execute(pool).await.map_err(|e|e.to_string())?;
     Ok(r.rows_affected() == 1)
 }
+pub async fn pg_list_knowledge_research_requests(
+    pool:&PgPool,limit:i64
+)->Result<Vec<serde_json::Value>,String>{
+    let rows=sqlx::query(
+        "SELECT id,query,scope_json,status,error,created_at_unix,updated_at_unix
+         FROM knowledge.research_requests ORDER BY updated_at_unix DESC,id DESC LIMIT $1"
+    ).bind(limit.clamp(1,500)).fetch_all(pool).await.map_err(|e|e.to_string())?;
+    use sqlx::Row;
+    rows.into_iter().map(|r|Ok(serde_json::json!({
+        "request_id":r.try_get::<String,_>("id").map_err(|e|e.to_string())?,
+        "query":r.try_get::<String,_>("query").map_err(|e|e.to_string())?,
+        "scope_json":r.try_get::<Option<serde_json::Value>,_>("scope_json").map_err(|e|e.to_string())?,
+        "status":r.try_get::<String,_>("status").map_err(|e|e.to_string())?,
+        "error":r.try_get::<Option<String>,_>("error").map_err(|e|e.to_string())?,
+        "created_at_unix":r.try_get::<i64,_>("created_at_unix").map_err(|e|e.to_string())?,
+        "updated_at_unix":r.try_get::<i64,_>("updated_at_unix").map_err(|e|e.to_string())?
+    }))).collect()
+}
+pub async fn pg_list_knowledge_research_candidates(
+    pool:&PgPool,request_id:&str,limit:i64
+)->Result<Vec<serde_json::Value>,String>{
+    let rows=sqlx::query(
+        "SELECT id,title,canonical_url,domain,snippet,search_engine,published_at,relevance_score,status,created_at_unix
+         FROM knowledge.research_candidates WHERE research_request_id=$1
+         ORDER BY relevance_score DESC,created_at_unix DESC,id DESC LIMIT $2"
+    ).bind(request_id).bind(limit.clamp(1,500)).fetch_all(pool).await.map_err(|e|e.to_string())?;
+    use sqlx::Row;
+    rows.into_iter().map(|r|Ok(serde_json::json!({
+        "candidate_id":r.try_get::<String,_>("id").map_err(|e|e.to_string())?,
+        "title":r.try_get::<String,_>("title").map_err(|e|e.to_string())?,
+        "url":r.try_get::<String,_>("canonical_url").map_err(|e|e.to_string())?,
+        "domain":r.try_get::<String,_>("domain").map_err(|e|e.to_string())?,
+        "snippet":r.try_get::<Option<String>,_>("snippet").map_err(|e|e.to_string())?,
+        "engine":r.try_get::<Option<String>,_>("search_engine").map_err(|e|e.to_string())?,
+        "published_at":r.try_get::<Option<String>,_>("published_at").map_err(|e|e.to_string())?,
+        "relevance_score":r.try_get::<i64,_>("relevance_score").map_err(|e|e.to_string())?,
+        "status":r.try_get::<String,_>("status").map_err(|e|e.to_string())?,
+        "created_at_unix":r.try_get::<i64,_>("created_at_unix").map_err(|e|e.to_string())?
+    }))).collect()
+}
 pub async fn pg_transition_knowledge_research_request(
     pool: &PgPool,
     id: &str,

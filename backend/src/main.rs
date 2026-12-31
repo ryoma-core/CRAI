@@ -2908,6 +2908,24 @@ async fn create_knowledge_research_request(
     }
     let id = Uuid::new_v4().to_string();
     let now = unix_timestamp()?;
+    if std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v| {
+        matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    }) {
+        let postgres=state.postgres.as_ref().ok_or_else(||(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"PostgreSQL Knowledge writes are enabled but PostgreSQL is not configured"}))
+        ))?;
+        let scope=match request.scope_json.as_deref(){
+            Some(raw)=>serde_json::from_str::<Value>(raw).map_err(|error|(
+                StatusCode::BAD_REQUEST,Json(json!({"error":"scope_json must be valid JSON","details":error.to_string()}))
+            ))?,
+            None=>Value::Null,
+        };
+        let created=crate::postgres::pg_create_knowledge_research_request(&postgres.knowledge,&id,query,&scope,now)
+            .await.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"PostgreSQL research request could not be saved","details":error}))))?;
+        if !created{return Err((StatusCode::CONFLICT,Json(json!({"error":"Research request ID already exists"}))));}
+        return Ok(Json(json!({"request_id":id,"query":query,"status":"pending","created_at_unix":now,"storage":"postgresql"})));
+    }
     state.agent_writer.execute(
         "knowledge.create_research_request",
         vec![sqlite_writer::WriteStatement::new(
@@ -2936,6 +2954,17 @@ async fn list_knowledge_research_candidates(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(request_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v| {
+        matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    }) {
+        let postgres=state.postgres.as_ref().ok_or_else(||(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"PostgreSQL Knowledge reads are enabled but PostgreSQL is not configured"}))
+        ))?;
+        let candidates=crate::postgres::pg_list_knowledge_research_candidates(&postgres.knowledge,&request_id,200)
+            .await.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Research candidates could not be listed","details":error}))))?;
+        return Ok(Json(json!({"request_id":request_id,"candidates":candidates,"storage":"postgresql"})));
+    }
     let rows = sqlx::query(
         "SELECT id, title, canonical_url, domain, snippet, search_engine,
                 published_at, relevance_score, status, created_at_unix
@@ -2976,6 +3005,17 @@ async fn list_knowledge_research_candidates(
 async fn list_knowledge_research_requests(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v| {
+        matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    }) {
+        let postgres=state.postgres.as_ref().ok_or_else(||(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"PostgreSQL Knowledge reads are enabled but PostgreSQL is not configured"}))
+        ))?;
+        let requests=crate::postgres::pg_list_knowledge_research_requests(&postgres.knowledge,100)
+            .await.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Research requests could not be listed","details":error}))))?;
+        return Ok(Json(json!({"requests":requests,"storage":"postgresql"})));
+    }
     let rows = sqlx::query(
         "SELECT id, query, scope_json, status, error, created_at_unix, updated_at_unix
          FROM knowledge_research_requests ORDER BY updated_at_unix DESC LIMIT 100",
