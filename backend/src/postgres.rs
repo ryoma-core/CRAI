@@ -1405,176 +1405,437 @@ pub async fn pg_save_agent_experience_embedding_consolidation(
     Ok(r.rows_affected() == 1)
 }
 
-#[derive(Debug,Clone)]
+#[derive(Debug, Clone)]
 pub struct PgOutboxEvent {
- pub id:String,pub project_id:String,pub aggregate_type:String,pub aggregate_id:String,
- pub event_type:String,pub idempotency_key:String,pub payload_json:serde_json::Value,
- pub available_at_unix:i64,pub created_at_unix:i64,
+    pub id: String,
+    pub project_id: String,
+    pub aggregate_type: String,
+    pub aggregate_id: String,
+    pub event_type: String,
+    pub idempotency_key: String,
+    pub payload_json: serde_json::Value,
+    pub available_at_unix: i64,
+    pub created_at_unix: i64,
 }
-#[derive(Debug,Clone)]
+#[derive(Debug, Clone)]
 pub struct PgClaimedOutboxEvent {
- pub id:String,pub project_id:String,pub aggregate_type:String,pub aggregate_id:String,
- pub event_type:String,pub payload_json:serde_json::Value,pub attempt_count:i64,pub lease_epoch:i64,
+    pub id: String,
+    pub project_id: String,
+    pub aggregate_type: String,
+    pub aggregate_id: String,
+    pub event_type: String,
+    pub payload_json: serde_json::Value,
+    pub attempt_count: i64,
+    pub lease_epoch: i64,
 }
-pub async fn pg_enqueue_agent_outbox_event(pool:&PgPool,e:&PgOutboxEvent)->Result<bool,String>{
- if [e.aggregate_type.as_str(),e.aggregate_id.as_str(),e.event_type.as_str(),e.idempotency_key.as_str()].iter().any(|v|v.trim().is_empty()){return Err("Incomplete outbox event identity".into());}
- let r=sqlx::query("INSERT INTO agent.agent_outbox (id,project_id,aggregate_type,aggregate_id,event_type,idempotency_key,payload_json,status,available_at_unix,created_at_unix,updated_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,'pending',$8,$9,$9) ON CONFLICT(idempotency_key) DO NOTHING")
+pub async fn pg_enqueue_agent_outbox_event(
+    pool: &PgPool,
+    e: &PgOutboxEvent,
+) -> Result<bool, String> {
+    if [
+        e.aggregate_type.as_str(),
+        e.aggregate_id.as_str(),
+        e.event_type.as_str(),
+        e.idempotency_key.as_str(),
+    ]
+    .iter()
+    .any(|v| v.trim().is_empty())
+    {
+        return Err("Incomplete outbox event identity".into());
+    }
+    let r=sqlx::query("INSERT INTO agent.agent_outbox (id,project_id,aggregate_type,aggregate_id,event_type,idempotency_key,payload_json,status,available_at_unix,created_at_unix,updated_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,'pending',$8,$9,$9) ON CONFLICT(idempotency_key) DO NOTHING")
  .bind(&e.id).bind(&e.project_id).bind(&e.aggregate_type).bind(&e.aggregate_id).bind(&e.event_type).bind(&e.idempotency_key).bind(&e.payload_json).bind(e.available_at_unix).bind(e.created_at_unix).execute(pool).await.map_err(|e|e.to_string())?;
- Ok(r.rows_affected()==1)
+    Ok(r.rows_affected() == 1)
 }
-pub async fn pg_claim_agent_outbox_event(pool:&PgPool,worker_id:&str,now:i64,lease_ttl_secs:i64)->Result<Option<PgClaimedOutboxEvent>,String>{
- if worker_id.trim().is_empty()||lease_ttl_secs<=0{return Err("Invalid outbox worker lease".into());}
- let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
- let row=sqlx::query("SELECT id,project_id,aggregate_type,aggregate_id,event_type,payload_json,attempt_count,lease_epoch FROM agent.agent_outbox WHERE (status='pending' AND available_at_unix<=$1) OR (status='processing' AND lease_expires_at_unix<=$1) ORDER BY available_at_unix,created_at_unix,id FOR UPDATE SKIP LOCKED LIMIT 1")
+pub async fn pg_claim_agent_outbox_event(
+    pool: &PgPool,
+    worker_id: &str,
+    now: i64,
+    lease_ttl_secs: i64,
+) -> Result<Option<PgClaimedOutboxEvent>, String> {
+    if worker_id.trim().is_empty() || lease_ttl_secs <= 0 {
+        return Err("Invalid outbox worker lease".into());
+    }
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let row=sqlx::query("SELECT id,project_id,aggregate_type,aggregate_id,event_type,payload_json,attempt_count,lease_epoch FROM agent.agent_outbox WHERE (status='pending' AND available_at_unix<=$1) OR (status='processing' AND lease_expires_at_unix<=$1) ORDER BY available_at_unix,created_at_unix,id FOR UPDATE SKIP LOCKED LIMIT 1")
  .bind(now).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
- let Some(row)=row else {tx.commit().await.map_err(|e|e.to_string())?;return Ok(None)};
- use sqlx::Row;
- let id:String=row.try_get("id").map_err(|e|e.to_string())?;
- let epoch:i64=row.try_get::<i64,_>("lease_epoch").map_err(|e|e.to_string())?.saturating_add(1);
- let attempt:i64=row.try_get::<i64,_>("attempt_count").map_err(|e|e.to_string())?.saturating_add(1);
- sqlx::query("UPDATE agent.agent_outbox SET status='processing',attempt_count=$2,lease_owner=$3,lease_epoch=$4,lease_expires_at_unix=$5,updated_at_unix=$6 WHERE id=$1")
+    let Some(row) = row else {
+        tx.commit().await.map_err(|e| e.to_string())?;
+        return Ok(None);
+    };
+    use sqlx::Row;
+    let id: String = row.try_get("id").map_err(|e| e.to_string())?;
+    let epoch: i64 = row
+        .try_get::<i64, _>("lease_epoch")
+        .map_err(|e| e.to_string())?
+        .saturating_add(1);
+    let attempt: i64 = row
+        .try_get::<i64, _>("attempt_count")
+        .map_err(|e| e.to_string())?
+        .saturating_add(1);
+    sqlx::query("UPDATE agent.agent_outbox SET status='processing',attempt_count=$2,lease_owner=$3,lease_epoch=$4,lease_expires_at_unix=$5,updated_at_unix=$6 WHERE id=$1")
  .bind(&id).bind(attempt).bind(worker_id).bind(epoch).bind(now.saturating_add(lease_ttl_secs)).bind(now).execute(&mut *tx).await.map_err(|e|e.to_string())?;
- let event=PgClaimedOutboxEvent{id,project_id:row.try_get("project_id").map_err(|e|e.to_string())?,aggregate_type:row.try_get("aggregate_type").map_err(|e|e.to_string())?,aggregate_id:row.try_get("aggregate_id").map_err(|e|e.to_string())?,event_type:row.try_get("event_type").map_err(|e|e.to_string())?,payload_json:row.try_get("payload_json").map_err(|e|e.to_string())?,attempt_count:attempt,lease_epoch:epoch};
- tx.commit().await.map_err(|e|e.to_string())?;Ok(Some(event))
+    let event = PgClaimedOutboxEvent {
+        id,
+        project_id: row.try_get("project_id").map_err(|e| e.to_string())?,
+        aggregate_type: row.try_get("aggregate_type").map_err(|e| e.to_string())?,
+        aggregate_id: row.try_get("aggregate_id").map_err(|e| e.to_string())?,
+        event_type: row.try_get("event_type").map_err(|e| e.to_string())?,
+        payload_json: row.try_get("payload_json").map_err(|e| e.to_string())?,
+        attempt_count: attempt,
+        lease_epoch: epoch,
+    };
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(Some(event))
 }
-pub async fn pg_finish_agent_outbox_event(pool:&PgPool,id:&str,worker_id:&str,epoch:i64,now:i64)->Result<bool,String>{
- let r=sqlx::query("UPDATE agent.agent_outbox SET status='delivered',delivered_at_unix=$5,updated_at_unix=$5,lease_owner=NULL,lease_expires_at_unix=NULL WHERE id=$1 AND status='processing' AND lease_owner=$2 AND lease_epoch=$3 AND lease_expires_at_unix>$4")
- .bind(id).bind(worker_id).bind(epoch).bind(now).bind(now).execute(pool).await.map_err(|e|e.to_string())?;Ok(r.rows_affected()==1)
+pub async fn pg_finish_agent_outbox_event(
+    pool: &PgPool,
+    id: &str,
+    worker_id: &str,
+    epoch: i64,
+    now: i64,
+) -> Result<bool, String> {
+    let r=sqlx::query("UPDATE agent.agent_outbox SET status='delivered',delivered_at_unix=$5,updated_at_unix=$5,lease_owner=NULL,lease_expires_at_unix=NULL WHERE id=$1 AND status='processing' AND lease_owner=$2 AND lease_epoch=$3 AND lease_expires_at_unix>$4")
+ .bind(id).bind(worker_id).bind(epoch).bind(now).bind(now).execute(pool).await.map_err(|e|e.to_string())?;
+    Ok(r.rows_affected() == 1)
 }
-pub async fn pg_retry_agent_outbox_event(pool:&PgPool,id:&str,worker_id:&str,epoch:i64,now:i64,available_at:i64,error:&str,max_attempts:i64)->Result<bool,String>{
- if max_attempts<1{return Err("Outbox max attempts must be positive".into());}
- let r=sqlx::query("UPDATE agent.agent_outbox SET status=CASE WHEN attempt_count >= $7 THEN 'dead_letter' ELSE 'pending' END,available_at_unix=$5,last_error=$6,updated_at_unix=$5,lease_owner=NULL,lease_expires_at_unix=NULL WHERE id=$1 AND status='processing' AND lease_owner=$2 AND lease_epoch=$3 AND lease_expires_at_unix>$4")
- .bind(id).bind(worker_id).bind(epoch).bind(now).bind(available_at).bind(error).bind(max_attempts).execute(pool).await.map_err(|e|e.to_string())?;Ok(r.rows_affected()==1)
+pub async fn pg_retry_agent_outbox_event(
+    pool: &PgPool,
+    id: &str,
+    worker_id: &str,
+    epoch: i64,
+    now: i64,
+    available_at: i64,
+    error: &str,
+    max_attempts: i64,
+) -> Result<bool, String> {
+    if max_attempts < 1 {
+        return Err("Outbox max attempts must be positive".into());
+    }
+    let r=sqlx::query("UPDATE agent.agent_outbox SET status=CASE WHEN attempt_count >= $7 THEN 'dead_letter' ELSE 'pending' END,available_at_unix=$5,last_error=$6,updated_at_unix=$5,lease_owner=NULL,lease_expires_at_unix=NULL WHERE id=$1 AND status='processing' AND lease_owner=$2 AND lease_epoch=$3 AND lease_expires_at_unix>$4")
+ .bind(id).bind(worker_id).bind(epoch).bind(now).bind(available_at).bind(error).bind(max_attempts).execute(pool).await.map_err(|e|e.to_string())?;
+    Ok(r.rows_affected() == 1)
 }
-pub async fn pg_link_agent_run_asset_job(pool:&PgPool,id:&str,project_id:&str,run_id:&str,action_key:&str,asset_project_id:&str,job_id:&str,created_at:i64)->Result<bool,String>{
- let r=sqlx::query("INSERT INTO agent.agent_run_asset_jobs(id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix) SELECT $1,$2,$3,$4,$5,$6,$7 WHERE EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$3 AND project_id=$2) ON CONFLICT DO NOTHING")
- .bind(id).bind(project_id).bind(run_id).bind(action_key).bind(asset_project_id).bind(job_id).bind(created_at).execute(pool).await.map_err(|e|e.to_string())?;Ok(r.rows_affected()==1)
+pub async fn pg_link_agent_run_asset_job(
+    pool: &PgPool,
+    id: &str,
+    project_id: &str,
+    run_id: &str,
+    action_key: &str,
+    asset_project_id: &str,
+    job_id: &str,
+    created_at: i64,
+) -> Result<bool, String> {
+    let r=sqlx::query("INSERT INTO agent.agent_run_asset_jobs(id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix) SELECT $1,$2,$3,$4,$5,$6,$7 WHERE EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$3 AND project_id=$2) ON CONFLICT DO NOTHING")
+ .bind(id).bind(project_id).bind(run_id).bind(action_key).bind(asset_project_id).bind(job_id).bind(created_at).execute(pool).await.map_err(|e|e.to_string())?;
+    Ok(r.rows_affected() == 1)
 }
-pub async fn pg_record_agent_arbitration_label(pool:&PgPool,id:&str,project_id:&str,run_id:&str,finding_id:&str,expected:&str,actual:&str,labeler:&str,rationale:&str,evidence:&serde_json::Value,created_at:i64)->Result<bool,String>{
- if !["accept","reject","defer"].contains(&expected)||!["accept","reject","defer"].contains(&actual){return Err("Invalid arbitration decision".into());}
- let r=sqlx::query("INSERT INTO agent.agent_arbitration_labels(id,project_id,run_id,finding_id,expected_decision,actual_decision,labeler_id,rationale,evidence_refs_json,created_at_unix) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10 WHERE EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$3 AND project_id=$2) ON CONFLICT(id) DO NOTHING")
- .bind(id).bind(project_id).bind(run_id).bind(finding_id).bind(expected).bind(actual).bind(labeler).bind(rationale).bind(evidence).bind(created_at).execute(pool).await.map_err(|e|e.to_string())?;Ok(r.rows_affected()==1)
+pub async fn pg_record_agent_arbitration_label(
+    pool: &PgPool,
+    id: &str,
+    project_id: &str,
+    run_id: &str,
+    finding_id: &str,
+    expected: &str,
+    actual: &str,
+    labeler: &str,
+    rationale: &str,
+    evidence: &serde_json::Value,
+    created_at: i64,
+) -> Result<bool, String> {
+    if !["accept", "reject", "defer"].contains(&expected)
+        || !["accept", "reject", "defer"].contains(&actual)
+    {
+        return Err("Invalid arbitration decision".into());
+    }
+    let r=sqlx::query("INSERT INTO agent.agent_arbitration_labels(id,project_id,run_id,finding_id,expected_decision,actual_decision,labeler_id,rationale,evidence_refs_json,created_at_unix) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10 WHERE EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$3 AND project_id=$2) ON CONFLICT(id) DO NOTHING")
+ .bind(id).bind(project_id).bind(run_id).bind(finding_id).bind(expected).bind(actual).bind(labeler).bind(rationale).bind(evidence).bind(created_at).execute(pool).await.map_err(|e|e.to_string())?;
+    Ok(r.rows_affected() == 1)
 }
-#[derive(Debug,Clone)]
+#[derive(Debug, Clone)]
 pub struct PgKnowledgeSource {
- pub id:String,pub canonical_url:String,pub title:Option<String>,pub publisher:Option<String>,
- pub domain:Option<String>,pub document_type:Option<String>,pub created_at_unix:i64,
+    pub id: String,
+    pub canonical_url: String,
+    pub title: Option<String>,
+    pub publisher: Option<String>,
+    pub domain: Option<String>,
+    pub document_type: Option<String>,
+    pub created_at_unix: i64,
 }
-#[derive(Debug,Clone)]
+#[derive(Debug, Clone)]
 pub struct PgKnowledgeSourceVersion {
- pub id:String,pub source_id:String,pub research_request_id:Option<String>,
- pub predecessor_version_id:Option<String>,pub content_sha256:String,
- pub archive_relative_path:String,pub acquisition_status:String,pub acquired_at_unix:i64,
+    pub id: String,
+    pub source_id: String,
+    pub research_request_id: Option<String>,
+    pub predecessor_version_id: Option<String>,
+    pub content_sha256: String,
+    pub archive_relative_path: String,
+    pub acquisition_status: String,
+    pub acquired_at_unix: i64,
 }
-#[derive(Debug,Clone)]
+#[derive(Debug, Clone)]
 pub struct PgKnowledgeArtifact {
- pub id:String,pub source_version_id:String,pub artifact_type:String,pub format:String,
- pub content:String,pub content_sha256:String,pub created_at_unix:i64,
+    pub id: String,
+    pub source_version_id: String,
+    pub artifact_type: String,
+    pub format: String,
+    pub content: String,
+    pub content_sha256: String,
+    pub created_at_unix: i64,
 }
-pub async fn pg_upsert_knowledge_source(pool:&PgPool,s:&PgKnowledgeSource)->Result<bool,String>{
- let r=sqlx::query("INSERT INTO knowledge.sources(id,canonical_url,title,publisher,domain,document_type,created_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(canonical_url) DO UPDATE SET title=COALESCE(EXCLUDED.title,knowledge.sources.title),publisher=COALESCE(EXCLUDED.publisher,knowledge.sources.publisher),domain=COALESCE(EXCLUDED.domain,knowledge.sources.domain),document_type=COALESCE(EXCLUDED.document_type,knowledge.sources.document_type)")
- .bind(&s.id).bind(&s.canonical_url).bind(&s.title).bind(&s.publisher).bind(&s.domain).bind(&s.document_type).bind(s.created_at_unix).execute(pool).await.map_err(|e|e.to_string())?;Ok(r.rows_affected()==1)
+pub async fn pg_upsert_knowledge_source(
+    pool: &PgPool,
+    s: &PgKnowledgeSource,
+) -> Result<bool, String> {
+    let r=sqlx::query("INSERT INTO knowledge.sources(id,canonical_url,title,publisher,domain,document_type,created_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(canonical_url) DO UPDATE SET title=COALESCE(EXCLUDED.title,knowledge.sources.title),publisher=COALESCE(EXCLUDED.publisher,knowledge.sources.publisher),domain=COALESCE(EXCLUDED.domain,knowledge.sources.domain),document_type=COALESCE(EXCLUDED.document_type,knowledge.sources.document_type)")
+ .bind(&s.id).bind(&s.canonical_url).bind(&s.title).bind(&s.publisher).bind(&s.domain).bind(&s.document_type).bind(s.created_at_unix).execute(pool).await.map_err(|e|e.to_string())?;
+    Ok(r.rows_affected() == 1)
 }
-pub async fn pg_create_knowledge_source_version(pool:&PgPool,v:&PgKnowledgeSourceVersion)->Result<bool,String>{
- if v.content_sha256.len()!=64||!v.content_sha256.bytes().all(|b|b.is_ascii_hexdigit())||!matches!(v.acquisition_status.as_str(),"complete"|"partial"|"failed"){return Err("Invalid Knowledge source version digest or status".into());}
- let r=sqlx::query("INSERT INTO knowledge.source_versions(id,source_id,research_request_id,predecessor_version_id,acquired_at_unix,content_sha256,archive_relative_path,acquisition_status) VALUES($1,$2,$3,$4,$5,lower($6),$7,$8) ON CONFLICT(source_id,content_sha256) DO NOTHING")
- .bind(&v.id).bind(&v.source_id).bind(&v.research_request_id).bind(&v.predecessor_version_id).bind(v.acquired_at_unix).bind(&v.content_sha256).bind(&v.archive_relative_path).bind(&v.acquisition_status).execute(pool).await.map_err(|e|e.to_string())?;Ok(r.rows_affected()==1)
+pub async fn pg_create_knowledge_source_version(
+    pool: &PgPool,
+    v: &PgKnowledgeSourceVersion,
+) -> Result<bool, String> {
+    if v.content_sha256.len() != 64
+        || !v.content_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        || !matches!(
+            v.acquisition_status.as_str(),
+            "complete" | "partial" | "failed"
+        )
+    {
+        return Err("Invalid Knowledge source version digest or status".into());
+    }
+    let r=sqlx::query("INSERT INTO knowledge.source_versions(id,source_id,research_request_id,predecessor_version_id,acquired_at_unix,content_sha256,archive_relative_path,acquisition_status) VALUES($1,$2,$3,$4,$5,lower($6),$7,$8) ON CONFLICT(source_id,content_sha256) DO NOTHING")
+ .bind(&v.id).bind(&v.source_id).bind(&v.research_request_id).bind(&v.predecessor_version_id).bind(v.acquired_at_unix).bind(&v.content_sha256).bind(&v.archive_relative_path).bind(&v.acquisition_status).execute(pool).await.map_err(|e|e.to_string())?;
+    Ok(r.rows_affected() == 1)
 }
-pub async fn pg_create_knowledge_artifact(pool:&PgPool,a:&PgKnowledgeArtifact)->Result<bool,String>{
- use sha2::Digest;
- if a.content_sha256.len()!=64||!a.content_sha256.bytes().all(|b|b.is_ascii_hexdigit())||!matches!(a.artifact_type.as_str(),"extracted_text"|"structured_knowledge"){return Err("Invalid Knowledge artifact type or digest".into());}
- let digest=format!("{:x}",sha2::Sha256::digest(a.content.as_bytes()));
- if !digest.eq_ignore_ascii_case(&a.content_sha256){return Err("Knowledge artifact content SHA-256 does not match supplied digest".into());}
- let r=sqlx::query("INSERT INTO knowledge.artifacts(id,source_version_id,artifact_type,format,content,content_sha256,created_at_unix) VALUES($1,$2,$3,$4,$5,lower($6),$7) ON CONFLICT(source_version_id,artifact_type,content_sha256) DO NOTHING")
- .bind(&a.id).bind(&a.source_version_id).bind(&a.artifact_type).bind(&a.format).bind(&a.content).bind(&a.content_sha256).bind(a.created_at_unix).execute(pool).await.map_err(|e|e.to_string())?;Ok(r.rows_affected()==1)
+pub async fn pg_create_knowledge_artifact(
+    pool: &PgPool,
+    a: &PgKnowledgeArtifact,
+) -> Result<bool, String> {
+    use sha2::Digest;
+    if a.content_sha256.len() != 64
+        || !a.content_sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        || !matches!(
+            a.artifact_type.as_str(),
+            "extracted_text" | "structured_knowledge"
+        )
+    {
+        return Err("Invalid Knowledge artifact type or digest".into());
+    }
+    let digest = format!("{:x}", sha2::Sha256::digest(a.content.as_bytes()));
+    if !digest.eq_ignore_ascii_case(&a.content_sha256) {
+        return Err("Knowledge artifact content SHA-256 does not match supplied digest".into());
+    }
+    let r=sqlx::query("INSERT INTO knowledge.artifacts(id,source_version_id,artifact_type,format,content,content_sha256,created_at_unix) VALUES($1,$2,$3,$4,$5,lower($6),$7) ON CONFLICT(source_version_id,artifact_type,content_sha256) DO NOTHING")
+ .bind(&a.id).bind(&a.source_version_id).bind(&a.artifact_type).bind(&a.format).bind(&a.content).bind(&a.content_sha256).bind(a.created_at_unix).execute(pool).await.map_err(|e|e.to_string())?;
+    Ok(r.rows_affected() == 1)
 }
-#[derive(Debug,Clone)]
+#[derive(Debug, Clone)]
 pub struct PgNativeRuntimeTelemetry {
- pub id:String,pub project_id:String,pub runtime_instance_id:String,pub model_fingerprint:String,
- pub process_id:i64,pub observed_at_unix_ms:i64,pub kv_capacity_bytes:Option<i64>,pub kv_used_bytes:Option<i64>,
- pub kv_occupied_cells:Option<i64>,pub kv_total_cells:Option<i64>,pub kv_type_k:Option<String>,pub kv_type_v:Option<String>,
- pub moe_cache_capacity_bytes:Option<i64>,pub moe_cache_resident_bytes:Option<i64>,pub moe_cache_hits:Option<i64>,
- pub moe_cache_misses:Option<i64>,pub moe_cache_evictions:Option<i64>,pub moe_cpu_fallbacks:Option<i64>,
- pub moe_transfer_bytes:Option<i64>,pub moe_transfer_duration_us:Option<i64>,pub moe_prefetch_hits:Option<i64>,
- pub moe_prefetch_misses:Option<i64>,pub created_at_unix:i64,
+    pub id: String,
+    pub project_id: String,
+    pub runtime_instance_id: String,
+    pub model_fingerprint: String,
+    pub process_id: i64,
+    pub observed_at_unix_ms: i64,
+    pub kv_capacity_bytes: Option<i64>,
+    pub kv_used_bytes: Option<i64>,
+    pub kv_occupied_cells: Option<i64>,
+    pub kv_total_cells: Option<i64>,
+    pub kv_type_k: Option<String>,
+    pub kv_type_v: Option<String>,
+    pub moe_cache_capacity_bytes: Option<i64>,
+    pub moe_cache_resident_bytes: Option<i64>,
+    pub moe_cache_hits: Option<i64>,
+    pub moe_cache_misses: Option<i64>,
+    pub moe_cache_evictions: Option<i64>,
+    pub moe_cpu_fallbacks: Option<i64>,
+    pub moe_transfer_bytes: Option<i64>,
+    pub moe_transfer_duration_us: Option<i64>,
+    pub moe_prefetch_hits: Option<i64>,
+    pub moe_prefetch_misses: Option<i64>,
+    pub created_at_unix: i64,
 }
-#[derive(Debug,Clone)]
+#[derive(Debug, Clone)]
 pub struct PgNativeMoeLayerTelemetry {
- pub layer_index:i64,pub expert_count:i64,pub resident_expert_count:i64,pub invocation_count:i64,
- pub cache_hit_count:i64,pub cache_miss_count:i64,pub eviction_count:i64,pub transfer_bytes:i64,
- pub transfer_duration_us:i64,pub cpu_fallback_count:i64,
+    pub layer_index: i64,
+    pub expert_count: i64,
+    pub resident_expert_count: i64,
+    pub invocation_count: i64,
+    pub cache_hit_count: i64,
+    pub cache_miss_count: i64,
+    pub eviction_count: i64,
+    pub transfer_bytes: i64,
+    pub transfer_duration_us: i64,
+    pub cpu_fallback_count: i64,
 }
 pub async fn pg_record_native_runtime_telemetry(
- pool:&PgPool,t:&PgNativeRuntimeTelemetry,layers:&[PgNativeMoeLayerTelemetry],
-)->Result<bool,String>{
- if t.process_id<=0||t.observed_at_unix_ms<=0||layers.len()>256
-  ||t.kv_used_bytes.zip(t.kv_capacity_bytes).is_some_and(|(u,c)|u<0||c<0||u>c)
-  ||t.kv_occupied_cells.zip(t.kv_total_cells).is_some_and(|(u,c)|u<0||c<0||u>c)
-  ||t.moe_cache_resident_bytes.zip(t.moe_cache_capacity_bytes).is_some_and(|(u,c)|u<0||c<0||u>c)
-  ||[t.moe_cache_hits,t.moe_cache_misses,t.moe_cache_evictions,t.moe_cpu_fallbacks,t.moe_transfer_bytes,t.moe_transfer_duration_us,t.moe_prefetch_hits,t.moe_prefetch_misses].iter().flatten().any(|v|*v<0){
-  return Err("Invalid native Runtime telemetry values".into());
- }
- let mut seen=std::collections::HashSet::new();
- if layers.iter().any(|l|l.layer_index<0||l.expert_count<0||l.resident_expert_count<0||l.resident_expert_count>l.expert_count||[l.invocation_count,l.cache_hit_count,l.cache_miss_count,l.eviction_count,l.transfer_bytes,l.transfer_duration_us,l.cpu_fallback_count].iter().any(|v|*v<0)||!seen.insert(l.layer_index)){
-  return Err("Invalid or duplicate MoE layer telemetry".into());
- }
- let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
- let r=sqlx::query(
-  r#"INSERT INTO telemetry.native_runtime_telemetry
+    pool: &PgPool,
+    t: &PgNativeRuntimeTelemetry,
+    layers: &[PgNativeMoeLayerTelemetry],
+) -> Result<bool, String> {
+    if t.process_id <= 0
+        || t.observed_at_unix_ms <= 0
+        || layers.len() > 256
+        || t.kv_used_bytes
+            .zip(t.kv_capacity_bytes)
+            .is_some_and(|(u, c)| u < 0 || c < 0 || u > c)
+        || t.kv_occupied_cells
+            .zip(t.kv_total_cells)
+            .is_some_and(|(u, c)| u < 0 || c < 0 || u > c)
+        || t.moe_cache_resident_bytes
+            .zip(t.moe_cache_capacity_bytes)
+            .is_some_and(|(u, c)| u < 0 || c < 0 || u > c)
+        || [
+            t.moe_cache_hits,
+            t.moe_cache_misses,
+            t.moe_cache_evictions,
+            t.moe_cpu_fallbacks,
+            t.moe_transfer_bytes,
+            t.moe_transfer_duration_us,
+            t.moe_prefetch_hits,
+            t.moe_prefetch_misses,
+        ]
+        .iter()
+        .flatten()
+        .any(|v| *v < 0)
+    {
+        return Err("Invalid native Runtime telemetry values".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    if layers.iter().any(|l| {
+        l.layer_index < 0
+            || l.expert_count < 0
+            || l.resident_expert_count < 0
+            || l.resident_expert_count > l.expert_count
+            || [
+                l.invocation_count,
+                l.cache_hit_count,
+                l.cache_miss_count,
+                l.eviction_count,
+                l.transfer_bytes,
+                l.transfer_duration_us,
+                l.cpu_fallback_count,
+            ]
+            .iter()
+            .any(|v| *v < 0)
+            || !seen.insert(l.layer_index)
+    }) {
+        return Err("Invalid or duplicate MoE layer telemetry".into());
+    }
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let r = sqlx::query(
+        r#"INSERT INTO telemetry.native_runtime_telemetry
   (id,project_id,runtime_instance_id,model_fingerprint,process_id,observed_at_unix_ms,
    kv_capacity_bytes,kv_used_bytes,kv_occupied_cells,kv_total_cells,kv_type_k,kv_type_v,
    moe_cache_capacity_bytes,moe_cache_resident_bytes,moe_cache_hits,moe_cache_misses,
    moe_cache_evictions,moe_cpu_fallbacks,moe_transfer_bytes,moe_transfer_duration_us,
    moe_prefetch_hits,moe_prefetch_misses,layer_count,created_at_unix)
   VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)
-  ON CONFLICT(project_id,runtime_instance_id,observed_at_unix_ms) DO NOTHING"#
- ).bind(&t.id).bind(&t.project_id).bind(&t.runtime_instance_id).bind(&t.model_fingerprint)
-  .bind(t.process_id).bind(t.observed_at_unix_ms).bind(t.kv_capacity_bytes).bind(t.kv_used_bytes)
-  .bind(t.kv_occupied_cells).bind(t.kv_total_cells).bind(&t.kv_type_k).bind(&t.kv_type_v)
-  .bind(t.moe_cache_capacity_bytes).bind(t.moe_cache_resident_bytes).bind(t.moe_cache_hits)
-  .bind(t.moe_cache_misses).bind(t.moe_cache_evictions).bind(t.moe_cpu_fallbacks)
-  .bind(t.moe_transfer_bytes).bind(t.moe_transfer_duration_us).bind(t.moe_prefetch_hits)
-  .bind(t.moe_prefetch_misses).bind(layers.len() as i64).bind(t.created_at_unix)
-  .execute(&mut *tx).await.map_err(|e|e.to_string())?;
- if r.rows_affected()==0 {tx.commit().await.map_err(|e|e.to_string())?;return Ok(false);}
- for l in layers {
-  sqlx::query("INSERT INTO telemetry.native_moe_layer_telemetry(telemetry_id,layer_index,expert_count,resident_expert_count,invocation_count,cache_hit_count,cache_miss_count,eviction_count,transfer_bytes,transfer_duration_us,cpu_fallback_count) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
+  ON CONFLICT(project_id,runtime_instance_id,observed_at_unix_ms) DO NOTHING"#,
+    )
+    .bind(&t.id)
+    .bind(&t.project_id)
+    .bind(&t.runtime_instance_id)
+    .bind(&t.model_fingerprint)
+    .bind(t.process_id)
+    .bind(t.observed_at_unix_ms)
+    .bind(t.kv_capacity_bytes)
+    .bind(t.kv_used_bytes)
+    .bind(t.kv_occupied_cells)
+    .bind(t.kv_total_cells)
+    .bind(&t.kv_type_k)
+    .bind(&t.kv_type_v)
+    .bind(t.moe_cache_capacity_bytes)
+    .bind(t.moe_cache_resident_bytes)
+    .bind(t.moe_cache_hits)
+    .bind(t.moe_cache_misses)
+    .bind(t.moe_cache_evictions)
+    .bind(t.moe_cpu_fallbacks)
+    .bind(t.moe_transfer_bytes)
+    .bind(t.moe_transfer_duration_us)
+    .bind(t.moe_prefetch_hits)
+    .bind(t.moe_prefetch_misses)
+    .bind(layers.len() as i64)
+    .bind(t.created_at_unix)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    if r.rows_affected() == 0 {
+        tx.commit().await.map_err(|e| e.to_string())?;
+        return Ok(false);
+    }
+    for l in layers {
+        sqlx::query("INSERT INTO telemetry.native_moe_layer_telemetry(telemetry_id,layer_index,expert_count,resident_expert_count,invocation_count,cache_hit_count,cache_miss_count,eviction_count,transfer_bytes,transfer_duration_us,cpu_fallback_count) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)")
    .bind(&t.id).bind(l.layer_index).bind(l.expert_count).bind(l.resident_expert_count)
    .bind(l.invocation_count).bind(l.cache_hit_count).bind(l.cache_miss_count).bind(l.eviction_count)
    .bind(l.transfer_bytes).bind(l.transfer_duration_us).bind(l.cpu_fallback_count)
    .execute(&mut *tx).await.map_err(|e|e.to_string())?;
- }
- tx.commit().await.map_err(|e|e.to_string())?;Ok(true)
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(true)
 }
 pub async fn pg_create_knowledge_claim(
- pool:&PgPool,id:&str,artifact_id:&str,claim_text:&str,evidence_reference:Option<&str>,created_at:i64,
-)->Result<bool,String>{
- if claim_text.trim().is_empty(){return Err("Knowledge claim text is empty".into());}
- let r=sqlx::query("INSERT INTO knowledge.claims(id,artifact_id,claim_text,evidence_reference,validation_status,created_at_unix) VALUES($1,$2,$3,$4,'unverified',$5) ON CONFLICT(id) DO NOTHING")
+    pool: &PgPool,
+    id: &str,
+    artifact_id: &str,
+    claim_text: &str,
+    evidence_reference: Option<&str>,
+    created_at: i64,
+) -> Result<bool, String> {
+    if claim_text.trim().is_empty() {
+        return Err("Knowledge claim text is empty".into());
+    }
+    let r=sqlx::query("INSERT INTO knowledge.claims(id,artifact_id,claim_text,evidence_reference,validation_status,created_at_unix) VALUES($1,$2,$3,$4,'unverified',$5) ON CONFLICT(id) DO NOTHING")
  .bind(id).bind(artifact_id).bind(claim_text).bind(evidence_reference).bind(created_at)
- .execute(pool).await.map_err(|e|e.to_string())?;Ok(r.rows_affected()==1)
+ .execute(pool).await.map_err(|e|e.to_string())?;
+    Ok(r.rows_affected() == 1)
 }
 pub async fn pg_record_knowledge_claim_review(
- pool:&PgPool,id:&str,claim_id:&str,reviewer:&str,assessment:&str,rationale:&str,
- evidence_quote:Option<&str>,created_at:i64,
-)->Result<bool,String>{
- if !["supported","contradicted","insufficient","conflicted"].contains(&assessment)||reviewer.trim().is_empty()||rationale.trim().is_empty(){
-  return Err("Invalid Knowledge claim review".into());
- }
- let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
- let r=sqlx::query("INSERT INTO knowledge.claim_reviews(id,claim_id,reviewer,assessment,rationale,evidence_quote,created_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO NOTHING")
+    pool: &PgPool,
+    id: &str,
+    claim_id: &str,
+    reviewer: &str,
+    assessment: &str,
+    rationale: &str,
+    evidence_quote: Option<&str>,
+    created_at: i64,
+) -> Result<bool, String> {
+    if !["supported", "contradicted", "insufficient", "conflicted"].contains(&assessment)
+        || reviewer.trim().is_empty()
+        || rationale.trim().is_empty()
+    {
+        return Err("Invalid Knowledge claim review".into());
+    }
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let r=sqlx::query("INSERT INTO knowledge.claim_reviews(id,claim_id,reviewer,assessment,rationale,evidence_quote,created_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO NOTHING")
  .bind(id).bind(claim_id).bind(reviewer).bind(assessment).bind(rationale).bind(evidence_quote).bind(created_at)
  .execute(&mut *tx).await.map_err(|e|e.to_string())?;
- if r.rows_affected()==0{tx.commit().await.map_err(|e|e.to_string())?;return Ok(false);}
- let status=match assessment{"supported"=>"verified","contradicted"|"conflicted"=>"conflicted",_=>"unverified"};
- sqlx::query("UPDATE knowledge.claims SET validation_status=$2,validation_notes=$3 WHERE id=$1")
- .bind(claim_id).bind(status).bind(rationale).execute(&mut *tx).await.map_err(|e|e.to_string())?;
- tx.commit().await.map_err(|e|e.to_string())?;Ok(true)
+    if r.rows_affected() == 0 {
+        tx.commit().await.map_err(|e| e.to_string())?;
+        return Ok(false);
+    }
+    let status = match assessment {
+        "supported" => "verified",
+        "contradicted" | "conflicted" => "conflicted",
+        _ => "unverified",
+    };
+    sqlx::query("UPDATE knowledge.claims SET validation_status=$2,validation_notes=$3 WHERE id=$1")
+        .bind(claim_id)
+        .bind(status)
+        .bind(rationale)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(true)
 }
 pub async fn pg_list_knowledge_claim_reviews(
- pool:&PgPool,claim_id:&str,limit:i64,
-)->Result<Vec<(String,String,String,String,Option<String>,i64)>,sqlx::Error>{
- sqlx::query_as("SELECT id,reviewer,assessment,rationale,evidence_quote,created_at_unix FROM knowledge.claim_reviews WHERE claim_id=$1 ORDER BY created_at_unix DESC,id DESC LIMIT $2")
+    pool: &PgPool,
+    claim_id: &str,
+    limit: i64,
+) -> Result<Vec<(String, String, String, String, Option<String>, i64)>, sqlx::Error> {
+    sqlx::query_as("SELECT id,reviewer,assessment,rationale,evidence_quote,created_at_unix FROM knowledge.claim_reviews WHERE claim_id=$1 ORDER BY created_at_unix DESC,id DESC LIMIT $2")
  .bind(claim_id).bind(limit.clamp(1,1000)).fetch_all(pool).await
 }
 /// Durable Agent execution identity and lifecycle state.
