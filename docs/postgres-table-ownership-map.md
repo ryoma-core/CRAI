@@ -133,7 +133,7 @@ workspace/project mutation coordination:
 
 - `agent_runtime_probe_health`
 
-### Needs ownership review (11 tables)
+### Needs ownership review (10 tables)
 
 These tables are not assigned to a schema yet because their semantics span
 multiple contexts or their ownership cannot safely be inferred from the table
@@ -149,13 +149,11 @@ name alone:
 - `cognitive_profiles`
 - `cognitive_experiences`
 - `cognitive_experience_deletion_audit`
-- `agent_run_execution_state`
 
 The table above intentionally separates ambiguous ownership from an assumed
-mapping. `agent_run_execution_state` is currently listed under runtime as a
-candidate and also appears here for explicit review: decide whether the agent
-owns its lifecycle or runtime owns admission/execution state before creating
-the final DDL. Remove the duplicate after that decision.
+mapping. The runtime candidate `agent_run_execution_state` still requires an
+explicit decision: determine whether the agent owns its lifecycle or runtime
+owns admission/execution state before creating the final DDL.
 
 ## Critical relationship and migration-order checks
 
