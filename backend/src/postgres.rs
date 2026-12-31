@@ -3004,6 +3004,63 @@ pub async fn pg_verify_domain_content_parity(
     Ok(ok)
 }
 
+/// Return an operator-facing parity report, including missing required tables.
+pub async fn pg_domain_parity_report(
+    pool: &PgPool,
+    domain: &str,
+    source_revision: i64,
+) -> Result<serde_json::Value, String> {
+    if !matches!(domain,"user"|"agent"|"runtime"|"evidence"|"knowledge"|"telemetry")
+        || source_revision < 0 {
+        return Err("Invalid domain parity report identity".into());
+    }
+    let required: Option<serde_json::Value> = sqlx::query_scalar(
+        "SELECT required_tables FROM runtime.domain_cutover_requirements WHERE domain=$1"
+    ).bind(domain).fetch_optional(pool).await.map_err(|e|e.to_string())?;
+    let required_names: Vec<String> = required.as_ref()
+        .and_then(|v|v.as_array())
+        .into_iter().flatten()
+        .filter_map(|v|v.as_str().map(str::to_owned)).collect();
+    let rows=sqlx::query(
+        "SELECT table_name,source_row_count,target_row_count,source_digest,target_digest,
+                source_revision,imported_revision
+         FROM runtime.domain_table_checksums WHERE domain=$1 ORDER BY table_name"
+    ).bind(domain).fetch_all(pool).await.map_err(|e|e.to_string())?;
+    use sqlx::Row;
+    let mut tables=Vec::with_capacity(rows.len());
+    let mut present=std::collections::BTreeSet::new();
+    let mut matched=0_i64;
+    for row in rows {
+        let name:String=row.try_get("table_name").map_err(|e|e.to_string())?;
+        let source_count:i64=row.try_get("source_row_count").map_err(|e|e.to_string())?;
+        let target_count:i64=row.try_get("target_row_count").map_err(|e|e.to_string())?;
+        let source_digest:String=row.try_get("source_digest").map_err(|e|e.to_string())?;
+        let target_digest:String=row.try_get("target_digest").map_err(|e|e.to_string())?;
+        let source_rev:i64=row.try_get("source_revision").map_err(|e|e.to_string())?;
+        let imported_rev:i64=row.try_get("imported_revision").map_err(|e|e.to_string())?;
+        let ok=source_count==target_count && source_digest==target_digest
+            && source_rev==source_revision && imported_rev==source_revision;
+        if ok { matched+=1; }
+        present.insert(name.clone());
+        tables.push(serde_json::json!({
+            "table":name,"source_rows":source_count,"target_rows":target_count,
+            "source_digest":source_digest,"target_digest":target_digest,
+            "source_revision":source_rev,"imported_revision":imported_rev,"matched":ok
+        }));
+    }
+    let missing:Vec<String>=required_names.iter().filter(|name|!present.contains(*name)).cloned().collect();
+    let total=tables.len() as i64;
+    let required_count=required_names.len() as i64;
+    let verified=total>0 && matched==total && missing.is_empty()
+        && required_count<=total;
+    Ok(serde_json::json!({
+        "domain":domain,"source_revision":source_revision,
+        "table_count":total,"matching_table_count":matched,
+        "required_table_count":required_count,"missing_required_tables":missing,
+        "verified":verified,"tables":tables
+    }))
+}
+
 pub async fn pg_freeze_domain_writes(
     pool: &PgPool,
     domain: &str,

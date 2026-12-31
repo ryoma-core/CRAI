@@ -605,3 +605,8 @@ The stale Agent recovery HTTP handler now uses PostgreSQL only when `CRAI_POSTGR
 ## Startup validation for PostgreSQL routing flags
 
 Backend startup now rejects enabled PostgreSQL User read/write, Agent write, or Knowledge write routing flags when PostgreSQL is not configured and the domain pools have not been initialized. This is a fail-closed configuration guard: a typo or missing `CRAI_POSTGRES_URL` can no longer leave an operator believing a PostgreSQL route is active while the endpoint silently uses SQLite. The guard does not assert data parity and does not enable any routing flag automatically.
+
+
+## Operator-facing domain parity report
+
+Added `pg_domain_parity_report(pool, domain, source_revision)`. It returns every recorded table checksum with source/target row counts, source/target digests, and source/imported revisions, plus the required-table count and explicit missing-required-table list. `verified` is true only when at least one table is recorded, every recorded table matches the requested revision and digest/count equality, and every configured required table is present. This is a read-only diagnostic over the existing import-ledger-derived checksums; it does not claim to recalculate hashes from live SQLite and PostgreSQL table contents. The existing freeze/cutover gates remain authoritative and must only be used after a real source freeze and final import reconciliation.
