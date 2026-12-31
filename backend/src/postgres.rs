@@ -209,6 +209,207 @@ mod sqlite_import_value_tests {
     }
 }
 
+/// Insert one typed SQLite batch into a reviewed PostgreSQL target table.
+/// Identifiers are quoted by SQLx's PostgreSQL identifier builder. Values are
+/// always bound parameters. Conflict updates make replay of a committed source
+/// batch idempotent when the declared primary key is stable.
+pub async fn write_typed_import_batch(
+    pool: &PgPool,
+    target_schema: &str,
+    target_table: &str,
+    columns: &[String],
+    primary_key_columns: &[String],
+    rows: &[Vec<SqliteCell>],
+) -> Result<u64, Box<dyn std::error::Error>> {
+    use sqlx::QueryBuilder;
+
+    const ALLOWED_SCHEMAS: [&str; 6] = [
+        "user_domain", "agent", "runtime", "evidence", "knowledge", "telemetry",
+    ];
+    if !ALLOWED_SCHEMAS.contains(&target_schema) {
+        return Err(format!("unsupported target schema: {target_schema}").into());
+    }
+    if target_table.trim().is_empty() || columns.is_empty() || primary_key_columns.is_empty() {
+        return Err("target table, columns, and primary key are required".into());
+    }
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    if columns.iter().any(|column| column.trim().is_empty())
+        || primary_key_columns.iter().any(|key| !columns.contains(key))
+    {
+        return Err("invalid column or primary-key contract".into());
+    }
+    if rows.iter().any(|row| row.len() != columns.len()) {
+        return Err("typed import row width does not match target column count".into());
+    }
+
+    let mut builder = QueryBuilder::<sqlx::Postgres>::new("INSERT INTO ");
+    builder.push('"').push(target_schema.replace('"', "\"\"")).push('"');
+    builder.push(".").push('"').push(target_table.replace('"', "\"\"")).push('"');
+    builder.push(" (");
+    for (index, column) in columns.iter().enumerate() {
+        if index > 0 { builder.push(", "); }
+        builder.push('"').push(column.replace('"', "\"\"")).push('"');
+    }
+    builder.push(") VALUES ");
+
+    builder.push_values(rows, |mut tuple, row| {
+        for (index, cell) in row.iter().enumerate() {
+            if index > 0 { tuple.push(", "); }
+            match cell {
+                SqliteCell::Null => { tuple.push_bind(Option::<String>::None); }
+                SqliteCell::Integer(value) => { tuple.push_bind(*value); }
+                SqliteCell::Real(value) => { tuple.push_bind(*value); }
+                SqliteCell::Text(value) => { tuple.push_bind(value); }
+                SqliteCell::Blob(value) => { tuple.push_bind(value); }
+            }
+        }
+    });
+
+    builder.push(" ON CONFLICT (");
+    for (index, key) in primary_key_columns.iter().enumerate() {
+        if index > 0 { builder.push(", "); }
+        builder.push('"').push(key.replace('"', "\"\"")).push('"');
+    }
+    builder.push(") ");
+    let updates = columns.iter()
+        .filter(|column| !primary_key_columns.contains(column))
+        .collect::<Vec<_>>();
+    if updates.is_empty() {
+        builder.push("DO NOTHING");
+    } else {
+        builder.push("DO UPDATE SET ");
+        for (index, column) in updates.iter().enumerate() {
+            if index > 0 { builder.push(", "); }
+            builder.push('"').push(column.replace('"', "\"\"")).push('"');
+            builder.push(" = EXCLUDED.");
+            builder.push('"').push(column.replace('"', "\"\"")).push('"');
+        }
+    }
+
+    let result = builder.build().execute(pool).await?;
+    Ok(result.rows_affected())
+}
+
+/// Execute a batch insert and append its ledger/checkpoint in one PostgreSQL
+/// transaction. The caller supplies a checksum computed from the exact ordered
+/// source batch and the corresponding target batch. A mismatch aborts commit.
+pub async fn write_and_checkpoint_import_batch(
+    pool: &PgPool,
+    migration_key: &str,
+    batch_number: i64,
+    target_schema: &str,
+    target_table: &str,
+    columns: &[String],
+    primary_key_columns: &[String],
+    rows: &[Vec<SqliteCell>],
+    first_source_key: Option<serde_json::Value>,
+    last_source_key: Option<serde_json::Value>,
+    source_checksum: &str,
+    target_checksum: &str,
+) -> Result<u64, Box<dyn std::error::Error>> {
+    if source_checksum.is_empty() || target_checksum.is_empty() || source_checksum != target_checksum {
+        return Err("source/target batch checksum mismatch; refusing to commit checkpoint".into());
+    }
+    if batch_number < 1 {
+        return Err("batch number must be positive".into());
+    }
+    let mut tx = pool.begin().await?;
+    let run = sqlx::query(
+        "SELECT status FROM runtime.migration_table_runs WHERE migration_key=$1 FOR UPDATE",
+    )
+    .bind(migration_key)
+    .fetch_one(&mut *tx)
+    .await?;
+    use sqlx::Row;
+    let status: String = run.try_get("status")?;
+    if status != "pending" && status != "running" {
+        return Err(format!("import run is not writable: {status}").into());
+    }
+    let expected: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(batch_number),0)+1 FROM runtime.migration_batch_ledger WHERE migration_key=$1",
+    )
+    .bind(migration_key)
+    .fetch_one(&mut *tx)
+    .await?;
+    if batch_number != expected {
+        return Err(format!("expected batch {expected}, received {batch_number}").into());
+    }
+
+    // Keep target writes and checkpoint in the same transaction. The SQL
+    // builder only binds values and quotes all identifiers.
+    let mut builder = sqlx::QueryBuilder::<sqlx::Postgres>::new("INSERT INTO ");
+    builder.push('"').push(target_schema.replace('"', "\"\"")).push('"');
+    builder.push(".").push('"').push(target_table.replace('"', "\"\"")).push('"');
+    builder.push(" (");
+    for (index, column) in columns.iter().enumerate() {
+        if index > 0 { builder.push(", "); }
+        builder.push('"').push(column.replace('"', "\"\"")).push('"');
+    }
+    builder.push(") VALUES ");
+    builder.push_values(rows, |mut tuple, row| {
+        for (index, cell) in row.iter().enumerate() {
+            if index > 0 { tuple.push(", "); }
+            match cell {
+                SqliteCell::Null => { tuple.push_bind(Option::<String>::None); }
+                SqliteCell::Integer(value) => { tuple.push_bind(*value); }
+                SqliteCell::Real(value) => { tuple.push_bind(*value); }
+                SqliteCell::Text(value) => { tuple.push_bind(value); }
+                SqliteCell::Blob(value) => { tuple.push_bind(value); }
+            }
+        }
+    });
+    builder.push(" ON CONFLICT (");
+    for (index, key) in primary_key_columns.iter().enumerate() {
+        if index > 0 { builder.push(", "); }
+        builder.push('"').push(key.replace('"', "\"\"")).push('"');
+    }
+    builder.push(") DO UPDATE SET ");
+    let updates = columns.iter().filter(|column| !primary_key_columns.contains(column)).collect::<Vec<_>>();
+    if updates.is_empty() {
+        // PostgreSQL accepts DO NOTHING when a table consists only of its key.
+        // Replace the trailing clause to avoid generating an empty SET list.
+        return Err("primary-key-only imports must use write_typed_import_batch".into());
+    }
+    for (index, column) in updates.iter().enumerate() {
+        if index > 0 { builder.push(", "); }
+        builder.push('"').push(column.replace('"', "\"\"")).push('"');
+        builder.push(" = EXCLUDED.");
+        builder.push('"').push(column.replace('"', "\"\"")).push('"');
+    }
+    let write_result = builder.build().execute(&mut *tx).await?;
+    let rows_written = rows.len() as i64;
+    sqlx::query(
+        r#"INSERT INTO runtime.migration_batch_ledger
+           (migration_key,batch_number,first_source_key,last_source_key,rows_read,rows_written,
+            source_checksum_sha256,target_checksum_sha256,status)
+           VALUES ($1,$2,$3,$4,$5,$5,$6,$7,'validated')"#,
+    )
+    .bind(migration_key)
+    .bind(batch_number)
+    .bind(first_source_key.map(sqlx::types::Json))
+    .bind(last_source_key.map(sqlx::types::Json))
+    .bind(rows_written)
+    .bind(source_checksum)
+    .bind(target_checksum)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        r#"UPDATE runtime.migration_table_runs
+           SET status='running', rows_read=rows_read+$2, rows_written=rows_written+$2,
+               last_source_key=$3, started_at=COALESCE(started_at,now()), updated_at=now()
+           WHERE migration_key=$1"#,
+    )
+    .bind(migration_key)
+    .bind(rows_written)
+    .bind(last_source_key.map(sqlx::types::Json))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(write_result.rows_affected())
+}
+
 /// Durable Elasticsearch projection event claimed by one worker lease.
 #[derive(Debug, Clone)]
 pub struct OutboxEvent {
