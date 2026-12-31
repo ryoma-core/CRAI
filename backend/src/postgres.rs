@@ -1018,6 +1018,84 @@ pub async fn complete_table_import(
     Ok(result.rows_affected() == 1)
 }
 
+/// Compare source/target row counts and verify that the target has a primary-key
+/// constraint and the expected number of foreign-key constraints. This is a
+/// structural/count preflight, not a substitute for value-level checksum parity.
+pub async fn validate_import_table_structure(
+    sqlite: &sqlx::SqlitePool,
+    postgres: &PgPool,
+    migration_key: &str,
+    source_table: &str,
+    target_schema: &str,
+    target_table: &str,
+    expected_foreign_key_count: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use sqlx::Row;
+    const ALLOWED_SCHEMAS: [&str; 6] = [
+        "user_domain", "agent", "runtime", "evidence", "knowledge", "telemetry",
+    ];
+    if !ALLOWED_SCHEMAS.contains(&target_schema) || source_table.trim().is_empty() || target_table.trim().is_empty() {
+        return Err("invalid source/target table identity".into());
+    }
+    let escaped_source = source_table.replace('"', "\"\"");
+    let source_count_sql = format!("SELECT COUNT(*) AS row_count FROM \"{escaped_source}\"");
+    let source_count: i64 = sqlx::query(&source_count_sql)
+        .fetch_one(sqlite).await?.try_get("row_count")?;
+    let target_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM information_schema.tables t WHERE t.table_schema=$1 AND t.table_name=$2",
+    )
+    .bind(target_schema).bind(target_table).fetch_one(postgres).await?;
+    if target_count != 1 {
+        return Err("target table does not exist in the reviewed schema".into());
+    }
+    let target_rows: i64 = sqlx::query_scalar(&format!(
+        "SELECT COUNT(*) FROM \"{}\".\"{}\"",
+        target_schema.replace('"', "\"\""),
+        target_table.replace('"', "\"\"")
+    )).fetch_one(postgres).await?;
+
+    let primary_key_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM information_schema.table_constraints
+           WHERE constraint_schema=$1 AND table_name=$2 AND constraint_type='PRIMARY KEY'"#,
+    ).bind(target_schema).bind(target_table).fetch_one(postgres).await?;
+    let foreign_key_count: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM information_schema.table_constraints
+           WHERE constraint_schema=$1 AND table_name=$2 AND constraint_type='FOREIGN KEY'"#,
+    ).bind(target_schema).bind(target_table).fetch_one(postgres).await?;
+
+    let row_count_passed = source_count == target_rows;
+    record_import_validation(
+        postgres, migration_key, "row_count",
+        if row_count_passed { "passed" } else { "failed" },
+        Some(serde_json::json!(source_count)),
+        Some(serde_json::json!(target_rows)),
+        serde_json::json!({"check":"exact_table_row_count"}),
+    ).await?;
+    let primary_key_passed = primary_key_count == 1;
+    record_import_validation(
+        postgres, migration_key, "primary_key",
+        if primary_key_passed { "passed" } else { "failed" },
+        Some(serde_json::json!({"expected":"one primary key"})),
+        Some(serde_json::json!({"constraint_count":primary_key_count})),
+        serde_json::json!({"check":"target_primary_key_constraint_exists"}),
+    ).await?;
+    let foreign_key_passed = foreign_key_count as usize == expected_foreign_key_count;
+    record_import_validation(
+        postgres, migration_key, "foreign_key",
+        if foreign_key_passed { "passed" } else { "failed" },
+        Some(serde_json::json!({"expected_count":expected_foreign_key_count})),
+        Some(serde_json::json!({"actual_count":foreign_key_count})),
+        serde_json::json!({"check":"foreign_key_constraint_count_only","semantic_mapping_verified":false}),
+    ).await?;
+    // Value-level checksum verification must be performed by the target reader.
+    record_import_validation(
+        postgres, migration_key, "checksum", "inconclusive",
+        None, None,
+        serde_json::json!({"reason":"target value-level canonical checksum reader is not yet wired"}),
+    ).await?;
+    Ok(())
+}
+
 /// Capture the current SQLite schema inventory in PostgreSQL without modifying
 /// either SQLite source. Row counts are deliberately not collected at startup:
 /// large knowledge/telemetry tables must not delay service availability.
