@@ -481,3 +481,8 @@ With `CRAI_POSTGRES_KNOWLEDGE_WRITES=1`, the background refresh scheduler now cl
 ## Knowledge refresh lease heartbeat and stale-worker fencing
 
 The PostgreSQL scheduler now runs each refresh in a Tokio task while the scheduler loop renews its lease every 20 minutes with a one-hour extension. Renewal is conditional on source ID, worker identity, generation, enabled state, and an unexpired current lease. If renewal reports that the lease was lost, or renewal fails, the scheduler aborts the refresh task rather than allowing a stale worker to continue. Completion still requires the same owner/generation and an unexpired lease. This reduces accidental duplicate refresh execution during long-running acquisitions; it is not a transactional guarantee across external fetches or artifact writes, so refresh acquisition must remain idempotent.
+
+
+## Knowledge acquisition concurrency and retry safety
+
+PostgreSQL acquisition now serializes first-writer creation for each canonical URL with a transaction-scoped advisory lock. This closes the no-existing-row race where two concurrent acquisitions could both choose different source IDs. The metadata transaction resolves and returns the canonical persisted source ID, so the API response no longer reports a losing request's provisional ID. Source-version uniqueness on `(source_id, content_sha256)` continues to make repeated content acquisition idempotent, and the acquisition outbox event is emitted only when a new source version is inserted. Archive files are immutable and content-addressed; a metadata transaction failure can still leave an unreferenced archive file, which requires a separate reconciliation/garbage-collection process.

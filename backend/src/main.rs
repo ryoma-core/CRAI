@@ -3495,7 +3495,7 @@ async fn acquire_knowledge_source(
             acquired_at_unix: now,
             candidate_id: request.candidate_id.clone(),
         };
-        let (persisted_version_id, duplicate_content) =
+        let (persisted_source_id, persisted_version_id, duplicate_content) =
             crate::postgres::pg_commit_knowledge_acquisition(&postgres.knowledge, &commit)
                 .await.map_err(|error| {
                     let status = if error.contains("KNOWLEDGE_REQUEST_CONFLICT")
@@ -3505,7 +3505,7 @@ async fn acquire_knowledge_source(
                     (status, Json(json!({"error":"Knowledge metadata transaction failed","details":error})))
                 })?;
         return Ok(Json(json!({
-            "source_id":source_id,
+            "source_id":persisted_source_id,
             "source_version_id":persisted_version_id,
             "canonical_url":canonical_url,
             "sha256":archive.sha256,

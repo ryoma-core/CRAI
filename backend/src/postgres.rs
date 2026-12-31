@@ -1988,7 +1988,7 @@ pub struct PgKnowledgeAcquisitionCommit {
 pub async fn pg_commit_knowledge_acquisition(
     pool: &PgPool,
     c: &PgKnowledgeAcquisitionCommit,
-) -> Result<(String, bool), String> {
+) -> Result<(String, String, bool), String> {
     if c.source.id.trim().is_empty()
         || c.source.canonical_url.trim().is_empty()
         || c.version_id.trim().is_empty()
@@ -1998,6 +1998,12 @@ pub async fn pg_commit_knowledge_acquisition(
         return Err("Invalid Knowledge acquisition commit contract".into());
     }
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    // Serialize creation for a canonical URL even when no source row exists yet.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
+        .bind(&c.source.canonical_url)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
     let existing: Option<String> =
         sqlx::query_scalar("SELECT id FROM knowledge.sources WHERE canonical_url=$1 FOR UPDATE")
             .bind(&c.source.canonical_url)
@@ -2010,7 +2016,7 @@ pub async fn pg_commit_knowledge_acquisition(
    VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(canonical_url) DO UPDATE SET
    title=COALESCE(EXCLUDED.title,knowledge.sources.title),publisher=COALESCE(EXCLUDED.publisher,knowledge.sources.publisher),
    domain=COALESCE(EXCLUDED.domain,knowledge.sources.domain),document_type=COALESCE(EXCLUDED.document_type,knowledge.sources.document_type)
-   WHERE knowledge.sources.id=EXCLUDED.id"
+"
  ).bind(&source_id).bind(&c.source.canonical_url).bind(&c.source.title).bind(&c.source.publisher)
   .bind(&c.source.domain).bind(&c.source.document_type).bind(c.source.created_at_unix)
   .execute(&mut *tx).await.map_err(|e|e.to_string())?;
@@ -2057,7 +2063,7 @@ pub async fn pg_commit_knowledge_acquisition(
           .bind(event_id).bind(&source_id).bind(payload).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     }
     tx.commit().await.map_err(|e| e.to_string())?;
-    Ok((persisted_version, duplicate))
+    Ok((source_id, persisted_version, duplicate))
 }
 
 pub async fn pg_create_knowledge_source_version(
