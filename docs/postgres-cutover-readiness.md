@@ -463,3 +463,6 @@ When `CRAI_POSTGRES_KNOWLEDGE_WRITES=1`, create/list Knowledge Claim handlers no
 ## Knowledge extraction and structured artifact persistence
 
 When `CRAI_POSTGRES_KNOWLEDGE_WRITES=1`, extraction now loads source-version metadata from PostgreSQL and persists the extracted artifact plus its per-section term-frequency index in one PostgreSQL transaction. Structured-knowledge generation reads its source artifact from PostgreSQL, retains exact-quote evidence validation, then persists the structured artifact, its term index, and generated unverified claims in one transaction. Artifact content SHA-256 is recomputed and checked before persistence. Claim status remains `unverified`; exact quote matching is not independent validation. The acquisition archive bytes remain on the configured filesystem and are not copied into PostgreSQL. The legacy SQLite path remains the default when the flag is unset.
+
+
+The extraction handler's PostgreSQL branch also resolves source-version metadata from `knowledge.source_versions` before reading the validated archive path and commits the extracted artifact and term-frequency index atomically. Archive bytes remain filesystem-backed.
