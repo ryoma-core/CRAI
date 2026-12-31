@@ -1125,37 +1125,104 @@ pub async fn pg_create_agent_evidence_attestation(
 /// Recover stale PostgreSQL Agent runs without replaying checkpoints or actions.
 /// Each selected run, its dispatch fencing, and its recovery event are committed atomically.
 pub async fn pg_recover_stale_agent_runs(
- pool:&PgPool,project_id:&str,stale_before_unix:i64,now_unix:i64,limit:i64
-)->Result<u64,String>{
- if project_id.trim().is_empty()||stale_before_unix>now_unix||limit<=0{
-  return Err("Invalid Agent stale-recovery bounds".into());
- }
- let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
- let rows=sqlx::query(
-  "SELECT id FROM agent.agent_runs WHERE project_id=$1 AND status='running' AND updated_at_unix<=$2 AND cancel_requested_at_unix IS NULL ORDER BY updated_at_unix,id FOR UPDATE SKIP LOCKED LIMIT $3"
- ).bind(project_id).bind(stale_before_unix).bind(limit.clamp(1,500))
-  .fetch_all(&mut *tx).await.map_err(|e|e.to_string())?;
- use sqlx::Row;
- let mut recovered=0_u64;
- for row in rows{
-  let run_id:String=row.try_get("id").map_err(|e|e.to_string())?;
-  let updated=sqlx::query(
-   "UPDATE agent.agent_runs SET status='failed',error_text='Recovered stale execution; checkpoint replay requires explicit resume',updated_at_unix=$3,finished_at_unix=$3 WHERE id=$1 AND project_id=$2 AND status='running'"
-  ).bind(&run_id).bind(project_id).bind(now_unix).execute(&mut *tx).await.map_err(|e|e.to_string())?;
-  if updated.rows_affected()!=1{continue;}
-  sqlx::query(
-   "UPDATE agent.agent_task_dispatches SET status='expired',updated_at_unix=$3,lease_expires_at_unix=$3 WHERE agent_run_id=$1 AND project_id=$2 AND status IN ('claimed','running')"
-  ).bind(&run_id).bind(project_id).bind(now_unix).execute(&mut *tx).await.map_err(|e|e.to_string())?;
-  let payload=serde_json::json!({"run_id":run_id,"project_id":project_id,"recovered_at_unix":now_unix,"checkpoint_replay":false});
-  sqlx::query(
-   "INSERT INTO runtime.domain_outbox(event_id,domain,aggregate_type,aggregate_id,event_type,idempotency_key,source_revision,payload,occurred_at,available_at) VALUES($1,'agent','agent_run',$2,'agent.run.stale_recovered',$3,$4,$5,to_timestamp($4),to_timestamp($4)) ON CONFLICT(idempotency_key) DO NOTHING"
-  ).bind(uuid::Uuid::new_v4().to_string()).bind(&run_id)
-   .bind(format!("agent.run.stale_recovered:{run_id}:{now_unix}")).bind(now_unix).bind(payload)
-   .execute(&mut *tx).await.map_err(|e|e.to_string())?;
-  recovered+=1;
- }
- tx.commit().await.map_err(|e|e.to_string())?;
- Ok(recovered)
+    pool: &PgPool,
+    project_id: &str,
+    stale_before_unix: i64,
+    now_unix: i64,
+    limit: i64,
+) -> Result<u64, String> {
+    if project_id.trim().is_empty() || stale_before_unix > now_unix || limit <= 0 {
+        return Err("Invalid Agent stale-recovery bounds".into());
+    }
+    const MESSAGE: &str = "Agent Run exceeded the execution window and recovery grace. Completed action checkpoints were preserved. No action was automatically replayed.";
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let rows = sqlx::query(
+        "SELECT id,updated_at_unix FROM agent.agent_runs
+         WHERE project_id=$1 AND status='running' AND updated_at_unix<=$2
+           AND cancel_requested_at_unix IS NULL
+         ORDER BY updated_at_unix,id LIMIT $3 FOR UPDATE SKIP LOCKED"
+    )
+    .bind(project_id).bind(stale_before_unix).bind(limit.clamp(1,500))
+    .fetch_all(&mut *tx).await.map_err(|e| e.to_string())?;
+    use sqlx::Row;
+    let mut recovered = 0_u64;
+    for row in rows {
+        let run_id: String = row.try_get("id").map_err(|e| e.to_string())?;
+        let last_updated: i64 = row.try_get("updated_at_unix").map_err(|e| e.to_string())?;
+        let changed = sqlx::query(
+            "UPDATE agent.agent_runs SET status='failed',
+             error_text=CASE WHEN error_text IS NULL OR error_text='' THEN $3 ELSE error_text || E'\\n' || $3 END,
+             updated_at_unix=$4,finished_at_unix=COALESCE(finished_at_unix,$4)
+             WHERE id=$1 AND project_id=$2 AND status='running' AND updated_at_unix<=$5
+               AND cancel_requested_at_unix IS NULL"
+        )
+        .bind(&run_id).bind(project_id).bind(MESSAGE).bind(now_unix).bind(stale_before_unix)
+        .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+        if changed.rows_affected() != 1 { continue; }
+
+        let dispatches = sqlx::query(
+            "SELECT id,task_id,lease_epoch,attempt FROM agent.agent_task_dispatches
+             WHERE project_id=$1 AND agent_run_id=$2 AND status IN ('claimed','running')
+             FOR UPDATE"
+        )
+        .bind(project_id).bind(&run_id).fetch_all(&mut *tx)
+        .await.map_err(|e| e.to_string())?;
+        for dispatch in dispatches {
+            let dispatch_id: String = dispatch.try_get("id").map_err(|e| e.to_string())?;
+            let task_id: String = dispatch.try_get("task_id").map_err(|e| e.to_string())?;
+            let epoch: i64 = dispatch.try_get("lease_epoch").map_err(|e| e.to_string())?;
+            let attempt: i64 = dispatch.try_get("attempt").map_err(|e| e.to_string())?;
+            let retry_after = now_unix.saturating_add(30_i64.saturating_mul(1_i64 << (attempt.saturating_sub(1).clamp(0,5) as u32)).min(900));
+            sqlx::query(
+                "UPDATE agent.agent_task_dispatches
+                 SET status='failed',lease_epoch=lease_epoch+1,lease_expires_at_unix=$3,
+                     retry_after_unix=$4,updated_at_unix=$3
+                 WHERE id=$1 AND project_id=$2 AND status IN ('claimed','running')"
+            )
+            .bind(&dispatch_id).bind(project_id).bind(now_unix).bind(retry_after)
+            .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+            sqlx::query(
+                "UPDATE agent.project_tasks SET status='failed',updated_at=to_timestamp($3)
+                 WHERE id=$1 AND project_id=$2 AND status='in_progress'"
+            )
+            .bind(&task_id).bind(project_id).bind(now_unix)
+            .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+            let dispatch_payload = serde_json::json!({
+                "dispatch_id":dispatch_id,"run_id":run_id,"project_id":project_id,
+                "task_id":task_id,"previous_lease_epoch":epoch,
+                "lease_epoch":epoch.saturating_add(1),"retry_after_unix":retry_after,
+                "recovered_at_unix":now_unix
+            });
+            sqlx::query(
+                "INSERT INTO runtime.domain_outbox
+                 (event_id,domain,aggregate_type,aggregate_id,event_type,idempotency_key,source_revision,payload,occurred_at,available_at)
+                 VALUES($1,'agent','agent_dispatch',$2,'agent.dispatch.stale_failed',$3,$4,$5,to_timestamp($4),to_timestamp($4))
+                 ON CONFLICT(idempotency_key) DO NOTHING"
+            )
+            .bind(uuid::Uuid::new_v4().to_string()).bind(&dispatch_id)
+            .bind(format!("agent.dispatch.stale_failed:{dispatch_id}:{epoch}"))
+            .bind(now_unix).bind(dispatch_payload)
+            .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+        }
+        let payload = serde_json::json!({
+            "run_id":run_id,"project_id":project_id,"last_updated_at_unix":last_updated,
+            "recovered_at_unix":now_unix,"checkpoint_replay":false,
+            "completed_checkpoints_preserved":true
+        });
+        sqlx::query(
+            "INSERT INTO runtime.domain_outbox
+             (event_id,domain,aggregate_type,aggregate_id,event_type,idempotency_key,source_revision,payload,occurred_at,available_at)
+             VALUES($1,'agent','agent_run',$2,'agent.run.stale_recovered',$3,$4,$5,to_timestamp($4),to_timestamp($4))
+             ON CONFLICT(idempotency_key) DO NOTHING"
+        )
+        .bind(uuid::Uuid::new_v4().to_string()).bind(&run_id)
+        .bind(format!("agent.run.stale_recovered:{run_id}"))
+        .bind(now_unix).bind(payload)
+        .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+        recovered += 1;
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(recovered)
 }
 
 pub async fn pg_request_agent_run_cancel(
