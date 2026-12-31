@@ -242,3 +242,18 @@ not import existing Agent data. Do not enable PostgreSQL as the Agent source of
 truth until all dependent tables, task-role state, dispatch leases, patch/job
 links, recovery paths, and parity/rollback gates have been migrated and
 verified.
+
+
+## Agent DAG dispatch and task-role repository (migration 0023)
+
+Migration 0023 adds the Agent-owned task projection, dispatch lease rows, and
+task-scoped role states. The fenced role-state repository operation validates
+project/task/run/dispatch identity and lease owner, epoch, status, and expiry,
+then persists both run-level and task-level role state in one transaction.
+Stale or reassigned workers are rejected.
+
+This does not yet port DAG scheduling, shared Agent Workspace updates, inter-role
+messages, evidence attestations, dispatch claim/reclaim/retry, or repair/job
+links. The SQLite Agent writer remains authoritative for those workflows and
+for the current HTTP/worker call paths. Migration 0023 is schema/repository
+foundation only; it does not copy existing rows.

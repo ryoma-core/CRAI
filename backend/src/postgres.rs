@@ -119,9 +119,9 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    if migration_version < 22 {
+    if migration_version < 23 {
         return Err(format!(
-            "PostgreSQL migration version {migration_version} is below required version 22"
+            "PostgreSQL migration version {migration_version} is below required version 23"
         )
         .into());
     }
@@ -590,6 +590,81 @@ pub async fn pg_release_runtime_admission_lease(
 /// PostgreSQL User-domain repository primitives. These remain opt-in until
 /// call sites are migrated and data parity is verified.
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Task-scoped fenced role-state update. The dispatch lease check, run-level
+/// role state and task-level role state are committed atomically.
+pub async fn pg_save_fenced_agent_task_role_state(
+    pool: &PgPool,
+    state: &PgAgentRoleState,
+    task_id: &str,
+    dispatch_id: &str,
+    lease_owner: &str,
+    lease_epoch: i64,
+) -> Result<bool, String> {
+    if task_id.trim().is_empty() || dispatch_id.trim().is_empty()
+        || lease_owner.trim().is_empty() || lease_epoch < 1 {
+        return Err("Incomplete Agent dispatch fence identity".into());
+    }
+    if !matches!(state.role.as_str(), "Architect" | "Developer" | "Reviewer" | "Tester") {
+        return Err("Unsupported Agent role".into());
+    }
+    if !matches!(state.status.as_str(), "running" | "completed" | "warning" | "failed") {
+        return Err("Unsupported Agent role state".into());
+    }
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let guarded = sqlx::query(
+        "UPDATE agent.agent_task_dispatches SET updated_at_unix=updated_at_unix
+         WHERE id=$1 AND project_id=$2 AND task_id=$3 AND agent_run_id=$4
+           AND status='running' AND lease_owner=$5 AND lease_epoch=$6
+           AND lease_expires_at_unix>$7"
+    ).bind(dispatch_id).bind(&state.project_id).bind(task_id).bind(&state.run_id)
+     .bind(lease_owner).bind(lease_epoch).bind(state.updated_at_unix)
+     .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    if guarded.rows_affected() != 1 {
+        return Err("Dispatch lease expired or reassigned; stale Agent role update rejected".into());
+    }
+    let task_valid: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent.project_tasks WHERE id=$1 AND project_id=$2)"
+    ).bind(task_id).bind(&state.project_id).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+    if !task_valid {
+        return Err("Agent task does not belong to the requested project".into());
+    }
+    let run_state = sqlx::query(
+        r#"INSERT INTO agent.agent_run_role_states
+           (run_id,project_id,role,stage,cycle,status,output_json,revision,started_at_unix,updated_at_unix)
+           SELECT $1,$2,$3,$4,$5,$6,$7,1,$8,$9
+           WHERE EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$1 AND project_id=$2)
+           ON CONFLICT(run_id,role,stage,cycle) DO UPDATE SET
+             status=EXCLUDED.status,output_json=EXCLUDED.output_json,
+             revision=agent.agent_run_role_states.revision+1,
+             updated_at_unix=EXCLUDED.updated_at_unix
+           WHERE agent.agent_run_role_states.project_id=EXCLUDED.project_id"#
+    ).bind(&state.run_id).bind(&state.project_id).bind(&state.role).bind(&state.stage)
+     .bind(state.cycle).bind(&state.status).bind(&state.output_json)
+     .bind(state.started_at_unix).bind(state.updated_at_unix)
+     .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    if run_state.rows_affected()!=1 {
+        return Err("Agent run/project identity mismatch while saving role state".into());
+    }
+    let task_state = sqlx::query(
+        r#"INSERT INTO agent.agent_task_role_states
+           (run_id,project_id,task_id,role,stage,cycle,status,output_json,revision,started_at_unix,updated_at_unix)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,1,$9,$10)
+           ON CONFLICT(run_id,task_id,role,stage,cycle) DO UPDATE SET
+             status=EXCLUDED.status,output_json=EXCLUDED.output_json,
+             revision=agent.agent_task_role_states.revision+1,
+             updated_at_unix=EXCLUDED.updated_at_unix
+           WHERE agent.agent_task_role_states.project_id=EXCLUDED.project_id"#
+    ).bind(&state.run_id).bind(&state.project_id).bind(task_id).bind(&state.role)
+     .bind(&state.stage).bind(state.cycle).bind(&state.status).bind(&state.output_json)
+     .bind(state.started_at_unix).bind(state.updated_at_unix)
+     .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    if task_state.rows_affected()!=1 {
+        return Err("Agent task role-state ownership conflict".into());
+    }
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 /// Durable Agent execution identity and lifecycle state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PgAgentRun {
