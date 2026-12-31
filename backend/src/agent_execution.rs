@@ -3339,9 +3339,18 @@ async fn set_execution_stage_fenced(
 
 async fn execution_stage_budget_remaining(
     pool: sqlx::SqlitePool,
+    postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
     run_id: String,
 ) -> Result<Option<i64>, String> {
+    let postgres_agent_writes = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    if postgres_agent_writes {
+        let pools = postgres.ok_or_else(|| "CRAI_POSTGRES_AGENT_WRITES is enabled but PostgreSQL pools are unavailable".to_owned())?;
+        return crate::postgres::pg_agent_execution_stage_budget_remaining(
+            &pools.agent,&project_id,&run_id,MAX_AGENT_RUN_DURATION_SECONDS,now_unix()
+        ).await;
+    }
     let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
     let deadline: Option<i64> = sqlx::query_scalar(
         "SELECT MIN(s.deadline_at_unix,r.started_at_unix+?)
@@ -3360,10 +3369,11 @@ async fn execution_stage_budget_remaining(
 
 async fn require_execution_stage_budget(
     pool: sqlx::SqlitePool,
+    postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
     run_id: String,
 ) -> Result<(), String> {
-    match execution_stage_budget_remaining(pool, project_id, run_id).await? {
+    match execution_stage_budget_remaining(pool, postgres, project_id, run_id).await? {
         Some(remaining) if remaining > 0 => Ok(()),
         Some(_) => Err("Agent Run execution stage budget exhausted".into()),
         None => Err("Agent Run execution state is missing".into()),
@@ -7311,6 +7321,7 @@ async fn run_tool_followup_inner(
     .await?;
     let remaining = execution_stage_budget_remaining(
         state.agent_db.clone(),
+        state.postgres.as_ref(),
         project_id.to_owned(),
         run_id.to_owned(),
     )
@@ -14649,7 +14660,7 @@ async fn execute_resumable_round(request: ExecuteResumableRoundRequest<'_>) -> R
         if agent_run_cancel_requested(&state.agent_db, &project_id, &run_id).await? {
             return Err("Agent Run cancellation requested by user".into());
         }
-        require_execution_stage_budget(state.agent_db.clone(), project_id.clone(), run_id.clone())
+        require_execution_stage_budget(state.agent_db.clone(), state.postgres.as_ref(), project_id.clone(), run_id.clone())
             .await?;
         let global_index = offset + index;
         for previous in results
@@ -14703,7 +14714,7 @@ async fn execute_resumable_round(request: ExecuteResumableRoundRequest<'_>) -> R
         )
         .await?;
     }
-    require_execution_stage_budget(state.agent_db.clone(), project_id.clone(), run_id.clone())
+    require_execution_stage_budget(state.agent_db.clone(), state.postgres.as_ref(), project_id.clone(), run_id.clone())
         .await?;
     update_agent_round_progress_queued(
         &state.agent_writer,

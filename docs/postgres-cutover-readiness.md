@@ -640,3 +640,8 @@ Added `pg_set_agent_execution_stage` and routed the stage-transition helper thro
 ## Execution-state stage update fail-closed correction
 
 The PostgreSQL stage transition no longer synthesizes a missing execution-state row with an empty plan document. A PostgreSQL Agent run must already have its initial execution state from the atomic Run creation transaction; if that invariant is violated, the stage update now fails rather than creating a structurally incomplete state record. This keeps resume and stage transitions fail-closed and makes missing initialization visible for recovery instead of silently fabricating a placeholder plan.
+
+
+## Agent execution-budget read routing
+
+Added `pg_agent_execution_stage_budget_remaining`, which calculates the effective deadline from the persisted PostgreSQL execution-state deadline and the Agent Run global duration cap. The execution-budget helpers now select this read path whenever `CRAI_POSTGRES_AGENT_WRITES=1`; action-round execution and model-follow-up budget checks pass the PostgreSQL pools through. With the flag disabled, the existing SQLite query remains in use. This closes a split-authority hazard where stage transitions/checkpoints could be written to PostgreSQL while subsequent budget enforcement still consulted stale SQLite state. Agent cancellation probes and resume checkpoint discovery remain separate read paths and are not claimed as migrated here.

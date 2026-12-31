@@ -3468,6 +3468,24 @@ pub async fn pg_save_agent_execution_state(
 /// Atomically append an action checkpoint and advance its run/round projection.
 /// Advance a persisted Agent round after the action loop has completed.
 /// Set an Agent execution stage while fencing task-scoped runs against their lease.
+/// Return the remaining Agent execution deadline using PostgreSQL as the selected authority.
+pub async fn pg_agent_execution_stage_budget_remaining(
+    pool: &PgPool,
+    project_id: &str,
+    run_id: &str,
+    max_run_seconds: i64,
+    now_unix: i64,
+) -> Result<Option<i64>, String> {
+    let deadline: Option<i64> = sqlx::query_scalar(
+        r#"SELECT LEAST(s.deadline_at_unix,r.started_at_unix+$3)
+           FROM agent.agent_run_execution_state s
+           JOIN agent.agent_runs r ON r.id=s.run_id AND r.project_id=s.project_id
+           WHERE s.run_id=$1 AND s.project_id=$2"#
+    ).bind(run_id).bind(project_id).bind(max_run_seconds)
+     .fetch_optional(pool).await.map_err(|e|e.to_string())?;
+    Ok(deadline.map(|value|value.saturating_sub(now_unix)))
+}
+
 pub async fn pg_set_agent_execution_stage(
     pool: &PgPool,
     project_id: &str,
