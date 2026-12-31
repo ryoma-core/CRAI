@@ -1589,6 +1589,50 @@ impl WorkspaceManager {
         self.delete_workspace(workspace_id).await
     }
 
+    /// Idempotently project a durable Knowledge source version into Elasticsearch.
+    /// The persisted version ID is the deterministic document ID, making retries safe.
+    pub async fn project_knowledge_source(
+        &self,
+        source_id: &str,
+        source_version_id: &str,
+        payload: &Value,
+    ) -> Result<String, String> {
+        if !self.is_enabled() {
+            return Err("Elasticsearch is disabled; Knowledge projection cannot be acknowledged".into());
+        }
+        if source_id.trim().is_empty() || source_version_id.trim().is_empty()
+            || !source_version_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err("Knowledge projection requires valid source and version IDs".into());
+        }
+        let index = self.index_name(WorkspaceIndex::Documents);
+        let url = self.url(&format!("{index}/_doc/{source_version_id}?refresh=wait_for"))?;
+        let document = json!({
+            "record_kind": "knowledge_source_version",
+            "source_id": source_id,
+            "source_version_id": source_version_id,
+            "title": payload.get("title").and_then(Value::as_str).unwrap_or(""),
+            "content": payload.get("canonical_url").and_then(Value::as_str).unwrap_or(""),
+            "metadata": payload,
+            "projection_version": 1
+        });
+        let response = self.authenticated(self.client.put(&url))
+            .json(&document)
+            .send().await
+            .map_err(|error| format!("Knowledge Elasticsearch projection request failed: {error}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = read_response_prefix_limited(response, MAX_ERROR_RESPONSE_BYTES).await;
+            return Err(format!("Knowledge Elasticsearch projection failed: HTTP {status}: {body}"));
+        }
+        let response = read_json_response_limited(response, MAX_ERROR_RESPONSE_BYTES, "Knowledge projection").await?;
+        let result = response.get("result").and_then(Value::as_str).unwrap_or("");
+        if !matches!(result, "created" | "updated" | "noop") {
+            return Err(format!("Knowledge Elasticsearch projection returned unexpected result: {result}"));
+        }
+        Ok(format!("{index}/{source_version_id}"))
+    }
+
     pub async fn index_for_execution(
         &self,
         kind: WorkspaceIndex,
