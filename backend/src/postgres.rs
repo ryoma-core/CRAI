@@ -107,17 +107,31 @@ pub async fn connect_and_migrate_from_env(
 
 /// Verify the migrated PostgreSQL foundation before opening domain pools.
 /// This is a fail-closed startup contract check, not a SQLite cutover check.
-async fn verify_postgres_foundation(pool: &PgPool, migration_version: i64) -> Result<(), Box<dyn std::error::Error>> {
+async fn verify_postgres_foundation(
+    pool: &PgPool,
+    migration_version: i64,
+) -> Result<(), Box<dyn std::error::Error>> {
     const REQUIRED_SCHEMAS: [&str; 6] = [
-        "user_domain", "agent", "runtime", "evidence", "knowledge", "telemetry",
+        "user_domain",
+        "agent",
+        "runtime",
+        "evidence",
+        "knowledge",
+        "telemetry",
     ];
     if migration_version < 14 {
-        return Err(format!("PostgreSQL migration version {migration_version} is below required version 14").into());
+        return Err(format!(
+            "PostgreSQL migration version {migration_version} is below required version 14"
+        )
+        .into());
     }
     for schema in REQUIRED_SCHEMAS {
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.schemata WHERE schema_name=$1)",
-        ).bind(schema).fetch_one(pool).await?;
+        )
+        .bind(schema)
+        .fetch_one(pool)
+        .await?;
         if !exists {
             return Err(format!("required PostgreSQL schema is missing: {schema}").into());
         }
@@ -132,12 +146,16 @@ async fn verify_postgres_foundation(pool: &PgPool, migration_version: i64) -> Re
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=$1 AND table_name=$2)",
         ).bind(schema).bind(table).fetch_one(pool).await?;
         if !exists {
-            return Err(format!("required PostgreSQL migration table is missing: {schema}.{table}").into());
+            return Err(format!(
+                "required PostgreSQL migration table is missing: {schema}.{table}"
+            )
+            .into());
         }
     }
-    let pending: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*)::BIGINT FROM _sqlx_migrations WHERE success=false",
-    ).fetch_one(pool).await?;
+    let pending: i64 =
+        sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM _sqlx_migrations WHERE success=false")
+            .fetch_one(pool)
+            .await?;
     if pending != 0 {
         return Err(format!("PostgreSQL has {pending} failed SQLx migration records").into());
     }
