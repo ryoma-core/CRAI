@@ -3393,140 +3393,17 @@ async fn list_knowledge_refresh_schedules(
     Ok(Json(json!({ "schedules": schedules })))
 }
 
-fn spawn_knowledge_refresh_scheduler(state: Arc<AppState>) {
-    tokio::spawn(async move {
-        // Let Backend, Elasticsearch, and the model runtime finish their
-        // startup work before a due schedule can launch a memory/disk-heavy
-        // Knowledge refresh. Scheduled refresh remains enabled; only its
-        // first poll is deferred by the normal one-minute cadence.
-        let first_tick = tokio::time::Instant::now() + Duration::from_secs(60);
-        let mut ticker = tokio::time::interval_at(first_tick, Duration::from_secs(60));
+fn spawn_knowledge_refresh_scheduler(state:Arc<AppState>){tokio::spawn(async move{
+ let worker=format!("crai-knowledge-refresh-{}",Uuid::new_v4());let first=tokio::time::Instant::now()+Duration::from_secs(60);let mut ticker=tokio::time::interval_at(first,Duration::from_secs(60));
+ loop{ticker.tick().await;let pg=std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+ if pg{let Some(pools)=state.postgres.as_ref()else{eprintln!("Knowledge refresh: PostgreSQL pool unavailable");continue;};let now=match unix_timestamp(){Ok(v)=>v,Err(e)=>{eprintln!("Knowledge refresh clock failed: {e}");continue;}};let claims=crate::postgres::pg_claim_due_knowledge_refresh_sources(&pools.knowledge,&worker,now,1,3600).await;let (source,_interval,_failures,generation)=match claims{Ok(mut v)if !v.is_empty()=>v.remove(0),Ok(_)=>continue,Err(e)=>{eprintln!("Knowledge refresh claim failed: {e}");continue;}};loop{let wait=state.disk_io_pressure.background_backoff().await;if wait.is_zero(){break;}tokio::time::sleep(wait).await;}let result=refresh_knowledge_source(State(state.clone()),axum::extract::Path(source.clone())).await;let failure=match result{Ok(_)=>None,Err((status,body))=>Some(format!("HTTP {}: {}",status.as_u16(),body.0.get("details").and_then(Value::as_str).or_else(||body.0.get("error").and_then(Value::as_str)).unwrap_or("scheduled refresh failed")))};let finish=match unix_timestamp(){Ok(v)=>v,Err(e)=>{eprintln!("Knowledge refresh finish clock failed: {e}");continue;}};match crate::postgres::pg_finish_knowledge_refresh_lease(&pools.knowledge,&source,&worker,generation,finish,failure.as_deref()).await{Ok(true)=>{},Ok(false)=>eprintln!("Stale Knowledge refresh lease rejected for {source} generation {generation}"),Err(e)=>eprintln!("Knowledge refresh lease completion failed for {source}: {e}")};if let Some(e)=failure{eprintln!("Scheduled Knowledge refresh failed for {source}: {e}");}continue;}
+ let due=sqlx::query("SELECT source_id,interval_seconds FROM knowledge_refresh_schedules WHERE enabled=1 AND next_refresh_at_unix<=CAST(strftime('%s','now') AS INTEGER) ORDER BY next_refresh_at_unix LIMIT 10").fetch_all(&state.agent_db).await;let Ok(rows)=due else{eprintln!("Knowledge refresh SQLite due query failed");continue;};for row in rows{let source:String=sqlx::Row::get(&row,"source_id");let interval:i64=sqlx::Row::get(&row,"interval_seconds");let claim=state.agent_writer.execute("knowledge.claim_refresh_schedule",vec![sqlite_writer::WriteStatement::new("UPDATE knowledge_refresh_schedules SET next_refresh_at_unix=CAST(strftime('%s','now') AS INTEGER)+900,updated_at_unix=CAST(strftime('%s','now') AS INTEGER) WHERE source_id=? AND enabled=1 AND next_refresh_at_unix<=CAST(strftime('%s','now') AS INTEGER)",vec![sqlite_writer::SqliteValue::Text(source.clone())])]).await;if !matches!(claim,Ok(r)if r.rows_affected==1){continue;}loop{let wait=state.disk_io_pressure.background_backoff().await;if wait.is_zero(){break;}tokio::time::sleep(wait).await;}let result=refresh_knowledge_source(State(state.clone()),axum::extract::Path(source.clone())).await;match result{Ok(_)=>{let _=state.agent_writer.execute("knowledge.complete_refresh_schedule",vec![sqlite_writer::WriteStatement::new("UPDATE knowledge_refresh_schedules SET last_refresh_at_unix=CAST(strftime('%s','now') AS INTEGER),next_refresh_at_unix=CAST(strftime('%s','now') AS INTEGER)+?,last_error=NULL,failure_count=0,updated_at_unix=CAST(strftime('%s','now') AS INTEGER) WHERE source_id=?",vec![sqlite_writer::SqliteValue::Integer(interval),sqlite_writer::SqliteValue::Text(source.clone())])]).await;},Err((status,body))=>{let detail=body.0.get("details").and_then(Value::as_str).or_else(||body.0.get("error").and_then(Value::as_str)).unwrap_or("scheduled refresh failed");let _=state.agent_writer.execute("knowledge.fail_refresh_schedule",vec![sqlite_writer::WriteStatement::new("UPDATE knowledge_refresh_schedules SET last_error=?,failure_count=MIN(failure_count+1,16),next_refresh_at_unix=CAST(strftime('%s','now') AS INTEGER)+MIN(21600,300*(1 << MIN(failure_count,7))),updated_at_unix=CAST(strftime('%s','now') AS INTEGER) WHERE source_id=?",vec![sqlite_writer::SqliteValue::Text(format!("HTTP {}: {}",status.as_u16(),detail)),sqlite_writer::SqliteValue::Text(source.clone())])]).await;eprintln!("Scheduled Knowledge refresh failed for {source}: {detail}");}}}}
+ });}
 
-        loop {
-            ticker.tick().await;
-
-            let due = sqlx::query(
-                "SELECT source_id, interval_seconds FROM knowledge_refresh_schedules
-                 WHERE enabled = 1 AND next_refresh_at_unix <= CAST(strftime('%s','now') AS INTEGER)
-                 ORDER BY next_refresh_at_unix LIMIT 10",
-            )
-            .fetch_all(&state.agent_db)
-            .await;
-
-            let Ok(rows) = due else {
-                eprintln!("Knowledge refresh scheduler: due schedule query failed");
-                continue;
-            };
-
-            for row in rows {
-                let source_id: String = sqlx::Row::get(&row, "source_id");
-                let interval_seconds: i64 = sqlx::Row::get(&row, "interval_seconds");
-
-                let claimed = state.agent_writer.execute(
-                    "knowledge.claim_refresh_schedule",
-                    vec![sqlite_writer::WriteStatement::new(
-                        "UPDATE knowledge_refresh_schedules SET next_refresh_at_unix=CAST(strftime('%s','now') AS INTEGER)+900, updated_at_unix=CAST(strftime('%s','now') AS INTEGER) WHERE source_id=? AND enabled=1 AND next_refresh_at_unix<=CAST(strftime('%s','now') AS INTEGER)",
-                        vec![sqlite_writer::SqliteValue::Text(source_id.clone())],
-                    )],
-                ).await;
-
-                if !matches!(claimed, Ok(result) if result.rows_affected == 1) {
-                    continue;
-                }
-
-                loop {
-                    let backoff = state.disk_io_pressure.background_backoff().await;
-                    if backoff.is_zero() {
-                        break;
-                    }
-                    eprintln!(
-                        "Scheduled Knowledge refresh deferred for {backoff:?} due to disk I/O pressure."
-                    );
-                    tokio::time::sleep(backoff).await;
-                }
-
-                let refresh = refresh_knowledge_source(
-                    State(state.clone()),
-                    axum::extract::Path(source_id.clone()),
-                )
-                .await;
-
-                match refresh {
-                    Ok(_) => {
-                        let _ = state.agent_writer.execute(
-                            "knowledge.complete_refresh_schedule",
-                            vec![sqlite_writer::WriteStatement::new(
-                                "UPDATE knowledge_refresh_schedules SET last_refresh_at_unix=CAST(strftime('%s','now') AS INTEGER), next_refresh_at_unix=CAST(strftime('%s','now') AS INTEGER)+?, last_error=NULL, failure_count=0, updated_at_unix=CAST(strftime('%s','now') AS INTEGER) WHERE source_id=?",
-                                vec![
-                                    sqlite_writer::SqliteValue::Integer(interval_seconds),
-                                    sqlite_writer::SqliteValue::Text(source_id.clone()),
-                                ],
-                            )],
-                        ).await;
-                    }
-                    Err((status, body)) => {
-                        let details = body
-                            .0
-                            .get("details")
-                            .and_then(Value::as_str)
-                            .or_else(|| body.0.get("error").and_then(Value::as_str))
-                            .unwrap_or("scheduled refresh failed");
-
-                        let _ = state.agent_writer.execute(
-                            "knowledge.fail_refresh_schedule",
-                            vec![sqlite_writer::WriteStatement::new(
-                                "UPDATE knowledge_refresh_schedules SET last_error=?, failure_count=MIN(failure_count+1,16), next_refresh_at_unix=CAST(strftime('%s','now') AS INTEGER)+MIN(21600,300*(1 << MIN(failure_count,7))), updated_at_unix=CAST(strftime('%s','now') AS INTEGER) WHERE source_id=?",
-                                vec![
-                                    sqlite_writer::SqliteValue::Text(format!("HTTP {}: {}", status.as_u16(), details)),
-                                    sqlite_writer::SqliteValue::Text(source_id.clone()),
-                                ],
-                            )],
-                        ).await;
-
-                        eprintln!("Scheduled Knowledge refresh failed for {source_id}: {details}");
-                    }
-                }
-            }
-        }
-    });
-}
-
-async fn refresh_knowledge_source(
-    State(state): State<Arc<AppState>>,
-    axum::extract::Path(source_id): axum::extract::Path<String>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    let row = sqlx::query(
-        "SELECT canonical_url, title, publisher, document_type
-         FROM knowledge_sources WHERE id = ?",
-    )
-    .bind(&source_id)
-    .fetch_optional(&state.agent_db)
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Source lookup failed", "details": error.to_string() })),
-        )
-    })?
-    .ok_or_else(|| {
-        (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "Knowledge source was not found" })),
-        )
-    })?;
-    let request = KnowledgeSourceAcquireRequest {
-        url: sqlx::Row::get(&row, "canonical_url"),
-        title: sqlx::Row::get(&row, "title"),
-        publisher: sqlx::Row::get(&row, "publisher"),
-        document_type: sqlx::Row::get(&row, "document_type"),
-        version_label: None,
-        published_at: None,
-        updated_at: None,
-        research_request_id: None,
-        candidate_id: None,
-    };
-    acquire_knowledge_source(State(state), Json(request)).await
+async fn refresh_knowledge_source(State(state):State<Arc<AppState>>,axum::extract::Path(source_id):axum::extract::Path<String>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+ agent_control::require_system_permission(&state,"knowledge.acquire").await?;let pg=std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+ let row=if pg{let pool=&state.postgres.as_ref().ok_or_else(||(StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))))?.knowledge;sqlx::query("SELECT canonical_url,title,publisher,document_type FROM knowledge.sources WHERE id=$1").bind(&source_id).fetch_optional(pool).await}else{sqlx::query("SELECT canonical_url,title,publisher,document_type FROM knowledge_sources WHERE id=?").bind(&source_id).fetch_optional(&state.agent_db).await}.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Source lookup failed","details":e.to_string()}))))?.ok_or_else(||(StatusCode::NOT_FOUND,Json(json!({"error":"Knowledge source was not found"}))))?;
+ let request=KnowledgeSourceAcquireRequest{url:sqlx::Row::get(&row,"canonical_url"),title:sqlx::Row::get(&row,"title"),publisher:sqlx::Row::get(&row,"publisher"),document_type:sqlx::Row::get(&row,"document_type"),version_label:None,published_at:None,updated_at:None,research_request_id:None,candidate_id:None};acquire_knowledge_source(State(state),Json(request)).await
 }
 
 async fn acquire_knowledge_source(

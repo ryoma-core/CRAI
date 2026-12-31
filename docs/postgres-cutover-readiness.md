@@ -471,3 +471,8 @@ The extraction handler's PostgreSQL branch also resolves source-version metadata
 ## Knowledge refresh lease foundation
 
 Migration `0033_knowledge_refresh_leases.sql` adds owner, expiry, and monotonically increasing lease generation to refresh schedules. `pg_claim_due_knowledge_refresh_sources` claims due schedules atomically with `FOR UPDATE SKIP LOCKED`; `pg_finish_knowledge_refresh_lease` accepts completion/failure only from the exact, still-unexpired lease generation and applies bounded retry backoff. This is repository/schema groundwork only: the HTTP schedule handlers and background scheduler still need to be switched to these fenced operations before PostgreSQL refresh execution is considered integrated.
+
+
+## PostgreSQL Knowledge refresh scheduler integration
+
+With `CRAI_POSTGRES_KNOWLEDGE_WRITES=1`, the background refresh scheduler now claims one due schedule at a time through the PostgreSQL fenced-lease repository, waits for disk-pressure backoff, runs the refresh against `knowledge.sources`, and finishes the exact lease generation. A stale/expired lease cannot update schedule completion. The worker uses a one-hour lease and processes one item per polling iteration so claimed work is not queued behind other claims. Schedule create/list/delete HTTP handlers remain a separate follow-up and must be routed to PostgreSQL before this path is considered fully operational from the UI/API.
