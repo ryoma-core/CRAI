@@ -1328,8 +1328,25 @@ pub(crate) async fn persist_agent_role_state_in_writer_transaction(
 
 async fn persist_agent_role_state_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
+    postgres: Option<&crate::postgres::PostgresPools>,
     command: PersistAgentRoleStateCommand,
 ) -> Result<(), String> {
+    let postgres_agent_writes = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    if postgres_agent_writes {
+        let pools=postgres.ok_or_else(||"CRAI_POSTGRES_AGENT_WRITES is enabled but PostgreSQL pools are unavailable".to_owned())?;
+        let task_id=command.task_id.clone().or_else(||command.output.get("task_id").and_then(Value::as_str).map(str::to_owned));
+        if task_id.is_some() { return Err("Task-scoped role state requires the fenced PostgreSQL role writer".into()); }
+        let now=now_unix();
+        let state=crate::postgres::PgAgentRoleState{
+            run_id:command.run_id,project_id:command.project_id,role:command.role,
+            stage:command.stage,cycle:command.cycle as i64,status:command.status,
+            output_json:command.output,started_at_unix:now,updated_at_unix:now
+        };
+        let saved=crate::postgres::pg_save_agent_role_state(&pools.agent,&state).await.map_err(|e|e.to_string())?;
+        if !saved { return Err("Agent Run/project identity mismatch while saving PostgreSQL role state".into()); }
+        return Ok(());
+    }
     let task = crate::workspace::workspace_writer_task("agent.role_state.persist");
     let ticket = writer
         .submit_persist_agent_role_state_task(&task, command)
@@ -2754,6 +2771,7 @@ struct FencedAgentRoleStateRequest {
 
 async fn persist_agent_role_state_fenced_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
+    postgres: Option<&crate::postgres::PostgresPools>,
     request: FencedAgentRoleStateRequest,
 ) -> Result<(), String> {
     let FencedAgentRoleStateRequest {
@@ -2786,6 +2804,7 @@ async fn persist_agent_role_state_fenced_queued(
         }
         return persist_agent_role_state_queued(
             writer,
+            postgres,
             PersistAgentRoleStateCommand {
                 project_id,
                 run_id,
@@ -2815,6 +2834,20 @@ async fn persist_agent_role_state_fenced_queued(
         .and_then(Value::as_i64)
         .filter(|epoch| *epoch >= 1)
         .ok_or_else(|| "Role checkpoint has no positive lease epoch".to_string())?;
+    let now=now_unix();
+    let persisted_stage=format!("task:{task_id}:{stage}");
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        let pools=postgres.ok_or_else(||"CRAI_POSTGRES_AGENT_WRITES is enabled but PostgreSQL pools are unavailable".to_owned())?;
+        let state=crate::postgres::PgAgentRoleState{
+            run_id,project_id,role:role.as_str().to_owned(),stage:persisted_stage,
+            cycle:cycle as i64,status,output_json:output,started_at_unix:now,updated_at_unix:now
+        };
+        let saved=crate::postgres::pg_save_fenced_agent_task_role_state(
+            &pools.agent,&state,&task_id,&dispatch_id,&lease_owner,lease_epoch
+        ).await?;
+        if !saved { return Err("PostgreSQL fenced Agent role state was not persisted".into()); }
+        return Ok(());
+    }
     let command = PersistAgentRoleStateCommand {
         project_id,
         run_id,
@@ -6406,6 +6439,7 @@ async fn run_tool_followup(
         };
         if let Err(persist_error) = persist_agent_role_state_fenced_queued(
             &state.agent_writer,
+            state.postgres.as_ref(),
             FencedAgentRoleStateRequest {
                 project_id: project_id.clone(),
                 run_id: run_id.clone(),
@@ -7294,6 +7328,7 @@ async fn run_tool_followup_inner(
     // dispatch before network I/O so a restart can identify in-flight role work.
     persist_agent_role_state_fenced_queued(
         &state.agent_writer,
+        state.postgres.as_ref(),
         FencedAgentRoleStateRequest {
             project_id: project_id.to_owned(),
             run_id: run_id.to_owned(),
@@ -7730,6 +7765,7 @@ async fn run_tool_followup_inner(
     budget["runtime_identity"] = runtime_identity.clone();
     persist_agent_role_state_fenced_queued(
         &state.agent_writer,
+        state.postgres.as_ref(),
         FencedAgentRoleStateRequest {
             project_id: project_id.to_owned(),
             run_id: run_id.to_owned(),
@@ -7778,6 +7814,7 @@ async fn run_tool_followup_inner(
         let error="Reviewer/Tester runtime model identity could not be verified; refusing to count this pass as an independent review".to_string();
         persist_agent_role_state_fenced_queued(
             &state.agent_writer,
+            state.postgres.as_ref(),
             FencedAgentRoleStateRequest {
                 project_id: project_id.to_owned(),
                 run_id: run_id.to_owned(),
@@ -8068,6 +8105,7 @@ async fn run_tool_followup_inner(
     };
     persist_agent_role_state_fenced_queued(
         &state.agent_writer,
+        state.postgres.as_ref(),
         FencedAgentRoleStateRequest {
             project_id: project_id.to_owned(),
             run_id: run_id.to_owned(),
@@ -9854,6 +9892,7 @@ async fn run_additional_action_cycles(
             Err(error) => {
                 persist_agent_role_state_queued(
                     &state.agent_writer,
+                    state.postgres.as_ref(),
                     PersistAgentRoleStateCommand {
                         project_id: project_id.clone(),
                         run_id: run_id.clone(),
@@ -9889,6 +9928,7 @@ async fn run_additional_action_cycles(
             Err(error) => {
                 persist_agent_role_state_queued(
                     &state.agent_writer,
+                    state.postgres.as_ref(),
                     PersistAgentRoleStateCommand {
                         project_id: project_id.clone(),
                         run_id: run_id.clone(),
@@ -12810,6 +12850,7 @@ pub async fn process_chat_response(
     }
     persist_agent_role_state_queued(
         &state.agent_writer,
+        state.postgres.as_ref(),
         PersistAgentRoleStateCommand {
             project_id: project_id.clone(),
             run_id: run_id.clone(),
