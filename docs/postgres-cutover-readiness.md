@@ -695,3 +695,8 @@ The structured-knowledge endpoint now reads its extracted-text artifact and sour
 ## Knowledge artifact evaluation routing
 
 The acquisition evaluation endpoint now reads extracted artifacts and persists evaluation reports in `knowledge.acquisition_evaluations` when `CRAI_POSTGRES_KNOWLEDGE_WRITES=1`. The report is parsed to JSONB before insertion and remains keyed by its generated evaluation ID. The SQLite read/write path remains active when the flag is disabled. This closes another Knowledge read/write split for evaluation, but claim review and the remaining evidence-validation lifecycle still need equivalent PostgreSQL routing.
+
+
+## Knowledge claim review routing
+
+The claim-review endpoint now reads claim text, evidence reference, and extracted source artifact from PostgreSQL when `CRAI_POSTGRES_KNOWLEDGE_WRITES=1`. After the existing exact-quote source check and advisory model review, it persists the review in `knowledge.claim_reviews`. The review remains advisory and does not promote claim validation status. SQLite remains the selected path when the flag is disabled. This moves the review record to PostgreSQL but does not yet implement independent human approval or cross-domain Evidence attestations.
