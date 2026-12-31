@@ -1457,7 +1457,7 @@ pub async fn pg_claim_agent_outbox_event(
         return Err("Invalid outbox worker lease".into());
     }
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
-    let row=sqlx::query("SELECT id,project_id,aggregate_type,aggregate_id,event_type,payload_json,attempt_count,lease_epoch FROM agent.agent_outbox WHERE (status='pending' AND available_at_unix<=$1) OR (status='processing' AND lease_expires_at_unix<=$1) ORDER BY available_at_unix,created_at_unix,id FOR UPDATE SKIP LOCKED LIMIT 1")
+    let row=sqlx::query("SELECT id,project_id,aggregate_type,aggregate_id,event_type,payload_json,attempt_count,lease_epoch FROM agent.agent_outbox WHERE (status='pending' AND available_at_unix<=$1) OR (status='processing' AND lease_expires_at_unix<=$1) ORDER BY available_at_unix,created_at_unix,id LIMIT 1 FOR UPDATE SKIP LOCKED")
  .bind(now).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
     let Some(row) = row else {
         tx.commit().await.map_err(|e| e.to_string())?;
