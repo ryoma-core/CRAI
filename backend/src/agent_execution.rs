@@ -11880,8 +11880,56 @@ pub(crate) async fn persist_agent_action_checkpoint_in_writer_transaction(
 
 async fn persist_action_checkpoint_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
+    postgres: Option<&crate::postgres::PostgresPools>,
     command: PersistAgentActionCheckpointCommand,
 ) -> Result<(), String> {
+    let postgres_agent_writes = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    if postgres_agent_writes {
+        let pools = postgres.ok_or_else(|| {
+            "CRAI_POSTGRES_AGENT_WRITES is enabled but PostgreSQL pools are unavailable".to_owned()
+        })?;
+        let action_value = serde_json::to_value(&command.action).map_err(|error| error.to_string())?;
+        let action_json = summarize_action_value(&action_value);
+        let mut checkpoint_budget = MAX_TOOL_CONTENT_BUDGET_BYTES;
+        let result_json = command.results.last()
+            .map(|result| compact_action_result(result, &mut checkpoint_budget))
+            .unwrap_or(Value::Null);
+        let actions_json = serde_json::to_value(&command.actions).map_err(|error| error.to_string())?;
+        let results_json = serde_json::to_value(compact_action_results(&command.results))
+            .map_err(|error| error.to_string())?;
+        let stage = if command.action_round == 1 { "action_round_1" } else { "action_round_2" };
+        let stage_now = now_unix();
+        let stage_budget = execution_stage_budget_seconds(stage);
+        let checkpoint = crate::postgres::PgAgentCheckpoint {
+            id: Uuid::new_v4().to_string(),
+            run_id: command.run_id.clone(),
+            project_id: command.project_id.clone(),
+            action_round: command.action_round as i64,
+            action_index: command.action_index as i64,
+            action_type: action_name(&command.action).to_owned(),
+            action_json,
+            result_json,
+            created_at_unix: stage_now,
+        };
+        let persisted = crate::postgres::pg_save_agent_checkpoint(
+            &pools.agent,
+            &checkpoint,
+            &actions_json,
+            &results_json,
+            command.action_count as i64,
+            &command.request_payload,
+            stage_now,
+            stage,
+            stage_budget,
+            stage_now,
+            stage_now.saturating_add(stage_budget),
+        ).await?;
+        if !persisted {
+            return Err("Agent action checkpoint was not newly persisted; verify duplicate replay state".into());
+        }
+        return Ok(());
+    }
     let task = crate::workspace::workspace_writer_task("agent.action_checkpoint.persist");
     let ticket = writer
         .submit_persist_agent_action_checkpoint_task(&task, command)
@@ -14616,6 +14664,7 @@ async fn execute_resumable_round(request: ExecuteResumableRoundRequest<'_>) -> R
         results.push(result);
         persist_action_checkpoint_queued(
             &state.agent_writer,
+            state.postgres.as_ref(),
             PersistAgentActionCheckpointCommand {
                 project_id: project_id.clone(),
                 run_id: run_id.clone(),

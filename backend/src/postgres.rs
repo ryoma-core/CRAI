@@ -3474,6 +3474,10 @@ pub async fn pg_save_agent_checkpoint(
     round_action_count: i64,
     request_payload: &serde_json::Value,
     updated_at_unix: i64,
+    current_stage: &str,
+    stage_budget_seconds: i64,
+    stage_started_at_unix: i64,
+    deadline_at_unix: i64,
 ) -> Result<bool, String> {
     if !(1..=2).contains(&checkpoint.action_round)
         || checkpoint.action_index < 0
@@ -3568,16 +3572,24 @@ pub async fn pg_save_agent_checkpoint(
 
     let progress = sqlx::query(
         r#"UPDATE agent.agent_run_execution_state
-           SET current_round=$3,
-               current_action_index=$4,
-               updated_at_unix=$5,
+           SET current_stage=$3,
+               current_round=$4,
+               current_action_index=$5,
+               stage_budget_seconds=CASE WHEN current_stage=$3 THEN stage_budget_seconds ELSE $6 END,
+               stage_started_at_unix=CASE WHEN current_stage=$3 THEN stage_started_at_unix ELSE $7 END,
+               deadline_at_unix=CASE WHEN current_stage=$3 THEN deadline_at_unix ELSE $8 END,
+               updated_at_unix=$9,
                revision=revision+1
            WHERE run_id=$1 AND project_id=$2"#,
     )
     .bind(&checkpoint.run_id)
     .bind(&checkpoint.project_id)
+    .bind(current_stage)
     .bind(checkpoint.action_round)
     .bind(checkpoint.action_index + 1)
+    .bind(stage_budget_seconds)
+    .bind(stage_started_at_unix)
+    .bind(deadline_at_unix)
     .bind(updated_at_unix)
     .execute(&mut *tx)
     .await
