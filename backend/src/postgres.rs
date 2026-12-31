@@ -104,6 +104,111 @@ pub async fn connect_and_migrate_from_env(
     Ok(Some(pools))
 }
 
+/// Lossless SQLite runtime value representation used by the PostgreSQL importer.
+/// SQLite affinity is not a runtime type: each cell is decoded from its actual
+/// storage class so NUMERIC columns do not silently coerce text or blobs.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SqliteCell {
+    Null,
+    Integer(i64),
+    Real(f64),
+    Text(String),
+    Blob(Vec<u8>),
+}
+
+impl SqliteCell {
+    pub fn from_row(
+        row: &sqlx::sqlite::SqliteRow,
+        index: usize,
+    ) -> Result<Self, sqlx::Error> {
+        use sqlx::ValueRef;
+        let value = row.try_get_raw(index)?;
+        if value.is_null() {
+            return Ok(Self::Null);
+        }
+        match value.type_info().name().to_ascii_uppercase().as_str() {
+            "INTEGER" => Ok(Self::Integer(row.try_get(index)?)),
+            "REAL" => Ok(Self::Real(row.try_get(index)?)),
+            "TEXT" => Ok(Self::Text(row.try_get(index)?)),
+            "BLOB" => Ok(Self::Blob(row.try_get(index)?)),
+            other => Err(sqlx::Error::Decode(
+                format!("unsupported SQLite runtime storage class: {other}").into(),
+            )),
+        }
+    }
+
+    /// Stable, type-tagged bytes for deterministic batch hashing.
+    pub fn append_canonical_bytes(&self, output: &mut Vec<u8>) {
+        match self {
+            Self::Null => output.push(0),
+            Self::Integer(value) => {
+                output.push(1);
+                output.extend_from_slice(&value.to_be_bytes());
+            }
+            Self::Real(value) => {
+                output.push(2);
+                output.extend_from_slice(&value.to_bits().to_be_bytes());
+            }
+            Self::Text(value) => {
+                output.push(3);
+                let bytes = value.as_bytes();
+                output.extend_from_slice(&(bytes.len() as u64).to_be_bytes());
+                output.extend_from_slice(bytes);
+            }
+            Self::Blob(value) => {
+                output.push(4);
+                output.extend_from_slice(&(value.len() as u64).to_be_bytes());
+                output.extend_from_slice(value);
+            }
+        }
+    }
+}
+
+/// SHA-256 over ordered, type-tagged SQLite rows. Each row is length-prefixed
+/// and each cell carries a storage-class tag to avoid ambiguous concatenation.
+pub fn sqlite_rows_checksum(rows: &[Vec<SqliteCell>]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(b"CRAI-SQLITE-ROWS-V1");
+    hasher.update((rows.len() as u64).to_be_bytes());
+    for row in rows {
+        hasher.update((row.len() as u64).to_be_bytes());
+        let mut encoded = Vec::new();
+        for cell in row {
+            cell.append_canonical_bytes(&mut encoded);
+        }
+        hasher.update((encoded.len() as u64).to_be_bytes());
+        hasher.update(encoded);
+    }
+    hex::encode(hasher.finalize())
+}
+
+#[cfg(test)]
+mod sqlite_import_value_tests {
+    use super::{sqlite_rows_checksum, SqliteCell};
+
+    #[test]
+    fn canonical_checksum_preserves_storage_class_and_boundaries() {
+        let text = vec![vec![SqliteCell::Text("12".to_owned())]];
+        let integer = vec![vec![SqliteCell::Integer(12)]];
+        let split = vec![vec![
+            SqliteCell::Text("1".to_owned()),
+            SqliteCell::Text("2".to_owned()),
+        ]];
+        assert_ne!(sqlite_rows_checksum(&text), sqlite_rows_checksum(&integer));
+        assert_ne!(sqlite_rows_checksum(&text), sqlite_rows_checksum(&split));
+    }
+
+    #[test]
+    fn canonical_checksum_is_stable_for_identical_ordered_rows() {
+        let rows = vec![
+            vec![SqliteCell::Integer(7), SqliteCell::Null],
+            vec![SqliteCell::Blob(vec![0, 1, 2]), SqliteCell::Real(1.5)],
+        ];
+        assert_eq!(sqlite_rows_checksum(&rows), sqlite_rows_checksum(&rows));
+    }
+}
+
 /// Durable Elasticsearch projection event claimed by one worker lease.
 #[derive(Debug, Clone)]
 pub struct OutboxEvent {
