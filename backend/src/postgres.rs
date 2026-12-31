@@ -18,10 +18,26 @@ impl PostgresPools {
         [
             ("user", self.user.size() as usize, self.user.num_idle()),
             ("agent", self.agent.size() as usize, self.agent.num_idle()),
-            ("runtime", self.runtime.size() as usize, self.runtime.num_idle()),
-            ("evidence", self.evidence.size() as usize, self.evidence.num_idle()),
-            ("knowledge", self.knowledge.size() as usize, self.knowledge.num_idle()),
-            ("telemetry", self.telemetry.size() as usize, self.telemetry.num_idle()),
+            (
+                "runtime",
+                self.runtime.size() as usize,
+                self.runtime.num_idle(),
+            ),
+            (
+                "evidence",
+                self.evidence.size() as usize,
+                self.evidence.num_idle(),
+            ),
+            (
+                "knowledge",
+                self.knowledge.size() as usize,
+                self.knowledge.num_idle(),
+            ),
+            (
+                "telemetry",
+                self.telemetry.size() as usize,
+                self.telemetry.num_idle(),
+            ),
         ]
     }
 }
