@@ -1091,7 +1091,7 @@ pub async fn validate_import_batch_type_compatibility(
     rows: &[Vec<SqliteCell>],
 ) -> Result<(), Box<dyn std::error::Error>> {
     use sqlx::Row;
-    const TEXT_TYPES: [&str; 4] = ["text", "varchar", "bpchar", "name"];
+    const TEXT_TYPES: [&str; 3] = ["text", "varchar", "bpchar"];
     let target_rows = sqlx::query(
         r#"SELECT column_name,udt_name
            FROM information_schema.columns
@@ -1113,7 +1113,12 @@ pub async fn validate_import_batch_type_compatibility(
                 .ok_or("SQLite import row width does not match column contract")?;
             let compatible = match cell {
                 SqliteCell::Null => true,
-                SqliteCell::Integer(_) => matches!(target_type.as_str(), "int2" | "int4" | "int8"),
+                SqliteCell::Integer(value) => match target_type.as_str() {
+                    "int2" => i16::try_from(*value).is_ok(),
+                    "int4" => i32::try_from(*value).is_ok(),
+                    "int8" => true,
+                    _ => false,
+                },
                 // SQLite REAL is an IEEE-754 f64. float4 would lose precision.
                 SqliteCell::Real(_) => target_type == "float8",
                 SqliteCell::Text(_) => TEXT_TYPES.contains(&target_type.as_str()),
