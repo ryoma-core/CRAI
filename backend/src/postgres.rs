@@ -119,9 +119,9 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    if migration_version < 24 {
+    if migration_version < 25 {
         return Err(format!(
-            "PostgreSQL migration version {migration_version} is below required version 24"
+            "PostgreSQL migration version {migration_version} is below required version 25"
         )
         .into());
     }
@@ -1002,6 +1002,82 @@ pub async fn pg_record_agent_message_delivery(
      .bind(cycle).bind(status).bind(message_id).bind(now_unix)
      .execute(pool).await.map_err(|e|e.to_string())?;
     Ok(result.rows_affected()==1)
+}
+
+pub async fn pg_create_agent_repair_attempt(
+ pool:&PgPool,id:&str,project_id:&str,run_id:&str,parent_execution_id:Option<&str>,
+ attempt_number:i64,error_fingerprint:&str,error_summary:&str,now:i64,
+)->Result<bool,String>{
+ if !(1..=3).contains(&attempt_number)||error_fingerprint.trim().is_empty(){return Err("Invalid Agent repair attempt".into());}
+ let r=sqlx::query(
+  r#"INSERT INTO agent.agent_run_repair_attempts
+     (id,project_id,run_id,parent_execution_id,attempt_number,error_fingerprint,error_summary,created_at_unix)
+     SELECT $1,$2,$3,$4,$5,$6,$7,$8 WHERE EXISTS(
+       SELECT 1 FROM agent.agent_runs WHERE id=$3 AND project_id=$2)
+     ON CONFLICT DO NOTHING"#
+ ).bind(id).bind(project_id).bind(run_id).bind(parent_execution_id).bind(attempt_number)
+  .bind(error_fingerprint).bind(error_summary).bind(now).execute(pool).await.map_err(|e|e.to_string())?;
+ Ok(r.rows_affected()==1)
+}
+
+pub async fn pg_upsert_agent_repair_lifecycle(
+ pool:&PgPool,id:&str,project_id:&str,run_id:&str,status:&str,current_attempt_id:Option<&str>,
+ now:i64,interrupted_at:Option<i64>,recovery_count:i64,last_error:&str,
+ evidence_json:&serde_json::Value,evidence_sha256:&str,
+)->Result<bool,String>{
+ if !matches!(status,"active"|"interrupted"|"awaiting_approval"|"awaiting_verification"|"verified_success"|"unresolved")
+   || recovery_count<0 || (!evidence_sha256.is_empty() && (evidence_sha256.len()!=64 || !evidence_sha256.bytes().all(|b|b.is_ascii_hexdigit()))) {
+  return Err("Invalid Agent repair lifecycle state".into());
+ }
+ let r=sqlx::query(
+  r#"INSERT INTO agent.agent_repair_runs
+     (id,project_id,run_id,status,current_attempt_id,started_at_unix,updated_at_unix,interrupted_at_unix,recovery_count,last_error,verification_evidence_json,verification_evidence_sha256)
+     SELECT $1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$10,$11
+     WHERE EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$3 AND project_id=$2)
+     ON CONFLICT(project_id,run_id) DO UPDATE SET status=EXCLUDED.status,
+       current_attempt_id=EXCLUDED.current_attempt_id,updated_at_unix=EXCLUDED.updated_at_unix,
+       interrupted_at_unix=EXCLUDED.interrupted_at_unix,recovery_count=EXCLUDED.recovery_count,
+       last_error=EXCLUDED.last_error,verification_evidence_json=EXCLUDED.verification_evidence_json,
+       verification_evidence_sha256=EXCLUDED.verification_evidence_sha256
+     WHERE agent.agent_repair_runs.id=EXCLUDED.id"#
+ ).bind(id).bind(project_id).bind(run_id).bind(status).bind(current_attempt_id).bind(now)
+  .bind(interrupted_at).bind(recovery_count).bind(last_error).bind(evidence_json)
+  .bind(evidence_sha256).execute(pool).await.map_err(|e|e.to_string())?;
+ Ok(r.rows_affected()==1)
+}
+
+pub async fn pg_record_agent_experience(
+ pool:&PgPool,id:&str,project_id:&str,run_id:&str,action_type:&str,outcome:&str,
+ summary:&str,confidence:f64,created_at:i64,
+)->Result<bool,String>{
+ if !confidence.is_finite()||!(0.0..=1.0).contains(&confidence){return Err("Invalid Agent experience confidence".into());}
+ let r=sqlx::query(
+  r#"INSERT INTO agent.agent_experiences(id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix)
+     SELECT $1,$2,$3,$4,$5,$6,$7,$8 WHERE EXISTS(
+       SELECT 1 FROM agent.agent_runs WHERE id=$3 AND project_id=$2)
+     ON CONFLICT(id) DO NOTHING"#
+ ).bind(id).bind(project_id).bind(run_id).bind(action_type).bind(outcome)
+  .bind(summary).bind(confidence).bind(created_at).execute(pool).await.map_err(|e|e.to_string())?;
+ Ok(r.rows_affected()==1)
+}
+
+pub async fn pg_save_agent_experience_consolidation(
+ pool:&PgPool,project_id:&str,source_count:i64,source_digest:&str,
+ consolidated_json:&serde_json::Value,consolidated_at:i64,source_revision:i64,
+)->Result<bool,String>{
+ if source_count<0||source_revision<0||source_digest.len()!=64
+  || !source_digest.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Invalid Agent experience consolidation digest or revision".into());}
+ let r=sqlx::query(
+  r#"INSERT INTO agent.agent_experience_consolidations
+     (project_id,source_count,source_digest,consolidated_json,consolidated_at_unix,source_revision)
+     VALUES($1,$2,lower($3),$4,$5,$6)
+     ON CONFLICT(project_id) DO UPDATE SET source_count=EXCLUDED.source_count,
+       source_digest=EXCLUDED.source_digest,consolidated_json=EXCLUDED.consolidated_json,
+       consolidated_at_unix=EXCLUDED.consolidated_at_unix,source_revision=EXCLUDED.source_revision
+     WHERE agent.agent_experience_consolidations.source_revision<=EXCLUDED.source_revision"#
+ ).bind(project_id).bind(source_count).bind(source_digest).bind(consolidated_json)
+  .bind(consolidated_at).bind(source_revision).execute(pool).await.map_err(|e|e.to_string())?;
+ Ok(r.rows_affected()==1)
 }
 
 /// Durable Agent execution identity and lifecycle state.

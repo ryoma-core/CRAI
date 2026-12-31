@@ -286,3 +286,17 @@ These primitives are still not wired into the SQLite-backed DAG scheduler or
 worker loop. Retry/backoff policy, run assignment, scheduler parallelism,
 transactional shared-workspace updates, and live delivery consumption remain
 outside this repository-only increment.
+
+
+## Agent repair and experience repository (migration 0025)
+
+Migration 0025 adds bounded repair attempts, repair lifecycle state, strategy
+attempt history/memory, patch-batch links, Agent experiences, and project
+experience consolidations. Repository primitives now support ownership-checked
+repair attempt creation, lifecycle upsert, idempotent experience append, and
+revision-monotonic consolidation updates with SHA-256 format validation.
+
+The strategy-attempt and strategy-memory read/update workflows, patch-batch
+cross-domain FK validation, and live Agent repair/experience worker integration
+are not yet migrated. These tables are currently additive and empty until the
+reviewed import process is run.
