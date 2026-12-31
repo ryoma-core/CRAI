@@ -3402,10 +3402,19 @@ fn spawn_agent_outbox_consumer(state: Arc<AppState>) {
                         let event_type = event.get("event_type").and_then(Value::as_str).unwrap_or_default();
                         let payload = event.get("payload").cloned().unwrap_or(Value::Null);
                         let message_id = payload.get("message_id").and_then(Value::as_str).unwrap_or_default();
-                        let result = if event_type != "agent.message_published" || event_id.is_empty() || generation < 1 {
-                            Err(format!("Unsupported or malformed Agent outbox event: {event_type}"))
+                        let result = if event_id.is_empty() || generation < 1 {
+                            Err(format!("Malformed Agent outbox event: {event_type}"))
                         } else {
-                            state.workspace_manager.project_agent_message(message_id, &payload).await
+                            match event_type {
+                                "agent.message_published" => {
+                                    state.workspace_manager.project_agent_message(message_id, &payload).await
+                                }
+                                "agent.run.started" => {
+                                    let run_id = payload.get("run_id").and_then(Value::as_str).unwrap_or_default();
+                                    state.workspace_manager.project_agent_run_started(run_id, &payload).await
+                                }
+                                _ => Err(format!("Unsupported Agent outbox event: {event_type}"))
+                            }
                         };
                         match result {
                             Ok(document_id) => {

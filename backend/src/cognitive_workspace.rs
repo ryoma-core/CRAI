@@ -1635,6 +1635,48 @@ impl WorkspaceManager {
 
     /// Idempotently project a durable Agent inter-message into Elasticsearch.
     /// The message ID is the stable document ID, so outbox retries are safe.
+    /// Idempotently project the Agent run lifecycle start record.
+    pub async fn project_agent_run_started(
+        &self,
+        run_id: &str,
+        payload: &Value,
+    ) -> Result<String, String> {
+        if !self.is_enabled() {
+            return Err("Elasticsearch is disabled; Agent run projection cannot be acknowledged".into());
+        }
+        if run_id.trim().is_empty()
+            || !run_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err("Agent run projection requires a valid run ID".into());
+        }
+        let index = self.index_name(WorkspaceIndex::AgentResults);
+        let url = self.url(&format!("{index}/_doc/agent-run-{run_id}?refresh=wait_for"))?;
+        let document = json!({
+            "record_kind": "agent_run",
+            "run_id": run_id,
+            "project_id": payload.get("project_id"),
+            "parent_execution_id": payload.get("parent_execution_id"),
+            "conversation_id": payload.get("conversation_id"),
+            "status": payload.get("status"),
+            "started_at_unix": payload.get("started_at_unix"),
+            "projection_version": 1
+        });
+        let response = self.authenticated(self.client.put(&url))
+            .json(&document).send().await
+            .map_err(|error| format!("Agent run Elasticsearch projection request failed: {error}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = read_response_prefix_limited(response, MAX_ERROR_RESPONSE_BYTES).await;
+            return Err(format!("Agent run Elasticsearch projection failed: HTTP {status}: {body}"));
+        }
+        let response = read_json_response_limited(response, MAX_ERROR_RESPONSE_BYTES, "Agent run projection").await?;
+        let result = response.get("result").and_then(Value::as_str).unwrap_or("");
+        if !matches!(result, "created" | "updated" | "noop") {
+            return Err(format!("Agent run projection returned unexpected result: {result}"));
+        }
+        Ok(format!("{index}/agent-run-{run_id}"))
+    }
+
     pub async fn project_agent_message(
         &self,
         message_id: &str,

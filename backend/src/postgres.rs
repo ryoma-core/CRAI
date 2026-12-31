@@ -2854,6 +2854,67 @@ pub async fn pg_create_agent_run(pool: &PgPool, run: &PgAgentRun) -> Result<(), 
     Ok(())
 }
 
+/// Atomically create an Agent run, its execution state, and its start event.
+pub async fn pg_create_agent_run_with_execution_state(
+    pool: &PgPool,
+    run: &PgAgentRun,
+    state: &PgAgentExecutionState,
+) -> Result<(), String> {
+    if run.id != state.run_id || run.project_id != state.project_id {
+        return Err("Agent run and execution-state identities do not match".into());
+    }
+    if run.status != "running" || state.stage_budget_seconds < 0
+        || state.current_round < 0 || state.current_action_index < 0
+        || state.deadline_at_unix < state.stage_started_at_unix
+    {
+        return Err("Initial Agent run execution state is invalid".into());
+    }
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    sqlx::query(
+        r#"INSERT INTO agent.agent_runs
+           (id,parent_execution_id,project_id,conversation_id,status,request_text,
+            request_payload_json,initial_answer,tool_feedback_text,final_answer,
+            actions_json,result_json,error_text,started_at_unix,updated_at_unix,finished_at_unix)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)"#,
+    )
+    .bind(&run.id).bind(&run.parent_execution_id).bind(&run.project_id)
+    .bind(&run.conversation_id).bind(&run.status).bind(&run.request_text)
+    .bind(&run.request_payload_json).bind(&run.initial_answer)
+    .bind(&run.tool_feedback_text).bind(&run.final_answer).bind(&run.actions_json)
+    .bind(&run.result_json).bind(&run.error_text).bind(run.started_at_unix)
+    .bind(run.updated_at_unix).bind(run.finished_at_unix)
+    .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+
+    sqlx::query(
+        r#"INSERT INTO agent.agent_run_execution_state
+           (run_id,project_id,plan_json,current_stage,current_round,current_action_index,
+            stage_budget_seconds,stage_started_at_unix,deadline_at_unix,updated_at_unix,revision)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,1)"#,
+    )
+    .bind(&state.run_id).bind(&state.project_id).bind(&state.plan_json)
+    .bind(&state.current_stage).bind(state.current_round).bind(state.current_action_index)
+    .bind(state.stage_budget_seconds).bind(state.stage_started_at_unix)
+    .bind(state.deadline_at_unix).bind(state.updated_at_unix)
+    .execute(&mut *tx).await.map_err(|error| error.to_string())?;
+
+    let event_id = uuid::Uuid::new_v4().to_string();
+    let payload = serde_json::json!({
+        "run_id": run.id,
+        "project_id": run.project_id,
+        "parent_execution_id": run.parent_execution_id,
+        "conversation_id": run.conversation_id,
+        "status": run.status,
+        "started_at_unix": run.started_at_unix
+    });
+    pg_enqueue_domain_outbox(
+        &mut tx, &event_id, "agent", "agent_run", &run.id,
+        "agent.run.started", &payload,
+        &format!("agent.run.started:{}", run.id),
+        run.started_at_unix,
+    ).await.map_err(|error| error.to_string())?;
+    tx.commit().await.map_err(|error| error.to_string())
+}
+
 /// Update lifecycle fields without allowing project/run identity reassignment.
 pub async fn pg_update_agent_run_status(
     pool: &PgPool,
