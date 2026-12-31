@@ -921,6 +921,89 @@ pub async fn pg_create_agent_evidence_attestation(
     Ok(result.rows_affected()==1)
 }
 
+/// Claim a task dispatch. Expired active leases are fenced off before a new
+/// epoch is issued. The partial unique index is the final concurrency guard.
+pub async fn pg_claim_agent_task_dispatch(
+    pool:&PgPool,dispatch_id:&str,project_id:&str,task_id:&str,role:&str,
+    lease_owner:&str,now_unix:i64,lease_expires_at_unix:i64,
+) -> Result<Option<i64>,String> {
+    if !matches!(role,"Architect"|"Developer"|"Reviewer"|"Tester")
+        || dispatch_id.trim().is_empty() || lease_owner.trim().is_empty()
+        || lease_expires_at_unix<=now_unix {
+        return Err("Invalid Agent dispatch claim".into());
+    }
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    let task_exists:bool=sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent.project_tasks WHERE id=$1 AND project_id=$2 FOR UPDATE)"
+    ).bind(task_id).bind(project_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    if !task_exists {return Ok(None);}
+    sqlx::query(
+        "UPDATE agent.agent_task_dispatches SET status='expired',updated_at_unix=$3
+         WHERE project_id=$1 AND task_id=$2 AND status IN ('claimed','running')
+           AND lease_expires_at_unix<=$3"
+    ).bind(project_id).bind(task_id).bind(now_unix).execute(&mut *tx)
+     .await.map_err(|e|e.to_string())?;
+    let existing:Option<(i64,String)>=sqlx::query_as(
+        "SELECT lease_epoch,lease_owner FROM agent.agent_task_dispatches
+         WHERE project_id=$1 AND task_id=$2 AND status IN ('claimed','running') FOR UPDATE"
+    ).bind(project_id).bind(task_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+    if existing.is_some(){return Ok(None);}
+    let prior_epoch:Option<i64>=sqlx::query_scalar(
+        "SELECT MAX(lease_epoch) FROM agent.agent_task_dispatches WHERE project_id=$1 AND task_id=$2"
+    ).bind(project_id).bind(task_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    let epoch=prior_epoch.unwrap_or(0).saturating_add(1).max(1);
+    sqlx::query(
+        r#"INSERT INTO agent.agent_task_dispatches
+           (id,project_id,task_id,agent_role,status,attempt,lease_epoch,lease_owner,
+            lease_expires_at_unix,retry_after_unix,created_at_unix,updated_at_unix)
+           VALUES($1,$2,$3,$4,'claimed',1,$5,$6,$7,0,$8,$8)"#
+    ).bind(dispatch_id).bind(project_id).bind(task_id).bind(role).bind(epoch)
+     .bind(lease_owner).bind(lease_expires_at_unix).bind(now_unix)
+     .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    tx.commit().await.map_err(|e|e.to_string())?;
+    Ok(Some(epoch))
+}
+
+pub async fn pg_transition_agent_dispatch(
+    pool:&PgPool,dispatch_id:&str,project_id:&str,lease_owner:&str,lease_epoch:i64,
+    expected_status:&str,next_status:&str,now_unix:i64,new_expiry:Option<i64>,
+) -> Result<bool,String> {
+    if !matches!(expected_status,"claimed"|"running")
+        || !matches!(next_status,"running"|"completed"|"failed"|"cancelled"|"expired") {
+        return Err("Invalid Agent dispatch state transition".into());
+    }
+    let result=sqlx::query(
+        r#"UPDATE agent.agent_task_dispatches SET status=$7,updated_at_unix=$8,
+           lease_expires_at_unix=COALESCE($9,lease_expires_at_unix)
+           WHERE id=$1 AND project_id=$2 AND lease_owner=$3 AND lease_epoch=$4
+             AND status=$5 AND lease_expires_at_unix>$8"#
+    ).bind(dispatch_id).bind(project_id).bind(lease_owner).bind(lease_epoch)
+     .bind(expected_status).bind(now_unix).bind(next_status).bind(now_unix).bind(new_expiry)
+     .execute(pool).await.map_err(|e|e.to_string())?;
+    Ok(result.rows_affected()==1)
+}
+
+pub async fn pg_record_agent_message_delivery(
+    pool:&PgPool,id:&str,run_id:&str,task_id:&str,dispatch_id:&str,
+    sender_role:&str,stage:&str,cycle:i64,status:&str,message_id:Option<&str>,now_unix:i64,
+) -> Result<bool,String> {
+    if cycle<0 || !matches!(sender_role,"Architect"|"Developer"|"Reviewer"|"Tester")
+        || stage.trim().is_empty() || status.trim().is_empty() {
+        return Err("Invalid Agent message delivery identity".into());
+    }
+    let result=sqlx::query(
+        r#"INSERT INTO agent.agent_inter_message_deliveries
+           (id,run_id,task_id,dispatch_id,sender_role,stage,cycle,status,message_id,created_at_unix)
+           SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10
+           WHERE EXISTS(SELECT 1 FROM agent.agent_task_dispatches
+             WHERE id=$4 AND task_id=$3 AND agent_run_id=$2)
+           ON CONFLICT(run_id,task_id,dispatch_id,sender_role,stage,cycle,status) DO NOTHING"#
+    ).bind(id).bind(run_id).bind(task_id).bind(dispatch_id).bind(sender_role).bind(stage)
+     .bind(cycle).bind(status).bind(message_id).bind(now_unix)
+     .execute(pool).await.map_err(|e|e.to_string())?;
+    Ok(result.rows_affected()==1)
+}
+
 /// Durable Agent execution identity and lifecycle state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PgAgentRun {

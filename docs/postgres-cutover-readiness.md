@@ -271,3 +271,18 @@ SHA-256 and are bound to the exact message/project/run/task and sender role.
 These APIs are not yet called by Agent workers. Delivery scheduling, cursor
 consumption, message acknowledgement, and SQLite-to-PostgreSQL data import
 remain outstanding; SQLite continues to own the live messaging workflow.
+
+
+## Agent dispatch claim and delivery idempotency APIs
+
+The Agent repository now exposes task dispatch claim with expiry reclamation and
+monotonic lease epochs, fenced dispatch state transitions, and idempotent
+message-delivery recording. Claim operations lock the task row, expire stale
+active leases, and rely on the active-task partial unique index as a final
+concurrency guard. State transitions require matching dispatch/project/owner/
+epoch and an unexpired lease.
+
+These primitives are still not wired into the SQLite-backed DAG scheduler or
+worker loop. Retry/backoff policy, run assignment, scheduler parallelism,
+transactional shared-workspace updates, and live delivery consumption remain
+outside this repository-only increment.
