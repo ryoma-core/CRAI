@@ -3011,6 +3011,16 @@ pub async fn pg_compare_and_record_live_table_checksum(
         || source_revision < 0 {
         return Err("Invalid live parity comparison identity".into());
     }
+    let source_columns:Vec<String>=sqlx::query_scalar(
+        "SELECT name FROM pragma_table_info(?) ORDER BY name"
+    ).bind(table).fetch_all(sqlite_pool).await.map_err(|e|e.to_string())?;
+    let target_columns:Vec<String>=sqlx::query_scalar(
+        "SELECT column_name FROM information_schema.columns
+         WHERE table_schema=$1 AND table_name=$2 ORDER BY column_name"
+    ).bind(target_schema).bind(table).fetch_all(postgres_pool).await.map_err(|e|e.to_string())?;
+    if source_columns.is_empty() || source_columns!=target_columns {
+        return Err(format!("CHECKSUM_COLUMN_PARITY_FAILED: {target_schema}.{table} source={source_columns:?} target={target_columns:?}"));
+    }
     let (source_row_count,source_digest)=crate::database::sqlite_live_table_content_checksum(
         sqlite_pool,target_schema,table,primary_key_columns
     ).await?;
