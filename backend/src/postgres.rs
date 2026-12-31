@@ -1547,6 +1547,37 @@ pub async fn pg_record_native_runtime_telemetry(
  }
  tx.commit().await.map_err(|e|e.to_string())?;Ok(true)
 }
+pub async fn pg_create_knowledge_claim(
+ pool:&PgPool,id:&str,artifact_id:&str,claim_text:&str,evidence_reference:Option<&str>,created_at:i64,
+)->Result<bool,String>{
+ if claim_text.trim().is_empty(){return Err("Knowledge claim text is empty".into());}
+ let r=sqlx::query("INSERT INTO knowledge.claims(id,artifact_id,claim_text,evidence_reference,validation_status,created_at_unix) VALUES($1,$2,$3,$4,'unverified',$5) ON CONFLICT(id) DO NOTHING")
+ .bind(id).bind(artifact_id).bind(claim_text).bind(evidence_reference).bind(created_at)
+ .execute(pool).await.map_err(|e|e.to_string())?;Ok(r.rows_affected()==1)
+}
+pub async fn pg_record_knowledge_claim_review(
+ pool:&PgPool,id:&str,claim_id:&str,reviewer:&str,assessment:&str,rationale:&str,
+ evidence_quote:Option<&str>,created_at:i64,
+)->Result<bool,String>{
+ if !["supported","contradicted","insufficient","conflicted"].contains(&assessment)||reviewer.trim().is_empty()||rationale.trim().is_empty(){
+  return Err("Invalid Knowledge claim review".into());
+ }
+ let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+ let r=sqlx::query("INSERT INTO knowledge.claim_reviews(id,claim_id,reviewer,assessment,rationale,evidence_quote,created_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO NOTHING")
+ .bind(id).bind(claim_id).bind(reviewer).bind(assessment).bind(rationale).bind(evidence_quote).bind(created_at)
+ .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+ if r.rows_affected()==0{tx.commit().await.map_err(|e|e.to_string())?;return Ok(false);}
+ let status=match assessment{"supported"=>"verified","contradicted"|"conflicted"=>"conflicted",_=>"unverified"};
+ sqlx::query("UPDATE knowledge.claims SET validation_status=$2,validation_notes=$3 WHERE id=$1")
+ .bind(claim_id).bind(status).bind(rationale).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+ tx.commit().await.map_err(|e|e.to_string())?;Ok(true)
+}
+pub async fn pg_list_knowledge_claim_reviews(
+ pool:&PgPool,claim_id:&str,limit:i64,
+)->Result<Vec<(String,String,String,String,Option<String>,i64)>,sqlx::Error>{
+ sqlx::query_as("SELECT id,reviewer,assessment,rationale,evidence_quote,created_at_unix FROM knowledge.claim_reviews WHERE claim_id=$1 ORDER BY created_at_unix DESC,id DESC LIMIT $2")
+ .bind(claim_id).bind(limit.clamp(1,1000)).fetch_all(pool).await
+}
 /// Durable Agent execution identity and lifecycle state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PgAgentRun {

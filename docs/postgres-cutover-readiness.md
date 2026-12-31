@@ -349,3 +349,12 @@ duplicate project/runtime/timestamp snapshots are treated as idempotent replays.
 The HTTP telemetry endpoint and existing SQLite writer remain authoritative.
 This PostgreSQL repository is not yet connected to the endpoint or RuntimeCore
 telemetry publisher, and retention/partitioning policy remains to be defined.
+
+
+Knowledge repository follow-up: claim creation, append-only claim-review
+recording, claim validation projection updates, and bounded review history
+reads are now available. Review insertion and claim status projection update
+share a transaction. Supported assessments mark a claim verified; contradicted
+or conflicted assessments mark it conflicted; insufficient evidence leaves it
+unverified. This is repository behavior only and does not change the live
+Knowledge HTTP/worker path.
