@@ -595,3 +595,8 @@ The PostgreSQL-backed conversation detail response now returns each message's pe
 ## User-domain write/read feature-flag separation
 
 Mutating conversation endpoints now use `CRAI_POSTGRES_USER_WRITES` rather than the read-routing flag: personal conversation delete, archive, archive restore, and archive delete. This prevents a split-brain case where conversation save writes to PostgreSQL while archive/delete operations silently continue mutating the SQLite source because `CRAI_POSTGRES_USER_READS` is still disabled. Read-only list/detail endpoints continue to use `CRAI_POSTGRES_USER_READS`. Both flags remain explicit and independent so operators can validate PostgreSQL reads before enabling them, while all writes consistently target one selected authority.
+
+
+## Agent stale-recovery authority flag
+
+The stale Agent recovery HTTP handler now uses PostgreSQL only when `CRAI_POSTGRES_AGENT_WRITES` is explicitly enabled. Previously, merely configuring `CRAI_POSTGRES_URL` routed recovery to PostgreSQL even while Agent workers continued writing runs to SQLite, which could leave SQLite stale runs unrecovered. With the flag disabled, the handler uses the existing serialized SQLite recovery path. With the flag enabled but no PostgreSQL pools, it fails with `503 Service Unavailable` rather than silently falling back across authorities. This is a routing safety correction, not full Agent Worker cutover; run creation, checkpoints, round plans, and span lifecycle still require coordinated migration.

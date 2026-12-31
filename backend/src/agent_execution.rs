@@ -12029,7 +12029,13 @@ pub async fn recover_stale_runs(
     Path(project_id): Path<String>,
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let recovered = if let Some(pools) = state.postgres.as_ref() {
+    let postgres_agent_writes = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    let recovered = if postgres_agent_writes {
+        let pools = state.postgres.as_ref().ok_or_else(|| api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Agent writes are enabled but PostgreSQL is not configured",
+        ))?;
         const STALE_AFTER_SECONDS: i64 = MAX_AGENT_RUN_DURATION_SECONDS + 300;
         let now = now_unix();
         crate::postgres::pg_recover_stale_agent_runs(
@@ -12052,7 +12058,7 @@ pub async fn recover_stale_runs(
         "stale_after_seconds": MAX_AGENT_RUN_DURATION_SECONDS + 300,
         "checkpoints_preserved": true,
         "actions_replayed": false,
-        "storage_backend": if state.postgres.is_some() { "postgresql" } else { "sqlite" }
+        "storage_backend": if postgres_agent_writes { "postgresql" } else { "sqlite" }
     })))
 }
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
