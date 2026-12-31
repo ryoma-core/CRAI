@@ -4165,6 +4165,46 @@ async fn create_knowledge_claim(
             })),
         ));
     }
+    if std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v| {
+        matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    }) {
+        let postgres=state.postgres.as_ref().ok_or_else(||(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"PostgreSQL Knowledge writes are enabled but PostgreSQL is not configured"}))
+        ))?;
+        let artifact_row=sqlx::query(
+            "SELECT a.content,v.content_sha256 AS source_sha256
+             FROM knowledge.artifacts a JOIN knowledge.source_versions v ON v.id=a.source_version_id
+             WHERE a.id=$1 AND a.artifact_type='extracted_text'"
+        ).bind(&artifact_id).fetch_optional(&postgres.knowledge).await
+         .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Source artifact lookup failed","details":error.to_string()}))))?
+         .ok_or_else(||(StatusCode::NOT_FOUND,Json(json!({"error":"Extracted artifact was not found"}))))?;
+        let artifact_content:String=sqlx::Row::get(&artifact_row,"content");
+        let source_sha256:String=sqlx::Row::get(&artifact_row,"source_sha256");
+        let artifact:Value=serde_json::from_str(&artifact_content).map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Stored extraction artifact is invalid","details":error.to_string()}))))?;
+        let section=artifact.get("sections").and_then(Value::as_array).and_then(|sections|sections.get(request.section_index))
+            .ok_or_else(||(StatusCode::BAD_REQUEST,Json(json!({"error":"section_index does not exist in the source artifact"}))))?;
+        let quote=request.evidence_quote.trim();
+        let section_text=section.get("text").and_then(Value::as_str).unwrap_or("");
+        if quote.is_empty()||!section_text.contains(quote){
+            return Err((StatusCode::BAD_REQUEST,Json(json!({"error":"evidence_quote must be a non-empty exact substring of the selected source section"}))));
+        }
+        let evidence_reference=json!({
+            "section_index":request.section_index,"source_sha256":source_sha256,
+            "heading":section.get("heading").cloned().unwrap_or(Value::Null),
+            "anchor":section.get("anchor").cloned().unwrap_or(Value::Null),"evidence_quote":quote
+        }).to_string();
+        let id=Uuid::new_v4().to_string();
+        let now=unix_timestamp()?;
+        crate::postgres::pg_create_knowledge_claim(
+            &postgres.knowledge,&id,&artifact_id,claim_text,Some(&evidence_reference),now
+        ).await.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Knowledge claim could not be saved","details":error}))))?;
+        return Ok(Json(json!({
+            "claim_id":id,"artifact_id":artifact_id,"claim_text":claim_text,
+            "evidence_reference":serde_json::from_str::<Value>(&evidence_reference).unwrap_or(Value::Null),
+            "validation_status":"unverified","created_at_unix":now,"storage":"postgresql"
+        })));
+    }
     let artifact_row = sqlx::query(
         "SELECT a.content, v.content_sha256 AS source_sha256
          FROM knowledge_artifacts a
@@ -4253,6 +4293,28 @@ async fn list_knowledge_claims(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(artifact_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v| {
+        matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    }) {
+        let postgres=state.postgres.as_ref().ok_or_else(||(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"PostgreSQL Knowledge reads are enabled but PostgreSQL is not configured"}))
+        ))?;
+        let rows=sqlx::query(
+            "SELECT id,claim_text,evidence_reference,validation_status,validation_notes,created_at_unix
+             FROM knowledge.claims WHERE artifact_id=$1 ORDER BY created_at_unix DESC,id DESC LIMIT 500"
+        ).bind(&artifact_id).fetch_all(&postgres.knowledge).await
+         .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Knowledge claims could not be listed","details":error.to_string()}))))?;
+        let claims:Vec<Value>=rows.into_iter().map(|row|json!({
+            "claim_id":sqlx::Row::get::<String,_>(&row,"id"),
+            "claim_text":sqlx::Row::get::<String,_>(&row,"claim_text"),
+            "evidence_reference":sqlx::Row::get::<Option<String>,_>(&row,"evidence_reference").and_then(|v|serde_json::from_str::<Value>(&v).ok()),
+            "validation_status":sqlx::Row::get::<String,_>(&row,"validation_status"),
+            "validation_notes":sqlx::Row::get::<Option<String>,_>(&row,"validation_notes"),
+            "created_at_unix":sqlx::Row::get::<i64,_>(&row,"created_at_unix")
+        })).collect();
+        return Ok(Json(json!({"artifact_id":artifact_id,"claims":claims,"storage":"postgresql"})));
+    }
     let rows = sqlx::query(
         "SELECT id, claim_text, evidence_reference, validation_status,
                 validation_notes, created_at_unix

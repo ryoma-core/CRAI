@@ -453,3 +453,8 @@ Migration `0032_domain_outbox_lease_fencing.sql` adds `required_consumer_count` 
 ## Knowledge Research Request HTTP integration
 
 When `CRAI_POSTGRES_KNOWLEDGE_WRITES=1`, the research-request create/list and candidate-list HTTP handlers now use the PostgreSQL Knowledge pool. Create validates the request scope JSON before insertion; list endpoints use deterministic ordering and bounded limits. If PostgreSQL is enabled but unavailable, handlers return 503 instead of silently reading/writing SQLite. The legacy SQLite path remains the default when the flag is unset. This is limited to request/candidate metadata APIs: the search, extraction, refresh workers and their status transitions still require separate integration and parity verification.
+
+
+## Knowledge claim HTTP integration
+
+When `CRAI_POSTGRES_KNOWLEDGE_WRITES=1`, create/list Knowledge Claim handlers now read the extracted artifact and source-version digest from PostgreSQL, enforce the same exact-substring evidence quote check against the selected section, and persist/list claim metadata in `knowledge.claims`. Claim creation remains `unverified`; this route does not imply independent evidence validation. SQLite remains the default when the flag is unset. Structured-artifact generation and extraction artifact persistence are still separate migration tasks, so this handler requires the referenced extracted artifact to already exist in PostgreSQL.
