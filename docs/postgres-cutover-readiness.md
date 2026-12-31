@@ -700,3 +700,8 @@ The acquisition evaluation endpoint now reads extracted artifacts and persists e
 ## Knowledge claim review routing
 
 The claim-review endpoint now reads claim text, evidence reference, and extracted source artifact from PostgreSQL when `CRAI_POSTGRES_KNOWLEDGE_WRITES=1`. After the existing exact-quote source check and advisory model review, it persists the review in `knowledge.claim_reviews`. The review remains advisory and does not promote claim validation status. SQLite remains the selected path when the flag is disabled. This moves the review record to PostgreSQL but does not yet implement independent human approval or cross-domain Evidence attestations.
+
+
+## Evidence repository lifecycle primitives
+
+Added PostgreSQL primitives for QueryExecution creation with fencing-token ownership, lease heartbeat, atomic RetrievalRun/channel-hit/fallback persistence with the `planned` to `retrieved` transition, fenced completion, and transactional linking of QueryExecution/RetrievalRun to an existing User message. Migration 0035 adds database-generated IDs for retrieval child rows while preserving existing imported IDs. These are repository capabilities, not yet an HTTP/runtime cutover: the live request flow and lease guard still use the SQLite writer unless a complete PostgreSQL-aware guard is integrated. Do not enable an Evidence cutover based on these primitives alone.

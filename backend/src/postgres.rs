@@ -7462,6 +7462,131 @@ fn sqlite_table_options(definition: Option<&str>) -> serde_json::Value {
     })
 }
 
+
+/// Evidence execution creation with a monotonic fencing token scoped to the
+/// execution row. All subsequent mutations must present this exact owner tuple.
+pub async fn pg_create_query_execution(
+    pool: &PgPool, id:&str, parent_execution_id:&str, query_text:&str,
+    planner_version:&str, decomposed:bool, planned_queries:&[String],
+    project_id:Option<&str>, backend_instance_id:&str, owner_instance_id:&str,
+) -> Result<i64, sqlx::Error> {
+    let normalized=query_text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut tx=pool.begin().await?;
+    let token:i64=sqlx::query_scalar(
+        "SELECT COALESCE(MAX(owner_fencing_token),0)+1 FROM evidence.query_executions WHERE id=$1"
+    ).bind(id).fetch_one(&mut *tx).await?;
+    sqlx::query(
+        "INSERT INTO evidence.query_executions
+         (id,parent_execution_id,schema_version,query_text,normalized_query,planner_version,
+          normalizer_version,decomposed,planned_queries_json,project_id,status,backend_instance_id,
+          owner_instance_id,owner_fencing_token,lease_expires_at,retrieval_started_at)
+         VALUES($1,$2,'cr-query-execution/1.0.0',$3,$4,$5,'whitespace-v1',$6,$7,$8,'planned',$9,$10,$11,
+                now()+interval '300 seconds',now())"
+    ).bind(id).bind(parent_execution_id).bind(query_text).bind(normalized).bind(planner_version)
+     .bind(decomposed).bind(serde_json::to_value(planned_queries).unwrap_or(serde_json::json!([])))
+     .bind(project_id).bind(backend_instance_id).bind(owner_instance_id).bind(token)
+     .execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(token)
+}
+
+pub async fn pg_heartbeat_query_execution(
+    pool:&PgPool,id:&str,backend_instance_id:&str,owner_instance_id:&str,token:i64
+)->Result<bool,sqlx::Error>{
+    let r=sqlx::query(
+        "UPDATE evidence.query_executions SET lease_expires_at=now()+interval '300 seconds'
+         WHERE id=$1 AND backend_instance_id=$2 AND owner_instance_id=$3
+           AND owner_fencing_token=$4 AND status IN ('planned','retrieved') AND lease_expires_at>now()"
+    ).bind(id).bind(backend_instance_id).bind(owner_instance_id).bind(token).execute(pool).await?;
+    Ok(r.rows_affected()==1)
+}
+
+pub async fn pg_persist_retrieval_run(
+    pool:&PgPool,id:&str,parent_execution_id:&str,query_execution_id:&str,
+    generation_id:Option<&str>,strategy:&str,top_k:i64,metadata:&serde_json::Value,
+    backend_instance_id:&str,owner_instance_id:&str,token:i64
+)->Result<(),String>{
+    if top_k<0 {return Err("Retrieval top_k cannot be negative".into());}
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    let owned:bool=sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM evidence.query_executions
+         WHERE id=$1 AND parent_execution_id=$2 AND status='planned'
+           AND backend_instance_id=$3 AND owner_instance_id=$4 AND owner_fencing_token=$5
+           AND lease_expires_at>now() FOR UPDATE)"
+    ).bind(query_execution_id).bind(parent_execution_id).bind(backend_instance_id)
+     .bind(owner_instance_id).bind(token).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    if !owned {return Err("QUERY_EXECUTION_LEASE_LOST: retrieval persistence fenced".into());}
+    sqlx::query(
+        "INSERT INTO evidence.retrieval_runs
+         (id,parent_execution_id,query_execution_id,schema_version,generation_id,strategy,top_k,status,metadata_json)
+         VALUES($1,$2,$3,'cr-retrieval-run/1.0.0',$4,$5,$6,'completed',$7)"
+    ).bind(id).bind(parent_execution_id).bind(query_execution_id).bind(generation_id)
+     .bind(strategy).bind(top_k).bind(metadata).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    if let Some(hits)=metadata.get("channel_hits").and_then(serde_json::Value::as_array){
+        for hit in hits {
+            sqlx::query(
+                "INSERT INTO evidence.retrieval_channel_hits
+                 (retrieval_run_id,query_index,channel,chunk_id,rank,score,distance)
+                 VALUES($1,$2,$3,$4,$5,$6,$7)"
+            ).bind(id).bind(hit.get("query_index").and_then(serde_json::Value::as_u64).unwrap_or(0) as i32)
+             .bind(hit.get("channel").and_then(serde_json::Value::as_str).unwrap_or("unknown"))
+             .bind(hit.get("chunk_id").and_then(serde_json::Value::as_str).unwrap_or(""))
+             .bind(hit.get("rank").and_then(serde_json::Value::as_u64).unwrap_or(0) as i32)
+             .bind(hit.get("score").and_then(serde_json::Value::as_f64))
+             .bind(hit.get("distance").and_then(serde_json::Value::as_f64))
+             .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        }
+    }
+    if let Some(reasons)=metadata.get("fallback_reasons").and_then(serde_json::Value::as_array){
+        for reason in reasons.iter().filter_map(serde_json::Value::as_str){
+            sqlx::query("INSERT INTO evidence.retrieval_fallbacks(retrieval_run_id,reason) VALUES($1,$2)")
+             .bind(id).bind(reason).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        }
+    }
+    let r=sqlx::query(
+        "UPDATE evidence.query_executions SET status='retrieved',retrieval_completed_at=now(),
+         generation_started_at=now(),lease_expires_at=now()+interval '300 seconds'
+         WHERE id=$1 AND parent_execution_id=$2 AND status='planned' AND backend_instance_id=$3
+         AND owner_instance_id=$4 AND owner_fencing_token=$5 AND lease_expires_at>now()"
+    ).bind(query_execution_id).bind(parent_execution_id).bind(backend_instance_id)
+     .bind(owner_instance_id).bind(token).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    if r.rows_affected()!=1{return Err("QUERY_EXECUTION_LEASE_LOST: state transition fenced".into());}
+    tx.commit().await.map_err(|e|e.to_string())?;
+    Ok(())
+}
+
+pub async fn pg_complete_query_execution(
+    pool:&PgPool,id:&str,outcome:&serde_json::Value,backend_instance_id:&str,
+    owner_instance_id:&str,token:i64
+)->Result<bool,sqlx::Error>{
+    let r=sqlx::query(
+        "UPDATE evidence.query_executions SET status='answered',outcome_json=$1,planned_queries_json='[]'::jsonb,
+         generation_completed_at=COALESCE(generation_completed_at,now()),completed_at=now(),lease_expires_at=NULL
+         WHERE id=$2 AND status='retrieved' AND backend_instance_id=$3 AND owner_instance_id=$4
+         AND owner_fencing_token=$5 AND lease_expires_at>now()"
+    ).bind(outcome).bind(id).bind(backend_instance_id).bind(owner_instance_id).bind(token).execute(pool).await?;
+    Ok(r.rows_affected()==1)
+}
+
+pub async fn pg_link_execution_records_to_message(
+    pool:&PgPool,message_id:&str,query_execution_id:&str,retrieval_run_id:&str
+)->Result<bool,sqlx::Error>{
+    let mut tx=pool.begin().await?;
+    let r=sqlx::query(
+        "UPDATE evidence.query_executions SET message_id=$1
+         WHERE id=$2 AND (message_id IS NULL OR message_id=$1)
+         AND EXISTS(SELECT 1 FROM user_domain.messages WHERE id=$1)"
+    ).bind(message_id).bind(query_execution_id).execute(&mut *tx).await?;
+    if r.rows_affected()!=1 {tx.rollback().await?;return Ok(false);}
+    let r=sqlx::query(
+        "UPDATE evidence.retrieval_runs SET message_id=$1
+         WHERE id=$2 AND query_execution_id=$3 AND (message_id IS NULL OR message_id=$1)"
+    ).bind(message_id).bind(retrieval_run_id).bind(query_execution_id).execute(&mut *tx).await?;
+    if r.rows_affected()!=1 {tx.rollback().await?;return Ok(false);}
+    tx.commit().await?;
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::sqlite_table_options;
