@@ -2057,8 +2057,18 @@ pub async fn pg_commit_knowledge_acquisition(
     }
     if !duplicate {
         let event_id = uuid::Uuid::new_v4().to_string();
-        let payload = serde_json::json!({"source_id":source_id,"source_version_id":persisted_version,
-      "canonical_url":c.source.canonical_url,"sha256":c.content_sha256,"archive_relative_path":c.archive_relative_path});
+        let payload = serde_json::json!({
+            "source_id": source_id,
+            "source_version_id": persisted_version,
+            "canonical_url": c.source.canonical_url,
+            "title": c.source.title,
+            "publisher": c.source.publisher,
+            "domain": c.source.domain,
+            "document_type": c.source.document_type,
+            "sha256": c.content_sha256,
+            "archive_relative_path": c.archive_relative_path,
+            "acquired_at_unix": c.acquired_at_unix
+        });
         let idempotency_key = format!("knowledge.source_acquired:{}:{}", source_id, persisted_version);
         pg_enqueue_domain_outbox(
             &mut tx,

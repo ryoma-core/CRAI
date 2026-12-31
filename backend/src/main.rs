@@ -3320,6 +3320,9 @@ fn spawn_knowledge_outbox_consumer(state: Arc<AppState>) {
         };
         let pool = pools.runtime.clone();
         loop {
+            if let Err(error) = crate::postgres::pg_dead_letter_exhausted_domain_outbox(&pool, 100).await {
+                eprintln!("Knowledge Outbox dead-letter sweep failed: {error}");
+            }
             match crate::postgres::pg_claim_domain_outbox(&pool, "knowledge", &worker, 16, 120).await {
                 Ok(events) if events.is_empty() => tokio::time::sleep(Duration::from_secs(2)).await,
                 Ok(events) => {
