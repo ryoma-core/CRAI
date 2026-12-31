@@ -398,6 +398,106 @@ pub async fn pg_list_messages(
         .collect()
 }
 
+/// Archive-only User-domain listing. Ordering matches the SQLite archive API.
+pub async fn pg_list_archives(
+    pool: &PgPool,
+    limit: i64,
+) -> Result<Vec<(PgConversation, i64)>, sqlx::Error> {
+    use sqlx::Row;
+    let rows = sqlx::query(
+        r#"SELECT c.id,c.project_id,c.title,c.is_archived,
+                  (SELECT COUNT(*)::BIGINT FROM user_domain.messages m
+                   WHERE m.conversation_id=c.id) AS message_count
+           FROM user_domain.conversations c
+           WHERE c.is_archived=TRUE
+           ORDER BY c.updated_at DESC,c.id
+           LIMIT $1"#,
+    )
+    .bind(limit.clamp(1, 500))
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok((
+                PgConversation {
+                    id: row.try_get("id")?,
+                    project_id: row.try_get("project_id")?,
+                    title: row.try_get("title")?,
+                    is_archived: row.try_get("is_archived")?,
+                },
+                row.try_get("message_count")?,
+            ))
+        })
+        .collect()
+}
+
+/// Delete a personal conversation only. Project-owned conversations are protected.
+pub async fn pg_delete_personal_conversation(
+    pool: &PgPool,
+    id: &str,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "DELETE FROM user_domain.conversations WHERE id=$1 AND project_id IS NULL",
+    )
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+pub async fn pg_restore_conversation(
+    pool: &PgPool,
+    id: &str,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE user_domain.conversations SET is_archived=FALSE,updated_at=now()
+         WHERE id=$1 AND is_archived=TRUE",
+    )
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Cascading foreign keys remove metadata only; external attachment bytes are untouched.
+pub async fn pg_delete_personal_archive(
+    pool: &PgPool,
+    id: &str,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "DELETE FROM user_domain.conversations
+         WHERE id=$1 AND project_id IS NULL AND is_archived=TRUE",
+    )
+    .bind(id)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+pub async fn pg_get_message(
+    pool: &PgPool,
+    id: &str,
+) -> Result<Option<PgMessage>, sqlx::Error> {
+    use sqlx::Row;
+    let row = sqlx::query(
+        r#"SELECT id,conversation_id,role,content,evidence_envelope_json
+           FROM user_domain.messages WHERE id=$1"#,
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    row.map(|row| {
+        Ok(PgMessage {
+            id: row.try_get("id")?,
+            conversation_id: row.try_get("conversation_id")?,
+            role: row.try_get("role")?,
+            content: row.try_get("content")?,
+            evidence_envelope_json: row.try_get("evidence_envelope_json")?,
+        })
+    })
+    .transpose()
+}
+
 /// Lossless SQLite runtime value representation used by the PostgreSQL importer.
 /// SQLite affinity is not a runtime type: each cell is decoded from its actual
 /// storage class so NUMERIC columns do not silently coerce text or blobs.

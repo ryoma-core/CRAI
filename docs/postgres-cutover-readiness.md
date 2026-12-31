@@ -1,0 +1,78 @@
+# PostgreSQL cutover readiness
+
+## Current operating mode
+
+PostgreSQL is an initialized migration foundation and an opt-in repository target.
+SQLite remains the authoritative runtime store. Setting `CRAI_POSTGRES_URL`
+does not move API reads or writes to PostgreSQL.
+
+Migration 0015 creates the User-domain tables empty. Attachment bytes remain in
+the configured external storage backend.
+
+## Implemented repository surface
+
+- Conversations: create, get, list, archive/unarchive, title update.
+- Personal conversations: delete with a project-ownership guard.
+- Archives: list with message counts, restore, and delete with archive and
+  project-ownership guards.
+- Messages: create, list, get.
+- Attachments: create metadata, list by message, delete metadata.
+
+These are repository primitives, not HTTP integration. Existing conversation
+and archive handlers in `workspace.rs` still use SQLite.
+
+## Cutover blockers
+
+1. **HTTP integration:** API reads and writes still use SQLite. Project ownership
+   checks and Evidence Envelope linking currently span SQLite User and Agent stores.
+2. **Data migration:** no automatic User-domain copy from SQLite to PostgreSQL
+   occurs at startup. The target tables can be empty.
+3. **Evidence linkage:** save currently links QueryExecution/RetrievalRun records
+   in the SQLite transaction. A PostgreSQL replacement needs a transactional
+   design for these references.
+4. **Attachment lifecycle:** PostgreSQL stores metadata only. Existing blob
+   ownership, cleanup, and path validation must be preserved.
+5. **Parity verification:** no production gate compares counts and deterministic
+   row digests for conversations, messages, and attachments.
+6. **Rollback:** no reverse replication or write-freeze protocol is implemented.
+   Switching reads back after PostgreSQL writes could lose data.
+7. **Operational verification:** deployed migration, Windows runtime, load, and
+   failure recovery have not been verified against the user's database.
+
+## Required cutover sequence
+
+1. Keep SQLite authoritative and add read-only PostgreSQL parity inspection.
+2. Implement resumable User-domain import with stable IDs, deterministic
+   ordering, row counts, and per-table checksums.
+3. Verify project ownership, Evidence Envelope JSON, message ordering, and
+   attachment metadata. Resolve all mismatches.
+4. Add PostgreSQL read-only feature selection only after parity passes.
+5. Implement a transactional write strategy. Naive dual writes are unsafe
+   because SQLite and PostgreSQL cannot share one transaction. Use a durable
+   outbox with idempotent event IDs and replay monitoring, or a controlled
+   write freeze and one-way cutover.
+6. Add an explicit cutover state and fail-closed startup checks. Do not select
+   a store based only on connection availability.
+7. Freeze writes, drain writers, final-sync, verify checksums, then switch the
+   authoritative store.
+8. Keep a rollback window and reverse-sync or write-freeze rollback procedure.
+   Retire SQLite User-domain writes only after rollback safety is established.
+
+## Acceptance criteria
+
+- Every relevant HTTP route has a documented PostgreSQL implementation.
+- Project-owned conversations cannot be deleted through personal endpoints.
+- Evidence Envelope references remain valid and auditable.
+- Message ordering and archive semantics match the current API contract.
+- Attachment metadata and external blob lifecycle semantics are preserved.
+- Source/target counts and checksums match after final sync.
+- Restart during import/replication resumes without missing or duplicate rows.
+- Store selection is explicit, observable, and fail-closed.
+- Rollback is exercised before SQLite is retired.
+
+## Completion assessment
+
+The PostgreSQL foundation and import-control primitives are implemented, but
+application cutover is incomplete. Overall CRAI completion cannot be inferred
+from this database work alone; it requires a separate inventory of product
+phases and acceptance criteria.
