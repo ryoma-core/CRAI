@@ -310,7 +310,7 @@ async fn inventory_one_sqlite_database(
     .execute(&mut *tx)
     .await?;
     sqlx::query(
-        "DELETE FROM runtime.sqlite_source_objects WHERE source_database = $1 AND inventory_generation <> $2",
+        "DELETE FROM runtime.sqlite_source_objects WHERE source_database = $1 AND inventory_generation IS DISTINCT FROM $2",
     )
     .bind(source_name)
     .bind(generation)
