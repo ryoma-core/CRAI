@@ -1881,6 +1881,46 @@ pub async fn pg_list_due_knowledge_refresh_sources(
     sqlx::query_as("SELECT source_id,interval_seconds,failure_count FROM knowledge.refresh_schedules WHERE enabled=TRUE AND next_refresh_at_unix<=$1 ORDER BY next_refresh_at_unix,source_id LIMIT $2")
  .bind(now).bind(limit.clamp(1,1000)).fetch_all(pool).await
 }
+/// Atomically claim due Knowledge refresh schedules with a fenced lease.
+pub async fn pg_claim_due_knowledge_refresh_sources(
+    pool:&PgPool,worker:&str,now:i64,limit:i64,lease_seconds:i64
+)->Result<Vec<(String,i64,i64,i64)>,String>{
+    if worker.trim().is_empty(){return Err("Knowledge refresh worker identity is empty".into());}
+    sqlx::query_as(
+      "WITH due AS (
+         SELECT source_id FROM knowledge.refresh_schedules
+         WHERE enabled=TRUE AND next_refresh_at_unix<=$1
+           AND (lease_expires_at_unix IS NULL OR lease_expires_at_unix<=$1)
+         ORDER BY next_refresh_at_unix,source_id
+         FOR UPDATE SKIP LOCKED LIMIT $2
+       )
+       UPDATE knowledge.refresh_schedules AS schedule
+       SET lease_owner=$3,lease_generation=schedule.lease_generation+1,
+           lease_expires_at_unix=$1+$4,updated_at_unix=$1
+       FROM due WHERE schedule.source_id=due.source_id
+       RETURNING schedule.source_id,schedule.interval_seconds,schedule.failure_count,
+                 schedule.lease_generation"
+    ).bind(now).bind(limit.clamp(1,100) as i64).bind(worker)
+     .bind(lease_seconds.clamp(30,7200)).fetch_all(pool).await.map_err(|e|e.to_string())
+}
+pub async fn pg_finish_knowledge_refresh_lease(
+    pool:&PgPool,source_id:&str,worker:&str,generation:i64,now:i64,
+    error:Option<&str>
+)->Result<bool,String>{
+    let result=sqlx::query(
+      "UPDATE knowledge.refresh_schedules SET
+         last_refresh_at_unix=CASE WHEN $5 IS NULL THEN $4 ELSE last_refresh_at_unix END,
+         last_error=CASE WHEN $5 IS NULL THEN NULL ELSE left($5,4000) END,
+         failure_count=CASE WHEN $5 IS NULL THEN 0 ELSE LEAST(failure_count+1,16) END,
+         next_refresh_at_unix=CASE WHEN $5 IS NULL THEN $4+interval_seconds
+           ELSE $4+LEAST(21600,300*(1 << LEAST(failure_count,7))) END,
+         lease_owner=NULL,lease_expires_at_unix=NULL,updated_at_unix=$4
+       WHERE source_id=$1 AND lease_owner=$2 AND lease_generation=$3
+         AND lease_expires_at_unix>$4"
+    ).bind(source_id).bind(worker).bind(generation).bind(now).bind(error)
+     .execute(pool).await.map_err(|e|e.to_string())?;
+    Ok(result.rows_affected()==1)
+}
 pub async fn pg_complete_knowledge_refresh(
     pool: &PgPool,
     source_id: &str,

@@ -466,3 +466,8 @@ When `CRAI_POSTGRES_KNOWLEDGE_WRITES=1`, extraction now loads source-version met
 
 
 The extraction handler's PostgreSQL branch also resolves source-version metadata from `knowledge.source_versions` before reading the validated archive path and commits the extracted artifact and term-frequency index atomically. Archive bytes remain filesystem-backed.
+
+
+## Knowledge refresh lease foundation
+
+Migration `0033_knowledge_refresh_leases.sql` adds owner, expiry, and monotonically increasing lease generation to refresh schedules. `pg_claim_due_knowledge_refresh_sources` claims due schedules atomically with `FOR UPDATE SKIP LOCKED`; `pg_finish_knowledge_refresh_lease` accepts completion/failure only from the exact, still-unexpired lease generation and applies bounded retry backoff. This is repository/schema groundwork only: the HTTP schedule handlers and background scheduler still need to be switched to these fenced operations before PostgreSQL refresh execution is considered integrated.
