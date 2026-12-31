@@ -476,3 +476,8 @@ Migration `0033_knowledge_refresh_leases.sql` adds owner, expiry, and monotonica
 ## PostgreSQL Knowledge refresh scheduler integration
 
 With `CRAI_POSTGRES_KNOWLEDGE_WRITES=1`, the background refresh scheduler now claims one due schedule at a time through the PostgreSQL fenced-lease repository, waits for disk-pressure backoff, runs the refresh against `knowledge.sources`, and finishes the exact lease generation. A stale/expired lease cannot update schedule completion. The worker uses a one-hour lease and processes one item per polling iteration so claimed work is not queued behind other claims. Schedule create/list/delete HTTP handlers now use the PostgreSQL Knowledge pool in PostgreSQL mode; the list response also exposes lease owner, expiry, and generation for operational visibility. SQLite remains the default when the flag is unset.
+
+
+## Knowledge refresh lease heartbeat and stale-worker fencing
+
+The PostgreSQL scheduler now runs each refresh in a Tokio task while the scheduler loop renews its lease every 20 minutes with a one-hour extension. Renewal is conditional on source ID, worker identity, generation, enabled state, and an unexpired current lease. If renewal reports that the lease was lost, or renewal fails, the scheduler aborts the refresh task rather than allowing a stale worker to continue. Completion still requires the same owner/generation and an unexpired lease. This reduces accidental duplicate refresh execution during long-running acquisitions; it is not a transactional guarantee across external fetches or artifact writes, so refresh acquisition must remain idempotent.
