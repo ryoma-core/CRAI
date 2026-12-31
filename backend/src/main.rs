@@ -3494,59 +3494,44 @@ async fn acquire_knowledge_source(
     Json(request): Json<KnowledgeSourceAcquireRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_system_permission(&state, "knowledge.acquire").await?;
+    let postgres_knowledge_writes = std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES")
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
     if let Some(candidate_id) = request.candidate_id.as_deref() {
-        let request_id = request.research_request_id.as_deref().ok_or_else(|| {
-            (
-                StatusCode::BAD_REQUEST,
-                Json(json!({
-                    "error": "research_request_id is required when candidate_id is supplied"
-                })),
-            )
-        })?;
+        let request_id = request.research_request_id.as_deref().ok_or_else(|| (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error":"research_request_id is required when candidate_id is supplied"}))
+        ))?;
         let submitted_url = knowledge_acquisition::validate_source_url(&request.url)
-            .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?
+            .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({"error":error}))))?
             .to_string();
-        let matches: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM knowledge_research_candidates
-             WHERE id = ? AND research_request_id = ? AND canonical_url = ?",
-        )
-        .bind(candidate_id)
-        .bind(request_id)
-        .bind(&submitted_url)
-        .fetch_one(&state.agent_db)
-        .await
-        .map_err(|error| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Search candidate lookup failed", "details": error.to_string() })),
-        ))?;
-        if matches == 0 {
-            return Err((
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "error": "Candidate, research request, and submitted URL do not match"
-                })),
-            ));
-        }
+        let matches:i64=if postgres_knowledge_writes {
+            let postgres=state.postgres.as_ref().ok_or_else(||(
+                StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+            ))?;
+            sqlx::query_scalar("SELECT COUNT(*) FROM knowledge.research_candidates WHERE id=$1 AND research_request_id=$2 AND canonical_url=$3")
+                .bind(candidate_id).bind(request_id).bind(&submitted_url).fetch_one(&postgres.knowledge).await
+                .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"PostgreSQL candidate lookup failed","details":error.to_string()}))))?
+        } else {
+            sqlx::query_scalar("SELECT COUNT(*) FROM knowledge_research_candidates WHERE id=? AND research_request_id=? AND canonical_url=?")
+                .bind(candidate_id).bind(request_id).bind(&submitted_url).fetch_one(&state.agent_db).await
+                .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Search candidate lookup failed","details":error.to_string()}))))?
+        };
+        if matches==0{return Err((StatusCode::CONFLICT,Json(json!({"error":"Candidate, research request, and submitted URL do not match"}))));}
     }
-    if let Some(request_id) = request.research_request_id.as_deref() {
-        let exists: i64 = sqlx::query_scalar(
-            "SELECT COUNT(*) FROM knowledge_research_requests WHERE id = ?",
-        )
-        .bind(request_id)
-        .fetch_one(&state.agent_db)
-        .await
-        .map_err(|error| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Research request lookup failed", "details": error.to_string() })),
-        ))?;
-        if exists == 0 {
-            return Err((
-                StatusCode::NOT_FOUND,
-                Json(json!({
-                    "error": "Research request was not found"
-                })),
-            ));
-        }
+    if let Some(request_id)=request.research_request_id.as_deref(){
+        let exists:i64=if postgres_knowledge_writes {
+            let postgres=state.postgres.as_ref().ok_or_else(||(
+                StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+            ))?;
+            sqlx::query_scalar("SELECT COUNT(*) FROM knowledge.research_requests WHERE id=$1")
+                .bind(request_id).fetch_one(&postgres.knowledge).await
+                .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"PostgreSQL research request lookup failed","details":error.to_string()}))))?
+        } else {
+            sqlx::query_scalar("SELECT COUNT(*) FROM knowledge_research_requests WHERE id=?")
+                .bind(request_id).fetch_one(&state.agent_db).await
+                .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Research request lookup failed","details":error.to_string()}))))?
+        };
+        if exists==0{return Err((StatusCode::NOT_FOUND,Json(json!({"error":"Research request was not found"}))));}
     }
 
     // Keep the permit alive through archive persistence, not just the HTTP
