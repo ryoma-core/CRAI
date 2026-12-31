@@ -160,20 +160,71 @@ async fn inventory_one_sqlite_database(
             .map(|(_, name)| name)
             .collect::<Vec<_>>();
         let columns_json = serde_json::to_value(columns)?;
+
+        let escaped_table = table_name.replace('"', "\"\"");
+        let foreign_key_sql = format!("PRAGMA foreign_key_list(\"{escaped_table}\")");
+        let foreign_key_rows = sqlx::query(&foreign_key_sql).fetch_all(sqlite).await?;
+        let mut foreign_keys = Vec::with_capacity(foreign_key_rows.len());
+        for row in foreign_key_rows {
+            foreign_keys.push(serde_json::json!({
+                "id": row.try_get::<i64, _>("id")?,
+                "sequence": row.try_get::<i64, _>("seq")?,
+                "referenced_table": row.try_get::<String, _>("table")?,
+                "from_column": row.try_get::<String, _>("from")?,
+                "to_column": row.try_get::<Option<String>, _>("to")?,
+                "on_update": row.try_get::<String, _>("on_update")?,
+                "on_delete": row.try_get::<String, _>("on_delete")?,
+                "match": row.try_get::<String, _>("match")?
+            }));
+        }
+        let foreign_keys_json = serde_json::to_value(foreign_keys)?;
+
+        let index_list_sql = format!("PRAGMA index_list(\"{escaped_table}\")");
+        let index_rows = sqlx::query(&index_list_sql).fetch_all(sqlite).await?;
+        let mut indexes = Vec::with_capacity(index_rows.len());
+        for index_row in index_rows {
+            let index_name: String = index_row.try_get("name")?;
+            let escaped_index = index_name.replace('"', "\"\"");
+            let index_info_sql = format!("PRAGMA index_info(\"{escaped_index}\")");
+            let index_columns = sqlx::query(&index_info_sql).fetch_all(sqlite).await?;
+            let mut indexed_columns = Vec::with_capacity(index_columns.len());
+            for column in index_columns {
+                indexed_columns.push(serde_json::json!({
+                    "sequence": column.try_get::<i64, _>("seqno")?,
+                    "column_id": column.try_get::<Option<i64>, _>("cid")?,
+                    "column_name": column.try_get::<Option<String>, _>("name")?
+                }));
+            }
+            indexes.push(serde_json::json!({
+                "name": index_name,
+                "unique": index_row.try_get::<i64, _>("unique")? != 0,
+                "origin": index_row.try_get::<String, _>("origin")?,
+                "partial": index_row.try_get::<i64, _>("partial")? != 0,
+                "columns": indexed_columns
+            }));
+        }
+        let indexes_json = serde_json::to_value(indexes)?;
         let primary_key_json = serde_json::to_value(primary_key_columns)?;
         let fingerprint = {
             use sha2::{Digest, Sha256};
-            let encoded = serde_json::to_vec(&columns_json)?;
+            let encoded = serde_json::to_vec(&serde_json::json!({
+                "columns": columns_json,
+                "primary_key": primary_key_json,
+                "foreign_keys": foreign_keys_json,
+                "indexes": indexes_json
+            }))?;
             hex::encode(Sha256::digest(encoded))
         };
 
         sqlx::query(
             r#"INSERT INTO runtime.sqlite_source_catalog
-               (source_database, table_name, columns, primary_key_columns, schema_fingerprint, discovered_at)
-               VALUES ($1, $2, $3, $4, $5, now())
+               (source_database, table_name, columns, primary_key_columns, foreign_keys, indexes, schema_fingerprint, discovered_at)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, now())
                ON CONFLICT (source_database, table_name) DO UPDATE SET
                  columns = EXCLUDED.columns,
                  primary_key_columns = EXCLUDED.primary_key_columns,
+                 foreign_keys = EXCLUDED.foreign_keys,
+                 indexes = EXCLUDED.indexes,
                  schema_fingerprint = EXCLUDED.schema_fingerprint,
                  discovered_at = EXCLUDED.discovered_at"#,
         )
@@ -181,6 +232,8 @@ async fn inventory_one_sqlite_database(
         .bind(&table_name)
         .bind(sqlx::types::Json(columns_json))
         .bind(sqlx::types::Json(primary_key_json))
+        .bind(sqlx::types::Json(foreign_keys_json))
+        .bind(sqlx::types::Json(indexes_json))
         .bind(fingerprint)
         .execute(postgres)
         .await?;
