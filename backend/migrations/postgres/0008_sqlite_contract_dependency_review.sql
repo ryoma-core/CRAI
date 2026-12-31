@@ -73,16 +73,13 @@ WITH column_flags AS (
     GROUP BY source_database, table_name
 ), index_flags AS (
     SELECT
-        source_database,
-        table_name,
-        bool_or(is_partial) AS has_partial_indexes,
-        bool_or(EXISTS (
-            SELECT 1
-            FROM jsonb_array_elements(indexed_columns) AS indexed_column
-            WHERE indexed_column->>'column_name' IS NULL
-        )) AS has_expression_or_unresolved_index_columns
-    FROM runtime.sqlite_contract_indexes
-    GROUP BY source_database, table_name
+        i.source_database,
+        i.table_name,
+        bool_or(i.is_partial) AS has_partial_indexes,
+        bool_or(indexed_column->>'column_name' IS NULL) AS has_expression_or_unresolved_index_columns
+    FROM runtime.sqlite_contract_indexes i
+    CROSS JOIN LATERAL jsonb_array_elements(i.indexed_columns) AS indexed_column
+    GROUP BY i.source_database, i.table_name
 ), fk_flags AS (
     SELECT source_database, table_name, count(*) AS foreign_key_count
     FROM runtime.sqlite_contract_foreign_key_groups

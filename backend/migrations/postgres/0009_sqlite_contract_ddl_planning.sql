@@ -8,8 +8,8 @@ SELECT
     index_data->>'origin' AS origin,
     coalesce((index_data->>'partial')::boolean, false) AS is_partial,
     index_data->'columns' AS indexed_columns,
-    index_data->>'definition' AS index_definition,
-    c.inventory_generation
+    c.inventory_generation,
+    index_data->>'definition' AS index_definition
 FROM runtime.sqlite_source_catalog c
 CROSS JOIN LATERAL jsonb_array_elements(c.indexes) AS index_data;
 
