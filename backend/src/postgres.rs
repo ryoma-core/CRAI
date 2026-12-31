@@ -270,7 +270,7 @@ pub async fn register_reviewed_table_import(
             "table import blocked: ownership/import policy review mismatch for {source_database}.{source_table}"
         ).into());
     }
-    sqlx::query(
+    let result = sqlx::query(
         r#"INSERT INTO runtime.migration_table_runs
            (migration_key, source_database, source_table, target_schema, target_table,
             import_mode, status, source_fingerprint, started_at, updated_at)
