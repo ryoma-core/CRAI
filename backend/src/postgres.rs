@@ -592,30 +592,49 @@ pub async fn pg_release_runtime_admission_lease(
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// Fetch a durable Agent run by immutable run/project identity.
 pub async fn pg_get_agent_run(
-    pool: &PgPool, run_id: &str, project_id: &str,
+    pool: &PgPool,
+    run_id: &str,
+    project_id: &str,
 ) -> Result<Option<PgAgentRun>, sqlx::Error> {
     use sqlx::Row;
     let row = sqlx::query(
         r#"SELECT id,parent_execution_id,project_id,conversation_id,status,request_text,
            request_payload_json,initial_answer,tool_feedback_text,final_answer,actions_json,
            result_json,error_text,started_at_unix,updated_at_unix,finished_at_unix
-           FROM agent.agent_runs WHERE id=$1 AND project_id=$2"#
-    ).bind(run_id).bind(project_id).fetch_optional(pool).await?;
-    row.map(|r| Ok(PgAgentRun {
-        id:r.try_get("id")?, parent_execution_id:r.try_get("parent_execution_id")?,
-        project_id:r.try_get("project_id")?, conversation_id:r.try_get("conversation_id")?,
-        status:r.try_get("status")?, request_text:r.try_get("request_text")?,
-        request_payload_json:r.try_get("request_payload_json")?,
-        initial_answer:r.try_get("initial_answer")?, tool_feedback_text:r.try_get("tool_feedback_text")?,
-        final_answer:r.try_get("final_answer")?, actions_json:r.try_get("actions_json")?,
-        result_json:r.try_get("result_json")?, error_text:r.try_get("error_text")?,
-        started_at_unix:r.try_get("started_at_unix")?, updated_at_unix:r.try_get("updated_at_unix")?,
-        finished_at_unix:r.try_get("finished_at_unix")?,
-    })).transpose()
+           FROM agent.agent_runs WHERE id=$1 AND project_id=$2"#,
+    )
+    .bind(run_id)
+    .bind(project_id)
+    .fetch_optional(pool)
+    .await?;
+    row.map(|r| {
+        Ok(PgAgentRun {
+            id: r.try_get("id")?,
+            parent_execution_id: r.try_get("parent_execution_id")?,
+            project_id: r.try_get("project_id")?,
+            conversation_id: r.try_get("conversation_id")?,
+            status: r.try_get("status")?,
+            request_text: r.try_get("request_text")?,
+            request_payload_json: r.try_get("request_payload_json")?,
+            initial_answer: r.try_get("initial_answer")?,
+            tool_feedback_text: r.try_get("tool_feedback_text")?,
+            final_answer: r.try_get("final_answer")?,
+            actions_json: r.try_get("actions_json")?,
+            result_json: r.try_get("result_json")?,
+            error_text: r.try_get("error_text")?,
+            started_at_unix: r.try_get("started_at_unix")?,
+            updated_at_unix: r.try_get("updated_at_unix")?,
+            finished_at_unix: r.try_get("finished_at_unix")?,
+        })
+    })
+    .transpose()
 }
 
 pub async fn pg_list_agent_role_states(
-    pool: &PgPool, run_id: &str, project_id: &str, limit: i64,
+    pool: &PgPool,
+    run_id: &str,
+    project_id: &str,
+    limit: i64,
 ) -> Result<Vec<PgAgentRoleState>, sqlx::Error> {
     use sqlx::Row;
     let rows=sqlx::query(
@@ -623,16 +642,29 @@ pub async fn pg_list_agent_role_states(
            FROM agent.agent_run_role_states WHERE run_id=$1 AND project_id=$2
            ORDER BY updated_at_unix DESC,role,stage,cycle LIMIT $3"#
     ).bind(run_id).bind(project_id).bind(limit.clamp(1,1000)).fetch_all(pool).await?;
-    rows.into_iter().map(|r| Ok(PgAgentRoleState {
-        run_id:r.try_get("run_id")?,project_id:r.try_get("project_id")?,
-        role:r.try_get("role")?,stage:r.try_get("stage")?,cycle:r.try_get("cycle")?,
-        status:r.try_get("status")?,output_json:r.try_get("output_json")?,
-        started_at_unix:r.try_get("started_at_unix")?,updated_at_unix:r.try_get("updated_at_unix")?,
-    })).collect()
+    rows.into_iter()
+        .map(|r| {
+            Ok(PgAgentRoleState {
+                run_id: r.try_get("run_id")?,
+                project_id: r.try_get("project_id")?,
+                role: r.try_get("role")?,
+                stage: r.try_get("stage")?,
+                cycle: r.try_get("cycle")?,
+                status: r.try_get("status")?,
+                output_json: r.try_get("output_json")?,
+                started_at_unix: r.try_get("started_at_unix")?,
+                updated_at_unix: r.try_get("updated_at_unix")?,
+            })
+        })
+        .collect()
 }
 
 pub async fn pg_list_agent_task_role_states(
-    pool: &PgPool, run_id: &str, project_id: &str, task_id: &str, limit: i64,
+    pool: &PgPool,
+    run_id: &str,
+    project_id: &str,
+    task_id: &str,
+    limit: i64,
 ) -> Result<Vec<PgAgentRoleState>, sqlx::Error> {
     use sqlx::Row;
     let rows=sqlx::query(
@@ -642,31 +674,57 @@ pub async fn pg_list_agent_task_role_states(
            ORDER BY updated_at_unix DESC,role,stage,cycle LIMIT $4"#
     ).bind(run_id).bind(project_id).bind(task_id).bind(limit.clamp(1,1000))
      .fetch_all(pool).await?;
-    rows.into_iter().map(|r| Ok(PgAgentRoleState {
-        run_id:r.try_get("run_id")?,project_id:r.try_get("project_id")?,
-        role:r.try_get("role")?,stage:r.try_get("stage")?,cycle:r.try_get("cycle")?,
-        status:r.try_get("status")?,output_json:r.try_get("output_json")?,
-        started_at_unix:r.try_get("started_at_unix")?,updated_at_unix:r.try_get("updated_at_unix")?,
-    })).collect()
+    rows.into_iter()
+        .map(|r| {
+            Ok(PgAgentRoleState {
+                run_id: r.try_get("run_id")?,
+                project_id: r.try_get("project_id")?,
+                role: r.try_get("role")?,
+                stage: r.try_get("stage")?,
+                cycle: r.try_get("cycle")?,
+                status: r.try_get("status")?,
+                output_json: r.try_get("output_json")?,
+                started_at_unix: r.try_get("started_at_unix")?,
+                updated_at_unix: r.try_get("updated_at_unix")?,
+            })
+        })
+        .collect()
 }
 
 pub async fn pg_list_agent_checkpoints(
-    pool: &PgPool, run_id: &str, project_id: &str, action_round: Option<i64>,
+    pool: &PgPool,
+    run_id: &str,
+    project_id: &str,
+    action_round: Option<i64>,
 ) -> Result<Vec<PgAgentCheckpoint>, sqlx::Error> {
     use sqlx::Row;
-    let rows=sqlx::query(
+    let rows = sqlx::query(
         r#"SELECT id,run_id,project_id,action_round,action_index,action_type,
            action_json,result_json,created_at_unix
            FROM agent.agent_run_checkpoints
            WHERE run_id=$1 AND project_id=$2 AND ($3::BIGINT IS NULL OR action_round=$3)
-           ORDER BY action_round,action_index"#
-    ).bind(run_id).bind(project_id).bind(action_round).fetch_all(pool).await?;
-    rows.into_iter().map(|r| Ok(PgAgentCheckpoint {
-        id:r.try_get("id")?,run_id:r.try_get("run_id")?,project_id:r.try_get("project_id")?,
-        action_round:r.try_get("action_round")?,action_index:r.try_get("action_index")?,
-        action_type:r.try_get("action_type")?,action_json:r.try_get("action_json")?,
-        result_json:r.try_get("result_json")?,created_at_unix:r.try_get("created_at_unix")?,
-    })).collect()
+           ORDER BY action_round,action_index"#,
+    )
+    .bind(run_id)
+    .bind(project_id)
+    .bind(action_round)
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter()
+        .map(|r| {
+            Ok(PgAgentCheckpoint {
+                id: r.try_get("id")?,
+                run_id: r.try_get("run_id")?,
+                project_id: r.try_get("project_id")?,
+                action_round: r.try_get("action_round")?,
+                action_index: r.try_get("action_index")?,
+                action_type: r.try_get("action_type")?,
+                action_json: r.try_get("action_json")?,
+                result_json: r.try_get("result_json")?,
+                created_at_unix: r.try_get("created_at_unix")?,
+            })
+        })
+        .collect()
 }
 
 /// Task-scoped fenced role-state update. The dispatch lease check, run-level
@@ -679,14 +737,23 @@ pub async fn pg_save_fenced_agent_task_role_state(
     lease_owner: &str,
     lease_epoch: i64,
 ) -> Result<bool, String> {
-    if task_id.trim().is_empty() || dispatch_id.trim().is_empty()
-        || lease_owner.trim().is_empty() || lease_epoch < 1 {
+    if task_id.trim().is_empty()
+        || dispatch_id.trim().is_empty()
+        || lease_owner.trim().is_empty()
+        || lease_epoch < 1
+    {
         return Err("Incomplete Agent dispatch fence identity".into());
     }
-    if !matches!(state.role.as_str(), "Architect" | "Developer" | "Reviewer" | "Tester") {
+    if !matches!(
+        state.role.as_str(),
+        "Architect" | "Developer" | "Reviewer" | "Tester"
+    ) {
         return Err("Unsupported Agent role".into());
     }
-    if !matches!(state.status.as_str(), "running" | "completed" | "warning" | "failed") {
+    if !matches!(
+        state.status.as_str(),
+        "running" | "completed" | "warning" | "failed"
+    ) {
         return Err("Unsupported Agent role state".into());
     }
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
@@ -694,16 +761,31 @@ pub async fn pg_save_fenced_agent_task_role_state(
         "UPDATE agent.agent_task_dispatches SET updated_at_unix=updated_at_unix
          WHERE id=$1 AND project_id=$2 AND task_id=$3 AND agent_run_id=$4
            AND status='running' AND lease_owner=$5 AND lease_epoch=$6
-           AND lease_expires_at_unix>$7"
-    ).bind(dispatch_id).bind(&state.project_id).bind(task_id).bind(&state.run_id)
-     .bind(lease_owner).bind(lease_epoch).bind(state.updated_at_unix)
-     .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+           AND lease_expires_at_unix>$7",
+    )
+    .bind(dispatch_id)
+    .bind(&state.project_id)
+    .bind(task_id)
+    .bind(&state.run_id)
+    .bind(lease_owner)
+    .bind(lease_epoch)
+    .bind(state.updated_at_unix)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
     if guarded.rows_affected() != 1 {
-        return Err("Dispatch lease expired or reassigned; stale Agent role update rejected".into());
+        return Err(
+            "Dispatch lease expired or reassigned; stale Agent role update rejected".into(),
+        );
     }
     let task_valid: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM agent.project_tasks WHERE id=$1 AND project_id=$2)"
-    ).bind(task_id).bind(&state.project_id).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+        "SELECT EXISTS(SELECT 1 FROM agent.project_tasks WHERE id=$1 AND project_id=$2)",
+    )
+    .bind(task_id)
+    .bind(&state.project_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
     if !task_valid {
         return Err("Agent task does not belong to the requested project".into());
     }
@@ -721,7 +803,7 @@ pub async fn pg_save_fenced_agent_task_role_state(
      .bind(state.cycle).bind(&state.status).bind(&state.output_json)
      .bind(state.started_at_unix).bind(state.updated_at_unix)
      .execute(&mut *tx).await.map_err(|e| e.to_string())?;
-    if run_state.rows_affected()!=1 {
+    if run_state.rows_affected() != 1 {
         return Err("Agent run/project identity mismatch while saving role state".into());
     }
     let task_state = sqlx::query(
@@ -737,7 +819,7 @@ pub async fn pg_save_fenced_agent_task_role_state(
      .bind(&state.stage).bind(state.cycle).bind(&state.status).bind(&state.output_json)
      .bind(state.started_at_unix).bind(state.updated_at_unix)
      .execute(&mut *tx).await.map_err(|e| e.to_string())?;
-    if task_state.rows_affected()!=1 {
+    if task_state.rows_affected() != 1 {
         return Err("Agent task role-state ownership conflict".into());
     }
     tx.commit().await.map_err(|e| e.to_string())?;
