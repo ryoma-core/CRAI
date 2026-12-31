@@ -1190,6 +1190,56 @@ pub async fn pg_request_agent_run_cancel(
     Ok((true,status,Some(now_unix)))
 }
 
+/// Claim a task dispatch and bind it to an existing Agent Run atomically.
+pub async fn pg_claim_agent_task_dispatch_for_run(
+    pool: &PgPool,
+    dispatch_id: &str,
+    project_id: &str,
+    task_id: &str,
+    run_id: &str,
+    role: &str,
+    lease_owner: &str,
+    now_unix: i64,
+    lease_expires_at_unix: i64,
+) -> Result<Option<i64>, String> {
+    if !matches!(role,"Architect"|"Developer"|"Reviewer"|"Tester")
+        || dispatch_id.trim().is_empty() || project_id.trim().is_empty()
+        || task_id.trim().is_empty() || run_id.trim().is_empty()
+        || lease_owner.trim().is_empty() || lease_expires_at_unix<=now_unix {
+        return Err("Invalid Agent dispatch claim".into());
+    }
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    let task_locked:Option<String>=sqlx::query_scalar(
+        "SELECT id FROM agent.project_tasks WHERE id=$1 AND project_id=$2 FOR UPDATE"
+    ).bind(task_id).bind(project_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+    let run_valid:bool=sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$1 AND project_id=$2 AND status='running')"
+    ).bind(run_id).bind(project_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    if task_locked.is_none() || !run_valid { return Ok(None); }
+    sqlx::query(
+        "UPDATE agent.agent_task_dispatches SET status='expired',updated_at_unix=$3,lease_expires_at_unix=$3
+         WHERE project_id=$1 AND task_id=$2 AND status IN ('claimed','running') AND lease_expires_at_unix<=$3"
+    ).bind(project_id).bind(task_id).bind(now_unix).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    let active:bool=sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent.agent_task_dispatches WHERE task_id=$1 AND status IN ('claimed','running'))"
+    ).bind(task_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    if active { return Ok(None); }
+    let prior_epoch:Option<i64>=sqlx::query_scalar(
+        "SELECT MAX(lease_epoch) FROM agent.agent_task_dispatches WHERE project_id=$1 AND task_id=$2"
+    ).bind(project_id).bind(task_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    let epoch=prior_epoch.unwrap_or(0).saturating_add(1).max(1);
+    sqlx::query(
+        r#"INSERT INTO agent.agent_task_dispatches
+           (id,project_id,task_id,agent_role,status,attempt,lease_epoch,lease_owner,
+            lease_expires_at_unix,retry_after_unix,agent_run_id,created_at_unix,updated_at_unix)
+           VALUES($1,$2,$3,$4,'claimed',1,$5,$6,$7,0,$8,$9,$9)"#
+    ).bind(dispatch_id).bind(project_id).bind(task_id).bind(role)
+      .bind(epoch).bind(lease_owner).bind(lease_expires_at_unix).bind(run_id).bind(now_unix)
+      .execute(&mut *tx).await.map_err(|error|format!("Agent dispatch claim insert failed: {error}"))?;
+    tx.commit().await.map_err(|e|e.to_string())?;
+    Ok(Some(epoch))
+}
+
 pub async fn pg_claim_agent_task_dispatch(
     pool: &PgPool,
     dispatch_id: &str,
