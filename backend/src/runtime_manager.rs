@@ -6,7 +6,7 @@ mod tiered_memory;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::SqlitePool;
+use sqlx::{PgPool, SqlitePool};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{
     collections::HashMap,
@@ -123,11 +123,111 @@ pub struct RuntimeLease {
     _guard: OwnedRwLockReadGuard<()>,
     _request_slot: OwnedSemaphorePermit,
     _distributed_admission: Option<DistributedAdmissionLease>,
+    _postgres_distributed_admission: Option<PgDistributedAdmissionLease>,
     model_id: Option<String>,
     base_url: String,
     failover_transition: Option<&'static str>,
     queue_wait_ms: u64,
     _resource_admission: RuntimeResourceAdmission,
+}
+
+struct PgDistributedAdmissionLease {
+    pool: PgPool,
+    lease_id: String,
+    stop: watch::Sender<bool>,
+    lost: watch::Receiver<bool>,
+}
+
+impl Drop for PgDistributedAdmissionLease {
+    fn drop(&mut self) {
+        let _ = self.stop.send(true);
+        let pool = self.pool.clone();
+        let lease_id = self.lease_id.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                let _ = crate::postgres::pg_release_runtime_admission_lease(&pool, &lease_id).await;
+            });
+        }
+    }
+}
+
+async fn acquire_postgres_distributed_admission(
+    pool: &PgPool,
+    endpoint_key: &str,
+    limit: usize,
+    timeout: Duration,
+    priority: RuntimeAdmissionPriority,
+) -> Result<PgDistributedAdmissionLease, String> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    let waiter_id = Uuid::new_v4().to_string();
+    let enqueued_at = unix_time_seconds()?;
+    let expires_at = enqueued_at
+        .saturating_add(i64::try_from(timeout.as_secs()).unwrap_or(i64::MAX))
+        .saturating_add(30);
+    crate::postgres::pg_enqueue_runtime_admission_waiter(
+        pool, &waiter_id, endpoint_key, priority.as_i64(), enqueued_at, expires_at,
+    ).await.map_err(|e| format!("Register PostgreSQL Runtime admission waiter: {e}"))?;
+
+    let acquisition = async {
+        loop {
+            let now = unix_time_seconds()?;
+            let lease_id = Uuid::new_v4().to_string();
+            let command = crate::postgres::PgRuntimeAdmissionAttempt {
+                endpoint_key: endpoint_key.to_owned(),
+                waiter_id: waiter_id.clone(),
+                lease_id: lease_id.clone(),
+                limit: i32::try_from(limit.clamp(1, MAX_RUNTIME_MAX_IN_FLIGHT))
+                    .map_err(|e| e.to_string())?,
+                priority: priority.as_i64() as i32,
+                now_unix: now,
+                waiter_expires_at_unix: expires_at,
+                lease_expires_at_unix: now.saturating_add(RUNTIME_ADMISSION_LEASE_TTL_SECS),
+            };
+            if crate::postgres::pg_runtime_admission_attempt(pool, &command).await? {
+                let (stop, mut stop_rx) = watch::channel(false);
+                let (lost, lost_rx) = watch::channel(false);
+                let renew_pool = pool.clone();
+                let renew_id = lease_id.clone();
+                let lost_signal = lost.clone();
+                tokio::spawn(async move {
+                    loop {
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_secs(RUNTIME_ADMISSION_RENEW_INTERVAL_SECS)) => {
+                                let now = match unix_time_seconds() {
+                                    Ok(now) => now,
+                                    Err(_) => { let _ = lost_signal.send(true); break; }
+                                };
+                                let expires = now.saturating_add(RUNTIME_ADMISSION_LEASE_TTL_SECS);
+                                match crate::postgres::pg_renew_runtime_admission_lease(
+                                    &renew_pool, &renew_id, now, expires,
+                                ).await {
+                                    Ok(true) => {}
+                                    Ok(false) | Err(_) => { let _ = lost_signal.send(true); break; }
+                                }
+                            }
+                            changed = stop_rx.changed() => {
+                                if changed.is_err() || *stop_rx.borrow() { break; }
+                            }
+                        }
+                    }
+                });
+                return Ok(PgDistributedAdmissionLease { pool: pool.clone(), lease_id, stop, lost: lost_rx });
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Err(format!(
+                    "PostgreSQL Runtime admission queue timed out after {} seconds",
+                    timeout.as_secs()
+                ));
+            }
+            tokio::time::sleep(Duration::from_millis(RUNTIME_ADMISSION_POLL_INTERVAL_MS)).await;
+        }
+    }.await;
+
+    if acquisition.is_err() {
+        let _ = sqlx::query("DELETE FROM runtime.runtime_admission_waiters WHERE waiter_id=$1")
+            .bind(&waiter_id).execute(pool).await;
+    }
+    acquisition
 }
 
 struct RuntimeResourceAdmission {
@@ -176,6 +276,8 @@ impl RuntimeLease {
             ._distributed_admission
             .as_ref()
             .is_some_and(|lease| *lease.lost.borrow())
+            || self._postgres_distributed_admission.as_ref()
+                .is_some_and(|lease| *lease.lost.borrow())
         {
             return Err("Runtime admission lease was lost; refusing request dispatch".into());
         }
@@ -235,6 +337,7 @@ pub struct RuntimeManager {
     last_queue_wait_ms: AtomicU64,
     request_queue_timeout: Duration,
     admission_store: Option<SqlitePool>,
+    postgres_admission_store: Option<PgPool>,
     admission_writer: Option<crate::sqlite_writer::SqliteWriteQueue>,
     admission_schema: OnceCell<()>,
     active_profile: RwLock<RuntimeProfile>,
@@ -1070,6 +1173,40 @@ impl RuntimeManager {
         )
     }
 
+    /// Configure PostgreSQL as the authoritative cross-process Runtime admission
+    /// store. SQLite remains available for legacy/test construction only.
+    pub fn new_with_postgres_admission_store(
+        client: Client,
+        base_url: String,
+        text_model_id: String,
+        vision_model_id: String,
+        admission_store: SqlitePool,
+        admission_writer: crate::sqlite_writer::SqliteWriteQueue,
+        postgres_admission_store: PgPool,
+    ) -> Self {
+        let mut manager = Self::new_with_admission_store(
+            client, base_url, text_model_id, vision_model_id, admission_store, admission_writer,
+        );
+        manager.postgres_admission_store = Some(postgres_admission_store);
+        manager
+    }
+
+    pub fn new_with_optional_postgres_admission_store(
+        client: Client,
+        base_url: String,
+        text_model_id: String,
+        vision_model_id: String,
+        admission_store: SqlitePool,
+        admission_writer: crate::sqlite_writer::SqliteWriteQueue,
+        postgres_admission_store: Option<PgPool>,
+    ) -> Self {
+        let mut manager = Self::new_with_admission_store(
+            client, base_url, text_model_id, vision_model_id, admission_store, admission_writer,
+        );
+        manager.postgres_admission_store = postgres_admission_store;
+        manager
+    }
+
     fn new_inner(
         client: Client,
         base_url: String,
@@ -1131,6 +1268,7 @@ impl RuntimeManager {
                     .as_deref(),
             ),
             admission_store,
+            postgres_admission_store: None,
             admission_writer,
             admission_schema: OnceCell::new(),
             active_profile: RwLock::new(RuntimeProfile::General),
@@ -1358,8 +1496,8 @@ impl RuntimeManager {
                 "last_runtime_lease_duration_ms": self.last_lease_duration_ms.load(Ordering::Acquire),
                 "last_queue_wait_ms": self.last_queue_wait_ms.load(Ordering::Acquire),
                 "queue_timeout_seconds": self.request_queue_timeout.as_secs(),
-                "policy": "local_semaphore_plus_shared_sqlite_priority_aging_lease",
-                "scope": if self.admission_store.is_some() { "shared_sqlite_across_backend_processes" } else { "process_local_only" }
+                "policy": if self.postgres_admission_store.is_some() { "local_semaphore_plus_shared_postgres_priority_aging_lease" } else { "local_semaphore_plus_shared_sqlite_priority_aging_lease" },
+                "scope": if self.postgres_admission_store.is_some() { "shared_postgres_across_backend_processes" } else if self.admission_store.is_some() { "shared_sqlite_across_backend_processes" } else { "process_local_only" }
             }
         })
     }
@@ -1393,27 +1531,32 @@ impl RuntimeManager {
         let queue_started = Instant::now();
         self.queued_requests.fetch_add(1, Ordering::AcqRel);
         let queue_waiter = RuntimeQueueWaiter(self.queued_requests.clone());
-        let distributed_admission = if let Some(pool) = self.admission_store.as_ref() {
-            let writer = self.admission_writer.as_ref().ok_or_else(|| {
-                "Shared runtime admission requires the Agent DB SQLite writer".to_string()
-            })?;
+        let postgres_distributed_admission = if let Some(pool) = self.postgres_admission_store.as_ref() {
             let local_limit = self.effective_in_flight_limit();
-            let shared_limit = shared_resource_admission_limit(pool, self.max_in_flight).await;
-            Some(
-                acquire_distributed_admission_inner(
-                    pool,
-                    &self.admission_key,
-                    local_limit.min(shared_limit),
-                    queue_deadline.saturating_duration_since(tokio::time::Instant::now()),
-                    priority,
-                    &self.admission_schema,
-                    Some(writer.clone()),
-                )
-                .await?,
-            )
+            Some(acquire_postgres_distributed_admission(
+                pool,
+                &self.admission_key,
+                local_limit,
+                queue_deadline.saturating_duration_since(tokio::time::Instant::now()),
+                priority,
+            ).await?)
         } else {
             None
         };
+        let distributed_admission = if postgres_distributed_admission.is_none() {
+            if let Some(pool) = self.admission_store.as_ref() {
+                let writer = self.admission_writer.as_ref().ok_or_else(|| {
+                    "Shared runtime admission requires the Agent DB SQLite writer".to_string()
+                })?;
+                let local_limit = self.effective_in_flight_limit();
+                let shared_limit = shared_resource_admission_limit(pool, self.max_in_flight).await;
+                Some(acquire_distributed_admission_inner(
+                    pool, &self.admission_key, local_limit.min(shared_limit),
+                    queue_deadline.saturating_duration_since(tokio::time::Instant::now()),
+                    priority, &self.admission_schema, Some(writer.clone()),
+                ).await?)
+            } else { None }
+        } else { None };
         let resource_admission = self.acquire_resource_admission(queue_deadline).await?;
         let request_slot =
             tokio::time::timeout_at(queue_deadline, self.request_slots.clone().acquire_owned())
@@ -1450,9 +1593,8 @@ impl RuntimeManager {
 
             if model_id.is_none() {
                 if active == requested {
-                    if distributed_admission
-                        .as_ref()
-                        .is_some_and(|lease| *lease.lost.borrow())
+                    if distributed_admission.as_ref().is_some_and(|lease| *lease.lost.borrow())
+                        || postgres_distributed_admission.as_ref().is_some_and(|lease| *lease.lost.borrow())
                     {
                         return Err("Runtime admission lease was lost before dispatch".into());
                     }
@@ -1462,6 +1604,8 @@ impl RuntimeManager {
                             .take()
                             .expect("runtime request slot must be present"),
                         _distributed_admission: distributed_admission,
+                    _postgres_distributed_admission: postgres_distributed_admission,
+                        _postgres_distributed_admission: postgres_distributed_admission,
                         _resource_admission: resource_admission,
                         model_id: None,
                         base_url: self.base_url.clone(),
@@ -1492,9 +1636,8 @@ impl RuntimeManager {
                 false
             };
             if active == requested && model_loaded {
-                if distributed_admission
-                    .as_ref()
-                    .is_some_and(|lease| *lease.lost.borrow())
+                if distributed_admission.as_ref().is_some_and(|lease| *lease.lost.borrow())
+                    || postgres_distributed_admission.as_ref().is_some_and(|lease| *lease.lost.borrow())
                 {
                     return Err("Runtime admission lease was lost before dispatch".into());
                 }
