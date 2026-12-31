@@ -188,9 +188,13 @@ pub async fn pg_create_conversation(
     sqlx::query(
         r#"INSERT INTO user_domain.conversations
            (id,project_id,title,is_archived) VALUES ($1,$2,$3,$4)"#,
-    ).bind(&conversation.id).bind(&conversation.project_id)
-     .bind(&conversation.title).bind(conversation.is_archived)
-     .execute(pool).await?;
+    )
+    .bind(&conversation.id)
+    .bind(&conversation.project_id)
+    .bind(&conversation.title)
+    .bind(conversation.is_archived)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -202,13 +206,19 @@ pub async fn pg_get_conversation(
     let row = sqlx::query(
         r#"SELECT id,project_id,title,is_archived
            FROM user_domain.conversations WHERE id=$1"#,
-    ).bind(id).fetch_optional(pool).await?;
-    row.map(|row| Ok(PgConversation {
-        id: row.try_get("id")?,
-        project_id: row.try_get("project_id")?,
-        title: row.try_get("title")?,
-        is_archived: row.try_get("is_archived")?,
-    })).transpose()
+    )
+    .bind(id)
+    .fetch_optional(pool)
+    .await?;
+    row.map(|row| {
+        Ok(PgConversation {
+            id: row.try_get("id")?,
+            project_id: row.try_get("project_id")?,
+            title: row.try_get("title")?,
+            is_archived: row.try_get("is_archived")?,
+        })
+    })
+    .transpose()
 }
 
 pub async fn pg_list_conversations(
@@ -225,14 +235,22 @@ pub async fn pg_list_conversations(
              AND ($2::BOOLEAN OR is_archived=FALSE)
            ORDER BY updated_at DESC,id
            LIMIT $3"#,
-    ).bind(project_id).bind(include_archived).bind(limit.clamp(1,500))
-     .fetch_all(pool).await?;
-    rows.into_iter().map(|row| Ok(PgConversation {
-        id: row.try_get("id")?,
-        project_id: row.try_get("project_id")?,
-        title: row.try_get("title")?,
-        is_archived: row.try_get("is_archived")?,
-    })).collect()
+    )
+    .bind(project_id)
+    .bind(include_archived)
+    .bind(limit.clamp(1, 500))
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(PgConversation {
+                id: row.try_get("id")?,
+                project_id: row.try_get("project_id")?,
+                title: row.try_get("title")?,
+                is_archived: row.try_get("is_archived")?,
+            })
+        })
+        .collect()
 }
 
 pub async fn pg_set_conversation_archived(
@@ -242,21 +260,27 @@ pub async fn pg_set_conversation_archived(
 ) -> Result<bool, sqlx::Error> {
     let result = sqlx::query(
         "UPDATE user_domain.conversations SET is_archived=$2,updated_at=now() WHERE id=$1",
-    ).bind(id).bind(archived).execute(pool).await?;
+    )
+    .bind(id)
+    .bind(archived)
+    .execute(pool)
+    .await?;
     Ok(result.rows_affected() == 1)
 }
 
-pub async fn pg_create_message(
-    pool: &PgPool,
-    message: &PgMessage,
-) -> Result<(), sqlx::Error> {
+pub async fn pg_create_message(pool: &PgPool, message: &PgMessage) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"INSERT INTO user_domain.messages
            (id,conversation_id,role,content,evidence_envelope_json)
            VALUES ($1,$2,$3,$4,$5)"#,
-    ).bind(&message.id).bind(&message.conversation_id).bind(&message.role)
-     .bind(&message.content).bind(&message.evidence_envelope_json)
-     .execute(pool).await?;
+    )
+    .bind(&message.id)
+    .bind(&message.conversation_id)
+    .bind(&message.role)
+    .bind(&message.content)
+    .bind(&message.evidence_envelope_json)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
@@ -270,15 +294,22 @@ pub async fn pg_list_messages(
         r#"SELECT id,conversation_id,role,content,evidence_envelope_json
            FROM user_domain.messages WHERE conversation_id=$1
            ORDER BY created_at,id LIMIT $2"#,
-    ).bind(conversation_id).bind(limit.clamp(1,2000))
-     .fetch_all(pool).await?;
-    rows.into_iter().map(|row| Ok(PgMessage {
-        id: row.try_get("id")?,
-        conversation_id: row.try_get("conversation_id")?,
-        role: row.try_get("role")?,
-        content: row.try_get("content")?,
-        evidence_envelope_json: row.try_get("evidence_envelope_json")?,
-    })).collect()
+    )
+    .bind(conversation_id)
+    .bind(limit.clamp(1, 2000))
+    .fetch_all(pool)
+    .await?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(PgMessage {
+                id: row.try_get("id")?,
+                conversation_id: row.try_get("conversation_id")?,
+                role: row.try_get("role")?,
+                content: row.try_get("content")?,
+                evidence_envelope_json: row.try_get("evidence_envelope_json")?,
+            })
+        })
+        .collect()
 }
 
 /// Lossless SQLite runtime value representation used by the PostgreSQL importer.
