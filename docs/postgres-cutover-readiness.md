@@ -300,3 +300,11 @@ The strategy-attempt and strategy-memory read/update workflows, patch-batch
 cross-domain FK validation, and live Agent repair/experience worker integration
 are not yet migrated. These tables are currently additive and empty until the
 reviewed import process is run.
+
+
+The Agent repair/experience repository was extended with strategy-attempt
+persistence, cumulative strategy-memory counters, and timestamp-monotonic
+embedding consolidation persistence. Verified-success and unresolved counters
+advance only for matching outcomes; the last verified run is retained when a
+later outcome is not verified. These primitives do not yet replace the live
+SQLite repair coordinator or experience consolidation worker.

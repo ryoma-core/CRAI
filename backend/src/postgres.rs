@@ -1080,6 +1080,82 @@ pub async fn pg_save_agent_experience_consolidation(
  Ok(r.rows_affected()==1)
 }
 
+pub async fn pg_upsert_agent_repair_strategy_attempt(
+ pool:&PgPool,attempt_id:&str,project_id:&str,run_id:&str,failure_class:&str,
+ strategy_id:&str,strategy_text:&str,outcome:&str,outcome_summary:&str,
+ evidence_json:&serde_json::Value,evidence_sha256:&str,updated_at:i64,
+)->Result<bool,String>{
+ if !matches!(outcome,"pending"|"verified_success"|"unresolved"|"awaiting_user_verification"|"unverified")
+  || (!evidence_sha256.is_empty()&&(evidence_sha256.len()!=64||!evidence_sha256.bytes().all(|b|b.is_ascii_hexdigit()))){
+  return Err("Invalid Agent repair strategy outcome or evidence digest".into());
+ }
+ let r=sqlx::query(
+  r#"INSERT INTO agent.agent_repair_strategy_attempts
+     (attempt_id,project_id,run_id,failure_class,strategy_id,strategy_text,outcome,outcome_summary,
+      verification_evidence_json,verification_evidence_sha256,updated_at_unix)
+     SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11
+     WHERE EXISTS(SELECT 1 FROM agent.agent_run_repair_attempts WHERE id=$1 AND project_id=$2 AND run_id=$3)
+     ON CONFLICT(attempt_id) DO UPDATE SET outcome=EXCLUDED.outcome,
+       outcome_summary=EXCLUDED.outcome_summary,verification_evidence_json=EXCLUDED.verification_evidence_json,
+       verification_evidence_sha256=EXCLUDED.verification_evidence_sha256,updated_at_unix=EXCLUDED.updated_at_unix
+     WHERE agent.agent_repair_strategy_attempts.project_id=EXCLUDED.project_id
+       AND agent.agent_repair_strategy_attempts.run_id=EXCLUDED.run_id"#
+ ).bind(attempt_id).bind(project_id).bind(run_id).bind(failure_class).bind(strategy_id)
+  .bind(strategy_text).bind(outcome).bind(outcome_summary).bind(evidence_json)
+  .bind(evidence_sha256).bind(updated_at).execute(pool).await.map_err(|e|e.to_string())?;
+ Ok(r.rows_affected()==1)
+}
+
+pub async fn pg_update_agent_repair_strategy_memory(
+ pool:&PgPool,project_id:&str,failure_class:&str,strategy_id:&str,strategy_text:&str,
+ outcome:&str,summary:&str,verified_run_id:Option<&str>,evidence_sha256:&str,now:i64,
+)->Result<(),String>{
+ if !matches!(outcome,"pending"|"verified_success"|"unresolved"|"awaiting_user_verification"|"unverified")
+  || (!evidence_sha256.is_empty()&&(evidence_sha256.len()!=64||!evidence_sha256.bytes().all(|b|b.is_ascii_hexdigit()))){
+  return Err("Invalid Agent strategy memory outcome or evidence digest".into());
+ }
+ sqlx::query(
+  r#"INSERT INTO agent.agent_repair_strategy_memory
+     (project_id,failure_class,strategy_id,strategy_text,attempts,verified_successes,unresolved_count,
+      last_outcome,last_summary,last_verified_run_id,last_verification_evidence_sha256,updated_at_unix)
+     VALUES($1,$2,$3,$4,1,CASE WHEN $5='verified_success' THEN 1 ELSE 0 END,
+      CASE WHEN $5='unresolved' THEN 1 ELSE 0 END,$5,$6,
+      CASE WHEN $5='verified_success' THEN $7 ELSE NULL END,$8,$9)
+     ON CONFLICT(project_id,failure_class,strategy_id) DO UPDATE SET
+      strategy_text=EXCLUDED.strategy_text,attempts=agent.agent_repair_strategy_memory.attempts+1,
+      verified_successes=agent.agent_repair_strategy_memory.verified_successes+
+        CASE WHEN EXCLUDED.last_outcome='verified_success' THEN 1 ELSE 0 END,
+      unresolved_count=agent.agent_repair_strategy_memory.unresolved_count+
+        CASE WHEN EXCLUDED.last_outcome='unresolved' THEN 1 ELSE 0 END,
+      last_outcome=EXCLUDED.last_outcome,last_summary=EXCLUDED.last_summary,
+      last_verified_run_id=COALESCE(EXCLUDED.last_verified_run_id,agent.agent_repair_strategy_memory.last_verified_run_id),
+      last_verification_evidence_sha256=EXCLUDED.last_verification_evidence_sha256,
+      updated_at_unix=EXCLUDED.updated_at_unix"#
+ ).bind(project_id).bind(failure_class).bind(strategy_id).bind(strategy_text).bind(outcome)
+  .bind(summary).bind(verified_run_id).bind(evidence_sha256).bind(now)
+  .execute(pool).await.map_err(|e|e.to_string())?;
+ Ok(())
+}
+
+pub async fn pg_save_agent_experience_embedding_consolidation(
+ pool:&PgPool,project_id:&str,source_digest:&str,model_id:&str,
+ clusters_json:&serde_json::Value,created_at:i64,
+)->Result<bool,String>{
+ if source_digest.len()!=64||!source_digest.bytes().all(|b|b.is_ascii_hexdigit())||model_id.trim().is_empty(){
+  return Err("Invalid Agent embedding consolidation digest or model".into());
+ }
+ let r=sqlx::query(
+  r#"INSERT INTO agent.agent_experience_embedding_consolidations
+     (project_id,source_digest,model_id,clusters_json,created_at_unix)
+     VALUES($1,lower($2),$3,$4,$5)
+     ON CONFLICT(project_id) DO UPDATE SET source_digest=EXCLUDED.source_digest,
+       model_id=EXCLUDED.model_id,clusters_json=EXCLUDED.clusters_json,created_at_unix=EXCLUDED.created_at_unix
+     WHERE agent.agent_experience_embedding_consolidations.created_at_unix<=EXCLUDED.created_at_unix"#
+ ).bind(project_id).bind(source_digest).bind(model_id).bind(clusters_json).bind(created_at)
+  .execute(pool).await.map_err(|e|e.to_string())?;
+ Ok(r.rows_affected()==1)
+}
+
 /// Durable Agent execution identity and lifecycle state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PgAgentRun {
