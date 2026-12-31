@@ -675,3 +675,8 @@ With `CRAI_POSTGRES_AGENT_WRITES=1`, same-run specialist context now reads run-l
 ## Agent Run list HTTP routing
 
 `list_runs` now reads Agent Runs, checkpoint/round counts, resume availability, repair-attempt count, cancellation state, and execution progress from the PostgreSQL Agent schema when `CRAI_POSTGRES_AGENT_WRITES=1`. It fails closed with 503 if the selected PostgreSQL pool is unavailable. The SQLite query remains the default when the flag is unset. Run detail and several auxiliary Agent read paths still need equivalent routing; this is not full Agent HTTP parity.
+
+
+## Knowledge acquisition read-handler routing
+
+When `CRAI_POSTGRES_KNOWLEDGE_WRITES=1`, the source-version list, source list, and structured-artifact list HTTP handlers now read from `knowledge.sources`, `knowledge.source_versions`, `knowledge.artifacts`, and `knowledge.claims`. Source-version artifact counts and unverified-claim counts are computed in PostgreSQL. The handlers fail closed if the PostgreSQL Knowledge pool is unavailable; the SQLite path remains active when routing is disabled. This covers these read endpoints only: acquisition, extraction, structuring, diff, and scheduled refresh workers still require complete PostgreSQL transaction and filesystem lifecycle parity before Knowledge cutover.

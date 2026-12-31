@@ -3100,6 +3100,36 @@ async fn list_knowledge_source_versions(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(source_id): axum::extract::Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let postgres_knowledge = std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v|
+        matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if postgres_knowledge {
+        let pool=&state.postgres.as_ref().ok_or_else(||(StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))))?.knowledge;
+        let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM knowledge.sources WHERE id=$1)")
+            .bind(&source_id).fetch_one(pool).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Source lookup failed","details":e.to_string()}))))?;
+        if !exists { return Err((StatusCode::NOT_FOUND,Json(json!({"error":"Knowledge source was not found"})))); }
+        let rows=sqlx::query(
+            "SELECT v.id,v.version_label,v.published_at,v.updated_at,v.acquired_at_unix,
+             v.content_type,v.content_sha256,v.archive_relative_path,v.acquisition_status,
+             v.predecessor_version_id,
+             (SELECT COUNT(*) FROM knowledge.artifacts a WHERE a.source_version_id=v.id) AS artifact_count
+             FROM knowledge.source_versions v WHERE v.source_id=$1
+             ORDER BY v.acquired_at_unix DESC,v.id DESC LIMIT 100"
+        ).bind(&source_id).fetch_all(pool).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Source versions could not be listed","details":e.to_string()}))))?;
+        let versions:Vec<Value>=rows.into_iter().map(|r|json!({
+            "source_version_id":sqlx::Row::get::<String,_>(&r,"id"),
+            "version_label":sqlx::Row::get::<Option<String>,_>(&r,"version_label"),
+            "published_at":sqlx::Row::get::<Option<String>,_>(&r,"published_at"),
+            "updated_at":sqlx::Row::get::<Option<String>,_>(&r,"updated_at"),
+            "acquired_at_unix":sqlx::Row::get::<i64,_>(&r,"acquired_at_unix"),
+            "content_type":sqlx::Row::get::<Option<String>,_>(&r,"content_type"),
+            "content_sha256":sqlx::Row::get::<String,_>(&r,"content_sha256"),
+            "archive_relative_path":sqlx::Row::get::<String,_>(&r,"archive_relative_path"),
+            "acquisition_status":sqlx::Row::get::<String,_>(&r,"acquisition_status"),
+            "predecessor_version_id":sqlx::Row::get::<Option<String>,_>(&r,"predecessor_version_id"),
+            "artifact_count":sqlx::Row::get::<i64,_>(&r,"artifact_count")
+        })).collect();
+        return Ok(Json(json!({"source_id":source_id,"versions":versions})));
+    }
     let source_exists: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM knowledge_sources WHERE id = ?")
             .bind(&source_id)
@@ -3158,6 +3188,28 @@ async fn list_knowledge_source_versions(
 async fn list_knowledge_sources(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        let pool=&state.postgres.as_ref().ok_or_else(||(StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))))?.knowledge;
+        let rows=sqlx::query(
+            "SELECT s.id,s.canonical_url,s.title,s.publisher,s.domain,s.document_type,
+             s.created_at_unix,COUNT(v.id)::BIGINT AS version_count,
+             MAX(v.acquired_at_unix) AS latest_acquired_at_unix
+             FROM knowledge.sources s LEFT JOIN knowledge.source_versions v ON v.source_id=s.id
+             GROUP BY s.id ORDER BY MAX(v.acquired_at_unix) DESC NULLS LAST,s.created_at_unix DESC LIMIT 200"
+        ).fetch_all(pool).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Knowledge sources could not be listed","details":e.to_string()}))))?;
+        let sources:Vec<Value>=rows.into_iter().map(|r|json!({
+            "source_id":sqlx::Row::get::<String,_>(&r,"id"),
+            "canonical_url":sqlx::Row::get::<String,_>(&r,"canonical_url"),
+            "title":sqlx::Row::get::<Option<String>,_>(&r,"title"),
+            "publisher":sqlx::Row::get::<Option<String>,_>(&r,"publisher"),
+            "domain":sqlx::Row::get::<Option<String>,_>(&r,"domain"),
+            "document_type":sqlx::Row::get::<Option<String>,_>(&r,"document_type"),
+            "created_at_unix":sqlx::Row::get::<i64,_>(&r,"created_at_unix"),
+            "version_count":sqlx::Row::get::<i64,_>(&r,"version_count"),
+            "latest_acquired_at_unix":sqlx::Row::get::<Option<i64>,_>(&r,"latest_acquired_at_unix")
+        })).collect();
+        return Ok(Json(json!({"sources":sources})));
+    }
     let rows = sqlx::query(
         "SELECT s.id, s.canonical_url, s.title, s.publisher, s.domain, s.document_type,
                 s.created_at_unix, COUNT(v.id) AS version_count,
@@ -3191,6 +3243,29 @@ async fn list_knowledge_sources(
 async fn list_knowledge_acquisition_artifacts(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        let pool=&state.postgres.as_ref().ok_or_else(||(StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))))?.knowledge;
+        let rows=sqlx::query(
+            "SELECT a.id AS artifact_id,a.source_version_id,s.title,s.canonical_url,
+             COUNT(c.id) FILTER(WHERE c.validation_status='unverified')::BIGINT AS unverified_claim_count,
+             a.created_at_unix
+             FROM knowledge.artifacts a JOIN knowledge.source_versions v ON v.id=a.source_version_id
+             JOIN knowledge.sources s ON s.id=v.source_id
+             LEFT JOIN knowledge.claims c ON c.artifact_id=a.id
+             WHERE a.artifact_type='structured_knowledge'
+             GROUP BY a.id,s.title,s.canonical_url
+             ORDER BY a.created_at_unix DESC,a.id DESC LIMIT 100"
+        ).fetch_all(pool).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Knowledge artifacts could not be listed","details":e.to_string()}))))?;
+        let artifacts:Vec<Value>=rows.into_iter().map(|r|json!({
+            "artifact_id":sqlx::Row::get::<String,_>(&r,"artifact_id"),
+            "source_version_id":sqlx::Row::get::<String,_>(&r,"source_version_id"),
+            "title":sqlx::Row::get::<Option<String>,_>(&r,"title"),
+            "canonical_url":sqlx::Row::get::<String,_>(&r,"canonical_url"),
+            "unverified_claim_count":sqlx::Row::get::<i64,_>(&r,"unverified_claim_count"),
+            "created_at_unix":sqlx::Row::get::<i64,_>(&r,"created_at_unix")
+        })).collect();
+        return Ok(Json(json!({"artifacts":artifacts})));
+    }
     let rows = sqlx::query(
         "SELECT a.id AS artifact_id, a.source_version_id,
                 s.title, s.canonical_url,
