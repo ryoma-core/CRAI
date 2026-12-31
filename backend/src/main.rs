@@ -5004,6 +5004,53 @@ async fn structure_knowledge_artifact(
     let content_hash = hex::encode(sha2::Sha256::digest(content.as_bytes()));
     let structured_artifact_id = Uuid::new_v4().to_string();
     let now = unix_timestamp()?;
+    if std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v| {
+        matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    }) {
+        let postgres=state.postgres.as_ref().ok_or_else(||(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"PostgreSQL Knowledge writes are enabled but PostgreSQL is not configured"}))
+        ))?;
+        let mut frequencies=std::collections::HashMap::<String,i64>::new();
+        for term in tokenize_acquisition_query(&normalized.get("knowledge").cloned().unwrap_or(Value::Null).to_string()){
+            *frequencies.entry(term).or_default()+=1;
+        }
+        let terms:Vec<crate::postgres::PgKnowledgeArtifactTerm>=frequencies.into_iter().map(|(term,term_frequency)|crate::postgres::PgKnowledgeArtifactTerm{
+            section_index:0,term,term_frequency
+        }).collect();
+        let mut claims=Vec::new();
+        if let Some(items)=normalized.pointer("/knowledge/claims").and_then(Value::as_array){
+            for claim in items{
+                let claim_text=claim.get("claim").and_then(Value::as_str).unwrap_or("").trim();
+                if claim_text.is_empty(){continue;}
+                let section_index=claim.get("section_index").and_then(Value::as_u64).unwrap_or(0);
+                let quote=claim.get("evidence_quote").and_then(Value::as_str).unwrap_or("");
+                let evidence=json!({
+                    "source_artifact_id":artifact_id,"source_version_id":source_version_id,
+                    "section_index":section_index,"evidence_quote":quote
+                }).to_string();
+                let key=format!("{structured_artifact_id}:{section_index}:{claim_text}:{quote}");
+                let id=hex::encode(sha2::Sha256::digest(key.as_bytes()));
+                claims.push(crate::postgres::PgKnowledgeArtifactClaim{id,claim_text:claim_text.to_owned(),evidence_reference:evidence});
+            }
+        }
+        let artifact=crate::postgres::PgKnowledgeArtifact{
+            id:structured_artifact_id,source_version_id:source_version_id.clone(),
+            artifact_type:"structured_knowledge".into(),
+            format:"application/vnd.crai.structured-knowledge+json".into(),
+            content:content.clone(),content_sha256:content_hash,created_at_unix:now
+        };
+        let saved_claims=claims.len();
+        let persisted_id=crate::postgres::pg_commit_knowledge_artifact(&postgres.knowledge,&artifact,&terms,&claims)
+            .await.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Structured artifact and claims could not be saved","details":error}))))?;
+        return Ok(Json(json!({
+            "artifact_id":persisted_id,"source_extracted_artifact_id":artifact_id,
+            "source_version_id":source_version_id,"format":"crai-structured-knowledge-v1",
+            "verified_evidence_items":verified_evidence_items,"rejected_evidence_items":rejected_evidence_items,
+            "saved_unverified_claims":saved_claims,"status":"structured_with_evidence_checks",
+            "storage":"postgresql"
+        })));
+    }
     state.agent_writer.execute(
         "knowledge.persist_structured_artifact",
         vec![sqlite_writer::WriteStatement::new(

@@ -2197,6 +2197,61 @@ pub async fn pg_record_native_runtime_telemetry(
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok(true)
 }
+#[derive(Debug,Clone)]
+pub struct PgKnowledgeArtifactTerm {
+    pub section_index:i64,
+    pub term:String,
+    pub term_frequency:i64,
+}
+#[derive(Debug,Clone)]
+pub struct PgKnowledgeArtifactClaim {
+    pub id:String,
+    pub claim_text:String,
+    pub evidence_reference:String,
+}
+/// Persist an artifact, its term index, and extracted claims as one PostgreSQL unit.
+pub async fn pg_commit_knowledge_artifact(
+    pool:&PgPool,
+    artifact:&PgKnowledgeArtifact,
+    terms:&[PgKnowledgeArtifactTerm],
+    claims:&[PgKnowledgeArtifactClaim],
+)->Result<String,String>{
+    use sha2::Digest;
+    if artifact.id.trim().is_empty()||artifact.source_version_id.trim().is_empty()
+        ||artifact.content_sha256.len()!=64
+        ||!artifact.content_sha256.bytes().all(|b|b.is_ascii_hexdigit())
+        ||!matches!(artifact.artifact_type.as_str(),"extracted_text"|"structured_knowledge")
+        ||terms.iter().any(|t|t.section_index<0||t.term.trim().is_empty()||t.term_frequency<=0)
+        ||claims.iter().any(|c|c.id.trim().is_empty()||c.claim_text.trim().is_empty())
+    {return Err("Invalid Knowledge artifact commit contract".into());}
+    let digest=format!("{:x}",sha2::Sha256::digest(artifact.content.as_bytes()));
+    if !digest.eq_ignore_ascii_case(&artifact.content_sha256){return Err("Knowledge artifact SHA-256 mismatch".into());}
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    let inserted=sqlx::query(
+      "INSERT INTO knowledge.artifacts(id,source_version_id,artifact_type,format,content,content_sha256,created_at_unix)
+       VALUES($1,$2,$3,$4,$5,lower($6),$7) ON CONFLICT(source_version_id,artifact_type,content_sha256) DO NOTHING"
+    ).bind(&artifact.id).bind(&artifact.source_version_id).bind(&artifact.artifact_type)
+     .bind(&artifact.format).bind(&artifact.content).bind(&artifact.content_sha256).bind(artifact.created_at_unix)
+     .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    let persisted_id=if inserted.rows_affected()==1{artifact.id.clone()}else{
+      sqlx::query_scalar::<_,String>(
+       "SELECT id FROM knowledge.artifacts WHERE source_version_id=$1 AND artifact_type=$2 AND content_sha256=lower($3) FOR UPDATE"
+      ).bind(&artifact.source_version_id).bind(&artifact.artifact_type).bind(&artifact.content_sha256)
+       .fetch_one(&mut *tx).await.map_err(|e|e.to_string())?
+    };
+    for term in terms{
+      sqlx::query("INSERT INTO knowledge.artifact_terms(artifact_id,section_index,term,term_frequency) VALUES($1,$2,$3,$4) ON CONFLICT(artifact_id,section_index,term) DO UPDATE SET term_frequency=GREATEST(knowledge.artifact_terms.term_frequency,EXCLUDED.term_frequency)")
+       .bind(&persisted_id).bind(term.section_index).bind(&term.term).bind(term.term_frequency)
+       .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    }
+    for claim in claims{
+      sqlx::query("INSERT INTO knowledge.claims(id,artifact_id,claim_text,evidence_reference,validation_status,validation_notes,created_at_unix) VALUES($1,$2,$3,$4,'unverified','LLM extracted; exact quote matched source section. Independent validation remains required.',$5) ON CONFLICT(id) DO NOTHING")
+       .bind(&claim.id).bind(&persisted_id).bind(&claim.claim_text).bind(&claim.evidence_reference).bind(artifact.created_at_unix)
+       .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    }
+    tx.commit().await.map_err(|e|e.to_string())?;
+    Ok(persisted_id)
+}
 pub async fn pg_create_knowledge_claim(
     pool: &PgPool,
     id: &str,

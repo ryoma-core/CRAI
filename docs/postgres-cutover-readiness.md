@@ -458,3 +458,8 @@ When `CRAI_POSTGRES_KNOWLEDGE_WRITES=1`, the research-request create/list and ca
 ## Knowledge claim HTTP integration
 
 When `CRAI_POSTGRES_KNOWLEDGE_WRITES=1`, create/list Knowledge Claim handlers now read the extracted artifact and source-version digest from PostgreSQL, enforce the same exact-substring evidence quote check against the selected section, and persist/list claim metadata in `knowledge.claims`. Claim creation remains `unverified`; this route does not imply independent evidence validation. SQLite remains the default when the flag is unset. Structured-artifact generation and extraction artifact persistence are still separate migration tasks, so this handler requires the referenced extracted artifact to already exist in PostgreSQL.
+
+
+## Knowledge extraction and structured artifact persistence
+
+When `CRAI_POSTGRES_KNOWLEDGE_WRITES=1`, extraction now loads source-version metadata from PostgreSQL and persists the extracted artifact plus its per-section term-frequency index in one PostgreSQL transaction. Structured-knowledge generation reads its source artifact from PostgreSQL, retains exact-quote evidence validation, then persists the structured artifact, its term index, and generated unverified claims in one transaction. Artifact content SHA-256 is recomputed and checked before persistence. Claim status remains `unverified`; exact quote matching is not independent validation. The acquisition archive bytes remain on the configured filesystem and are not copied into PostgreSQL. The legacy SQLite path remains the default when the flag is unset.
