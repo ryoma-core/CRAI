@@ -1021,6 +1021,57 @@ pub async fn import_user_and_evidence_from_sqlite(
     Ok((user_counts, evidence_counts))
 }
 
+/// Read-only identity/count parity check for imported User and Evidence tables.
+pub async fn verify_user_and_evidence_identity_parity(
+    sqlite: &sqlx::SqlitePool,
+    user_pool: &PgPool,
+    evidence_pool: &PgPool,
+) -> Result<Vec<String>, String> {
+    use sqlx::Row;
+    let tables = [
+        ("conversations", "user_domain", "conversations"),
+        ("messages", "user_domain", "messages"),
+        ("attachments", "user_domain", "attachments"),
+        ("query_executions", "evidence", "query_executions"),
+        ("retrieval_runs", "evidence", "retrieval_runs"),
+        ("retrieval_channel_hits", "evidence", "retrieval_channel_hits"),
+        ("retrieval_fallbacks", "evidence", "retrieval_fallbacks"),
+    ];
+    let mut report = Vec::with_capacity(tables.len());
+    for (source_table, schema, target_table) in tables {
+        let source_count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {source_table}"))
+            .fetch_one(sqlite).await.map_err(|e| format!("{source_table} source count: {e}"))?;
+        let target = if schema == "user_domain" { user_pool } else { evidence_pool };
+        let target_count: i64 = sqlx::query_scalar(&format!(
+            "SELECT COUNT(*)::BIGINT FROM {schema}.{target_table}"
+        )).fetch_one(target).await.map_err(|e| format!("{schema}.{target_table} target count: {e}"))?;
+        let mut offset = 0_i64;
+        let mut missing = 0_i64;
+        loop {
+            let rows = sqlx::query(&format!(
+                "SELECT CAST(id AS TEXT) AS id FROM {source_table} ORDER BY id LIMIT 500 OFFSET ?"
+            )).bind(offset).fetch_all(sqlite).await
+                .map_err(|e| format!("{source_table} source identities: {e}"))?;
+            if rows.is_empty() { break; }
+            let ids = rows.into_iter().map(|row| row.try_get::<String,_>("id")
+                .map_err(|e| e.to_string())).collect::<Result<Vec<_>,_>>()?;
+            let present: Vec<String> = sqlx::query_scalar(&format!(
+                "SELECT id::text FROM {schema}.{target_table} WHERE id::text = ANY($1)"
+            )).bind(&ids).fetch_all(target).await
+                .map_err(|e| format!("{schema}.{target_table} target identities: {e}"))?;
+            missing += ids.len() as i64 - present.len() as i64;
+            offset += 500;
+        }
+        report.push(format!(
+            "{schema}.{target_table}: source={source_count}, target={target_count}, missing_source_ids={missing}"
+        ));
+        if source_count != target_count || missing != 0 {
+            return Err(format!("POSTGRES_PARITY_FAILED: {}", report.join("; ")));
+        }
+    }
+    Ok(report)
+}
+
 /// Import User and Evidence domains, then require identity/count parity before
 /// reporting success. This remains an explicit operator-invoked operation.
 pub async fn import_and_verify_user_evidence(
