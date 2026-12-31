@@ -233,6 +233,196 @@ pub async fn retry_outbox_event(
     Ok(result.rows_affected() == 1)
 }
 
+/// Register a table import only when its ownership and import policy were
+/// explicitly reviewed against the current source schema fingerprint.
+pub async fn register_reviewed_table_import(
+    pools: &PostgresPools,
+    migration_key: &str,
+    source_database: &str,
+    source_table: &str,
+    target_schema: &str,
+    target_table: &str,
+    import_mode: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if migration_key.trim().is_empty() || target_table.trim().is_empty() {
+        return Err("migration key and target table must not be empty".into());
+    }
+    let row = sqlx::query(
+        r#"SELECT c.schema_fingerprint, r.owner_schema, r.ownership_status, r.import_mode
+           FROM runtime.sqlite_source_catalog c
+           JOIN runtime.sqlite_table_contract_reviews r
+             ON r.source_database = c.source_database AND r.table_name = c.table_name
+           WHERE c.source_database = $1 AND c.table_name = $2"#,
+    )
+    .bind(source_database)
+    .bind(source_table)
+    .fetch_one(&pools.runtime)
+    .await?;
+    use sqlx::Row;
+    let fingerprint: String = row.try_get("schema_fingerprint")?;
+    let owner_schema: Option<String> = row.try_get("owner_schema")?;
+    let ownership_status: String = row.try_get("ownership_status")?;
+    let reviewed_mode: String = row.try_get("import_mode")?;
+    if ownership_status != "reviewed" || owner_schema.as_deref() != Some(target_schema)
+        || reviewed_mode != import_mode || import_mode == "undecided"
+    {
+        return Err(format!(
+            "table import blocked: ownership/import policy review mismatch for {source_database}.{source_table}"
+        ).into());
+    }
+    sqlx::query(
+        r#"INSERT INTO runtime.migration_table_runs
+           (migration_key, source_database, source_table, target_schema, target_table,
+            import_mode, status, source_fingerprint, started_at, updated_at)
+           VALUES ($1,$2,$3,$4,$5,$6,'pending',$7,now(),now())
+           ON CONFLICT (migration_key) DO UPDATE SET
+             updated_at = now()
+           WHERE runtime.migration_table_runs.source_database = EXCLUDED.source_database
+             AND runtime.migration_table_runs.source_table = EXCLUDED.source_table
+             AND runtime.migration_table_runs.target_schema = EXCLUDED.target_schema
+             AND runtime.migration_table_runs.target_table = EXCLUDED.target_table
+             AND runtime.migration_table_runs.import_mode = EXCLUDED.import_mode
+             AND runtime.migration_table_runs.source_fingerprint = EXCLUDED.source_fingerprint
+             AND runtime.migration_table_runs.status IN ('pending','failed')"#,
+    )
+    .bind(migration_key)
+    .bind(source_database)
+    .bind(source_table)
+    .bind(target_schema)
+    .bind(target_table)
+    .bind(import_mode)
+    .bind(fingerprint)
+    .execute(&pools.runtime)
+    .await?;
+    Ok(())
+}
+
+/// Persist a committed batch and advance the table checkpoint atomically.
+pub async fn record_import_batch(
+    pool: &PgPool,
+    migration_key: &str,
+    batch_number: i64,
+    first_source_key: Option<serde_json::Value>,
+    last_source_key: Option<serde_json::Value>,
+    rows_read: i64,
+    rows_written: i64,
+    source_checksum: Option<&str>,
+    target_checksum: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    if batch_number < 1 || rows_read < 0 || rows_written < 0 || rows_read != rows_written {
+        return Err("invalid import batch: batch number and row parity must be valid".into());
+    }
+    let mut tx = pool.begin().await?;
+    let run = sqlx::query(
+        "SELECT status FROM runtime.migration_table_runs WHERE migration_key = $1 FOR UPDATE",
+    )
+    .bind(migration_key)
+    .fetch_one(&mut *tx)
+    .await?;
+    use sqlx::Row;
+    let status: String = run.try_get("status")?;
+    if status != "pending" && status != "running" {
+        return Err(format!("cannot append import batch while run status is {status}").into());
+    }
+    let expected: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(MAX(batch_number), 0) + 1 FROM runtime.migration_batch_ledger WHERE migration_key = $1",
+    )
+    .bind(migration_key)
+    .fetch_one(&mut *tx)
+    .await?;
+    if batch_number != expected {
+        return Err(format!("non-sequential batch: expected {expected}, got {batch_number}").into());
+    }
+    sqlx::query(
+        r#"INSERT INTO runtime.migration_batch_ledger
+           (migration_key,batch_number,first_source_key,last_source_key,rows_read,rows_written,
+            source_checksum_sha256,target_checksum_sha256,status)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'committed')"#,
+    )
+    .bind(migration_key)
+    .bind(batch_number)
+    .bind(first_source_key.map(sqlx::types::Json))
+    .bind(last_source_key.as_ref().map(sqlx::types::Json))
+    .bind(rows_read)
+    .bind(rows_written)
+    .bind(source_checksum)
+    .bind(target_checksum)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        r#"UPDATE runtime.migration_table_runs
+           SET status='running', rows_read=rows_read+$2, rows_written=rows_written+$3,
+               last_source_key=$4, started_at=COALESCE(started_at,now()), updated_at=now()
+           WHERE migration_key=$1"#,
+    )
+    .bind(migration_key)
+    .bind(rows_read)
+    .bind(rows_written)
+    .bind(last_source_key.map(sqlx::types::Json))
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
+/// Append a parity result. Results are immutable evidence, not overwritten state.
+pub async fn record_import_validation(
+    pool: &PgPool,
+    migration_key: &str,
+    validation_type: &str,
+    status: &str,
+    source_value: Option<serde_json::Value>,
+    target_value: Option<serde_json::Value>,
+    details: serde_json::Value,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        r#"INSERT INTO runtime.migration_validation_results
+           (migration_key,validation_type,status,source_value,target_value,details)
+           VALUES ($1,$2,$3,$4,$5,$6)"#,
+    )
+    .bind(migration_key)
+    .bind(validation_type)
+    .bind(status)
+    .bind(source_value.map(sqlx::types::Json))
+    .bind(target_value.map(sqlx::types::Json))
+    .bind(sqlx::types::Json(details))
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Complete a table only when all mandatory parity validations passed.
+pub async fn complete_table_import(
+    pool: &PgPool,
+    migration_key: &str,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        r#"UPDATE runtime.migration_table_runs run
+           SET status='completed', completed_at=now(), updated_at=now(), last_error=NULL
+           WHERE run.migration_key=$1
+             AND run.status IN ('running','validating')
+             AND NOT EXISTS (
+                 SELECT 1 FROM runtime.migration_validation_results v
+                 WHERE v.migration_key=run.migration_key AND v.status <> 'passed'
+             )
+             AND NOT EXISTS (
+                 SELECT required.validation_type
+                 FROM (VALUES ('row_count'),('checksum'),('primary_key'),('foreign_key')) AS required(validation_type)
+                 WHERE NOT EXISTS (
+                     SELECT 1 FROM runtime.migration_validation_results v
+                     WHERE v.migration_key=run.migration_key
+                       AND v.validation_type=required.validation_type
+                       AND v.status='passed'
+                 )
+             )
+             AND run.rows_read=run.rows_written"#,
+    )
+    .bind(migration_key)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
 /// Capture the current SQLite schema inventory in PostgreSQL without modifying
 /// either SQLite source. Row counts are deliberately not collected at startup:
 /// large knowledge/telemetry tables must not delay service availability.
