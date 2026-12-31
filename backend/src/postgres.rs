@@ -293,7 +293,6 @@ async fn inventory_one_sqlite_database(
     Ok(())
 }
 
-
 /// Parse SQLite's trailing table options independently of their order.
 /// SQLite permits both "STRICT, WITHOUT ROWID" and "WITHOUT ROWID, STRICT".
 fn sqlite_table_options(definition: Option<&str>) -> serde_json::Value {
@@ -305,9 +304,7 @@ fn sqlite_table_options(definition: Option<&str>) -> serde_json::Value {
         .split(|character: char| !character.is_ascii_alphanumeric() && character != '_')
         .filter(|token| !token.is_empty())
         .collect::<Vec<_>>();
-    let without_rowid = tokens
-        .windows(2)
-        .any(|pair| pair == ["WITHOUT", "ROWID"]);
+    let without_rowid = tokens.windows(2).any(|pair| pair == ["WITHOUT", "ROWID"]);
     let strict = tokens.iter().any(|token| *token == "STRICT");
 
     serde_json::json!({
@@ -316,20 +313,21 @@ fn sqlite_table_options(definition: Option<&str>) -> serde_json::Value {
     })
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::sqlite_table_options;
 
     #[test]
     fn parses_strict_and_without_rowid_in_either_order() {
-        let strict_first =
-            sqlite_table_options(Some("CREATE TABLE sample (id INTEGER PRIMARY KEY) STRICT, WITHOUT ROWID"));
+        let strict_first = sqlite_table_options(Some(
+            "CREATE TABLE sample (id INTEGER PRIMARY KEY) STRICT, WITHOUT ROWID",
+        ));
         assert_eq!(strict_first["strict"], true);
         assert_eq!(strict_first["without_rowid"], true);
 
-        let without_rowid_first =
-            sqlite_table_options(Some("CREATE TABLE sample (id INTEGER PRIMARY KEY) WITHOUT ROWID, STRICT"));
+        let without_rowid_first = sqlite_table_options(Some(
+            "CREATE TABLE sample (id INTEGER PRIMARY KEY) WITHOUT ROWID, STRICT",
+        ));
         assert_eq!(without_rowid_first["strict"], true);
         assert_eq!(without_rowid_first["without_rowid"], true);
     }
