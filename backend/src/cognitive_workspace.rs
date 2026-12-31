@@ -2924,12 +2924,6 @@ mod elasticsearch_workspace_e2e_tests {
         // second heartbeat, expire its metadata lease, then run the reclaimer.
         let other_workspace_id = other_lease.id().to_owned();
         drop(other_lease);
-        let expire_url = manager
-            .url(&format!(
-                "{}/_update_by_query?refresh=true",
-                manager.index_name(WorkspaceIndex::Metadata)
-            ))
-            .unwrap();
         let metadata_id = manager
             .find_workspace_metadata_id(&other_workspace_id, &other_execution_id)
             .await
