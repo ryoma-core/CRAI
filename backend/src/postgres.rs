@@ -300,6 +300,7 @@ pub async fn pg_nack_domain_outbox(
                  ELSE now() + make_interval(secs => LEAST(3600, (5 * power(2, LEAST(attempt_count,9)))::INT)) END,
              lease_owner=NULL,lease_expires_at=NULL
          WHERE event_id=$1 AND lease_owner=$2 AND lease_generation=$3
+           AND lease_expires_at > now()
            AND processed_at IS NULL AND dead_lettered_at IS NULL"
     ).bind(event_id).bind(worker).bind(lease_generation).bind(error)
       .execute(pool).await?;

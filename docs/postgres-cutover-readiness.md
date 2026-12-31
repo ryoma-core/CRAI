@@ -717,3 +717,8 @@ Evidence QueryExecution creation now serializes acquisition by execution ID with
 Added a PostgreSQL-backed variant of `QueryExecutionGuard`: it heartbeats the Evidence pool every 15 seconds, stops on fencing loss, and records an interrupted request as failed through the matching owner/token on Drop. The Chat retrieval flow now selects PostgreSQL QueryExecution creation, RetrievalRun persistence, and QueryExecution completion when `CRAI_POSTGRES_EVIDENCE_WRITES=1`; the existing SQLite path remains selected otherwise. PostgreSQL pool absence fails closed with 503. This flag is independent of `CRAI_POSTGRES_AGENT_WRITES` and `CRAI_POSTGRES_KNOWLEDGE_WRITES`.
 
 Remaining Evidence parity: the message-link operation is not yet called from the User message persistence transaction, and request cancellation/recovery plus outbox delivery still need end-to-end integration. Do not treat enabling this flag as a complete Evidence cutover until those links and cross-domain invariants are handled.
+
+
+## Outbox expired-lease fencing hardening
+
+`pg_nack_domain_outbox` now requires the exact claimed lease to remain unexpired in addition to matching worker ID and lease generation. A delayed worker can no longer release or dead-letter an event after its lease has expired; a subsequent worker may reclaim it under a new generation. The outbox claim/ack/nack primitives still need a live consumer and domain-specific idempotent handlers before this constitutes operational outbox integration.
