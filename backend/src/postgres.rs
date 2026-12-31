@@ -119,9 +119,9 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    if migration_version < 16 {
+    if migration_version < 18 {
         return Err(format!(
-            "PostgreSQL migration version {migration_version} is below required version 16"
+            "PostgreSQL migration version {migration_version} is below required version 18"
         )
         .into());
     }
@@ -145,6 +145,10 @@ async fn verify_postgres_foundation(
         ("user_domain", "conversations"),
         ("user_domain", "messages"),
         ("user_domain", "attachments"),
+        ("evidence", "query_executions"),
+        ("evidence", "retrieval_runs"),
+        ("evidence", "retrieval_channel_hits"),
+        ("evidence", "retrieval_fallbacks"),
     ] {
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=$1 AND table_name=$2)",
