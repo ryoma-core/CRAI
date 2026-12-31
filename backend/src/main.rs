@@ -32,6 +32,7 @@ mod context_budget;
 mod context_builder;
 mod cross_system_ledger;
 mod database;
+mod postgres;
 pub mod disk_bm25;
 pub mod disk_io_pressure;
 mod domain_intelligence;
@@ -963,6 +964,8 @@ pub struct AppState {
     pub(crate) embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     pub(crate) secondary_embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
     pub(crate) retriever_registry: retriever_registry::GenerationRetrieverRegistry,
+    /// Optional PostgreSQL pool used during the staged transactional-store migration.
+    pub(crate) postgres_db: Option<sqlx::PgPool>,
     pub user_db: sqlx::SqlitePool,
     pub agent_db: sqlx::SqlitePool,
     pub(crate) user_writer: sqlite_writer::SqliteWriteQueue,
@@ -1239,6 +1242,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "CRAI SQLite database paths: user={}, agent={}, legacy={}",
         user_database_path, agent_database_path, legacy_database_path
     );
+    // PostgreSQL is initialized alongside the existing SQLite stores during the
+    // migration phase. SQLite remains authoritative until domain repositories
+    // and the verified importer are cut over explicitly.
+    let postgres_pool = postgres::connect_and_migrate_from_env().await?;
     let databases = database::initialize_split(
         &user_database_path,
         &agent_database_path,
@@ -1555,6 +1562,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         embedding_provider,
         secondary_embedding_provider,
         retriever_registry: retriever_registry::GenerationRetrieverRegistry::new(),
+        postgres_db: postgres_pool,
         user_db: databases.user,
         agent_db: databases.agent,
         user_writer,
