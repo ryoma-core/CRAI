@@ -184,3 +184,18 @@ SQLite databases and logs reviewed-import coverage for each source. It reports
 ready and blocked table counts and prints up to twelve blocked table reasons.
 This is observability only: startup does not apply reviewed DDL, import data,
 or change SQLite authority.
+
+
+## PostgreSQL Runtime admission repository
+
+Migration 0021 adds PostgreSQL equivalents for the shared Runtime admission
+limits, priority waiters, and expiring slot leases. Repository primitives now
+support enqueue/refresh, atomic queue-head slot acquisition, renewal, and
+release. Queue aging preserves the existing 30-second priority promotion rule.
+Capacity changes fail while active leases exist.
+
+These primitives are not yet wired into RuntimeManager. RuntimeManager still
+uses the SQLite Writer-backed admission path, so this migration must not be
+interpreted as a live Runtime cutover. A later integration must preserve waiter
+registration, cancellation cleanup, lease renewal/loss detection, and all
+failover endpoint behavior before changing the authoritative store.
