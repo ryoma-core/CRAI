@@ -769,6 +769,18 @@ pub async fn import_user_and_evidence_from_sqlite(
     Ok((user_counts, evidence_counts))
 }
 
+/// Import User and Evidence domains, then require identity/count parity before
+/// reporting success. This remains an explicit operator-invoked operation.
+pub async fn import_and_verify_user_evidence(
+    sqlite: &sqlx::SqlitePool,
+    user_pool: &PgPool,
+    evidence_pool: &PgPool,
+) -> Result<((u64, u64, u64), (u64, u64, u64, u64), Vec<String>), String> {
+    let imported = import_user_and_evidence_from_sqlite(sqlite, user_pool, evidence_pool).await?;
+    let parity = verify_user_and_evidence_identity_parity(sqlite, user_pool, evidence_pool).await?;
+    Ok((imported.0, imported.1, parity))
+}
+
 /// Atomically link a QueryExecution and its RetrievalRun to a persisted message.
 pub async fn pg_link_execution_records_to_message(
     pool: &PgPool,

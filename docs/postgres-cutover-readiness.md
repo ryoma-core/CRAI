@@ -114,3 +114,16 @@ not yet wired into the HTTP save handler. The current HTTP save path still uses
 the SQLite User Writer transaction, which atomically persists messages and
 links execution records in the SQLite database. Cross-database atomicity and
 cutover orchestration remain unresolved, so handlers must not be switched yet.
+
+
+## Read-only User and Evidence parity gate
+
+`verify_user_and_evidence_identity_parity` compares source and target row
+counts and verifies that every SQLite primary-key identity exists in the
+corresponding PostgreSQL table for conversations, messages, attachments,
+QueryExecutions, RetrievalRuns, retrieval channel hits, and retrieval fallbacks.
+It is read-only and fails closed on a count mismatch or missing source identity.
+`import_and_verify_user_evidence` runs the replay-safe import sequence and then
+this identity gate. This is an identity/count gate, not a full content checksum:
+field-level digests, concurrent-write freeze, and a final delta pass remain
+required before any handler cutover.
