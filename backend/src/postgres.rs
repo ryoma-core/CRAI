@@ -315,8 +315,11 @@ pub async fn pg_dead_letter_exhausted_domain_outbox(
          UPDATE runtime.domain_outbox AS event
          SET dead_lettered_at=now(),lease_owner=NULL,lease_expires_at=NULL,
              last_error=COALESCE(last_error,'retry budget exhausted')
-         FROM exhausted WHERE event.event_id=exhausted.event_id"
-    ).bind(limit.clamp(1,1000) as i32).execute(pool).await?;
+         FROM exhausted WHERE event.event_id=exhausted.event_id",
+    )
+    .bind(limit.clamp(1, 1000) as i32)
+    .execute(pool)
+    .await?;
     Ok(result.rows_affected())
 }
 
@@ -332,19 +335,28 @@ pub async fn pg_requeue_domain_outbox(
     let row = sqlx::query(
         "SELECT domain FROM runtime.domain_outbox WHERE event_id=$1 AND dead_lettered_at IS NOT NULL FOR UPDATE"
     ).bind(event_id).fetch_optional(&mut *tx).await?;
-    let Some(row) = row else { return Ok(false); };
+    let Some(row) = row else {
+        return Ok(false);
+    };
     use sqlx::Row;
     let domain: String = row.try_get("domain")?;
     sqlx::query(
         "INSERT INTO runtime.domain_cutover_audit(domain,action,actor,reason)
-         VALUES($1,'rollback',$2,$3)"
-    ).bind(&domain).bind(actor).bind(format!("outbox requeue {event_id}: {reason}"))
-     .execute(&mut *tx).await?;
+         VALUES($1,'rollback',$2,$3)",
+    )
+    .bind(&domain)
+    .bind(actor)
+    .bind(format!("outbox requeue {event_id}: {reason}"))
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "UPDATE runtime.domain_outbox SET dead_lettered_at=NULL,attempt_count=0,
          available_at=now(),lease_owner=NULL,lease_expires_at=NULL,last_error=NULL
-         WHERE event_id=$1"
-    ).bind(event_id).execute(&mut *tx).await?;
+         WHERE event_id=$1",
+    )
+    .bind(event_id)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(true)
 }
@@ -1034,31 +1046,54 @@ pub async fn verify_user_and_evidence_identity_parity(
         ("attachments", "user_domain", "attachments"),
         ("query_executions", "evidence", "query_executions"),
         ("retrieval_runs", "evidence", "retrieval_runs"),
-        ("retrieval_channel_hits", "evidence", "retrieval_channel_hits"),
+        (
+            "retrieval_channel_hits",
+            "evidence",
+            "retrieval_channel_hits",
+        ),
         ("retrieval_fallbacks", "evidence", "retrieval_fallbacks"),
     ];
     let mut report = Vec::with_capacity(tables.len());
     for (source_table, schema, target_table) in tables {
         let source_count: i64 = sqlx::query_scalar(&format!("SELECT COUNT(*) FROM {source_table}"))
-            .fetch_one(sqlite).await.map_err(|e| format!("{source_table} source count: {e}"))?;
-        let target = if schema == "user_domain" { user_pool } else { evidence_pool };
+            .fetch_one(sqlite)
+            .await
+            .map_err(|e| format!("{source_table} source count: {e}"))?;
+        let target = if schema == "user_domain" {
+            user_pool
+        } else {
+            evidence_pool
+        };
         let target_count: i64 = sqlx::query_scalar(&format!(
             "SELECT COUNT(*)::BIGINT FROM {schema}.{target_table}"
-        )).fetch_one(target).await.map_err(|e| format!("{schema}.{target_table} target count: {e}"))?;
+        ))
+        .fetch_one(target)
+        .await
+        .map_err(|e| format!("{schema}.{target_table} target count: {e}"))?;
         let mut offset = 0_i64;
         let mut missing = 0_i64;
         loop {
             let rows = sqlx::query(&format!(
                 "SELECT CAST(id AS TEXT) AS id FROM {source_table} ORDER BY id LIMIT 500 OFFSET ?"
-            )).bind(offset).fetch_all(sqlite).await
-                .map_err(|e| format!("{source_table} source identities: {e}"))?;
-            if rows.is_empty() { break; }
-            let ids = rows.into_iter().map(|row| row.try_get::<String,_>("id")
-                .map_err(|e| e.to_string())).collect::<Result<Vec<_>,_>>()?;
+            ))
+            .bind(offset)
+            .fetch_all(sqlite)
+            .await
+            .map_err(|e| format!("{source_table} source identities: {e}"))?;
+            if rows.is_empty() {
+                break;
+            }
+            let ids = rows
+                .into_iter()
+                .map(|row| row.try_get::<String, _>("id").map_err(|e| e.to_string()))
+                .collect::<Result<Vec<_>, _>>()?;
             let present: Vec<String> = sqlx::query_scalar(&format!(
                 "SELECT id::text FROM {schema}.{target_table} WHERE id::text = ANY($1)"
-            )).bind(&ids).fetch_all(target).await
-                .map_err(|e| format!("{schema}.{target_table} target identities: {e}"))?;
+            ))
+            .bind(&ids)
+            .fetch_all(target)
+            .await
+            .map_err(|e| format!("{schema}.{target_table} target identities: {e}"))?;
             missing += ids.len() as i64 - present.len() as i64;
             offset += 500;
         }
@@ -3364,8 +3399,11 @@ pub async fn inspect_reviewed_sqlite_import_coverage(
          LEFT JOIN runtime.migration_table_runs run
            ON run.source_database=c.source_database AND run.source_table=c.table_name
           AND run.source_fingerprint=c.schema_fingerprint
-         WHERE c.source_database=$1 ORDER BY c.table_name"
-    ).bind(source_database).fetch_all(postgres).await?;
+         WHERE c.source_database=$1 ORDER BY c.table_name",
+    )
+    .bind(source_database)
+    .fetch_all(postgres)
+    .await?;
     use sqlx::Row;
     let mut ready = Vec::new();
     let mut blocked = Vec::new();
@@ -3387,7 +3425,10 @@ pub async fn inspect_reviewed_sqlite_import_coverage(
             Some("dependency_order_missing_or_cyclic")
         } else if status.is_none() {
             Some("migration_run_missing")
-        } else if !matches!(status.as_deref(), Some("pending" | "running" | "validating" | "completed")) {
+        } else if !matches!(
+            status.as_deref(),
+            Some("pending" | "running" | "validating" | "completed")
+        ) {
             Some("migration_run_not_resumable")
         } else {
             None
