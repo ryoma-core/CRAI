@@ -590,6 +590,85 @@ pub async fn pg_release_runtime_admission_lease(
 /// PostgreSQL User-domain repository primitives. These remain opt-in until
 /// call sites are migrated and data parity is verified.
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Fetch a durable Agent run by immutable run/project identity.
+pub async fn pg_get_agent_run(
+    pool: &PgPool, run_id: &str, project_id: &str,
+) -> Result<Option<PgAgentRun>, sqlx::Error> {
+    use sqlx::Row;
+    let row = sqlx::query(
+        r#"SELECT id,parent_execution_id,project_id,conversation_id,status,request_text,
+           request_payload_json,initial_answer,tool_feedback_text,final_answer,actions_json,
+           result_json,error_text,started_at_unix,updated_at_unix,finished_at_unix
+           FROM agent.agent_runs WHERE id=$1 AND project_id=$2"#
+    ).bind(run_id).bind(project_id).fetch_optional(pool).await?;
+    row.map(|r| Ok(PgAgentRun {
+        id:r.try_get("id")?, parent_execution_id:r.try_get("parent_execution_id")?,
+        project_id:r.try_get("project_id")?, conversation_id:r.try_get("conversation_id")?,
+        status:r.try_get("status")?, request_text:r.try_get("request_text")?,
+        request_payload_json:r.try_get("request_payload_json")?,
+        initial_answer:r.try_get("initial_answer")?, tool_feedback_text:r.try_get("tool_feedback_text")?,
+        final_answer:r.try_get("final_answer")?, actions_json:r.try_get("actions_json")?,
+        result_json:r.try_get("result_json")?, error_text:r.try_get("error_text")?,
+        started_at_unix:r.try_get("started_at_unix")?, updated_at_unix:r.try_get("updated_at_unix")?,
+        finished_at_unix:r.try_get("finished_at_unix")?,
+    })).transpose()
+}
+
+pub async fn pg_list_agent_role_states(
+    pool: &PgPool, run_id: &str, project_id: &str, limit: i64,
+) -> Result<Vec<PgAgentRoleState>, sqlx::Error> {
+    use sqlx::Row;
+    let rows=sqlx::query(
+        r#"SELECT run_id,project_id,role,stage,cycle,status,output_json,started_at_unix,updated_at_unix
+           FROM agent.agent_run_role_states WHERE run_id=$1 AND project_id=$2
+           ORDER BY updated_at_unix DESC,role,stage,cycle LIMIT $3"#
+    ).bind(run_id).bind(project_id).bind(limit.clamp(1,1000)).fetch_all(pool).await?;
+    rows.into_iter().map(|r| Ok(PgAgentRoleState {
+        run_id:r.try_get("run_id")?,project_id:r.try_get("project_id")?,
+        role:r.try_get("role")?,stage:r.try_get("stage")?,cycle:r.try_get("cycle")?,
+        status:r.try_get("status")?,output_json:r.try_get("output_json")?,
+        started_at_unix:r.try_get("started_at_unix")?,updated_at_unix:r.try_get("updated_at_unix")?,
+    })).collect()
+}
+
+pub async fn pg_list_agent_task_role_states(
+    pool: &PgPool, run_id: &str, project_id: &str, task_id: &str, limit: i64,
+) -> Result<Vec<PgAgentRoleState>, sqlx::Error> {
+    use sqlx::Row;
+    let rows=sqlx::query(
+        r#"SELECT run_id,project_id,role,stage,cycle,status,output_json,started_at_unix,updated_at_unix
+           FROM agent.agent_task_role_states
+           WHERE run_id=$1 AND project_id=$2 AND task_id=$3
+           ORDER BY updated_at_unix DESC,role,stage,cycle LIMIT $4"#
+    ).bind(run_id).bind(project_id).bind(task_id).bind(limit.clamp(1,1000))
+     .fetch_all(pool).await?;
+    rows.into_iter().map(|r| Ok(PgAgentRoleState {
+        run_id:r.try_get("run_id")?,project_id:r.try_get("project_id")?,
+        role:r.try_get("role")?,stage:r.try_get("stage")?,cycle:r.try_get("cycle")?,
+        status:r.try_get("status")?,output_json:r.try_get("output_json")?,
+        started_at_unix:r.try_get("started_at_unix")?,updated_at_unix:r.try_get("updated_at_unix")?,
+    })).collect()
+}
+
+pub async fn pg_list_agent_checkpoints(
+    pool: &PgPool, run_id: &str, project_id: &str, action_round: Option<i64>,
+) -> Result<Vec<PgAgentCheckpoint>, sqlx::Error> {
+    use sqlx::Row;
+    let rows=sqlx::query(
+        r#"SELECT id,run_id,project_id,action_round,action_index,action_type,
+           action_json,result_json,created_at_unix
+           FROM agent.agent_run_checkpoints
+           WHERE run_id=$1 AND project_id=$2 AND ($3::BIGINT IS NULL OR action_round=$3)
+           ORDER BY action_round,action_index"#
+    ).bind(run_id).bind(project_id).bind(action_round).fetch_all(pool).await?;
+    rows.into_iter().map(|r| Ok(PgAgentCheckpoint {
+        id:r.try_get("id")?,run_id:r.try_get("run_id")?,project_id:r.try_get("project_id")?,
+        action_round:r.try_get("action_round")?,action_index:r.try_get("action_index")?,
+        action_type:r.try_get("action_type")?,action_json:r.try_get("action_json")?,
+        result_json:r.try_get("result_json")?,created_at_unix:r.try_get("created_at_unix")?,
+    })).collect()
+}
+
 /// Task-scoped fenced role-state update. The dispatch lease check, run-level
 /// role state and task-level role state are committed atomically.
 pub async fn pg_save_fenced_agent_task_role_state(
