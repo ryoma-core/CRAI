@@ -650,3 +650,8 @@ Added `pg_agent_execution_stage_budget_remaining`, which calculates the effectiv
 ## Agent cancellation authority routing
 
 The Agent cancellation endpoint now calls `pg_request_agent_run_cancel` when `CRAI_POSTGRES_AGENT_WRITES=1`; cancellation requests update the PostgreSQL Agent Run, fence active task dispatches, and emit the cancellation outbox event in one transaction. Worker cancellation probes now read `cancel_requested_at_unix` from the same PostgreSQL authority under that flag, including model-follow-up and action-loop checks. The legacy SQLite probe remains available for SQLite mode and existing isolated test paths. This avoids a PostgreSQL-write/SQLite-cancel-read split that could otherwise allow cancelled work to continue. Finalization still needs to be routed through PostgreSQL for the lifecycle to be fully coherent.
+
+
+## Agent resume checkpoint read routing
+
+The resumable action-round executor now loads completed action indices from `pg_list_agent_checkpoints` when `CRAI_POSTGRES_AGENT_WRITES=1`, using the PostgreSQL Agent pool and deterministic action-round ordering. The legacy SQLite checkpoint query remains the disabled-flag path. This aligns the resume skip/replay decision with the same PostgreSQL checkpoint store used by action writes; it does not yet migrate all resume metadata, run snapshots, role-state history, or finalization reads/writes.
