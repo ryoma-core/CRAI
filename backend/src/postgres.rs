@@ -2803,6 +2803,69 @@ pub async fn pg_set_domain_cutover_requirements(
 /// digests recorded only after source/target readback equality was verified.
 /// This does not trust row counts alone: every committed batch digest is
 /// included in order, together with its batch number and row count.
+/// Recompute a live PostgreSQL table content digest from the current rows.
+/// Rows are ordered by an explicit primary-key column list and encoded as
+/// length-prefixed canonical JSONB text, so this is independent of import-ledger
+/// claims and detects post-import target drift.
+pub async fn pg_live_table_content_checksum(
+    pool: &PgPool,
+    schema: &str,
+    table: &str,
+    primary_key_columns: &[String],
+) -> Result<(i64, String), String> {
+    const ALLOWED_SCHEMAS: [&str; 6] =
+        ["user_domain", "agent", "runtime", "evidence", "knowledge", "telemetry"];
+    if !ALLOWED_SCHEMAS.contains(&schema)
+        || table.trim().is_empty()
+        || table.len() > 256
+        || primary_key_columns.is_empty()
+        || primary_key_columns.len() > 16
+        || primary_key_columns.iter().any(|column| column.trim().is_empty() || column.len() > 256)
+    {
+        return Err("Invalid live table checksum identity".into());
+    }
+    let columns: Vec<String> = sqlx::query_scalar(
+        "SELECT column_name FROM information_schema.columns
+         WHERE table_schema=$1 AND table_name=$2"
+    ).bind(schema).bind(table).fetch_all(pool).await.map_err(|e|e.to_string())?;
+    for key in primary_key_columns {
+        if !columns.iter().any(|column| column == key) {
+            return Err(format!("CHECKSUM_PRIMARY_KEY_COLUMN_MISSING: {schema}.{table}.{key}"));
+        }
+    }
+    let mut query = sqlx::QueryBuilder::<sqlx::Postgres>::new(
+        "SELECT to_jsonb(row_value)::text FROM "
+    );
+    query.push_identifier(schema).push(".").push_identifier(table)
+        .push(" AS row_value ORDER BY ");
+    for (index, key) in primary_key_columns.iter().enumerate() {
+        if index > 0 { query.push(","); }
+        query.push("row_value.").push_identifier(key);
+    }
+    let mut stream = query.build_query_scalar::<String>().fetch(pool);
+    use futures_util::TryStreamExt;
+    use sha2::Digest;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(b"CRAI-POSTGRES-LIVE-TABLE-CHECKSUM-V1");
+    hasher.update(schema.as_bytes());
+    hasher.update([0]);
+    hasher.update(table.as_bytes());
+    hasher.update([0]);
+    for key in primary_key_columns {
+        hasher.update(key.as_bytes());
+        hasher.update([0]);
+    }
+    let mut row_count = 0_i64;
+    while let Some(row_json) = stream.try_next().await.map_err(|e|e.to_string())? {
+        let bytes = row_json.as_bytes();
+        hasher.update((bytes.len() as u64).to_be_bytes());
+        hasher.update(bytes);
+        row_count = row_count.checked_add(1)
+            .ok_or_else(|| "CHECKSUM_ROW_COUNT_OVERFLOW".to_owned())?;
+    }
+    Ok((row_count, hex::encode(hasher.finalize())))
+}
+
 pub async fn pg_generate_domain_table_checksums(
     pool: &PgPool,
     domain: &str,

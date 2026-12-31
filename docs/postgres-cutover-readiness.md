@@ -727,3 +727,8 @@ Remaining Evidence parity: the message-link operation is not yet called from the
 ## Outbox consumer payload validation
 
 The existing Agent and Knowledge Outbox consumers now validate event-specific required identifiers before invoking Elasticsearch projection methods. Knowledge source events require non-empty `source_id` and `source_version_id`. Agent events require the corresponding non-empty message/run/dispatch/checkpoint identifier; round-plan events additionally require a positive `action_round`. Unknown event types and malformed payloads are rejected and NACKed instead of being projected under empty identifiers. This is input-contract hardening, not proof of end-to-end delivery or Elasticsearch idempotency; consumer retry and projection behavior still require runtime verification.
+
+
+## Live PostgreSQL content checksum
+
+Added `pg_live_table_content_checksum`, which streams the current target table rows in explicit primary-key order, serializes each row through PostgreSQL JSONB canonical text, and computes a SHA-256 digest with length-prefixed row boundaries. It validates the schema allowlist and requested key columns against `information_schema`. Unlike the existing import-batch ledger checksum, this digest reads the live PostgreSQL table and can detect target drift after import. It is a target-side primitive only: source SQLite checksum collection and a paired comparison are still required before Domain Parity can be marked verified.
