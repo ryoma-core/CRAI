@@ -398,6 +398,122 @@ pub async fn pg_list_messages(
         .collect()
 }
 
+/// Import the SQLite User-domain tables into PostgreSQL without changing SQLite.
+///
+/// The operation is explicit and transactional. It preserves IDs, ownership,
+/// archive flags, timestamps, evidence JSON and attachment metadata. Replays
+/// update rows with matching ownership and reject ownership conflicts.
+pub async fn import_user_domain_from_sqlite(
+    sqlite: &sqlx::SqlitePool,
+    postgres: &PgPool,
+) -> Result<(u64, u64, u64), String> {
+    use sqlx::Row;
+
+    let mut tx = postgres.begin().await.map_err(|error| error.to_string())?;
+    let mut counts = (0_u64, 0_u64, 0_u64);
+
+    let mut offset = 0_i64;
+    loop {
+        let rows = sqlx::query(
+            "SELECT id,project_id,title,is_archived,created_at,updated_at
+             FROM conversations ORDER BY rowid LIMIT 500 OFFSET ?",
+        ).bind(offset).fetch_all(sqlite).await.map_err(|error| error.to_string())?;
+        if rows.is_empty() { break; }
+        for row in rows {
+            let id: String = row.try_get("id").map_err(|error| error.to_string())?;
+            let project: Option<String> = row.try_get("project_id").map_err(|error| error.to_string())?;
+            let title: String = row.try_get("title").map_err(|error| error.to_string())?;
+            let archived: i64 = row.try_get("is_archived").map_err(|error| error.to_string())?;
+            let created: String = row.try_get("created_at").map_err(|error| error.to_string())?;
+            let updated: String = row.try_get("updated_at").map_err(|error| error.to_string())?;
+            let result = sqlx::query(
+                r#"INSERT INTO user_domain.conversations
+                   (id,project_id,title,is_archived,created_at,updated_at)
+                   VALUES ($1,$2,$3,$4,$5::timestamptz,$6::timestamptz)
+                   ON CONFLICT (id) DO UPDATE SET title=EXCLUDED.title,
+                     is_archived=EXCLUDED.is_archived,updated_at=EXCLUDED.updated_at
+                   WHERE user_domain.conversations.project_id
+                     IS NOT DISTINCT FROM EXCLUDED.project_id"#,
+            ).bind(id).bind(project).bind(title).bind(archived != 0)
+             .bind(created).bind(updated).execute(&mut *tx).await
+             .map_err(|error| error.to_string())?;
+            if result.rows_affected() == 0 {
+                return Err("USER_IMPORT_CONVERSATION_OWNERSHIP_CONFLICT".into());
+            }
+            counts.0 += 1;
+        }
+        offset += 500;
+    }
+
+    offset = 0;
+    loop {
+        let rows = sqlx::query(
+            "SELECT id,conversation_id,role,content,evidence_envelope_json,created_at
+             FROM messages ORDER BY rowid LIMIT 500 OFFSET ?",
+        ).bind(offset).fetch_all(sqlite).await.map_err(|error| error.to_string())?;
+        if rows.is_empty() { break; }
+        for row in rows {
+            let id: String = row.try_get("id").map_err(|error| error.to_string())?;
+            let conversation: String = row.try_get("conversation_id").map_err(|error| error.to_string())?;
+            let role: String = row.try_get("role").map_err(|error| error.to_string())?;
+            let content: String = row.try_get("content").map_err(|error| error.to_string())?;
+            let raw: Option<String> = row.try_get("evidence_envelope_json").map_err(|error| error.to_string())?;
+            let envelope = raw.map(|value| serde_json::from_str::<serde_json::Value>(&value)
+                .map_err(|error| format!("invalid Evidence Envelope for message {id}: {error}")))
+                .transpose()?;
+            let created: String = row.try_get("created_at").map_err(|error| error.to_string())?;
+            let result = sqlx::query(
+                r#"INSERT INTO user_domain.messages
+                   (id,conversation_id,role,content,evidence_envelope_json,created_at)
+                   VALUES ($1,$2,$3,$4,$5,$6::timestamptz)
+                   ON CONFLICT (id) DO UPDATE SET role=EXCLUDED.role,
+                     content=EXCLUDED.content,evidence_envelope_json=EXCLUDED.evidence_envelope_json
+                   WHERE user_domain.messages.conversation_id=EXCLUDED.conversation_id"#,
+            ).bind(id).bind(conversation).bind(role).bind(content).bind(envelope)
+             .bind(created).execute(&mut *tx).await.map_err(|error| error.to_string())?;
+            if result.rows_affected() == 0 {
+                return Err("USER_IMPORT_MESSAGE_OWNERSHIP_CONFLICT".into());
+            }
+            counts.1 += 1;
+        }
+        offset += 500;
+    }
+
+    offset = 0;
+    loop {
+        let rows = sqlx::query(
+            "SELECT id,message_id,filename,file_path,mime_type,created_at
+             FROM attachments ORDER BY rowid LIMIT 500 OFFSET ?",
+        ).bind(offset).fetch_all(sqlite).await.map_err(|error| error.to_string())?;
+        if rows.is_empty() { break; }
+        for row in rows {
+            let id: String = row.try_get("id").map_err(|error| error.to_string())?;
+            let message: String = row.try_get("message_id").map_err(|error| error.to_string())?;
+            let filename: String = row.try_get("filename").map_err(|error| error.to_string())?;
+            let file_path: String = row.try_get("file_path").map_err(|error| error.to_string())?;
+            let mime: Option<String> = row.try_get("mime_type").map_err(|error| error.to_string())?;
+            let created: String = row.try_get("created_at").map_err(|error| error.to_string())?;
+            let result = sqlx::query(
+                r#"INSERT INTO user_domain.attachments
+                   (id,message_id,filename,file_path,mime_type,created_at)
+                   VALUES ($1,$2,$3,$4,$5,$6::timestamptz)
+                   ON CONFLICT (id) DO UPDATE SET filename=EXCLUDED.filename,
+                     file_path=EXCLUDED.file_path,mime_type=EXCLUDED.mime_type
+                   WHERE user_domain.attachments.message_id=EXCLUDED.message_id"#,
+            ).bind(id).bind(message).bind(filename).bind(file_path).bind(mime)
+             .bind(created).execute(&mut *tx).await.map_err(|error| error.to_string())?;
+            if result.rows_affected() == 0 {
+                return Err("USER_IMPORT_ATTACHMENT_OWNERSHIP_CONFLICT".into());
+            }
+            counts.2 += 1;
+        }
+        offset += 500;
+    }
+
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(counts)
+}
+
 /// A message supplied to the atomic User-domain conversation save operation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PgSaveMessage {
