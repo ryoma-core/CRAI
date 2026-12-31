@@ -1584,59 +1584,97 @@ pub struct PgKnowledgeArtifact {
     pub created_at_unix: i64,
 }
 pub async fn pg_create_knowledge_research_request(
- pool:&PgPool,id:&str,query:&str,scope:&serde_json::Value,now:i64,
-)->Result<bool,String>{
- if id.trim().is_empty()||query.trim().is_empty()||query.len()>16*1024{return Err("Invalid Knowledge research request".into());}
- let r=sqlx::query("INSERT INTO knowledge.research_requests(id,query,scope_json,status,created_at_unix,updated_at_unix) VALUES($1,$2,$3,'pending',$4,$4) ON CONFLICT(id) DO NOTHING")
+    pool: &PgPool,
+    id: &str,
+    query: &str,
+    scope: &serde_json::Value,
+    now: i64,
+) -> Result<bool, String> {
+    if id.trim().is_empty() || query.trim().is_empty() || query.len() > 16 * 1024 {
+        return Err("Invalid Knowledge research request".into());
+    }
+    let r=sqlx::query("INSERT INTO knowledge.research_requests(id,query,scope_json,status,created_at_unix,updated_at_unix) VALUES($1,$2,$3,'pending',$4,$4) ON CONFLICT(id) DO NOTHING")
  .bind(id).bind(query).bind(scope).bind(now).execute(pool).await.map_err(|e|e.to_string())?;
- Ok(r.rows_affected()==1)
+    Ok(r.rows_affected() == 1)
 }
 pub async fn pg_transition_knowledge_research_request(
- pool:&PgPool,id:&str,expected:&str,next:&str,error:Option<&str>,now:i64,
-)->Result<bool,String>{
- if !matches!(expected,"pending"|"searching")||!matches!(next,"searching"|"completed"|"failed"|"cancelled"){
-  return Err("Invalid Knowledge research request transition".into());
- }
- let r=sqlx::query("UPDATE knowledge.research_requests SET status=$3,error=$4,updated_at_unix=$5 WHERE id=$1 AND status=$2")
+    pool: &PgPool,
+    id: &str,
+    expected: &str,
+    next: &str,
+    error: Option<&str>,
+    now: i64,
+) -> Result<bool, String> {
+    if !matches!(expected, "pending" | "searching")
+        || !matches!(next, "searching" | "completed" | "failed" | "cancelled")
+    {
+        return Err("Invalid Knowledge research request transition".into());
+    }
+    let r=sqlx::query("UPDATE knowledge.research_requests SET status=$3,error=$4,updated_at_unix=$5 WHERE id=$1 AND status=$2")
  .bind(id).bind(expected).bind(next).bind(error).bind(now).execute(pool).await.map_err(|e|e.to_string())?;
- Ok(r.rows_affected()==1)
+    Ok(r.rows_affected() == 1)
 }
 pub async fn pg_upsert_knowledge_research_candidate(
- pool:&PgPool,id:&str,request_id:Option<&str>,title:&str,url:&str,domain:&str,
- snippet:Option<&str>,search_engine:Option<&str>,published_at:Option<&str>,
- relevance_score:i64,status:&str,now:i64,
-)->Result<bool,String>{
- if title.trim().is_empty()||url.trim().is_empty()||domain.trim().is_empty()
-  || !matches!(status,"discovered"|"selected"|"rejected"|"acquired"){
-  return Err("Invalid Knowledge research candidate".into());
- }
- let r=sqlx::query("INSERT INTO knowledge.research_candidates(id,research_request_id,title,canonical_url,domain,snippet,search_engine,published_at,relevance_score,status,created_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(research_request_id,canonical_url) DO UPDATE SET title=EXCLUDED.title,domain=EXCLUDED.domain,snippet=EXCLUDED.snippet,search_engine=EXCLUDED.search_engine,published_at=EXCLUDED.published_at,relevance_score=EXCLUDED.relevance_score,status=EXCLUDED.status")
+    pool: &PgPool,
+    id: &str,
+    request_id: Option<&str>,
+    title: &str,
+    url: &str,
+    domain: &str,
+    snippet: Option<&str>,
+    search_engine: Option<&str>,
+    published_at: Option<&str>,
+    relevance_score: i64,
+    status: &str,
+    now: i64,
+) -> Result<bool, String> {
+    if title.trim().is_empty()
+        || url.trim().is_empty()
+        || domain.trim().is_empty()
+        || !matches!(status, "discovered" | "selected" | "rejected" | "acquired")
+    {
+        return Err("Invalid Knowledge research candidate".into());
+    }
+    let r=sqlx::query("INSERT INTO knowledge.research_candidates(id,research_request_id,title,canonical_url,domain,snippet,search_engine,published_at,relevance_score,status,created_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(research_request_id,canonical_url) DO UPDATE SET title=EXCLUDED.title,domain=EXCLUDED.domain,snippet=EXCLUDED.snippet,search_engine=EXCLUDED.search_engine,published_at=EXCLUDED.published_at,relevance_score=EXCLUDED.relevance_score,status=EXCLUDED.status")
  .bind(id).bind(request_id).bind(title).bind(url).bind(domain).bind(snippet).bind(search_engine).bind(published_at).bind(relevance_score).bind(status).bind(now)
  .execute(pool).await.map_err(|e|e.to_string())?;
- Ok(r.rows_affected()==1)
+    Ok(r.rows_affected() == 1)
 }
 pub async fn pg_upsert_knowledge_refresh_schedule(
- pool:&PgPool,source_id:&str,interval_seconds:i64,enabled:bool,next_refresh_at:i64,now:i64,
-)->Result<bool,String>{
- if !(3600..=2592000).contains(&interval_seconds){return Err("Knowledge refresh interval is outside 1 hour to 30 days".into());}
- let r=sqlx::query("INSERT INTO knowledge.refresh_schedules(source_id,interval_seconds,enabled,next_refresh_at_unix,failure_count,created_at_unix,updated_at_unix) VALUES($1,$2,$3,$4,0,$5,$5) ON CONFLICT(source_id) DO UPDATE SET interval_seconds=EXCLUDED.interval_seconds,enabled=EXCLUDED.enabled,next_refresh_at_unix=EXCLUDED.next_refresh_at_unix,updated_at_unix=EXCLUDED.updated_at_unix")
+    pool: &PgPool,
+    source_id: &str,
+    interval_seconds: i64,
+    enabled: bool,
+    next_refresh_at: i64,
+    now: i64,
+) -> Result<bool, String> {
+    if !(3600..=2592000).contains(&interval_seconds) {
+        return Err("Knowledge refresh interval is outside 1 hour to 30 days".into());
+    }
+    let r=sqlx::query("INSERT INTO knowledge.refresh_schedules(source_id,interval_seconds,enabled,next_refresh_at_unix,failure_count,created_at_unix,updated_at_unix) VALUES($1,$2,$3,$4,0,$5,$5) ON CONFLICT(source_id) DO UPDATE SET interval_seconds=EXCLUDED.interval_seconds,enabled=EXCLUDED.enabled,next_refresh_at_unix=EXCLUDED.next_refresh_at_unix,updated_at_unix=EXCLUDED.updated_at_unix")
  .bind(source_id).bind(interval_seconds).bind(enabled).bind(next_refresh_at).bind(now)
  .execute(pool).await.map_err(|e|e.to_string())?;
- Ok(r.rows_affected()==1)
+    Ok(r.rows_affected() == 1)
 }
 pub async fn pg_list_due_knowledge_refresh_sources(
- pool:&PgPool,now:i64,limit:i64,
-)->Result<Vec<(String,i64,i64)>,sqlx::Error>{
- sqlx::query_as("SELECT source_id,interval_seconds,failure_count FROM knowledge.refresh_schedules WHERE enabled=TRUE AND next_refresh_at_unix<=$1 ORDER BY next_refresh_at_unix,source_id LIMIT $2")
+    pool: &PgPool,
+    now: i64,
+    limit: i64,
+) -> Result<Vec<(String, i64, i64)>, sqlx::Error> {
+    sqlx::query_as("SELECT source_id,interval_seconds,failure_count FROM knowledge.refresh_schedules WHERE enabled=TRUE AND next_refresh_at_unix<=$1 ORDER BY next_refresh_at_unix,source_id LIMIT $2")
  .bind(now).bind(limit.clamp(1,1000)).fetch_all(pool).await
 }
 pub async fn pg_complete_knowledge_refresh(
- pool:&PgPool,source_id:&str,expected_next_refresh_at:i64,now:i64,error:Option<&str>,
-)->Result<bool,String>{
- let r=sqlx::query("UPDATE knowledge.refresh_schedules SET last_refresh_at_unix=$3,last_error=$4,failure_count=CASE WHEN $4 IS NULL THEN 0 ELSE failure_count+1 END,next_refresh_at_unix=CASE WHEN $4 IS NULL THEN $3+interval_seconds ELSE $3+LEAST(interval_seconds,3600)*LEAST(failure_count+1,24) END,updated_at_unix=$3 WHERE source_id=$1 AND next_refresh_at_unix=$2")
+    pool: &PgPool,
+    source_id: &str,
+    expected_next_refresh_at: i64,
+    now: i64,
+    error: Option<&str>,
+) -> Result<bool, String> {
+    let r=sqlx::query("UPDATE knowledge.refresh_schedules SET last_refresh_at_unix=$3,last_error=$4,failure_count=CASE WHEN $4 IS NULL THEN 0 ELSE failure_count+1 END,next_refresh_at_unix=CASE WHEN $4 IS NULL THEN $3+interval_seconds ELSE $3+LEAST(interval_seconds,3600)*LEAST(failure_count+1,24) END,updated_at_unix=$3 WHERE source_id=$1 AND next_refresh_at_unix=$2")
  .bind(source_id).bind(expected_next_refresh_at).bind(now).bind(error)
  .execute(pool).await.map_err(|e|e.to_string())?;
- Ok(r.rows_affected()==1)
+    Ok(r.rows_affected() == 1)
 }
 pub async fn pg_upsert_knowledge_source(
     pool: &PgPool,
@@ -1736,11 +1774,24 @@ pub async fn pg_record_native_runtime_telemetry(
         || t.observed_at_unix_ms <= 0
         || layers.len() > 256
         || [
-            t.kv_capacity_bytes,t.kv_used_bytes,t.kv_occupied_cells,t.kv_total_cells,
-            t.moe_cache_capacity_bytes,t.moe_cache_resident_bytes,t.moe_cache_hits,
-            t.moe_cache_misses,t.moe_cache_evictions,t.moe_cpu_fallbacks,
-            t.moe_transfer_bytes,t.moe_transfer_duration_us,t.moe_prefetch_hits,t.moe_prefetch_misses,
-        ].iter().flatten().any(|v| *v < 0)
+            t.kv_capacity_bytes,
+            t.kv_used_bytes,
+            t.kv_occupied_cells,
+            t.kv_total_cells,
+            t.moe_cache_capacity_bytes,
+            t.moe_cache_resident_bytes,
+            t.moe_cache_hits,
+            t.moe_cache_misses,
+            t.moe_cache_evictions,
+            t.moe_cpu_fallbacks,
+            t.moe_transfer_bytes,
+            t.moe_transfer_duration_us,
+            t.moe_prefetch_hits,
+            t.moe_prefetch_misses,
+        ]
+        .iter()
+        .flatten()
+        .any(|v| *v < 0)
         || t.kv_used_bytes
             .zip(t.kv_capacity_bytes)
             .is_some_and(|(u, c)| u < 0 || c < 0 || u > c)
