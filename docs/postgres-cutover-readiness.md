@@ -417,3 +417,12 @@ Agent publication now also inserts an idempotent `agent.message_published` event
 
 
 The opt-in User save path now supports Evidence Envelope links as well: conversation/messages and their QueryExecution/RetrievalRun `message_id` links are committed in one PostgreSQL transaction. The handler validates that both execution identifiers are present together and only permits linked envelopes on assistant messages. This removes the prior limitation that PostgreSQL saves were available only when no Evidence Envelope was attached. It still requires the corresponding evidence records to have been imported into PostgreSQL before enabling the write flag.
+
+
+## Knowledge acquisition write integration
+
+`CRAI_POSTGRES_KNOWLEDGE_WRITES=1` routes the source-acquisition persistence transaction to PostgreSQL after the immutable archive file has been durably written. The transaction resolves canonical source identity, inserts or reuses the content-addressed source version, records predecessor lineage, completes the associated research request/candidate, and emits `knowledge.source_acquired` to the runtime outbox. The filesystem archive remains outside the SQL transaction by design: if PostgreSQL persistence fails, the content-addressed archive is an orphan candidate for later reconciliation, not a partially committed database row. The legacy SQLite path remains the default when the flag is absent.
+
+## Domain checksum generation
+
+`pg_generate_domain_table_checksums` aggregates the immutable per-batch SHA-256 digests produced by the reviewed importer, verifies every batch is committed/validated and source/target digests match, checks batch row totals against completed import counters, then records a deterministic table digest. These are ledger-derived digests of actual row readbacks, not a fresh full-table scan. The function fails closed on missing batches, incomplete imports, mismatches, or empty domains. Runtime invocation and complete six-domain inventory are still pending; no checksum was generated against the user's live databases in this change.

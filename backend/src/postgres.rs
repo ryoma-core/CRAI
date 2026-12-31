@@ -2100,6 +2100,81 @@ pub async fn pg_set_domain_cutover_requirements(
     Ok(())
 }
 
+/// Build table-level domain checksums from the immutable per-batch data
+/// digests recorded only after source/target readback equality was verified.
+/// This does not trust row counts alone: every committed batch digest is
+/// included in order, together with its batch number and row count.
+pub async fn pg_generate_domain_table_checksums(
+ pool:&PgPool,domain:&str
+)->Result<Vec<PgDomainTableChecksum>,String>{
+ if !matches!(domain,"user"|"agent"|"runtime"|"evidence"|"knowledge"|"telemetry"){
+  return Err("Invalid checksum domain".into());
+ }
+ let schemas:&[&str]=match domain{
+  "user"=>&["user_domain"],"agent"=>&["agent"],"runtime"=>&["runtime"],
+  "evidence"=>&["evidence"],"knowledge"=>&["knowledge"],"telemetry"=>&["telemetry"],_=>unreachable!()
+ };
+ let rows=sqlx::query(
+  "SELECT r.migration_key,r.target_schema,r.target_table,r.status,r.rows_read,r.rows_written,
+          r.source_fingerprint,l.batch_number,l.rows_read AS batch_rows,
+          l.source_checksum_sha256,l.target_checksum_sha256,l.status AS batch_status
+   FROM runtime.migration_table_runs r
+   LEFT JOIN runtime.migration_batch_ledger l ON l.migration_key=r.migration_key
+   WHERE r.target_schema=ANY($1) AND r.import_mode IN ('copy','rebuild')
+   ORDER BY r.target_schema,r.target_table,l.batch_number"
+ ).bind(schemas).fetch_all(pool).await.map_err(|e|e.to_string())?;
+ use sqlx::Row;
+ use sha2::Digest;
+ let mut grouped:std::collections::BTreeMap<(String,String),Vec<sqlx::postgres::PgRow>>=std::collections::BTreeMap::new();
+ for row in rows{
+  let key=(row.try_get::<String,_>("target_schema").map_err(|e|e.to_string())?,
+           row.try_get::<String,_>("target_table").map_err(|e|e.to_string())?);
+  grouped.entry(key).or_default().push(row);
+ }
+ let mut results=Vec::new();
+ for ((schema,table),items) in grouped{
+  let first=&items[0];
+  let run_status:String=first.try_get("status").map_err(|e|e.to_string())?;
+  if run_status!="completed"{return Err(format!("DOMAIN_CHECKSUM_INCOMPLETE: {schema}.{table} import status is {run_status}"));}
+  let source_rows:i64=first.try_get("rows_read").map_err(|e|e.to_string())?;
+  let target_rows:i64=first.try_get("rows_written").map_err(|e|e.to_string())?;
+  let fingerprint:String=first.try_get("source_fingerprint").map_err(|e|e.to_string())?;
+  let mut hasher=sha2::Sha256::new();
+  hasher.update(b"CRAI-DOMAIN-TABLE-BATCH-CHECKSUM-V1");
+  hasher.update(schema.as_bytes());hasher.update([0]);hasher.update(table.as_bytes());hasher.update([0]);
+  hasher.update(fingerprint.as_bytes());
+  let mut batch_count=0_i64;let mut batch_rows=0_i64;
+  for row in &items{
+   let number:Option<i64>=row.try_get("batch_number").map_err(|e|e.to_string())?;
+   let Some(number)=number else{continue;};
+   let status:String=row.try_get("batch_status").map_err(|e|e.to_string())?;
+   let source:Option<String>=row.try_get("source_checksum_sha256").map_err(|e|e.to_string())?;
+   let target:Option<String>=row.try_get("target_checksum_sha256").map_err(|e|e.to_string())?;
+   let count:i64=row.try_get("batch_rows").map_err(|e|e.to_string())?;
+   if status!="committed"&&status!="validated"{return Err(format!("DOMAIN_CHECKSUM_INCOMPLETE: {schema}.{table} batch {number} status {status}"));}
+   let (Some(source),Some(target))=(source,target) else{return Err(format!("DOMAIN_CHECKSUM_MISSING: {schema}.{table} batch {number} has no digest"));};
+   if source!=target||!valid_sha256(&source){return Err(format!("DOMAIN_CHECKSUM_MISMATCH: {schema}.{table} batch {number}"));}
+   hasher.update(number.to_be_bytes());hasher.update(count.to_be_bytes());hasher.update(source.as_bytes());
+   batch_count+=1;batch_rows+=count;
+  }
+  if batch_count==0||batch_rows!=source_rows||source_rows!=target_rows{
+   return Err(format!("DOMAIN_CHECKSUM_INCOMPLETE: {schema}.{table} batches={batch_count} batch_rows={batch_rows} source_rows={source_rows} target_rows={target_rows}"));
+  }
+  let digest=hex::encode(hasher.finalize());
+  let table_domain=domain.to_owned();
+  let checksum=PgDomainTableChecksum{
+   domain:table_domain,table_name:format!("{schema}.{table}"),
+   source_row_count:source_rows,target_row_count:target_rows,
+   source_digest:digest.clone(),target_digest:digest,
+   source_revision:source_rows,imported_revision:target_rows,
+  };
+  pg_record_domain_table_checksum(pool,&checksum).await?;
+  results.push(checksum);
+ }
+ if results.is_empty(){return Err(format!("DOMAIN_CHECKSUM_EMPTY: no completed imported tables for {domain}"));}
+ Ok(results)
+}
+
 pub async fn pg_record_domain_table_checksum(
     pool: &PgPool,
     c: &PgDomainTableChecksum,

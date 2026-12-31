@@ -3582,18 +3582,27 @@ async fn acquire_knowledge_source(
     let domain = parsed_url.host_str().unwrap_or_default().to_string();
     let content_type = fetched.content_type.clone();
     let archive_bytes = fetched.bytes;
-    let existing_source_id: Option<String> = sqlx::query_scalar(
-        "SELECT id FROM knowledge_sources WHERE canonical_url = ?",
-    )
-    .bind(&canonical_url)
-    .fetch_optional(&state.agent_db)
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Existing source lookup failed", "details": error.to_string() })),
-        )
-    })?;
+    let postgres_knowledge_writes = std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES")
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    let existing_source_id: Option<String> = if postgres_knowledge_writes {
+        if let Some(postgres) = state.postgres.as_ref() {
+            sqlx::query_scalar("SELECT id FROM knowledge.sources WHERE canonical_url=$1")
+                .bind(&canonical_url).fetch_optional(&postgres.knowledge).await
+                .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+                    "error":"Existing PostgreSQL Knowledge source lookup failed","details":error.to_string()
+                }))))?
+        } else {
+            return Err((StatusCode::SERVICE_UNAVAILABLE, Json(json!({
+                "error":"PostgreSQL Knowledge writes were enabled but PostgreSQL is not configured"
+            }))));
+        }
+    } else {
+        sqlx::query_scalar("SELECT id FROM knowledge_sources WHERE canonical_url = ?")
+            .bind(&canonical_url).fetch_optional(&state.agent_db).await
+            .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+                "error":"Existing source lookup failed","details":error.to_string()
+            }))))?
+    };
     let source_id = existing_source_id.unwrap_or_else(|| Uuid::new_v4().to_string());
     let archive_source_id = source_id.clone();
     let archive = tokio::task::spawn_blocking(move || {
@@ -3617,6 +3626,57 @@ async fn acquire_knowledge_source(
             Json(json!({ "error": "Original source could not be archived", "details": error })),
         )
     })?;
+
+    if postgres_knowledge_writes {
+        let postgres = state.postgres.as_ref().ok_or_else(|| (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+        ))?;
+        let now = unix_timestamp()?;
+        let version_id = Uuid::new_v4().to_string();
+        let commit = crate::postgres::PgKnowledgeAcquisitionCommit {
+            source: crate::postgres::PgKnowledgeSource {
+                id: source_id.clone(),
+                canonical_url: canonical_url.clone(),
+                title: request.title.clone(),
+                publisher: request.publisher.clone(),
+                domain: Some(domain.clone()),
+                document_type: request.document_type.clone().or_else(|| Some(archive.content_type.clone())),
+                created_at_unix: now,
+            },
+            version_id: version_id.clone(),
+            research_request_id: request.research_request_id.clone(),
+            version_label: request.version_label.clone(),
+            published_at: request.published_at.clone(),
+            updated_at: request.updated_at.clone(),
+            content_type: Some(archive.content_type.clone()),
+            content_sha256: archive.sha256.clone(),
+            archive_relative_path: archive.relative_path.clone(),
+            acquired_at_unix: now,
+            candidate_id: request.candidate_id.clone(),
+        };
+        let (persisted_version_id, duplicate_content) =
+            crate::postgres::pg_commit_knowledge_acquisition(&postgres.knowledge, &commit)
+                .await.map_err(|error| {
+                    let status = if error.contains("KNOWLEDGE_REQUEST_CONFLICT")
+                        || error.contains("KNOWLEDGE_CANDIDATE_CONFLICT") {
+                        StatusCode::CONFLICT
+                    } else { StatusCode::INTERNAL_SERVER_ERROR };
+                    (status, Json(json!({"error":"Knowledge metadata transaction failed","details":error})))
+                })?;
+        return Ok(Json(json!({
+            "source_id":source_id,
+            "source_version_id":persisted_version_id,
+            "canonical_url":canonical_url,
+            "sha256":archive.sha256,
+            "archive_path":archive.relative_path,
+            "size_bytes":archive.size_bytes,
+            "content_type":archive.content_type,
+            "duplicate_content":duplicate_content,
+            "status":"archived",
+            "storage":"postgresql"
+        })));
+    }
 
     let now = unix_timestamp()?;
     let version_id = Uuid::new_v4().to_string();
