@@ -1099,17 +1099,16 @@ pub async fn pg_transition_agent_dispatch(
         return Err("Invalid Agent dispatch state transition".into());
     }
     let result = sqlx::query(
-        r#"UPDATE agent.agent_task_dispatches SET status=$7,updated_at_unix=$8,
-           lease_expires_at_unix=COALESCE($9,lease_expires_at_unix)
+        r#"UPDATE agent.agent_task_dispatches SET status=$6,updated_at_unix=$7,
+           lease_expires_at_unix=COALESCE($8,lease_expires_at_unix)
            WHERE id=$1 AND project_id=$2 AND lease_owner=$3 AND lease_epoch=$4
-             AND status=$5 AND lease_expires_at_unix>$8"#,
+             AND status=$5 AND lease_expires_at_unix>$7"#,
     )
     .bind(dispatch_id)
     .bind(project_id)
     .bind(lease_owner)
     .bind(lease_epoch)
     .bind(expected_status)
-    .bind(now_unix)
     .bind(next_status)
     .bind(now_unix)
     .bind(new_expiry)
