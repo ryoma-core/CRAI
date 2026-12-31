@@ -131,6 +131,17 @@ async fn inventory_one_sqlite_database(
     .await?;
 
     let table_count = tables.len();
+    // Publish one complete inventory generation atomically. If inspection fails,
+    // the transaction rolls back and the previous catalog remains authoritative.
+    let mut tx = postgres.begin().await?;
+    let generation: i64 = sqlx::query_scalar(
+        "INSERT INTO runtime.sqlite_inventory_runs (source_database, table_count, status) VALUES ($1, $2, 'running') RETURNING generation",
+    )
+    .bind(source_name)
+    .bind(table_count as i64)
+    .fetch_one(&mut *tx)
+    .await?;
+
     for table_row in tables {
         let table_name: String = table_row.try_get("name")?;
         let escaped_table = table_name.replace('"', "\"\"");
@@ -232,8 +243,8 @@ async fn inventory_one_sqlite_database(
 
         sqlx::query(
             r#"INSERT INTO runtime.sqlite_source_catalog
-               (source_database, table_name, columns, primary_key_columns, foreign_keys, indexes, table_definition, table_options, schema_fingerprint, discovered_at)
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
+               (source_database, table_name, columns, primary_key_columns, foreign_keys, indexes, table_definition, table_options, schema_fingerprint, inventory_generation, discovered_at)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
                ON CONFLICT (source_database, table_name) DO UPDATE SET
                  columns = EXCLUDED.columns,
                  primary_key_columns = EXCLUDED.primary_key_columns,
@@ -242,6 +253,7 @@ async fn inventory_one_sqlite_database(
                  table_definition = EXCLUDED.table_definition,
                  table_options = EXCLUDED.table_options,
                  schema_fingerprint = EXCLUDED.schema_fingerprint,
+                 inventory_generation = EXCLUDED.inventory_generation,
                  discovered_at = EXCLUDED.discovered_at"#,
         )
         .bind(source_name)
@@ -253,7 +265,8 @@ async fn inventory_one_sqlite_database(
         .bind(table_definition)
         .bind(sqlx::types::Json(table_options))
         .bind(fingerprint)
-        .execute(postgres)
+        .bind(generation)
+        .execute(&mut *tx)
         .await?;
     }
 
@@ -269,11 +282,12 @@ async fn inventory_one_sqlite_database(
         let definition: Option<String> = object.try_get("sql")?;
         sqlx::query(
             r#"INSERT INTO runtime.sqlite_source_objects
-               (source_database, object_type, object_name, table_name, definition, discovered_at)
-               VALUES ($1, $2, $3, $4, $5, now())
+               (source_database, object_type, object_name, table_name, definition, inventory_generation, discovered_at)
+               VALUES ($1, $2, $3, $4, $5, $6, now())
                ON CONFLICT (source_database, object_type, object_name) DO UPDATE SET
                  table_name = EXCLUDED.table_name,
                  definition = EXCLUDED.definition,
+                 inventory_generation = EXCLUDED.inventory_generation,
                  discovered_at = EXCLUDED.discovered_at"#,
         )
         .bind(source_name)
@@ -281,9 +295,34 @@ async fn inventory_one_sqlite_database(
         .bind(object_name)
         .bind(table_name)
         .bind(definition)
-        .execute(postgres)
+        .bind(generation)
+        .execute(&mut *tx)
         .await?;
     }
+
+    // Remove catalog entries that disappeared from this source only after the
+    // complete scan succeeded. This also handles dropped tables/views/triggers.
+    sqlx::query(
+        "DELETE FROM runtime.sqlite_source_catalog WHERE source_database = $1 AND inventory_generation <> $2",
+    )
+    .bind(source_name)
+    .bind(generation)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "DELETE FROM runtime.sqlite_source_objects WHERE source_database = $1 AND inventory_generation <> $2",
+    )
+    .bind(source_name)
+    .bind(generation)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
+        "UPDATE runtime.sqlite_inventory_runs SET status = 'completed', completed_at = now() WHERE generation = $1",
+    )
+    .bind(generation)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
 
     println!(
         "CRAI PostgreSQL migration inventory [{source_name}]: {} tables and {} views/triggers inspected",
