@@ -1124,6 +1124,74 @@ pub async fn pg_create_agent_evidence_attestation(
 /// The run flag and active dispatch fencing are committed with the outbox event.
 /// Recover stale PostgreSQL Agent runs without replaying checkpoints or actions.
 /// Each selected run, its dispatch fencing, and its recovery event are committed atomically.
+/// Persist an Agent execution span only while its dispatch lease is current.
+pub async fn pg_start_agent_execution_span(
+    pool: &PgPool,
+    span_id: &str,
+    project_id: &str,
+    task_id: &str,
+    dispatch_id: &str,
+    run_id: Option<&str>,
+    span_kind: &str,
+    agent_role: &str,
+    lease_owner: &str,
+    lease_epoch: i64,
+    started_at_unix_ms: i64,
+) -> Result<bool, String> {
+    if [span_id,project_id,task_id,dispatch_id,span_kind,agent_role,lease_owner].iter().any(|v|v.trim().is_empty())
+        || lease_epoch<1 || started_at_unix_ms<=0 {
+        return Err("Invalid Agent execution span identity".into());
+    }
+    let result=sqlx::query(
+        r#"INSERT INTO agent.agent_execution_spans
+           (span_id,project_id,task_id,dispatch_id,agent_run_id,span_kind,agent_role,lease_owner,lease_epoch,status,started_at_unix_ms)
+           SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,'running',$10
+           WHERE EXISTS(
+             SELECT 1 FROM agent.agent_task_dispatches
+             WHERE id=$4 AND project_id=$2 AND task_id=$3 AND lease_owner=$8
+               AND lease_epoch=$9 AND lease_expires_at_unix*1000 >= $10
+               AND status IN ('claimed','running')
+               AND ($5::text IS NULL OR agent_run_id=$5)
+           )"#
+    ).bind(span_id).bind(project_id).bind(task_id).bind(dispatch_id).bind(run_id)
+      .bind(span_kind).bind(agent_role).bind(lease_owner).bind(lease_epoch).bind(started_at_unix_ms)
+      .execute(pool).await.map_err(|e|e.to_string())?;
+    Ok(result.rows_affected()==1)
+}
+
+/// Finish an Agent execution span under its original dispatch fencing identity.
+pub async fn pg_finish_agent_execution_span(
+    pool: &PgPool,
+    span_id: &str,
+    dispatch_id: &str,
+    lease_owner: &str,
+    lease_epoch: i64,
+    status: &str,
+    failure_stage: Option<&str>,
+    ended_at_unix_ms: i64,
+) -> Result<bool, String> {
+    if !matches!(status,"completed"|"failed"|"cancelled"|"interrupted")
+        || [span_id,dispatch_id,lease_owner].iter().any(|v|v.trim().is_empty())
+        || lease_epoch<1 || ended_at_unix_ms<=0 {
+        return Err("Invalid Agent execution span finalization".into());
+    }
+    let result=sqlx::query(
+        r#"UPDATE agent.agent_execution_spans s
+           SET status=$6,ended_at_unix_ms=$8,
+               duration_ms=GREATEST(0,$8-s.started_at_unix_ms),failure_stage=$7
+           WHERE s.span_id=$1 AND s.dispatch_id=$2 AND s.lease_owner=$3
+             AND s.lease_epoch=$4 AND s.status='running'
+             AND EXISTS(SELECT 1 FROM agent.agent_task_dispatches d
+               WHERE d.id=s.dispatch_id AND d.lease_owner=s.lease_owner
+                 AND d.lease_epoch=s.lease_epoch
+                 AND d.lease_expires_at_unix*1000 >= $8
+                 AND d.status IN ('claimed','running','completed','failed','cancelled'))"#
+    ).bind(span_id).bind(dispatch_id).bind(lease_owner).bind(lease_epoch)
+      .bind(ended_at_unix_ms).bind(status).bind(failure_stage.map(|s|s.chars().take(128).collect::<String>()))
+      .bind(ended_at_unix_ms).execute(pool).await.map_err(|e|e.to_string())?;
+    Ok(result.rows_affected()==1)
+}
+
 pub async fn pg_recover_stale_agent_runs(
     pool: &PgPool,
     project_id: &str,
@@ -1159,6 +1227,16 @@ pub async fn pg_recover_stale_agent_runs(
         .bind(&run_id).bind(project_id).bind(MESSAGE).bind(now_unix).bind(stale_before_unix)
         .execute(&mut *tx).await.map_err(|e| e.to_string())?;
         if changed.rows_affected() != 1 { continue; }
+
+        sqlx::query(
+            "UPDATE agent.agent_execution_spans
+             SET status='interrupted',ended_at_unix_ms=$3,
+                 duration_ms=GREATEST(0,$3-started_at_unix_ms),
+                 failure_stage='stale_agent_run_recovery'
+             WHERE project_id=$1 AND agent_run_id=$2 AND status='running'"
+        )
+        .bind(project_id).bind(&run_id).bind(now_unix.saturating_mul(1_000))
+        .execute(&mut *tx).await.map_err(|e| e.to_string())?;
 
         let dispatches = sqlx::query(
             "SELECT id,task_id,lease_epoch,attempt FROM agent.agent_task_dispatches
