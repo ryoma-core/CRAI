@@ -722,3 +722,8 @@ Remaining Evidence parity: the message-link operation is not yet called from the
 ## Outbox expired-lease fencing hardening
 
 `pg_nack_domain_outbox` now requires the exact claimed lease to remain unexpired in addition to matching worker ID and lease generation. A delayed worker can no longer release or dead-letter an event after its lease has expired; a subsequent worker may reclaim it under a new generation. The outbox claim/ack/nack primitives still need a live consumer and domain-specific idempotent handlers before this constitutes operational outbox integration.
+
+
+## Outbox consumer payload validation
+
+The existing Agent and Knowledge Outbox consumers now validate event-specific required identifiers before invoking Elasticsearch projection methods. Knowledge source events require non-empty `source_id` and `source_version_id`. Agent events require the corresponding non-empty message/run/dispatch/checkpoint identifier; round-plan events additionally require a positive `action_round`. Unknown event types and malformed payloads are rejected and NACKed instead of being projected under empty identifiers. This is input-contract hardening, not proof of end-to-end delivery or Elasticsearch idempotency; consumer retry and projection behavior still require runtime verification.

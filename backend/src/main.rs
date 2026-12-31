@@ -3409,6 +3409,31 @@ async fn list_knowledge_refresh_schedules(State(state):State<Arc<AppState>>)->Re
  let rows=sqlx::query("SELECT r.source_id,s.canonical_url,s.title,r.interval_seconds,r.enabled,r.next_refresh_at_unix,r.last_refresh_at_unix,r.last_error,r.failure_count FROM knowledge_refresh_schedules r JOIN knowledge_sources s ON s.id=r.source_id ORDER BY r.next_refresh_at_unix").fetch_all(&state.agent_db).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Refresh schedules could not be listed","details":e.to_string()}))))?;let schedules:Vec<Value>=rows.into_iter().map(|r|json!({"source_id":sqlx::Row::get::<String,_>(&r,"source_id"),"canonical_url":sqlx::Row::get::<String,_>(&r,"canonical_url"),"title":sqlx::Row::get::<Option<String>,_>(&r,"title"),"interval_seconds":sqlx::Row::get::<i64,_>(&r,"interval_seconds"),"enabled":sqlx::Row::get::<i64,_>(&r,"enabled")!=0,"next_refresh_at_unix":sqlx::Row::get::<i64,_>(&r,"next_refresh_at_unix"),"last_refresh_at_unix":sqlx::Row::get::<Option<i64>,_>(&r,"last_refresh_at_unix"),"last_error":sqlx::Row::get::<Option<String>,_>(&r,"last_error"),"failure_count":sqlx::Row::get::<i64,_>(&r,"failure_count")})).collect();Ok(Json(json!({"schedules":schedules})))
 }
 
+fn outbox_non_empty_string(payload: &Value, key: &str) -> bool {
+    payload.get(key).and_then(Value::as_str).is_some_and(|value| !value.trim().is_empty())
+}
+
+fn valid_knowledge_outbox_payload(event_type: &str, payload: &Value) -> bool {
+    event_type == "knowledge.source_acquired"
+        && outbox_non_empty_string(payload, "source_id")
+        && outbox_non_empty_string(payload, "source_version_id")
+}
+
+fn valid_agent_outbox_payload(event_type: &str, payload: &Value) -> bool {
+    match event_type {
+        "agent.message_published" => outbox_non_empty_string(payload, "message_id"),
+        "agent.run.started" | "agent.run.finalized" | "agent.run.stale_recovered" =>
+            outbox_non_empty_string(payload, "run_id"),
+        "agent.dispatch.stale_failed" | "agent.dispatch.expired" =>
+            outbox_non_empty_string(payload, "dispatch_id"),
+        "agent.action_checkpointed" => outbox_non_empty_string(payload, "checkpoint_id"),
+        "agent.round_planned" =>
+            outbox_non_empty_string(payload, "run_id")
+                && payload.get("action_round").and_then(Value::as_i64).is_some_and(|round| round > 0),
+        _ => false,
+    }
+}
+
 fn spawn_knowledge_outbox_consumer(state: Arc<AppState>) {
     tokio::spawn(async move {
         let worker = format!("crai-knowledge-outbox-{}", Uuid::new_v4());
@@ -3432,7 +3457,10 @@ fn spawn_knowledge_outbox_consumer(state: Arc<AppState>) {
                         let payload = event.get("payload").cloned().unwrap_or(Value::Null);
                         let source_id = payload.get("source_id").and_then(Value::as_str).unwrap_or_default();
                         let version_id = payload.get("source_version_id").and_then(Value::as_str).unwrap_or_default();
-                        let result = if event_type != "knowledge.source_acquired" || event_id.is_empty() || generation < 1 {
+                        let result = if event_id.is_empty()
+                            || generation < 1
+                            || !valid_knowledge_outbox_payload(event_type, &payload)
+                        {
                             Err(format!("Unsupported or malformed Knowledge outbox event: {event_type}"))
                         } else {
                             state.workspace_manager.project_knowledge_source(source_id, version_id, &payload).await
@@ -3500,8 +3528,11 @@ fn spawn_agent_outbox_consumer(state: Arc<AppState>) {
                         let event_type = event.get("event_type").and_then(Value::as_str).unwrap_or_default();
                         let payload = event.get("payload").cloned().unwrap_or(Value::Null);
                         let message_id = payload.get("message_id").and_then(Value::as_str).unwrap_or_default();
-                        let result = if event_id.is_empty() || generation < 1 {
-                            Err(format!("Malformed Agent outbox event: {event_type}"))
+                        let result = if event_id.is_empty()
+                            || generation < 1
+                            || !valid_agent_outbox_payload(event_type, &payload)
+                        {
+                            Err(format!("Malformed or unsupported Agent outbox event: {event_type}"))
                         } else {
                             match event_type {
                                 "agent.message_published" => {
