@@ -315,3 +315,38 @@ fn sqlite_table_options(definition: Option<&str>) -> serde_json::Value {
         "strict": strict
     })
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::sqlite_table_options;
+
+    #[test]
+    fn parses_strict_and_without_rowid_in_either_order() {
+        let strict_first =
+            sqlite_table_options(Some("CREATE TABLE sample (id INTEGER PRIMARY KEY) STRICT, WITHOUT ROWID"));
+        assert_eq!(strict_first["strict"], true);
+        assert_eq!(strict_first["without_rowid"], true);
+
+        let without_rowid_first =
+            sqlite_table_options(Some("CREATE TABLE sample (id INTEGER PRIMARY KEY) WITHOUT ROWID, STRICT"));
+        assert_eq!(without_rowid_first["strict"], true);
+        assert_eq!(without_rowid_first["without_rowid"], true);
+    }
+
+    #[test]
+    fn does_not_detect_table_options_inside_column_definitions() {
+        let options = sqlite_table_options(Some(
+            "CREATE TABLE sample (strict TEXT, note TEXT DEFAULT 'WITHOUT ROWID')",
+        ));
+        assert_eq!(options["strict"], false);
+        assert_eq!(options["without_rowid"], false);
+    }
+
+    #[test]
+    fn handles_missing_table_definition() {
+        let options = sqlite_table_options(None);
+        assert_eq!(options["strict"], false);
+        assert_eq!(options["without_rowid"], false);
+    }
+}
