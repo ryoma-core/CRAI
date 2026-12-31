@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use sqlx::{sqlite::SqliteRow, Connection, Row, SqliteConnection, SqlitePool};
 use std::{
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
     },
     time::Instant,
@@ -612,6 +612,8 @@ pub struct SqliteWriteQueue {
     database_name: Arc<str>,
     pool: SqlitePool,
     write_lock: Arc<Mutex<()>>,
+    admission_lock: Arc<Mutex<()>>,
+    accepting: Arc<AtomicBool>,
     timing: Arc<WriterTiming>,
     shutdown_signal: watch::Sender<bool>,
     worker: Arc<Mutex<Option<JoinHandle<()>>>>,
@@ -735,6 +737,8 @@ impl SqliteWriteQueue {
         let (shutdown_signal, mut shutdown_receiver) = watch::channel(false);
         let worker_pool = pool.clone();
         let write_lock = Arc::new(Mutex::new(()));
+        let admission_lock = Arc::new(Mutex::new(()));
+        let accepting = Arc::new(AtomicBool::new(true));
         let worker_write_lock = write_lock.clone();
         let timing = Arc::new(WriterTiming::default());
         let worker_timing = timing.clone();
@@ -1022,6 +1026,8 @@ impl SqliteWriteQueue {
             database_name: database_name.into(),
             pool,
             write_lock,
+            admission_lock,
+            accepting,
             timing,
             shutdown_signal,
             worker: Arc::new(Mutex::new(Some(worker))),
@@ -1030,6 +1036,74 @@ impl SqliteWriteQueue {
 
     pub fn database_name(&self) -> &str {
         &self.database_name
+    }
+
+    /// Atomically stop new SQLite write admission. The admission mutex makes
+    /// this a barrier against callers already waiting to enqueue: once this
+    /// returns, every earlier caller has either durably entered the journal or
+    /// failed, and every later caller is rejected before queue insertion.
+    /// Requests already admitted remain durable and are drained by the worker.
+    pub async fn freeze_admission(&self, reason: &str) -> Result<(), String> {
+        if reason.trim().is_empty() {
+            return Err("SQLite write freeze requires a reason".into());
+        }
+        let _barrier = self.admission_lock.lock().await;
+        self.accepting.store(false, Ordering::Release);
+        eprintln!(
+            "CRAI SQLite writer admission frozen: database={}, reason={}",
+            self.database_name, reason
+        );
+        Ok(())
+    }
+
+    /// Re-open admission only for an explicitly coordinated rollback/resume.
+    pub async fn resume_admission(&self, reason: &str) -> Result<(), String> {
+        if reason.trim().is_empty() {
+            return Err("SQLite write admission resume requires a reason".into());
+        }
+        let _barrier = self.admission_lock.lock().await;
+        if self.shutdown_signal.borrow().to_owned() {
+            return Err("Cannot resume a SQLite writer after shutdown has started".into());
+        }
+        self.accepting.store(true, Ordering::Release);
+        eprintln!(
+            "CRAI SQLite writer admission resumed: database={}, reason={}",
+            self.database_name, reason
+        );
+        Ok(())
+    }
+
+    pub fn is_accepting(&self) -> bool {
+        self.accepting.load(Ordering::Acquire)
+    }
+
+    /// Freeze new admission, wait until every durably admitted request reaches
+    /// a terminal journal state, then checkpoint WAL. A timeout leaves
+    /// admission frozen so the caller can investigate without accepting writes.
+    pub async fn freeze_and_drain(
+        &self,
+        reason: &str,
+        timeout: std::time::Duration,
+    ) -> Result<(i64, i64, i64), String> {
+        self.freeze_admission(reason).await?;
+        let deadline=tokio::time::Instant::now()+timeout;
+        loop {
+            let pending:i64=sqlx::query_scalar(
+                "SELECT COUNT(*) FROM crai_write_requests WHERE status='queued'"
+            ).fetch_one(&self.pool).await.map_err(|e|format!(
+                "SQLite writer drain status query failed for {}: {e}",self.database_name
+            ))?;
+            if pending==0 {
+                return self.checkpoint_wal_direct().await;
+            }
+            if tokio::time::Instant::now()>=deadline {
+                return Err(format!(
+                    "SQLite writer drain timed out for {} with {pending} queued requests; admission remains frozen",
+                    self.database_name
+                ));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
     }
 
     /// Coordinate a direct, multi-statement transaction with queued writes.
@@ -1200,6 +1274,13 @@ impl SqliteWriteQueue {
         deadline: Option<tokio::time::Instant>,
     ) -> Result<WriteTicket, String> {
         let admission_started = std::time::Instant::now();
+        let _admission_guard = self.admission_lock.lock().await;
+        if !self.accepting.load(Ordering::Acquire) {
+            return Err(format!(
+                "SQLite writer admission is frozen for database {}",
+                self.database_name
+            ));
+        }
         let request_id = request.request_id.clone();
         let requester = request.requester.clone();
         let statement_count = request.statements.len();

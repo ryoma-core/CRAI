@@ -802,3 +802,10 @@ Added `pg_renew_domain_outbox_lease`, which extends an event lease only when the
 ## Freeze-time guard coverage revalidation
 
 `pg_freeze_domain_writes` now independently checks `runtime.domain_write_guard_coverage()` for the requested domain immediately before opening the freeze transaction. If any application table lacks either its row-level DML guard or statement-level TRUNCATE guard, the freeze request fails with the missing-table count instead of changing migration state. This supplements startup validation and prevents a stale process or later schema change from silently bypassing the guard at the moment of freeze. SQLite write admission remains a separate unresolved requirement.
+
+
+## SQLite writer admission freeze and drain primitive
+
+`SqliteWriteQueue` now has a serialized admission barrier. `freeze_admission(reason)` takes the admission mutex, waits for callers already entering the durable writer journal to finish admission, then rejects all subsequent queue submissions. `freeze_and_drain(reason, timeout)` freezes admission, polls `crai_write_requests` until all admitted requests leave `queued`, and performs a WAL TRUNCATE checkpoint. If the drain times out, admission deliberately remains frozen and the error reports the outstanding queued count; callers must not silently resume writes. `resume_admission(reason)` is provided for an explicitly coordinated rollback/resume path and refuses to reopen after shutdown begins.
+
+This is a per-process, per-queue primitive. It is not yet wired to `pg_freeze_domain_writes`, does not stop direct SQL writes that bypass `SqliteWriteQueue`, and does not coordinate multiple CRAI backend instances. Therefore it is not yet a complete distributed SQLite Write Freeze or production cutover barrier. User and Agent queues must both be frozen and drained by a future coordinator, and every direct SQLite transaction path must participate in the same admission gate before claiming global freeze safety.
