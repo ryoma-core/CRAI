@@ -2930,17 +2930,20 @@ mod elasticsearch_workspace_e2e_tests {
                 manager.index_name(WorkspaceIndex::Metadata)
             ))
             .unwrap();
-        let expired = manager
+        let metadata_id = manager
+            .find_workspace_metadata_id(&other_workspace_id, &other_execution_id)
+            .await
+            .unwrap()
+            .expect("orphan workspace metadata must exist before expiry");
+        let expire_url = manager
+            .url(&format!(
+                "{}/_update/{metadata_id}?refresh=true",
+                manager.index_name(WorkspaceIndex::Metadata)
+            ))
+            .unwrap();
+        let expired: Value = manager
             .authenticated(manager.client.post(&expire_url))
             .json(&json!({
-                "query": {
-                    "bool": {
-                        "filter": [
-                            { "term": { "workspace_id": other_workspace_id } },
-                            { "term": { "record_kind": "workspace_created" } }
-                        ]
-                    }
-                },
                 "script": {
                     "lang": "painless",
                     "source": "ctx._source.lease_expires_at_unix = 0;"
@@ -2948,10 +2951,16 @@ mod elasticsearch_workspace_e2e_tests {
             }))
             .send()
             .await
+            .unwrap()
+            .error_for_status()
+            .expect("test must expire the orphan workspace lease")
+            .json()
+            .await
             .unwrap();
-        assert!(
-            expired.status().is_success(),
-            "test must expire the orphan workspace lease"
+        assert_eq!(
+            expired.get("result").and_then(Value::as_str),
+            Some("updated"),
+            "the exact orphan metadata record must be expired"
         );
         let reclaimed = manager.reclaim_expired().await.unwrap();
         assert!(
