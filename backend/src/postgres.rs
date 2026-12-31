@@ -1105,6 +1105,40 @@ pub async fn pg_create_agent_evidence_attestation(
 
 /// Claim a task dispatch. Expired active leases are fenced off before a new
 /// epoch is issued. The partial unique index is the final concurrency guard.
+/// Request cancellation without replaying or mutating Agent execution checkpoints.
+/// The run flag and active dispatch fencing are committed with the outbox event.
+pub async fn pg_request_agent_run_cancel(
+    pool:&PgPool,project_id:&str,run_id:&str,now_unix:i64
+)->Result<(bool,String,Option<i64>),String>{
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    let row=sqlx::query(
+        "SELECT status,cancel_requested_at_unix FROM agent.agent_runs WHERE id=$1 AND project_id=$2 FOR UPDATE"
+    ).bind(run_id).bind(project_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+    let Some(row)=row else{return Err("AGENT_RUN_NOT_FOUND".into());};
+    use sqlx::Row;
+    let status:String=row.try_get("status").map_err(|e|e.to_string())?;
+    let requested:Option<i64>=row.try_get("cancel_requested_at_unix").map_err(|e|e.to_string())?;
+    if let Some(at)=requested{
+        tx.commit().await.map_err(|e|e.to_string())?;
+        return Ok((false,status,Some(at)));
+    }
+    if status!="running"{return Err("AGENT_RUN_NOT_CANCELLABLE".into());}
+    let updated=sqlx::query(
+        "UPDATE agent.agent_runs SET cancel_requested_at_unix=$3,updated_at_unix=$3 WHERE id=$1 AND project_id=$2 AND status='running' AND cancel_requested_at_unix IS NULL"
+    ).bind(run_id).bind(project_id).bind(now_unix).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    if updated.rows_affected()!=1{return Err("AGENT_RUN_CANCEL_RACE".into());}
+    sqlx::query(
+        "UPDATE agent.agent_task_dispatches SET status='cancelled',updated_at_unix=$3,lease_expires_at_unix=$3 WHERE agent_run_id=$1 AND project_id=$2 AND status IN ('claimed','running')"
+    ).bind(run_id).bind(project_id).bind(now_unix).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    let payload=serde_json::json!({"run_id":run_id,"project_id":project_id,"requested_at_unix":now_unix});
+    sqlx::query(
+        "INSERT INTO runtime.domain_outbox(event_id,domain,aggregate_type,aggregate_id,event_type,idempotency_key,source_revision,payload,occurred_at,available_at) VALUES($1,'agent','agent_run',$2,'agent.run.cancel_requested',$3,$4,$5,to_timestamp($4),to_timestamp($4)) ON CONFLICT(idempotency_key) DO NOTHING"
+    ).bind(uuid::Uuid::new_v4().to_string()).bind(run_id).bind(format!("agent.run.cancel_requested:{run_id}:{now_unix}")).bind(now_unix).bind(payload)
+    .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    tx.commit().await.map_err(|e|e.to_string())?;
+    Ok((true,status,Some(now_unix)))
+}
+
 pub async fn pg_claim_agent_task_dispatch(
     pool: &PgPool,
     dispatch_id: &str,

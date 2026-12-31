@@ -433,3 +433,8 @@ The opt-in User save path now supports Evidence Envelope links as well: conversa
 When `CRAI_POSTGRES_AGENT_WRITES=1`, Agent message publication now fails with `503 Service Unavailable` if the PostgreSQL pool is not configured; it no longer silently falls through to SQLite. Agent message reads use the same storage-selection flag. PostgreSQL message listing requires a task-scoped `task_id`/`after_sequence` cursor because the current PostgreSQL schema does not preserve SQLite's global `rowid` cursor semantics. Requests without a task scope are rejected rather than returning potentially stale SQLite data. The legacy SQLite path remains available when the flag is unset.
 
 Knowledge acquisition now emits `knowledge.source_acquired` only when a new source-version row is inserted. Re-acquiring identical content reuses the existing version and does not create duplicate downstream outbox work. Research request/candidate state updates remain part of the same PostgreSQL transaction.
+
+
+## Agent cancellation persistence primitive
+
+Migration `0030_agent_cancel_fence.sql` adds a durable cancellation-request timestamp to PostgreSQL Agent runs. `pg_request_agent_run_cancel` locks the run row, rejects non-running runs, records the request, fences active task dispatches, and writes an idempotent `agent.run.cancel_requested` event in one transaction. This is a repository primitive only: the Agent execution loop still reads SQLite cancellation state, so the HTTP cancellation route must not select this PostgreSQL path until worker polling, resume/recovery, and parity are switched together. The migration is not applied to any live database by this change.
