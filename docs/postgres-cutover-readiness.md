@@ -705,3 +705,8 @@ The claim-review endpoint now reads claim text, evidence reference, and extracte
 ## Evidence repository lifecycle primitives
 
 Added PostgreSQL primitives for QueryExecution creation with fencing-token ownership, lease heartbeat, atomic RetrievalRun/channel-hit/fallback persistence with the `planned` to `retrieved` transition, fenced completion, and transactional linking of QueryExecution/RetrievalRun to an existing User message. Migration 0035 adds database-generated IDs for retrieval child rows while preserving existing imported IDs. These are repository capabilities, not yet an HTTP/runtime cutover: the live request flow and lease guard still use the SQLite writer unless a complete PostgreSQL-aware guard is integrated. Do not enable an Evidence cutover based on these primitives alone.
+
+
+## Evidence ownership and interrupted-request recovery primitive
+
+Evidence QueryExecution creation now serializes acquisition by execution ID with a PostgreSQL transaction-scoped advisory lock before allocating the next fencing token. This closes the absent-row race where concurrent first creators could otherwise calculate the same token. Added `pg_fail_query_execution`, which records an interrupted request as failed only when backend instance, owner instance, fencing token, and active status still match. These primitives are not yet wired into the live HTTP request guard; SQLite remains the active request lifecycle until the PostgreSQL-aware heartbeat/Drop guard is integrated and the complete request path is routed atomically.
