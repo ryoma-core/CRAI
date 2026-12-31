@@ -3261,136 +3261,23 @@ fn validate_refresh_interval(interval_seconds: i64) -> Result<(), String> {
     Ok(())
 }
 
-async fn set_knowledge_refresh_schedule(
-    State(state): State<Arc<AppState>>,
-    axum::extract::Path(source_id): axum::extract::Path<String>,
-    Json(request): Json<KnowledgeRefreshScheduleRequest>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    validate_refresh_interval(request.interval_seconds)
-        .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
-
-    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM knowledge_sources WHERE id = ?")
-        .bind(&source_id)
-        .fetch_one(&state.agent_db)
-        .await
-        .map_err(|error| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({
-                    "error": "Source lookup failed",
-                    "details": error.to_string()
-                })),
-            )
-        })?;
-
-    if exists == 0 {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({ "error": "Knowledge source was not found" })),
-        ));
-    }
-
-    state.agent_writer.execute(
-        "knowledge.upsert_refresh_schedule",
-        vec![sqlite_writer::WriteStatement::new(
-            "INSERT INTO knowledge_refresh_schedules (source_id, interval_seconds, enabled, next_refresh_at_unix, created_at_unix, updated_at_unix) VALUES (?, ?, ?, CAST(strftime('%s','now') AS INTEGER) + ?, CAST(strftime('%s','now') AS INTEGER), CAST(strftime('%s','now') AS INTEGER)) ON CONFLICT(source_id) DO UPDATE SET interval_seconds=excluded.interval_seconds, enabled=excluded.enabled, next_refresh_at_unix=excluded.next_refresh_at_unix, last_error=NULL, failure_count=0, updated_at_unix=excluded.updated_at_unix",
-            vec![
-                sqlite_writer::SqliteValue::Text(source_id.clone()),
-                sqlite_writer::SqliteValue::Integer(request.interval_seconds),
-                sqlite_writer::SqliteValue::Integer(if request.enabled { 1 } else { 0 }),
-                sqlite_writer::SqliteValue::Integer(request.interval_seconds),
-            ],
-        )],
-    ).await.map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "error": "Refresh schedule could not be saved",
-                "details": error
-            })),
-        )
-    })?;
-
-    Ok(Json(json!({
-        "source_id": source_id,
-        "interval_seconds": request.interval_seconds,
-        "enabled": request.enabled
-    })))
+async fn set_knowledge_refresh_schedule(State(state):State<Arc<AppState>>,axum::extract::Path(source_id):axum::extract::Path<String>,Json(request):Json<KnowledgeRefreshScheduleRequest>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+ agent_control::require_system_permission(&state,"knowledge.acquire").await?;validate_refresh_interval(request.interval_seconds).map_err(|e|(StatusCode::BAD_REQUEST,Json(json!({"error":e}))))?;let now=unix_timestamp()?;
+ let pg=std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+ if pg{let pool=&state.postgres.as_ref().ok_or_else(||(StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))))?.knowledge;let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM knowledge.sources WHERE id=$1").bind(&source_id).fetch_one(pool).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Source lookup failed","details":e.to_string()}))))?;if exists==0{return Err((StatusCode::NOT_FOUND,Json(json!({"error":"Knowledge source was not found"}))));}crate::postgres::pg_upsert_knowledge_refresh_schedule(pool,&source_id,request.interval_seconds,request.enabled,now+request.interval_seconds,now).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Refresh schedule could not be saved","details":e}))))?;return Ok(Json(json!({"source_id":source_id,"interval_seconds":request.interval_seconds,"enabled":request.enabled,"storage":"postgresql"})));}
+ let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM knowledge_sources WHERE id=?").bind(&source_id).fetch_one(&state.agent_db).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Source lookup failed","details":e.to_string()}))))?;if exists==0{return Err((StatusCode::NOT_FOUND,Json(json!({"error":"Knowledge source was not found"}))));}
+ state.agent_writer.execute("knowledge.upsert_refresh_schedule",vec![sqlite_writer::WriteStatement::new("INSERT INTO knowledge_refresh_schedules(source_id,interval_seconds,enabled,next_refresh_at_unix,created_at_unix,updated_at_unix) VALUES(?,?,?,?,?,?) ON CONFLICT(source_id) DO UPDATE SET interval_seconds=excluded.interval_seconds,enabled=excluded.enabled,next_refresh_at_unix=excluded.next_refresh_at_unix,last_error=NULL,failure_count=0,updated_at_unix=excluded.updated_at_unix",vec![sqlite_writer::SqliteValue::Text(source_id.clone()),sqlite_writer::SqliteValue::Integer(request.interval_seconds),sqlite_writer::SqliteValue::Integer(if request.enabled{1}else{0}),sqlite_writer::SqliteValue::Integer(now+request.interval_seconds),sqlite_writer::SqliteValue::Integer(now),sqlite_writer::SqliteValue::Integer(now)])]).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Refresh schedule could not be saved","details":e}))))?;Ok(Json(json!({"source_id":source_id,"interval_seconds":request.interval_seconds,"enabled":request.enabled})))
 }
 
-async fn delete_knowledge_refresh_schedule(
-    State(state): State<Arc<AppState>>,
-    axum::extract::Path(source_id): axum::extract::Path<String>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    let result = state
-        .agent_writer
-        .execute(
-            "knowledge.delete_refresh_schedule",
-            vec![sqlite_writer::WriteStatement::new(
-                "DELETE FROM knowledge_refresh_schedules WHERE source_id = ?",
-                vec![sqlite_writer::SqliteValue::Text(source_id.clone())],
-            )],
-        )
-        .await
-        .map_err(|error| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({
-                    "error": "Refresh schedule could not be deleted",
-                    "details": error
-                })),
-            )
-        })?;
-
-    Ok(Json(json!({
-        "source_id": source_id,
-        "deleted": result.rows_affected > 0
-    })))
+async fn delete_knowledge_refresh_schedule(State(state):State<Arc<AppState>>,axum::extract::Path(source_id):axum::extract::Path<String>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+ agent_control::require_system_permission(&state,"knowledge.acquire").await?;let pg=std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+ let deleted=if pg{let pool=&state.postgres.as_ref().ok_or_else(||(StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))))?.knowledge;sqlx::query("DELETE FROM knowledge.refresh_schedules WHERE source_id=$1").bind(&source_id).execute(pool).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Refresh schedule could not be deleted","details":e.to_string()}))))?.rows_affected()>0}else{state.agent_writer.execute("knowledge.delete_refresh_schedule",vec![sqlite_writer::WriteStatement::new("DELETE FROM knowledge_refresh_schedules WHERE source_id=?",vec![sqlite_writer::SqliteValue::Text(source_id.clone())])]).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Refresh schedule could not be deleted","details":e}))))?.rows_affected>0};Ok(Json(json!({"source_id":source_id,"deleted":deleted})))
 }
 
-async fn list_knowledge_refresh_schedules(
-    State(state): State<Arc<AppState>>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let rows = sqlx::query(
-        "SELECT r.source_id, s.canonical_url, s.title, r.interval_seconds, r.enabled,
-                r.next_refresh_at_unix, r.last_refresh_at_unix, r.last_error,
-                r.failure_count
-         FROM knowledge_refresh_schedules r
-         JOIN knowledge_sources s ON s.id = r.source_id
-         ORDER BY r.next_refresh_at_unix",
-    )
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({
-                "error": "Refresh schedules could not be listed",
-                "details": error.to_string()
-            })),
-        )
-    })?;
-
-    let schedules = rows
-        .into_iter()
-        .map(|row| {
-            json!({
-                "source_id": sqlx::Row::get::<String, _>(&row, "source_id"),
-                "canonical_url": sqlx::Row::get::<String, _>(&row, "canonical_url"),
-                "title": sqlx::Row::get::<Option<String>, _>(&row, "title"),
-                "interval_seconds": sqlx::Row::get::<i64, _>(&row, "interval_seconds"),
-                "enabled": sqlx::Row::get::<i64, _>(&row, "enabled") != 0,
-                "next_refresh_at_unix": sqlx::Row::get::<i64, _>(&row, "next_refresh_at_unix"),
-                "last_refresh_at_unix": sqlx::Row::get::<Option<i64>, _>(&row, "last_refresh_at_unix"),
-                "last_error": sqlx::Row::get::<Option<String>, _>(&row, "last_error"),
-                "failure_count": sqlx::Row::get::<i64, _>(&row, "failure_count")
-            })
-        })
-        .collect::<Vec<_>>();
-
-    Ok(Json(json!({ "schedules": schedules })))
+async fn list_knowledge_refresh_schedules(State(state):State<Arc<AppState>>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+ let pg=std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+ if pg{let pool=&state.postgres.as_ref().ok_or_else(||(StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))))?.knowledge;let rows=sqlx::query("SELECT r.source_id,s.canonical_url,s.title,r.interval_seconds,r.enabled,r.next_refresh_at_unix,r.last_refresh_at_unix,r.last_error,r.failure_count,r.lease_owner,r.lease_expires_at_unix,r.lease_generation FROM knowledge.refresh_schedules r JOIN knowledge.sources s ON s.id=r.source_id ORDER BY r.next_refresh_at_unix,r.source_id").fetch_all(pool).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Refresh schedules could not be listed","details":e.to_string()}))))?;let schedules:Vec<Value>=rows.into_iter().map(|r|json!({"source_id":sqlx::Row::get::<String,_>(&r,"source_id"),"canonical_url":sqlx::Row::get::<String,_>(&r,"canonical_url"),"title":sqlx::Row::get::<Option<String>,_>(&r,"title"),"interval_seconds":sqlx::Row::get::<i64,_>(&r,"interval_seconds"),"enabled":sqlx::Row::get::<bool,_>(&r,"enabled"),"next_refresh_at_unix":sqlx::Row::get::<i64,_>(&r,"next_refresh_at_unix"),"last_refresh_at_unix":sqlx::Row::get::<Option<i64>,_>(&r,"last_refresh_at_unix"),"last_error":sqlx::Row::get::<Option<String>,_>(&r,"last_error"),"failure_count":sqlx::Row::get::<i64,_>(&r,"failure_count"),"lease_owner":sqlx::Row::get::<Option<String>,_>(&r,"lease_owner"),"lease_expires_at_unix":sqlx::Row::get::<Option<i64>,_>(&r,"lease_expires_at_unix"),"lease_generation":sqlx::Row::get::<i64,_>(&r,"lease_generation")})).collect();return Ok(Json(json!({"schedules":schedules,"storage":"postgresql"})));}
+ let rows=sqlx::query("SELECT r.source_id,s.canonical_url,s.title,r.interval_seconds,r.enabled,r.next_refresh_at_unix,r.last_refresh_at_unix,r.last_error,r.failure_count FROM knowledge_refresh_schedules r JOIN knowledge_sources s ON s.id=r.source_id ORDER BY r.next_refresh_at_unix").fetch_all(&state.agent_db).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Refresh schedules could not be listed","details":e.to_string()}))))?;let schedules:Vec<Value>=rows.into_iter().map(|r|json!({"source_id":sqlx::Row::get::<String,_>(&r,"source_id"),"canonical_url":sqlx::Row::get::<String,_>(&r,"canonical_url"),"title":sqlx::Row::get::<Option<String>,_>(&r,"title"),"interval_seconds":sqlx::Row::get::<i64,_>(&r,"interval_seconds"),"enabled":sqlx::Row::get::<i64,_>(&r,"enabled")!=0,"next_refresh_at_unix":sqlx::Row::get::<i64,_>(&r,"next_refresh_at_unix"),"last_refresh_at_unix":sqlx::Row::get::<Option<i64>,_>(&r,"last_refresh_at_unix"),"last_error":sqlx::Row::get::<Option<String>,_>(&r,"last_error"),"failure_count":sqlx::Row::get::<i64,_>(&r,"failure_count")})).collect();Ok(Json(json!({"schedules":schedules})))
 }
 
 fn spawn_knowledge_refresh_scheduler(state:Arc<AppState>){tokio::spawn(async move{
