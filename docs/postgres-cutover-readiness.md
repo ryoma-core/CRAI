@@ -590,3 +590,8 @@ Added an idempotent Elasticsearch projection for Agent dispatch lifecycle events
 ## User conversation read/delete parity
 
 The PostgreSQL-backed conversation detail response now returns each message's persisted `created_at` timestamp instead of a null placeholder. `PgMessage` and `pg_list_messages` expose the timestamp from `user_domain.messages`. The personal conversation DELETE handler now routes to `pg_delete_personal_conversation` when PostgreSQL User reads are enabled, matching the existing PostgreSQL list/get/archive/restore/delete-archive routing and preserving the personal-only deletion guard. Project-owned conversations remain protected by the repository predicate. The User Save path remains separately controlled by `CRAI_POSTGRES_USER_WRITES`; deployments must coordinate read/write flags only after parity is verified.
+
+
+## User-domain write/read feature-flag separation
+
+Mutating conversation endpoints now use `CRAI_POSTGRES_USER_WRITES` rather than the read-routing flag: personal conversation delete, archive, archive restore, and archive delete. This prevents a split-brain case where conversation save writes to PostgreSQL while archive/delete operations silently continue mutating the SQLite source because `CRAI_POSTGRES_USER_READS` is still disabled. Read-only list/detail endpoints continue to use `CRAI_POSTGRES_USER_READS`. Both flags remain explicit and independent so operators can validate PostgreSQL reads before enabling them, while all writes consistently target one selected authority.

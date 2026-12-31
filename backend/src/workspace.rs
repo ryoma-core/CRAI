@@ -2410,6 +2410,17 @@ fn postgres_user_reads_enabled() -> bool {
         .unwrap_or(false)
 }
 
+fn postgres_user_writes_enabled() -> bool {
+    std::env::var("CRAI_POSTGRES_USER_WRITES")
+        .map(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
+        })
+        .unwrap_or(false)
+}
+
 pub async fn save_conversation_in_transaction(
     connection: &mut sqlx::SqliteConnection,
     command: &SaveConversationCommand,
@@ -2810,7 +2821,7 @@ pub async fn delete_conversation(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if postgres_user_reads_enabled() {
+    if postgres_user_writes_enabled() {
         if let Some(postgres) = state.postgres.as_ref() {
             let changed = crate::postgres::pg_delete_personal_conversation(&postgres.user, &id)
                 .await
@@ -2844,7 +2855,7 @@ pub async fn archive_conversation(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if postgres_user_reads_enabled() {
+    if postgres_user_writes_enabled() {
         if let Some(postgres) = state.postgres.as_ref() {
             let changed = crate::postgres::pg_set_conversation_archived(&postgres.user, &id, true)
                 .await
@@ -2929,7 +2940,7 @@ pub async fn restore_archive(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if postgres_user_reads_enabled() {
+    if postgres_user_writes_enabled() {
         if let Some(postgres) = state.postgres.as_ref() {
             let changed = crate::postgres::pg_restore_conversation(&postgres.user, &id)
                 .await
@@ -2974,7 +2985,7 @@ pub async fn delete_archive(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if postgres_user_reads_enabled() {
+    if postgres_user_writes_enabled() {
         if let Some(postgres) = state.postgres.as_ref() {
             let changed = crate::postgres::pg_delete_personal_archive(&postgres.user, &id)
                 .await
