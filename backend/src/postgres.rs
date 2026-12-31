@@ -201,13 +201,12 @@ pub async fn pg_update_conversation_title(
     id: &str,
     title: &str,
 ) -> Result<bool, sqlx::Error> {
-    let result = sqlx::query(
-        "UPDATE user_domain.conversations SET title=$2,updated_at=now() WHERE id=$1",
-    )
-    .bind(id)
-    .bind(title)
-    .execute(pool)
-    .await?;
+    let result =
+        sqlx::query("UPDATE user_domain.conversations SET title=$2,updated_at=now() WHERE id=$1")
+            .bind(id)
+            .bind(title)
+            .execute(pool)
+            .await?;
     Ok(result.rows_affected() == 1)
 }
 
@@ -260,10 +259,7 @@ pub async fn pg_list_attachments(
         .collect()
 }
 
-pub async fn pg_delete_attachment(
-    pool: &PgPool,
-    id: &str,
-) -> Result<bool, sqlx::Error> {
+pub async fn pg_delete_attachment(pool: &PgPool, id: &str) -> Result<bool, sqlx::Error> {
     let result = sqlx::query("DELETE FROM user_domain.attachments WHERE id=$1")
         .bind(id)
         .execute(pool)
@@ -1187,7 +1183,10 @@ pub async fn validate_import_batch_type_compatibility(
            FROM information_schema.columns
            WHERE table_schema=$1 AND table_name=$2"#,
     )
-    .bind(target_schema).bind(target_table).fetch_all(pool).await?;
+    .bind(target_schema)
+    .bind(target_table)
+    .fetch_all(pool)
+    .await?;
     let mut target_types = std::collections::HashMap::new();
     for row in target_rows {
         target_types.insert(
@@ -1196,10 +1195,12 @@ pub async fn validate_import_batch_type_compatibility(
         );
     }
     for (column_index, column) in columns.iter().enumerate() {
-        let target_type = target_types.get(column)
-            .ok_or_else(|| format!("target column is missing: {target_schema}.{target_table}.{column}"))?;
+        let target_type = target_types.get(column).ok_or_else(|| {
+            format!("target column is missing: {target_schema}.{target_table}.{column}")
+        })?;
         for (row_index, row) in rows.iter().enumerate() {
-            let cell = row.get(column_index)
+            let cell = row
+                .get(column_index)
                 .ok_or("SQLite import row width does not match column contract")?;
             let compatible = match cell {
                 SqliteCell::Null => true,
@@ -1338,7 +1339,8 @@ pub async fn import_reviewed_sqlite_table(
             &checkpoint.target_table,
             &columns,
             &rows,
-        ).await?;
+        )
+        .await?;
         let source_checksum = sqlite_rows_checksum(&rows);
         write_typed_import_batch(
             postgres,
@@ -2082,7 +2084,12 @@ pub async fn validate_import_foreign_key_mappings(
 ) -> Result<bool, Box<dyn std::error::Error>> {
     use sqlx::Row;
     const ALLOWED_SCHEMAS: [&str; 6] = [
-        "user_domain", "agent", "runtime", "evidence", "knowledge", "telemetry",
+        "user_domain",
+        "agent",
+        "runtime",
+        "evidence",
+        "knowledge",
+        "telemetry",
     ];
     if !matches!(source_database, "user" | "agent")
         || !ALLOWED_SCHEMAS.contains(&target_schema)
@@ -2096,7 +2103,8 @@ pub async fn validate_import_foreign_key_mappings(
     // these fields can make two different composite constraints look equal.
     let escaped = source_table.replace('"', "\"\"");
     let source_fk_rows = sqlx::query(&format!("PRAGMA foreign_key_list(\"{escaped}\")"))
-        .fetch_all(sqlite).await?;
+        .fetch_all(sqlite)
+        .await?;
     let mut source = Vec::with_capacity(source_fk_rows.len());
     for row in source_fk_rows {
         source.push((
@@ -2142,7 +2150,10 @@ pub async fn validate_import_foreign_key_mappings(
            WHERE con.contype='f' AND local_ns.nspname=$1 AND local_rel.relname=$2
            ORDER BY con.conname,pair.ordinality"#,
     )
-    .bind(target_schema).bind(target_table).fetch_all(postgres).await?;
+    .bind(target_schema)
+    .bind(target_table)
+    .fetch_all(postgres)
+    .await?;
 
     let mut target = Vec::with_capacity(target_rows.len());
     for row in target_rows {
@@ -2156,8 +2167,13 @@ pub async fn validate_import_foreign_key_mappings(
                WHERE r.source_database=$1 AND r.owner_schema=$2 AND c.table_name=$3
                LIMIT 1"#,
         )
-        .bind(source_database).bind(&referenced_schema).bind(&referenced_table)
-        .fetch_optional(postgres).await?.flatten().unwrap_or(referenced_table);
+        .bind(source_database)
+        .bind(&referenced_schema)
+        .bind(&referenced_table)
+        .fetch_optional(postgres)
+        .await?
+        .flatten()
+        .unwrap_or(referenced_table);
         // Constraint name is retained to keep composite groups distinct. The
         // source id is represented in the same slot after deterministic sort.
         target.push((
@@ -2173,20 +2189,30 @@ pub async fn validate_import_foreign_key_mappings(
     type ForeignKeyPair = (i64, String, String, String, String, String);
     let mut source_groups = std::collections::BTreeMap::<i64, Vec<ForeignKeyPair>>::new();
     for (id, sequence, from, table, to, update, delete) in source {
-        source_groups.entry(id).or_default().push((
-            sequence, from, table, to, update, delete,
-        ));
+        source_groups
+            .entry(id)
+            .or_default()
+            .push((sequence, from, table, to, update, delete));
     }
     let mut target_groups = std::collections::BTreeMap::<String, Vec<ForeignKeyPair>>::new();
     for (constraint, sequence, column, table, referenced_column, update, delete) in target {
         target_groups.entry(constraint).or_default().push((
-            sequence, column, table, referenced_column, update, delete,
+            sequence,
+            column,
+            table,
+            referenced_column,
+            update,
+            delete,
         ));
     }
     let mut source_shapes = source_groups.into_values().collect::<Vec<_>>();
     let mut target_shapes = target_groups.into_values().collect::<Vec<_>>();
-    for group in &mut source_shapes { group.sort(); }
-    for group in &mut target_shapes { group.sort(); }
+    for group in &mut source_shapes {
+        group.sort();
+    }
+    for group in &mut target_shapes {
+        group.sort();
+    }
     source_shapes.sort();
     target_shapes.sort();
     let passed = source_shapes == target_shapes;
