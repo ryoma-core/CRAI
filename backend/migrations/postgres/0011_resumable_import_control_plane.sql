@@ -20,7 +20,7 @@ CREATE TABLE IF NOT EXISTS runtime.migration_table_runs (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     completed_at TIMESTAMPTZ,
     last_error TEXT,
-    UNIQUE (source_database, source_table)
+    UNIQUE (migration_key)
 );
 CREATE INDEX IF NOT EXISTS idx_migration_table_runs_status
     ON runtime.migration_table_runs(status, updated_at);
