@@ -300,10 +300,16 @@ impl RuntimeTokenSink for RuntimeChannelTokenSink {
             }
             RuntimeGenerationEvent::OpenAiChunk(chunk) => {
                 if let Ok(value) = serde_json::from_str::<Value>(&chunk) {
-                    if let Some(content) = value.pointer("/choices/0/delta/content").and_then(Value::as_str) {
+                    if let Some(content) = value
+                        .pointer("/choices/0/delta/content")
+                        .and_then(Value::as_str)
+                    {
                         self.accumulated_content.push_str(content);
                     }
-                    if let Some(reason) = value.pointer("/choices/0/finish_reason").and_then(Value::as_str) {
+                    if let Some(reason) = value
+                        .pointer("/choices/0/finish_reason")
+                        .and_then(Value::as_str)
+                    {
                         self.finish_reason = Some(reason.to_owned());
                         // Keep the stream open while an internally truncated answer is continued.
                         if reason == "length" {
@@ -397,9 +403,19 @@ async fn runtime_core_chat_stream_response(
                     rounds += 1;
                     let mut next_payload = continuation_payload.clone();
                     next_payload["stream"] = json!(false);
-                    if let Some(messages) = next_payload.get_mut("messages").and_then(Value::as_array_mut) {
-                        let tail = sink.accumulated_content.chars().rev().take(16_000)
-                            .collect::<Vec<_>>().into_iter().rev().collect::<String>();
+                    if let Some(messages) = next_payload
+                        .get_mut("messages")
+                        .and_then(Value::as_array_mut)
+                    {
+                        let tail = sink
+                            .accumulated_content
+                            .chars()
+                            .rev()
+                            .take(16_000)
+                            .collect::<Vec<_>>()
+                            .into_iter()
+                            .rev()
+                            .collect::<String>();
                         messages.push(json!({"role":"assistant","content":tail}));
                         messages.push(json!({"role":"user","content":"Continue the previous answer from exactly where it ended. Do not repeat completed content. Finish the entire response."}));
                     } else {
@@ -410,7 +426,8 @@ async fn runtime_core_chat_stream_response(
                         runtime_url.clone(),
                         &mut next_payload,
                         CONTINUATION_MAX_TOKENS,
-                    ).await;
+                    )
+                    .await;
                     if budget.get("within_budget").and_then(Value::as_bool) != Some(true) {
                         break;
                     }
@@ -426,12 +443,22 @@ async fn runtime_core_chat_stream_response(
                     };
                     match continuation {
                         Ok((body, _stats)) => {
-                            let content = body.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or_default();
-                            if content.trim().is_empty() { break; }
+                            let content = body
+                                .pointer("/choices/0/message/content")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            if content.trim().is_empty() {
+                                break;
+                            }
                             sink.accumulated_content.push_str(content);
                             let chunk = json!({"choices":[{"index":0,"delta":{"content":content},"finish_reason":null}]});
-                            let _ = sink.sender.try_send(Ok(bytes::Bytes::from(format!("data: {}\n\n", chunk))));
-                            sink.finish_reason = body.pointer("/choices/0/finish_reason").and_then(Value::as_str).map(str::to_owned);
+                            let _ = sink
+                                .sender
+                                .try_send(Ok(bytes::Bytes::from(format!("data: {}\n\n", chunk))));
+                            sink.finish_reason = body
+                                .pointer("/choices/0/finish_reason")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned);
                         }
                         Err(error) => {
                             eprintln!("CRAI RuntimeCore streaming continuation failed: round={rounds}, error={error}");
@@ -439,20 +466,34 @@ async fn runtime_core_chat_stream_response(
                         }
                     }
                 }
-                let terminal_reason = sink.finish_reason.clone().unwrap_or_else(|| "stop".to_owned());
-                let terminal = json!({"choices":[{"index":0,"delta":{},"finish_reason":terminal_reason}]});
-                let _ = sink.sender.try_send(Ok(bytes::Bytes::from(format!("data: {}\n\n", terminal))));
-                let _ = sink.sender.try_send(Ok(bytes::Bytes::from("data: [DONE]\n\n")));
+                let terminal_reason = sink
+                    .finish_reason
+                    .clone()
+                    .unwrap_or_else(|| "stop".to_owned());
+                let terminal =
+                    json!({"choices":[{"index":0,"delta":{},"finish_reason":terminal_reason}]});
+                let _ = sink
+                    .sender
+                    .try_send(Ok(bytes::Bytes::from(format!("data: {}\n\n", terminal))));
+                let _ = sink
+                    .sender
+                    .try_send(Ok(bytes::Bytes::from("data: [DONE]\n\n")));
             }
             Ok(None) => {
                 let payload = json!({"error":{"message":"RuntimeCore did not execute the submitted streaming ticket","type":"runtime_error"}});
-                let _ = sink.sender.try_send(Ok(bytes::Bytes::from(format!("data: {}\n\n", payload))));
+                let _ = sink
+                    .sender
+                    .try_send(Ok(bytes::Bytes::from(format!("data: {}\n\n", payload))));
             }
             Err(error) => {
                 let _ = worker_core.cancel(ticket);
-                eprintln!("CRAI RuntimeCore streaming worker failed: ticket={ticket:?}, error={error}");
+                eprintln!(
+                    "CRAI RuntimeCore streaming worker failed: ticket={ticket:?}, error={error}"
+                );
                 let payload = json!({"error":{"message":error.to_string(),"type":"runtime_error"}});
-                let _ = sink.sender.try_send(Ok(bytes::Bytes::from(format!("data: {}\n\n", payload))));
+                let _ = sink
+                    .sender
+                    .try_send(Ok(bytes::Bytes::from(format!("data: {}\n\n", payload))));
             }
         }
         cancellation_task.abort();
@@ -15150,7 +15191,11 @@ mod runtime_core_chat_adapter_tests {
     #[tokio::test]
     async fn runtime_sse_sink_emits_valid_sse_frames() {
         let (sender, mut receiver) = tokio::sync::mpsc::channel(2);
-        let mut sink = RuntimeChannelTokenSink { sender, accumulated_content: String::new(), finish_reason: None };
+        let mut sink = RuntimeChannelTokenSink {
+            sender,
+            accumulated_content: String::new(),
+            finish_reason: None,
+        };
         sink.push(RuntimeGenerationEvent::OpenAiChunk(
             r#"{"choices":[{"index":0,"delta":{"content":"hello"}}]}"#.to_owned(),
         ))
@@ -15176,7 +15221,8 @@ mod runtime_core_chat_adapter_tests {
             finish_reason: None,
         };
         sink.push(RuntimeGenerationEvent::OpenAiChunk(
-            r#"{"choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":null}]}"#.to_owned(),
+            r#"{"choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":null}]}"#
+                .to_owned(),
         ))
         .expect("content chunk should be accepted");
         sink.push(RuntimeGenerationEvent::OpenAiChunk(
