@@ -16028,7 +16028,7 @@ pub async fn list_runs(
             "checkpoint_count":row.get::<i64,_>("checkpoint_count"),
             "round_count":row.get::<i64,_>("round_count"),
             "resume_available":row.get::<bool,_>("resume_available"),
-            "repair_attempted":row.get::<bool,_>("repair_attempted"),
+            "repair_attempted":row.get::<i64,_>("repair_attempt_count")>0,
             "repair_attempt_count":row.get::<i64,_>("repair_attempt_count"),
             "cancel_requested":row.get::<Option<i64>,_>("cancel_requested_at_unix").is_some(),
             "execution_stage":row.get::<Option<String>,_>("execution_stage"),
@@ -16071,6 +16071,127 @@ pub async fn get_run(
     Path((project_id, run_id)): Path<(String, String)>,
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?.agent;
+        let row=sqlx::query(
+            "SELECT r.id,r.parent_execution_id,r.status,r.request_text,r.request_payload_json,
+             r.initial_answer,r.tool_feedback_text,r.actions_json,r.result_json,r.error_text,r.final_answer,
+             r.repair_attempted,r.cancel_requested_at_unix,r.started_at_unix,r.updated_at_unix,r.finished_at_unix,
+             (SELECT COUNT(*) FROM agent.agent_run_repair_attempts ra WHERE ra.run_id=r.id AND ra.project_id=r.project_id) AS repair_attempt_count
+             FROM agent.agent_runs r WHERE r.id=$1 AND r.project_id=$2"
+        ).bind(&run_id).bind(&project_id).fetch_optional(pool).await
+          .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+          .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Agent Run not found"))?;
+        let actions_raw:Value=row.get("actions_json");
+        let results_raw:Value=row.get("result_json");
+        let actions:Vec<Value>=actions_raw.as_array().into_iter().flatten().map(summarize_action_value).collect();
+        let results=results_raw.as_array().map(|items|compact_action_results(items)).unwrap_or_default();
+        let role_rows=sqlx::query(
+            "SELECT role,stage,cycle,status,output_json,revision,started_at_unix,updated_at_unix
+             FROM agent.agent_run_role_states WHERE run_id=$1 AND project_id=$2 AND stage NOT LIKE 'task:%'
+             ORDER BY started_at_unix,role,stage,cycle"
+        ).bind(&run_id).bind(&project_id).fetch_all(pool).await
+          .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let mut role_states:Vec<Value>=role_rows.into_iter().map(|r|{
+            let output:Value=r.get("output_json");
+            let summary=output.get("summary").and_then(Value::as_str).or_else(||output.get("error").and_then(Value::as_str)).unwrap_or_default();
+            json!({"scope":"run","role":r.get::<String,_>("role"),"stage":r.get::<String,_>("stage"),
+                "cycle":r.get::<i64,_>("cycle"),"status":r.get::<String,_>("status"),
+                "task_id":output.get("task_id"),"summary":truncate_text(summary,1200),
+                "arbitration":output.get("arbitration"),"specialist_findings":output.get("specialist_findings"),
+                "revision":r.get::<i64,_>("revision"),"started_at_unix":r.get::<i64,_>("started_at_unix"),
+                "updated_at_unix":r.get::<i64,_>("updated_at_unix")})
+        }).collect();
+        let task_rows=sqlx::query(
+            "SELECT task_id,role,stage,cycle,status,output_json,revision,started_at_unix,updated_at_unix
+             FROM agent.agent_task_role_states WHERE run_id=$1 AND project_id=$2
+             ORDER BY task_id,started_at_unix,role,stage,cycle"
+        ).bind(&run_id).bind(&project_id).fetch_all(pool).await
+          .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        for r in task_rows {
+            let output:Value=r.get("output_json");
+            let summary=output.get("summary").and_then(Value::as_str).or_else(||output.get("error").and_then(Value::as_str)).unwrap_or_default();
+            role_states.push(json!({"scope":"task","task_id":r.get::<String,_>("task_id"),
+                "role":r.get::<String,_>("role"),"stage":r.get::<String,_>("stage"),
+                "cycle":r.get::<i64,_>("cycle"),"status":r.get::<String,_>("status"),
+                "summary":truncate_text(summary,1200),"arbitration":output.get("arbitration"),
+                "specialist_findings":output.get("specialist_findings"),"revision":r.get::<i64,_>("revision"),
+                "started_at_unix":r.get::<i64,_>("started_at_unix"),"updated_at_unix":r.get::<i64,_>("updated_at_unix")}));
+        }
+        let dispatch_row=sqlx::query(
+            "SELECT id,parent_execution_id,task_id,agent_role,status,attempt,lease_owner,lease_expires_at_unix
+             FROM agent.agent_task_dispatches WHERE agent_run_id=$1 AND project_id=$2
+             ORDER BY created_at_unix DESC,id DESC LIMIT 1"
+        ).bind(&run_id).bind(&project_id).fetch_optional(pool).await
+          .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let dispatch=dispatch_row.map(|r|json!({"dispatch_id":r.get::<String,_>("id"),
+            "parent_execution_id":r.get::<Option<String>,_>("parent_execution_id"),
+            "task_id":r.get::<String,_>("task_id"),"agent_role":r.get::<String,_>("agent_role"),
+            "status":r.get::<String,_>("status"),"attempt":r.get::<i64,_>("attempt"),
+            "lease_owner":r.get::<String,_>("lease_owner"),
+            "lease_expires_at_unix":r.get::<i64,_>("lease_expires_at_unix")}));
+        let round_rows=sqlx::query(
+            "SELECT action_round,action_count,status,created_at_unix,updated_at_unix
+             FROM agent.agent_run_rounds WHERE run_id=$1 AND project_id=$2 ORDER BY action_round"
+        ).bind(&run_id).bind(&project_id).fetch_all(pool).await
+          .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let rounds:Vec<Value>=round_rows.into_iter().map(|r|json!({"action_round":r.get::<i64,_>("action_round"),
+            "action_count":r.get::<i64,_>("action_count"),"status":r.get::<String,_>("status"),
+            "created_at_unix":r.get::<i64,_>("created_at_unix"),"updated_at_unix":r.get::<i64,_>("updated_at_unix")})).collect();
+        let exec=sqlx::query(
+            "SELECT plan_json,current_stage,current_round,current_action_index,stage_budget_seconds,
+             stage_started_at_unix,deadline_at_unix,updated_at_unix,revision
+             FROM agent.agent_run_execution_state WHERE run_id=$1 AND project_id=$2"
+        ).bind(&run_id).bind(&project_id).fetch_optional(pool).await
+          .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let execution_state=exec.map(|r|json!({"plan":r.get::<Value,_>("plan_json"),
+            "current_stage":r.get::<String,_>("current_stage"),"current_round":r.get::<i64,_>("current_round"),
+            "current_action_index":r.get::<i64,_>("current_action_index"),
+            "stage_budget_seconds":r.get::<i64,_>("stage_budget_seconds"),
+            "stage_started_at_unix":r.get::<i64,_>("stage_started_at_unix"),
+            "deadline_at_unix":r.get::<i64,_>("deadline_at_unix"),
+            "updated_at_unix":r.get::<i64,_>("updated_at_unix"),"revision":r.get::<i64,_>("revision")}));
+        let checkpoint_rows=sqlx::query(
+            "SELECT action_round,action_index,action_type,action_json,result_json,created_at_unix
+             FROM agent.agent_run_checkpoints WHERE run_id=$1 AND project_id=$2 ORDER BY action_round,action_index"
+        ).bind(&run_id).bind(&project_id).fetch_all(pool).await
+          .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let checkpoints:Vec<Value>=checkpoint_rows.into_iter().map(|r|{
+            let action:Value=r.get("action_json");let result:Value=r.get("result_json");
+            let mut budget=MAX_TOOL_CONTENT_BUDGET_BYTES;
+            json!({"action_round":r.get::<i64,_>("action_round"),"action_index":r.get::<i64,_>("action_index"),
+                "action_type":r.get::<String,_>("action_type"),"action":summarize_action_value(&action),
+                "result":compact_action_result(&result,&mut budget),"created_at_unix":r.get::<i64,_>("created_at_unix")})
+        }).collect();
+        let patch_rows=sqlx::query(
+            "SELECT batch_id,action_round,action_index,created_at_unix
+             FROM agent.agent_run_patch_batches WHERE run_id=$1 AND project_id=$2 ORDER BY created_at_unix,batch_id"
+        ).bind(&run_id).bind(&project_id).fetch_all(pool).await
+          .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let patch_batches:Vec<Value>=patch_rows.into_iter().map(|r|json!({
+            "batch_id":r.get::<String,_>("batch_id"),
+            "action_round":r.get::<i64,_>("action_round"),
+            "action_index":r.get::<i64,_>("action_index"),
+            "created_at_unix":r.get::<i64,_>("created_at_unix")
+        })).collect();
+        return Ok(Json(json!({
+            "run_id":row.get::<String,_>("id"),"parent_execution_id":row.get::<Option<String>,_>("parent_execution_id"),
+            "project_id":project_id,"status":row.get::<String,_>("status"),"request":row.get::<String,_>("request_text"),
+            "actions":actions,"results":results,"rounds":rounds,"role_states":role_states,
+            "task_dispatch":dispatch,"execution_state":execution_state,"patch_batches":patch_batches,
+            "checkpoints":checkpoints,"resume_available":row.get::<Value,_>("request_payload_json")!=json!({}),
+            "repair_attempted":row.get::<bool,_>("repair_attempted"),
+            "repair_attempt_count":row.get::<i64,_>("repair_attempt_count"),
+            "cancel_requested":row.get::<Option<i64>,_>("cancel_requested_at_unix").is_some(),
+            "error":row.get::<Option<String>,_>("error_text"),
+            "initial_answer":truncate_text(&row.get::<String,_>("initial_answer"),12000),
+            "tool_feedback":truncate_text(&row.get::<String,_>("tool_feedback_text"),12000),
+            "assistant_message":truncate_text(&row.get::<String,_>("final_answer"),12000),
+            "started_at_unix":row.get::<i64,_>("started_at_unix"),
+            "updated_at_unix":row.get::<i64,_>("updated_at_unix"),
+            "finished_at_unix":row.get::<Option<i64>,_>("finished_at_unix")
+        })));
+    }
     recover_stale_agent_runs_queued(&state.agent_writer, project_id.clone())
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;

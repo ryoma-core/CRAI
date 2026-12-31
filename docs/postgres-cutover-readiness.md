@@ -680,3 +680,8 @@ With `CRAI_POSTGRES_AGENT_WRITES=1`, same-run specialist context now reads run-l
 ## Knowledge acquisition read-handler routing
 
 When `CRAI_POSTGRES_KNOWLEDGE_WRITES=1`, the source-version list, source list, and structured-artifact list HTTP handlers now read from `knowledge.sources`, `knowledge.source_versions`, `knowledge.artifacts`, and `knowledge.claims`. Source-version artifact counts and unverified-claim counts are computed in PostgreSQL. The handlers fail closed if the PostgreSQL Knowledge pool is unavailable; the SQLite path remains active when routing is disabled. This covers these read endpoints only: acquisition, extraction, structuring, diff, and scheduled refresh workers still require complete PostgreSQL transaction and filesystem lifecycle parity before Knowledge cutover.
+
+
+## Agent Run detail HTTP routing
+
+With `CRAI_POSTGRES_AGENT_WRITES=1`, the Agent Run detail endpoint reads the run snapshot, run/task role-state history, latest task dispatch, execution state, action rounds, checkpoints, repair-attempt count, and patch-batch ledger from the PostgreSQL Agent schema. Action/result payloads use the existing response compaction helpers. Repair-attempt presence is derived from the PostgreSQL repair ledger rather than assuming a legacy boolean column exists. The SQLite detail path remains active when the routing flag is disabled. Full repair strategy state and shared task workspace artifacts remain separate parity work.
