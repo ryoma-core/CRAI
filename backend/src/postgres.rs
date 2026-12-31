@@ -449,8 +449,12 @@ pub async fn finalize_reviewed_sqlite_table_import(
         sqlite, postgres, migration_key, &source_table,
         &target_schema, &target_table, expected_foreign_key_count,
     ).await?;
+    let source_database: String = sqlx::query_scalar(
+        "SELECT source_database FROM runtime.migration_table_runs WHERE migration_key=$1",
+    ).bind(migration_key).fetch_one(postgres).await?;
     let fk_mapping_passed = validate_import_foreign_key_mappings(
-        sqlite, postgres, migration_key, &source_table, &target_schema, &target_table,
+        sqlite, postgres, migration_key, &source_database, &source_table,
+        &target_schema, &target_table,
     ).await?;
     if !fk_mapping_passed {
         return Ok(false);
@@ -1429,6 +1433,7 @@ pub async fn validate_import_foreign_key_mappings(
     sqlite: &sqlx::SqlitePool,
     postgres: &PgPool,
     migration_key: &str,
+    source_database: &str,
     source_table: &str,
     target_schema: &str,
     target_table: &str,
@@ -1437,7 +1442,7 @@ pub async fn validate_import_foreign_key_mappings(
     const ALLOWED_SCHEMAS: [&str; 6] = [
         "user_domain", "agent", "runtime", "evidence", "knowledge", "telemetry",
     ];
-    if !ALLOWED_SCHEMAS.contains(&target_schema) {
+    if !matches!(source_database, "user" | "agent") || !ALLOWED_SCHEMAS.contains(&target_schema) {
         return Err("unsupported target schema".into());
     }
     let escaped = source_table.replace('"', "\"\"");
@@ -1454,8 +1459,9 @@ pub async fn validate_import_foreign_key_mappings(
             normalize_fk_action(&on_update), normalize_fk_action(&on_delete)));
     }
     let target_rows = sqlx::query(
-        r#"SELECT kcu.column_name, ccu.table_name AS referenced_table,
-                  ccu.column_name AS referenced_column, rc.update_rule, rc.delete_rule
+        r#"SELECT kcu.column_name, ccu.table_schema AS referenced_schema,
+                  ccu.table_name AS referenced_table, ccu.column_name AS referenced_column,
+                  rc.update_rule, rc.delete_rule
            FROM information_schema.table_constraints tc
            JOIN information_schema.key_column_usage kcu
              ON kcu.constraint_catalog=tc.constraint_catalog
@@ -1476,31 +1482,17 @@ pub async fn validate_import_foreign_key_mappings(
     ).bind(target_schema).bind(target_table).fetch_all(postgres).await?;
     let mut target = Vec::with_capacity(target_rows.len());
     for row in target_rows {
-        let referenced_schema: String = sqlx::query_scalar(
-            r#"SELECT ccu.table_schema
-               FROM information_schema.constraint_column_usage ccu
-               JOIN information_schema.table_constraints tc
-                 ON tc.constraint_catalog=ccu.constraint_catalog
-                AND tc.constraint_schema=ccu.constraint_schema
-                AND tc.constraint_name=ccu.constraint_name
-               WHERE tc.constraint_type='FOREIGN KEY'
-                 AND tc.table_schema=$1 AND tc.table_name=$2
-                 AND ccu.table_name=$3 AND ccu.column_name=$4
-               LIMIT 1"#,
-        ).bind(target_schema).bind(target_table)
-         .bind(row.try_get::<String,_>("referenced_table")?)
-         .bind(row.try_get::<String,_>("referenced_column")?)
-         .fetch_one(postgres).await?;
+        let referenced_schema: String = row.try_get("referenced_schema")?;
         let referenced_table: String = row.try_get("referenced_table")?;
         let target_source_name = sqlx::query_scalar::<_, Option<String>>(
             r#"SELECT c.table_name
                FROM runtime.sqlite_table_contract_reviews r
                JOIN runtime.sqlite_source_catalog c
                  ON c.source_database=r.source_database AND c.table_name=r.table_name
-               WHERE r.owner_schema=$1 AND c.table_name=$2
+               WHERE r.source_database=$1 AND r.owner_schema=$2 AND c.table_name=$3
                LIMIT 1"#,
-        ).bind(&referenced_schema).bind(&referenced_table).fetch_optional(postgres).await?.flatten()
-          .unwrap_or(referenced_table);
+        ).bind(source_database).bind(&referenced_schema).bind(&referenced_table)
+          .fetch_optional(postgres).await?.flatten().unwrap_or(referenced_table);
         target.push((
             row.try_get::<String,_>("column_name")?,
             target_source_name,
@@ -1645,7 +1637,7 @@ pub async fn import_reviewed_database(
              AND r.ownership_status='reviewed'
              AND r.import_mode IN ('copy','rebuild')
              AND d.has_cycle=false
-             AND run.status IN ('pending','running')
+             AND run.status IN ('pending','running','validating')
            ORDER BY d.creation_order, c.table_name"#,
     ).bind(source_database).fetch_all(postgres).await?;
 
@@ -1673,9 +1665,13 @@ pub async fn import_reviewed_database(
                 "target DDL is not applied for reviewed table {source_database}.{table} -> {target_schema}.{target_table} ({mode})"
             ).into());
         }
-        let written = import_reviewed_sqlite_table(
-            sqlite, postgres, &migration_key, &fingerprint, batch_size,
-        ).await?;
+        let written = if status == "validating" {
+            0
+        } else {
+            import_reviewed_sqlite_table(
+                sqlite, postgres, &migration_key, &fingerprint, batch_size,
+            ).await?
+        };
         if !finalize_reviewed_sqlite_table_import(
             sqlite, postgres, &migration_key, fk_count as usize,
         ).await? {
