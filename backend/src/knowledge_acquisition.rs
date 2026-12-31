@@ -322,6 +322,107 @@ pub fn store_original(
     })
 }
 
+
+/// Read-only archive inventory. It never deletes or moves files: candidates may
+/// be recent writes whose PostgreSQL transaction has not committed yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchiveInventoryReport {
+    pub referenced_files: usize,
+    pub present_referenced_files: usize,
+    pub missing_referenced_files: Vec<String>,
+    pub unreferenced_files: Vec<String>,
+    pub unreferenced_bytes: u64,
+    pub ignored_entries: usize,
+}
+
+pub fn inspect_archive_inventory(
+    archive_root: &Path,
+    referenced_paths: &[String],
+) -> Result<ArchiveInventoryReport, String> {
+    let root = archive_root.canonicalize()
+        .map_err(|error| format!("Archive root could not be opened: {error}"))?;
+    let mut referenced = std::collections::HashSet::new();
+    for value in referenced_paths {
+        let relative = Path::new(value);
+        if relative.is_absolute()
+            || relative.components().any(|part| !matches!(part, std::path::Component::Normal(_)))
+            || !value.starts_with("sources/")
+            || !value.ends_with(".bin")
+        {
+            return Err(format!("Unsafe or unsupported referenced archive path: {value}"));
+        }
+        referenced.insert(value.replace('\\', "/"));
+    }
+
+    let mut report = ArchiveInventoryReport {
+        referenced_files: referenced.len(),
+        present_referenced_files: 0,
+        missing_referenced_files: Vec::new(),
+        unreferenced_files: Vec::new(),
+        unreferenced_bytes: 0,
+        ignored_entries: 0,
+    };
+    for relative in &referenced {
+        match root.join(relative).metadata() {
+            Ok(metadata) if metadata.is_file() => report.present_referenced_files += 1,
+            _ => report.missing_referenced_files.push(relative.clone()),
+        }
+    }
+
+    let sources = root.join("sources");
+    if !sources.exists() {
+        report.missing_referenced_files.sort();
+        return Ok(report);
+    }
+    let source_root = sources.canonicalize()
+        .map_err(|error| format!("Archive sources directory could not be opened: {error}"))?;
+    if !source_root.starts_with(&root) {
+        return Err("Archive sources directory escapes configured root".into());
+    }
+    for directory in fs::read_dir(&source_root)
+        .map_err(|error| format!("Archive sources directory could not be read: {error}"))? {
+        let directory = directory.map_err(|error| format!("Archive entry could not be read: {error}"))?;
+        let file_type = directory.file_type()
+            .map_err(|error| format!("Archive entry type could not be read: {error}"))?;
+        if !file_type.is_dir() || file_type.is_symlink() {
+            report.ignored_entries += 1;
+            continue;
+        }
+        let canonical_dir = match directory.path().canonicalize() {
+            Ok(path) if path.starts_with(&source_root) => path,
+            _ => { report.ignored_entries += 1; continue; }
+        };
+        for entry in fs::read_dir(canonical_dir)
+            .map_err(|error| format!("Archive source directory could not be read: {error}"))? {
+            let entry = entry.map_err(|error| format!("Archive file entry could not be read: {error}"))?;
+            let kind = entry.file_type()
+                .map_err(|error| format!("Archive file type could not be read: {error}"))?;
+            if !kind.is_file() || kind.is_symlink() || entry.path().extension().and_then(|x| x.to_str()) != Some("bin") {
+                report.ignored_entries += 1;
+                continue;
+            }
+            let canonical_file = entry.path().canonicalize()
+                .map_err(|error| format!("Archive file could not be canonicalized: {error}"))?;
+            if !canonical_file.starts_with(&source_root) {
+                report.ignored_entries += 1;
+                continue;
+            }
+            let relative = canonical_file.strip_prefix(&root)
+                .map_err(|_| "Archive file escaped configured root".to_string())?
+                .to_string_lossy().replace('\\', "/");
+            if !referenced.contains(&relative) {
+                let size = entry.metadata()
+                    .map_err(|error| format!("Archive file metadata could not be read: {error}"))?.len();
+                report.unreferenced_bytes = report.unreferenced_bytes.saturating_add(size);
+                report.unreferenced_files.push(relative);
+            }
+        }
+    }
+    report.missing_referenced_files.sort();
+    report.unreferenced_files.sort();
+    Ok(report)
+}
+
 fn verify_existing(path: &Path, expected_sha256: &str) -> Result<(), String> {
     let existing = fs::read(path)
         .map_err(|error| format!("Existing archive entry could not be read: {error}"))?;
