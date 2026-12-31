@@ -119,9 +119,9 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    if migration_version < 19 {
+    if migration_version < 21 {
         return Err(format!(
-            "PostgreSQL migration version {migration_version} is below required version 19"
+            "PostgreSQL migration version {migration_version} is below required version 21"
         )
         .into());
     }
@@ -153,6 +153,9 @@ async fn verify_postgres_foundation(
         ("runtime", "domain_outbox"),
         ("runtime", "domain_outbox_deliveries"),
         ("runtime", "domain_cutover_audit"),
+        ("runtime", "runtime_admission_limits"),
+        ("runtime", "runtime_admission_waiters"),
+        ("runtime", "runtime_admission_leases"),
     ] {
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=$1 AND table_name=$2)",
@@ -484,8 +487,13 @@ pub async fn pg_runtime_admission_attempt(
     let acquired = sqlx::query(
         "INSERT INTO runtime.runtime_admission_leases
          (endpoint_key,slot_index,lease_id,expires_at_unix,created_at_unix)
-         SELECT $1,slot,$2,$3,$4
-         FROM generate_series(0,$5 - 1) AS slot
+         SELECT $1,slots.slot_index,$2,$3,$4
+         FROM generate_series(0,$5 - 1) AS slots(slot_index)
+         WHERE NOT EXISTS (
+           SELECT 1 FROM runtime.runtime_admission_leases AS lease
+           WHERE lease.endpoint_key=$1 AND lease.slot_index=slots.slot_index
+         )
+         ORDER BY slots.slot_index LIMIT 1
          ON CONFLICT(endpoint_key,slot_index) DO NOTHING"
     ).bind(&command.endpoint_key).bind(&command.lease_id)
      .bind(command.lease_expires_at_unix).bind(command.now_unix).bind(command.limit)
