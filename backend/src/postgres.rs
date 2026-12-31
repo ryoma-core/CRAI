@@ -117,10 +117,7 @@ pub enum SqliteCell {
 }
 
 impl SqliteCell {
-    pub fn from_row(
-        row: &sqlx::sqlite::SqliteRow,
-        index: usize,
-    ) -> Result<Self, sqlx::Error> {
+    pub fn from_row(row: &sqlx::sqlite::SqliteRow, index: usize) -> Result<Self, sqlx::Error> {
         use sqlx::ValueRef;
         let value = row.try_get_raw(index)?;
         if value.is_null() {
@@ -224,7 +221,12 @@ pub async fn write_typed_import_batch(
     use sqlx::QueryBuilder;
 
     const ALLOWED_SCHEMAS: [&str; 6] = [
-        "user_domain", "agent", "runtime", "evidence", "knowledge", "telemetry",
+        "user_domain",
+        "agent",
+        "runtime",
+        "evidence",
+        "knowledge",
+        "telemetry",
     ];
     if !ALLOWED_SCHEMAS.contains(&target_schema) {
         return Err(format!("unsupported target schema: {target_schema}").into());
@@ -245,35 +247,62 @@ pub async fn write_typed_import_batch(
     }
 
     let mut builder = QueryBuilder::<sqlx::Postgres>::new("INSERT INTO ");
-    builder.push('"').push(target_schema.replace('"', "\"\"")).push('"');
-    builder.push(".").push('"').push(target_table.replace('"', "\"\"")).push('"');
+    builder
+        .push('"')
+        .push(target_schema.replace('"', "\"\""))
+        .push('"');
+    builder
+        .push(".")
+        .push('"')
+        .push(target_table.replace('"', "\"\""))
+        .push('"');
     builder.push(" (");
     for (index, column) in columns.iter().enumerate() {
-        if index > 0 { builder.push(", "); }
-        builder.push('"').push(column.replace('"', "\"\"")).push('"');
+        if index > 0 {
+            builder.push(", ");
+        }
+        builder
+            .push('"')
+            .push(column.replace('"', "\"\""))
+            .push('"');
     }
     builder.push(") VALUES ");
 
     builder.push_values(rows, |mut tuple, row| {
         for (index, cell) in row.iter().enumerate() {
-            if index > 0 { tuple.push(", "); }
+            if index > 0 {
+                tuple.push(", ");
+            }
             match cell {
-                SqliteCell::Null => { tuple.push_bind(Option::<String>::None); }
-                SqliteCell::Integer(value) => { tuple.push_bind(*value); }
-                SqliteCell::Real(value) => { tuple.push_bind(*value); }
-                SqliteCell::Text(value) => { tuple.push_bind(value); }
-                SqliteCell::Blob(value) => { tuple.push_bind(value); }
+                SqliteCell::Null => {
+                    tuple.push_bind(Option::<String>::None);
+                }
+                SqliteCell::Integer(value) => {
+                    tuple.push_bind(*value);
+                }
+                SqliteCell::Real(value) => {
+                    tuple.push_bind(*value);
+                }
+                SqliteCell::Text(value) => {
+                    tuple.push_bind(value);
+                }
+                SqliteCell::Blob(value) => {
+                    tuple.push_bind(value);
+                }
             }
         }
     });
 
     builder.push(" ON CONFLICT (");
     for (index, key) in primary_key_columns.iter().enumerate() {
-        if index > 0 { builder.push(", "); }
+        if index > 0 {
+            builder.push(", ");
+        }
         builder.push('"').push(key.replace('"', "\"\"")).push('"');
     }
     builder.push(") ");
-    let updates = columns.iter()
+    let updates = columns
+        .iter()
         .filter(|column| !primary_key_columns.contains(column))
         .collect::<Vec<_>>();
     if updates.is_empty() {
@@ -281,10 +310,18 @@ pub async fn write_typed_import_batch(
     } else {
         builder.push("DO UPDATE SET ");
         for (index, column) in updates.iter().enumerate() {
-            if index > 0 { builder.push(", "); }
-            builder.push('"').push(column.replace('"', "\"\"")).push('"');
+            if index > 0 {
+                builder.push(", ");
+            }
+            builder
+                .push('"')
+                .push(column.replace('"', "\"\""))
+                .push('"');
             builder.push(" = EXCLUDED.");
-            builder.push('"').push(column.replace('"', "\"\"")).push('"');
+            builder
+                .push('"')
+                .push(column.replace('"', "\"\""))
+                .push('"');
         }
     }
 
@@ -309,7 +346,10 @@ pub async fn write_and_checkpoint_import_batch(
     source_checksum: &str,
     target_checksum: &str,
 ) -> Result<u64, Box<dyn std::error::Error>> {
-    if source_checksum.is_empty() || target_checksum.is_empty() || source_checksum != target_checksum {
+    if source_checksum.is_empty()
+        || target_checksum.is_empty()
+        || source_checksum != target_checksum
+    {
         return Err("source/target batch checksum mismatch; refusing to commit checkpoint".into());
     }
     if batch_number < 1 {
@@ -340,43 +380,80 @@ pub async fn write_and_checkpoint_import_batch(
     // Keep target writes and checkpoint in the same transaction. The SQL
     // builder only binds values and quotes all identifiers.
     let mut builder = sqlx::QueryBuilder::<sqlx::Postgres>::new("INSERT INTO ");
-    builder.push('"').push(target_schema.replace('"', "\"\"")).push('"');
-    builder.push(".").push('"').push(target_table.replace('"', "\"\"")).push('"');
+    builder
+        .push('"')
+        .push(target_schema.replace('"', "\"\""))
+        .push('"');
+    builder
+        .push(".")
+        .push('"')
+        .push(target_table.replace('"', "\"\""))
+        .push('"');
     builder.push(" (");
     for (index, column) in columns.iter().enumerate() {
-        if index > 0 { builder.push(", "); }
-        builder.push('"').push(column.replace('"', "\"\"")).push('"');
+        if index > 0 {
+            builder.push(", ");
+        }
+        builder
+            .push('"')
+            .push(column.replace('"', "\"\""))
+            .push('"');
     }
     builder.push(") VALUES ");
     builder.push_values(rows, |mut tuple, row| {
         for (index, cell) in row.iter().enumerate() {
-            if index > 0 { tuple.push(", "); }
+            if index > 0 {
+                tuple.push(", ");
+            }
             match cell {
-                SqliteCell::Null => { tuple.push_bind(Option::<String>::None); }
-                SqliteCell::Integer(value) => { tuple.push_bind(*value); }
-                SqliteCell::Real(value) => { tuple.push_bind(*value); }
-                SqliteCell::Text(value) => { tuple.push_bind(value); }
-                SqliteCell::Blob(value) => { tuple.push_bind(value); }
+                SqliteCell::Null => {
+                    tuple.push_bind(Option::<String>::None);
+                }
+                SqliteCell::Integer(value) => {
+                    tuple.push_bind(*value);
+                }
+                SqliteCell::Real(value) => {
+                    tuple.push_bind(*value);
+                }
+                SqliteCell::Text(value) => {
+                    tuple.push_bind(value);
+                }
+                SqliteCell::Blob(value) => {
+                    tuple.push_bind(value);
+                }
             }
         }
     });
     builder.push(" ON CONFLICT (");
     for (index, key) in primary_key_columns.iter().enumerate() {
-        if index > 0 { builder.push(", "); }
+        if index > 0 {
+            builder.push(", ");
+        }
         builder.push('"').push(key.replace('"', "\"\"")).push('"');
     }
     builder.push(") DO UPDATE SET ");
-    let updates = columns.iter().filter(|column| !primary_key_columns.contains(column)).collect::<Vec<_>>();
+    let updates = columns
+        .iter()
+        .filter(|column| !primary_key_columns.contains(column))
+        .collect::<Vec<_>>();
     if updates.is_empty() {
         // PostgreSQL accepts DO NOTHING when a table consists only of its key.
         // Replace the trailing clause to avoid generating an empty SET list.
         return Err("primary-key-only imports must use write_typed_import_batch".into());
     }
     for (index, column) in updates.iter().enumerate() {
-        if index > 0 { builder.push(", "); }
-        builder.push('"').push(column.replace('"', "\"\"")).push('"');
+        if index > 0 {
+            builder.push(", ");
+        }
+        builder
+            .push('"')
+            .push(column.replace('"', "\"\""))
+            .push('"');
         builder.push(" = EXCLUDED.");
-        builder.push('"').push(column.replace('"', "\"\"")).push('"');
+        builder
+            .push('"')
+            .push(column.replace('"', "\"\""))
+            .push('"');
     }
     let write_result = builder.build().execute(&mut *tx).await?;
     let rows_written = rows.len() as i64;
