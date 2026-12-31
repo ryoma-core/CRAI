@@ -137,12 +137,11 @@ async fn inventory_one_sqlite_database(
         // table_xinfo includes generated/hidden columns that table_info omits.
         let pragma = format!("PRAGMA table_xinfo(\"{escaped_table}\")");
         let column_rows = sqlx::query(&pragma).fetch_all(sqlite).await?;
-        let definition_row = sqlx::query(
-            "SELECT sql FROM sqlite_master WHERE type='table' AND name=?",
-        )
-        .bind(&table_name)
-        .fetch_one(sqlite)
-        .await?;
+        let definition_row =
+            sqlx::query("SELECT sql FROM sqlite_master WHERE type='table' AND name=?")
+                .bind(&table_name)
+                .fetch_one(sqlite)
+                .await?;
         let table_definition: Option<String> = definition_row.try_get("sql")?;
         let normalized_definition = table_definition
             .as_deref()
