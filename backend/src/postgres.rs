@@ -2066,6 +2066,18 @@ pub async fn pg_commit_knowledge_acquisition(
     Ok((source_id, persisted_version, duplicate))
 }
 
+/// Return the archive paths currently referenced by committed Knowledge source versions.
+pub async fn pg_list_knowledge_archive_paths(pool: &PgPool) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT DISTINCT archive_relative_path
+         FROM knowledge.source_versions
+         WHERE acquisition_status='complete'
+         ORDER BY archive_relative_path"
+    )
+    .fetch_all(pool)
+    .await
+}
+
 pub async fn pg_create_knowledge_source_version(
     pool: &PgPool,
     v: &PgKnowledgeSourceVersion,

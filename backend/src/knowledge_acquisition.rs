@@ -421,4 +421,30 @@ mod tests {
         )
         .is_err());
     }
+    #[test]
+    fn archive_inventory_reports_orphans_and_missing_references_without_mutation() {
+        let temp = TempDir::new();
+        let source_id = Uuid::new_v4().to_string();
+        let referenced = store_original(&temp.0, &source_id, b"referenced", "text/plain").unwrap();
+        let orphan = store_original(&temp.0, &Uuid::new_v4().to_string(), b"orphan", "text/plain").unwrap();
+        let missing = format!("sources/{}/{}.bin", Uuid::new_v4(), "a".repeat(64));
+        let report = inspect_archive_inventory(
+            &temp.0,
+            &[referenced.relative_path.clone(), missing.clone()],
+        ).unwrap();
+        assert_eq!(report.referenced_files, 2);
+        assert_eq!(report.present_referenced_files, 1);
+        assert_eq!(report.missing_referenced_files, vec![missing]);
+        assert_eq!(report.unreferenced_files, vec![orphan.relative_path.clone()]);
+        assert_eq!(report.unreferenced_bytes, 6);
+        assert!(temp.0.join(orphan.relative_path).exists());
+    }
+
+    #[test]
+    fn archive_inventory_rejects_unsafe_database_paths() {
+        let temp = TempDir::new();
+        assert!(inspect_archive_inventory(&temp.0, &["../outside.bin".into()]).is_err());
+        assert!(inspect_archive_inventory(&temp.0, &["sources/../../outside.bin".into()]).is_err());
+    }
+
 }

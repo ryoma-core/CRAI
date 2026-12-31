@@ -1287,6 +1287,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
+        match postgres::pg_list_knowledge_archive_paths(&postgres_pools.knowledge).await {
+            Ok(referenced_paths) => {
+                let archive_root = acquisition_archive_dir();
+                match tokio::task::spawn_blocking(move || {
+                    knowledge_acquisition::inspect_archive_inventory(&archive_root, &referenced_paths)
+                }).await {
+                    Ok(Ok(report)) => {
+                        println!(
+                            "CRAI Knowledge archive inventory: referenced={}, present={}, missing={}, unreferenced={}, unreferenced_bytes={}, ignored={}",
+                            report.referenced_files,
+                            report.present_referenced_files,
+                            report.missing_referenced_files.len(),
+                            report.unreferenced_files.len(),
+                            report.unreferenced_bytes,
+                            report.ignored_entries,
+                        );
+                        for path in report.missing_referenced_files.iter().take(10) {
+                            eprintln!("CRAI Knowledge archive missing referenced file: {path}");
+                        }
+                        for path in report.unreferenced_files.iter().take(10) {
+                            eprintln!("CRAI Knowledge archive unreferenced candidate (not deleted): {path}");
+                        }
+                    }
+                    Ok(Err(error)) => eprintln!("CRAI Knowledge archive inventory deferred: {error}"),
+                    Err(error) => eprintln!("CRAI Knowledge archive inventory task failed: {error}"),
+                }
+            }
+            Err(error) => eprintln!("CRAI Knowledge archive references unavailable: {error}"),
+        }
     }
     if postgres_pool.is_some() {
         println!("CRAI Runtime admission authority: PostgreSQL (shared priority queue and expiring leases).");
