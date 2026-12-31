@@ -797,3 +797,8 @@ Backend startup now requires migration version 38 and fails closed if any existi
 ## Outbox lease renewal and sequential-claim safety
 
 Added `pg_renew_domain_outbox_lease`, which extends an event lease only when the event is still unexpired and the worker ID plus lease generation match. Agent and Knowledge consumers now renew the active event lease every 30 seconds while Elasticsearch projection is running, and stop the heartbeat after projection completes. Both consumers claim one event per batch rather than claiming 16/32 events and processing them sequentially; this prevents later events in a claimed batch from expiring while waiting behind a slow earlier projection. ACK/NACK continue to require the exact lease owner/generation. This improves long-running projection safety but does not establish exactly-once delivery: projections must remain idempotent, and runtime delivery still needs operational verification.
+
+
+## Freeze-time guard coverage revalidation
+
+`pg_freeze_domain_writes` now independently checks `runtime.domain_write_guard_coverage()` for the requested domain immediately before opening the freeze transaction. If any application table lacks either its row-level DML guard or statement-level TRUNCATE guard, the freeze request fails with the missing-table count instead of changing migration state. This supplements startup validation and prevents a stale process or later schema change from silently bypassing the guard at the moment of freeze. SQLite write admission remains a separate unresolved requirement.

@@ -3387,6 +3387,19 @@ pub async fn pg_freeze_domain_writes(
     if actor.trim().is_empty() || reason.trim().is_empty() {
         return Err("Cutover freeze requires actor and reason".into());
     }
+    if !matches!(domain,"user"|"agent"|"runtime"|"evidence"|"knowledge"|"telemetry") {
+        return Err(format!("Unsupported cutover domain: {domain}"));
+    }
+    let unguarded:i64=sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM runtime.domain_write_guard_coverage()
+         WHERE schema_name=CASE $1
+             WHEN 'user' THEN 'user_domain'
+             ELSE $1
+         END AND (NOT row_guard OR NOT truncate_guard)"
+    ).bind(domain).fetch_one(pool).await.map_err(|e|e.to_string())?;
+    if unguarded>0 {
+        return Err(format!("Cannot freeze {domain}: {unguarded} tables lack row/TRUNCATE write guards"));
+    }
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     let r=sqlx::query("UPDATE runtime.domain_migration_state SET status='frozen',writes_frozen_at=now(),updated_at=now() WHERE domain=$1 AND status='parity_verified' AND source_digest IS NOT NULL AND source_digest=target_digest")
   .bind(domain).execute(&mut *tx).await.map_err(|e|e.to_string())?;
