@@ -2198,6 +2198,55 @@ async fn import_legacy_agent(pool: &SqlitePool, legacy: &Path) -> Result<(), sql
     Ok(())
 }
 
+/// Compute a live SQLite source-table checksum using the same row-boundary
+/// framing as the PostgreSQL target checksum. SQLite JSON is parsed into
+/// serde_json's ordered map representation before hashing to normalize keys.
+pub async fn sqlite_live_table_content_checksum(
+    pool: &SqlitePool,
+    table: &str,
+    primary_key_columns: &[String],
+) -> Result<(i64, String), String> {
+    if table.trim().is_empty() || table.len()>256 || primary_key_columns.is_empty()
+        || primary_key_columns.len()>16
+        || primary_key_columns.iter().any(|key|key.trim().is_empty()||key.len()>256) {
+        return Err("Invalid SQLite live table checksum identity".into());
+    }
+    let columns:Vec<String>=sqlx::query_scalar(
+        "SELECT name FROM pragma_table_info(?) ORDER BY cid"
+    ).bind(table).fetch_all(pool).await.map_err(|e|e.to_string())?;
+    if columns.is_empty(){return Err(format!("CHECKSUM_SOURCE_TABLE_MISSING: {table}"));}
+    for key in primary_key_columns {
+        if !columns.iter().any(|column|column==key) {
+            return Err(format!("CHECKSUM_PRIMARY_KEY_COLUMN_MISSING: {table}.{key}"));
+        }
+    }
+    let mut query=sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT json_object(");
+    for (index,column) in columns.iter().enumerate(){
+        if index>0{query.push(",");}
+        query.push_bind(column).push(",").push_identifier(column);
+    }
+    query.push(") FROM ").push_identifier(table).push(" ORDER BY ");
+    for (index,key) in primary_key_columns.iter().enumerate(){
+        if index>0{query.push(",");}
+        query.push_identifier(key);
+    }
+    let rows:Vec<String>=query.build_query_scalar().fetch_all(pool).await.map_err(|e|e.to_string())?;
+    let mut hasher=sha2::Sha256::new();
+    hasher.update(b"CRAI-POSTGRES-LIVE-TABLE-CHECKSUM-V1");
+    hasher.update(b"sqlite-source");
+    hasher.update([0]);
+    hasher.update(table.as_bytes());
+    hasher.update([0]);
+    for key in primary_key_columns{hasher.update(key.as_bytes());hasher.update([0]);}
+    for row in &rows {
+        let value:serde_json::Value=serde_json::from_str(row).map_err(|e|format!("CHECKSUM_JSON_PARSE_FAILED: {e}"))?;
+        let canonical=serde_json::to_vec(&value).map_err(|e|e.to_string())?;
+        hasher.update((canonical.len() as u64).to_be_bytes());
+        hasher.update(canonical);
+    }
+    Ok((rows.len() as i64,hex::encode(hasher.finalize())))
+}
+
 pub struct DatabasePools {
     pub user: SqlitePool,
     pub agent: SqlitePool,

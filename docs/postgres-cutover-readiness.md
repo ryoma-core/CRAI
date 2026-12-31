@@ -732,3 +732,8 @@ The existing Agent and Knowledge Outbox consumers now validate event-specific re
 ## Live PostgreSQL content checksum
 
 Added `pg_live_table_content_checksum`, which streams the current target table rows in explicit primary-key order, serializes each row through PostgreSQL JSONB canonical text, and computes a SHA-256 digest with length-prefixed row boundaries. It validates the schema allowlist and requested key columns against `information_schema`. Unlike the existing import-batch ledger checksum, this digest reads the live PostgreSQL table and can detect target drift after import. It is a target-side primitive only: source SQLite checksum collection and a paired comparison are still required before Domain Parity can be marked verified.
+
+
+## Live SQLite source checksum primitive
+
+Added `database::sqlite_live_table_content_checksum` to read a live SQLite source table, validate the requested ordered primary-key columns against `pragma_table_info`, stream the rows in deterministic key order, normalize each JSON row through `serde_json`, and calculate a SHA-256 digest with the same row-boundary framing identifier as the PostgreSQL live checksum. This is a source-side primitive, not an automatic six-domain parity runner. Before comparing arbitrary tables, validate SQLite/ PostgreSQL type normalization for BLOB/bytea, floating-point, timestamp, and JSON columns; tables with unsupported or semantically transformed types must fail closed rather than be declared matching. The function is not wired to cutover gates yet.
