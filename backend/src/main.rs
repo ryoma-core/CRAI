@@ -3567,8 +3567,6 @@ async fn acquire_knowledge_source(
     let domain = parsed_url.host_str().unwrap_or_default().to_string();
     let content_type = fetched.content_type.clone();
     let archive_bytes = fetched.bytes;
-    let postgres_knowledge_writes = std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES")
-        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
     let existing_source_id: Option<String> = if postgres_knowledge_writes {
         if let Some(postgres) = state.postgres.as_ref() {
             sqlx::query_scalar("SELECT id FROM knowledge.sources WHERE canonical_url=$1")
