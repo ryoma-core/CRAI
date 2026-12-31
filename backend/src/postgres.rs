@@ -1267,6 +1267,42 @@ pub async fn pg_claim_agent_task_dispatch(
     Ok(Some(epoch))
 }
 
+/// Bind a claimed task dispatch to its Agent Run under the current lease fence.
+/// The binding is write-once: retries with the same run are idempotent, reassignment is rejected.
+pub async fn pg_bind_agent_dispatch_run(
+    pool: &PgPool,
+    dispatch_id: &str,
+    project_id: &str,
+    task_id: &str,
+    run_id: &str,
+    lease_owner: &str,
+    lease_epoch: i64,
+    now_unix: i64,
+) -> Result<bool, String> {
+    if dispatch_id.trim().is_empty() || project_id.trim().is_empty()
+        || task_id.trim().is_empty() || run_id.trim().is_empty()
+        || lease_owner.trim().is_empty() || lease_epoch < 1
+    {
+        return Err("Invalid Agent dispatch-to-run binding".into());
+    }
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    let run_valid:bool=sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$1 AND project_id=$2)"
+    ).bind(run_id).bind(project_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    if !run_valid { return Err("Agent Run does not belong to the dispatch project".into()); }
+    let result=sqlx::query(
+        r#"UPDATE agent.agent_task_dispatches SET agent_run_id=$4,updated_at_unix=$7
+           WHERE id=$1 AND project_id=$2 AND task_id=$3 AND lease_owner=$5 AND lease_epoch=$6
+             AND status IN ('claimed','running') AND lease_expires_at_unix>$7
+             AND (agent_run_id IS NULL OR agent_run_id=$4)"#
+    ).bind(dispatch_id).bind(project_id).bind(task_id).bind(run_id)
+      .bind(lease_owner).bind(lease_epoch).bind(now_unix)
+      .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    if result.rows_affected()!=1 { return Ok(false); }
+    tx.commit().await.map_err(|e|e.to_string())?;
+    Ok(true)
+}
+
 pub async fn pg_transition_agent_dispatch(
     pool: &PgPool,
     dispatch_id: &str,
@@ -1283,8 +1319,10 @@ pub async fn pg_transition_agent_dispatch(
             next_status,
             "running" | "completed" | "failed" | "cancelled" | "expired"
         )
+        || lease_epoch < 1
+        || (next_status == "running" && new_expiry.is_some_and(|expiry| expiry <= now_unix))
     {
-        return Err("Invalid Agent dispatch state transition".into());
+        return Err("Invalid Agent dispatch state transition or lease expiry".into());
     }
     let result = sqlx::query(
         r#"UPDATE agent.agent_task_dispatches SET status=$6,updated_at_unix=$7,
