@@ -1999,61 +1999,68 @@ pub async fn validate_import_foreign_key_mappings(
 ) -> Result<bool, Box<dyn std::error::Error>> {
     use sqlx::Row;
     const ALLOWED_SCHEMAS: [&str; 6] = [
-        "user_domain",
-        "agent",
-        "runtime",
-        "evidence",
-        "knowledge",
-        "telemetry",
+        "user_domain", "agent", "runtime", "evidence", "knowledge", "telemetry",
     ];
-    if !matches!(source_database, "user" | "agent") || !ALLOWED_SCHEMAS.contains(&target_schema) {
-        return Err("unsupported target schema".into());
+    if !matches!(source_database, "user" | "agent")
+        || !ALLOWED_SCHEMAS.contains(&target_schema)
+        || source_table.trim().is_empty()
+        || target_table.trim().is_empty()
+    {
+        return Err("unsupported source/target table identity".into());
     }
+
+    // Preserve SQLite FK identity and sequence. Flattening the rows without
+    // these fields can make two different composite constraints look equal.
     let escaped = source_table.replace('"', "\"\"");
     let source_fk_rows = sqlx::query(&format!("PRAGMA foreign_key_list(\"{escaped}\")"))
-        .fetch_all(sqlite)
-        .await?;
+        .fetch_all(sqlite).await?;
     let mut source = Vec::with_capacity(source_fk_rows.len());
     for row in source_fk_rows {
-        let referenced_table: String = row.try_get("table")?;
-        let from_column: String = row.try_get("from")?;
-        let to_column: Option<String> = row.try_get("to")?;
-        let on_update: String = row.try_get("on_update")?;
-        let on_delete: String = row.try_get("on_delete")?;
         source.push((
-            from_column,
-            referenced_table,
-            to_column.unwrap_or_default(),
-            normalize_fk_action(&on_update),
-            normalize_fk_action(&on_delete),
+            row.try_get::<i64, _>("id")?,
+            row.try_get::<i64, _>("seq")?,
+            row.try_get::<String, _>("from")?,
+            row.try_get::<String, _>("table")?,
+            row.try_get::<Option<String>, _>("to")?.unwrap_or_default(),
+            normalize_fk_action(&row.try_get::<String, _>("on_update")?),
+            normalize_fk_action(&row.try_get::<String, _>("on_delete")?),
         ));
     }
+
+    // Read each PostgreSQL FK as ordered attribute pairs from pg_catalog.
+    // pg_constraint.conkey/confkey are paired by WITH ORDINALITY, avoiding
+    // the Cartesian product produced by joining information_schema C/U views.
     let target_rows = sqlx::query(
-        r#"SELECT kcu.column_name, ccu.table_schema AS referenced_schema,
-                  ccu.table_name AS referenced_table, ccu.column_name AS referenced_column,
-                  rc.update_rule, rc.delete_rule
-           FROM information_schema.table_constraints tc
-           JOIN information_schema.key_column_usage kcu
-             ON kcu.constraint_catalog=tc.constraint_catalog
-            AND kcu.constraint_schema=tc.constraint_schema
-            AND kcu.constraint_name=tc.constraint_name
-            AND kcu.table_name=tc.table_name
-           JOIN information_schema.constraint_column_usage ccu
-             ON ccu.constraint_catalog=tc.constraint_catalog
-            AND ccu.constraint_schema=tc.constraint_schema
-            AND ccu.constraint_name=tc.constraint_name
-           JOIN information_schema.referential_constraints rc
-             ON rc.constraint_catalog=tc.constraint_catalog
-            AND rc.constraint_schema=tc.constraint_schema
-            AND rc.constraint_name=tc.constraint_name
-           WHERE tc.constraint_type='FOREIGN KEY'
-             AND tc.table_schema=$1 AND tc.table_name=$2
-           ORDER BY kcu.ordinal_position"#,
+        r#"SELECT con.conname,
+                  pair.ordinality::BIGINT AS sequence,
+                  local_att.attname AS column_name,
+                  ref_ns.nspname AS referenced_schema,
+                  ref_rel.relname AS referenced_table,
+                  ref_att.attname AS referenced_column,
+                  CASE con.confupdtype
+                    WHEN 'a' THEN 'NO ACTION' WHEN 'r' THEN 'RESTRICT'
+                    WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL'
+                    WHEN 'd' THEN 'SET DEFAULT' END AS update_rule,
+                  CASE con.confdeltype
+                    WHEN 'a' THEN 'NO ACTION' WHEN 'r' THEN 'RESTRICT'
+                    WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL'
+                    WHEN 'd' THEN 'SET DEFAULT' END AS delete_rule
+           FROM pg_constraint con
+           JOIN pg_class local_rel ON local_rel.oid=con.conrelid
+           JOIN pg_namespace local_ns ON local_ns.oid=local_rel.relnamespace
+           JOIN pg_class ref_rel ON ref_rel.oid=con.confrelid
+           JOIN pg_namespace ref_ns ON ref_ns.oid=ref_rel.relnamespace
+           CROSS JOIN LATERAL unnest(con.conkey,con.confkey)
+             WITH ORDINALITY AS pair(local_attnum,ref_attnum,ordinality)
+           JOIN pg_attribute local_att
+             ON local_att.attrelid=local_rel.oid AND local_att.attnum=pair.local_attnum
+           JOIN pg_attribute ref_att
+             ON ref_att.attrelid=ref_rel.oid AND ref_att.attnum=pair.ref_attnum
+           WHERE con.contype='f' AND local_ns.nspname=$1 AND local_rel.relname=$2
+           ORDER BY con.conname,pair.ordinality"#,
     )
-    .bind(target_schema)
-    .bind(target_table)
-    .fetch_all(postgres)
-    .await?;
+    .bind(target_schema).bind(target_table).fetch_all(postgres).await?;
+
     let mut target = Vec::with_capacity(target_rows.len());
     for row in target_rows {
         let referenced_schema: String = row.try_get("referenced_schema")?;
@@ -2066,14 +2073,13 @@ pub async fn validate_import_foreign_key_mappings(
                WHERE r.source_database=$1 AND r.owner_schema=$2 AND c.table_name=$3
                LIMIT 1"#,
         )
-        .bind(source_database)
-        .bind(&referenced_schema)
-        .bind(&referenced_table)
-        .fetch_optional(postgres)
-        .await?
-        .flatten()
-        .unwrap_or(referenced_table);
+        .bind(source_database).bind(&referenced_schema).bind(&referenced_table)
+        .fetch_optional(postgres).await?.flatten().unwrap_or(referenced_table);
+        // Constraint name is retained to keep composite groups distinct. The
+        // source id is represented in the same slot after deterministic sort.
         target.push((
+            row.try_get::<String, _>("conname")?,
+            row.try_get::<i64, _>("sequence")?,
             row.try_get::<String, _>("column_name")?,
             target_source_name,
             row.try_get::<String, _>("referenced_column")?,
@@ -2081,19 +2087,22 @@ pub async fn validate_import_foreign_key_mappings(
             normalize_fk_action(&row.try_get::<String, _>("delete_rule")?),
         ));
     }
-    source.sort();
+    let mut source_grouped = source.into_iter().map(|(id,seq,from,table,to,update,delete)|
+        (id.to_string(),seq,from,table,to,update,delete)).collect::<Vec<_>>();
+    source_grouped.sort();
     target.sort();
-    let passed = source == target;
+    let passed = source_grouped.len() == target.len()
+        && source_grouped.iter().zip(target.iter()).all(|(left,right)|
+            left.1 == right.1 && left.2 == right.2 && left.3 == right.3
+            && left.4 == right.4 && left.5 == right.5 && left.6 == right.6);
+
     record_import_validation(
-        postgres,
-        migration_key,
-        "foreign_key",
+        postgres, migration_key, "foreign_key",
         if passed { "passed" } else { "failed" },
-        Some(serde_json::json!(source)),
+        Some(serde_json::json!(source_grouped)),
         Some(serde_json::json!(target)),
-        serde_json::json!({"check":"fk_column_pair_and_action_mapping"}),
-    )
-    .await?;
+        serde_json::json!({"check":"ordered_composite_fk_pairs_and_actions","source_constraint_ids_preserved":true}),
+    ).await?;
     Ok(passed)
 }
 
