@@ -1722,6 +1722,53 @@ impl WorkspaceManager {
         Ok(format!("{index}/agent-run-{run_id}"))
     }
 
+    /// Idempotently project an Agent action checkpoint using its durable checkpoint ID.
+    pub async fn project_agent_checkpoint(
+        &self,
+        checkpoint_id: &str,
+        payload: &Value,
+    ) -> Result<String, String> {
+        if !self.is_enabled() {
+            return Err("Elasticsearch is disabled; Agent checkpoint cannot be acknowledged".into());
+        }
+        if checkpoint_id.trim().is_empty()
+            || !checkpoint_id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err("Agent checkpoint projection requires a valid checkpoint ID".into());
+        }
+        let index = self.index_name(WorkspaceIndex::AgentResults);
+        let url = self.url(&format!("{index}/_doc/agent-checkpoint-{checkpoint_id}?refresh=wait_for"))?;
+        let document = json!({
+            "record_kind": "agent_action_checkpoint",
+            "checkpoint_id": checkpoint_id,
+            "run_id": payload.get("run_id"),
+            "project_id": payload.get("project_id"),
+            "action_round": payload.get("action_round"),
+            "action_index": payload.get("action_index"),
+            "action_type": payload.get("action_type"),
+            "action": payload.get("action"),
+            "result": payload.get("result"),
+            "round_action_count": payload.get("round_action_count"),
+            "round_status": payload.get("round_status"),
+            "created_at_unix": payload.get("created_at_unix"),
+            "projection_version": 1
+        });
+        let response = self.authenticated(self.client.put(&url))
+            .json(&document).send().await
+            .map_err(|error| format!("Agent checkpoint Elasticsearch request failed: {error}"))?;
+        let status = response.status();
+        if !status.is_success() {
+            let body = read_response_prefix_limited(response, MAX_ERROR_RESPONSE_BYTES).await;
+            return Err(format!("Agent checkpoint projection failed: HTTP {status}: {body}"));
+        }
+        let response = read_json_response_limited(response, MAX_ERROR_RESPONSE_BYTES, "Agent checkpoint projection").await?;
+        let result = response.get("result").and_then(Value::as_str).unwrap_or("");
+        if !matches!(result, "created" | "updated" | "noop") {
+            return Err(format!("Agent checkpoint projection returned unexpected result: {result}"));
+        }
+        Ok(format!("{index}/agent-checkpoint-{checkpoint_id}"))
+    }
+
     pub async fn project_agent_message(
         &self,
         message_id: &str,

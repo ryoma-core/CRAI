@@ -520,3 +520,8 @@ The PostgreSQL Agent repository now exposes an atomic run-bootstrap operation th
 ## Agent checkpoint recovery and finalization primitives
 
 The Agent PostgreSQL repository now exposes deterministic checkpoint reads ordered by action round and action index, with bounded result limits and optional round filtering. It also exposes `pg_finalize_agent_run`, which accepts only supported terminal states, updates only a currently running run, and writes the terminal `agent.run.finalized` event to the shared domain outbox in the same transaction. The consumer projects the terminal snapshot over the deterministic Agent Run Elasticsearch document and ACKs after visibility. These repository and projection primitives do not yet switch the SQLite-backed Agent execution/finalization call sites; no application traffic cutover is implied.
+
+
+## Atomic Agent action checkpoint progression and projection
+
+`pg_save_agent_checkpoint` now commits the checkpoint row, the run's compact action/result snapshot, the round status derived from the persisted checkpoint count, the execution-state round/index/revision, and an `agent.action_checkpointed` event in one PostgreSQL transaction. A duplicate checkpoint at the same run/round/index is accepted only when action type and JSON payload match; conflicting replay is rejected. The event is consumed by the Agent outbox worker and projected into the Elasticsearch Agent Results index under a deterministic checkpoint document ID, with ACK only after `refresh=wait_for` visibility. This provides a durable checkpoint event path, but the SQLite Agent action execution call site and resume reader have not yet been switched to PostgreSQL; that remains a separate cutover task.

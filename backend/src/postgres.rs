@@ -3065,18 +3065,76 @@ pub async fn pg_save_agent_checkpoint(
     if updated.rows_affected() != 1 {
         return Err("Agent Run stopped accepting checkpoints before persistence completed".into());
     }
+    let checkpoint_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent.agent_run_checkpoints WHERE run_id=$1 AND project_id=$2 AND action_round=$3",
+    )
+    .bind(&checkpoint.run_id)
+    .bind(&checkpoint.project_id)
+    .bind(checkpoint.action_round)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    let round_status = if checkpoint_count >= round_action_count { "completed" } else { "running" };
     sqlx::query(
         r#"INSERT INTO agent.agent_run_rounds
            (run_id,project_id,action_round,actions_json,action_count,status,created_at_unix,updated_at_unix)
-           VALUES($1,$2,$3,$4,$5,CASE WHEN $6+1 >= $5 THEN 'completed' ELSE 'running' END,$7,$8)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8)
            ON CONFLICT(run_id,action_round) DO UPDATE SET
-             status=CASE WHEN $6+1 >= agent.agent_run_rounds.action_count THEN 'completed' ELSE 'running' END,
+             actions_json=EXCLUDED.actions_json,
+             action_count=EXCLUDED.action_count,
+             status=EXCLUDED.status,
              updated_at_unix=EXCLUDED.updated_at_unix
            WHERE agent.agent_run_rounds.project_id=EXCLUDED.project_id"#,
     ).bind(&checkpoint.run_id).bind(&checkpoint.project_id).bind(checkpoint.action_round)
-     .bind(actions_json).bind(round_action_count).bind(checkpoint.action_index)
+     .bind(actions_json).bind(round_action_count).bind(round_status)
      .bind(updated_at_unix).bind(updated_at_unix)
      .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+
+    let progress = sqlx::query(
+        r#"UPDATE agent.agent_run_execution_state
+           SET current_round=$3,
+               current_action_index=$4,
+               updated_at_unix=$5,
+               revision=revision+1
+           WHERE run_id=$1 AND project_id=$2"#,
+    )
+    .bind(&checkpoint.run_id)
+    .bind(&checkpoint.project_id)
+    .bind(checkpoint.action_round)
+    .bind(checkpoint.action_index + 1)
+    .bind(updated_at_unix)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    if progress.rows_affected() != 1 {
+        return Err("Agent execution state is missing while saving checkpoint".into());
+    }
+
+    let event_id = uuid::Uuid::new_v4().to_string();
+    let event_payload = serde_json::json!({
+        "checkpoint_id": checkpoint.id,
+        "run_id": checkpoint.run_id,
+        "project_id": checkpoint.project_id,
+        "action_round": checkpoint.action_round,
+        "action_index": checkpoint.action_index,
+        "action_type": checkpoint.action_type,
+        "action": checkpoint.action_json,
+        "result": checkpoint.result_json,
+        "round_action_count": round_action_count,
+        "round_status": round_status,
+        "created_at_unix": checkpoint.created_at_unix
+    });
+    pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "agent",
+        "agent_checkpoint",
+        &checkpoint.id,
+        "agent.action_checkpointed",
+        &event_payload,
+        &format!("agent.action_checkpointed:{}", checkpoint.id),
+        updated_at_unix,
+    ).await.map_err(|e| e.to_string())?;
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok(true)
 }
