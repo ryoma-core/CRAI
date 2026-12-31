@@ -635,3 +635,8 @@ Added `pg_update_agent_round_progress` and routed the Agent round-progress helpe
 ## Agent execution-stage transition routing
 
 Added `pg_set_agent_execution_stage` and routed the stage-transition helper through PostgreSQL when `CRAI_POSTGRES_AGENT_WRITES` is enabled. Task-scoped transitions are fenced by the persisted dispatch lease through the shared PostgreSQL lease guard. The transaction initializes missing execution-state rows only for an existing project/run identity, then updates stage, round/index reset semantics, stage budget, start/deadline timestamps, and revision. The three Agent execution/resume call sites pass PostgreSQL pools; SQLite writer remains the disabled-flag path. This does not migrate the Agent read/resume data path: completed checkpoint discovery and execution-state reads still need PostgreSQL routing, and role-state/finalization/cancellation remain separate.
+
+
+## Execution-state stage update fail-closed correction
+
+The PostgreSQL stage transition no longer synthesizes a missing execution-state row with an empty plan document. A PostgreSQL Agent run must already have its initial execution state from the atomic Run creation transaction; if that invariant is violated, the stage update now fails rather than creating a structurally incomplete state record. This keeps resume and stage transitions fail-closed and makes missing initialization visible for recovery instead of silently fabricating a placeholder plan.

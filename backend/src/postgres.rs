@@ -3482,16 +3482,6 @@ pub async fn pg_set_agent_execution_stage(
     }
     let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
     pg_guard_agent_dispatch_lease_tx(&mut tx,project_id,run_id,request_payload,now_unix).await?;
-    sqlx::query(
-        r#"INSERT INTO agent.agent_run_execution_state
-           (run_id,project_id,plan_json,current_stage,current_round,current_action_index,
-            stage_budget_seconds,stage_started_at_unix,deadline_at_unix,updated_at_unix,revision)
-           SELECT id,project_id,$3,'resume_recovery',0,0,$4,$5,$6,$5,1
-           FROM agent.agent_runs WHERE id=$1 AND project_id=$2
-           ON CONFLICT(run_id) DO NOTHING"#
-    ).bind(run_id).bind(project_id).bind(serde_json::json!({}))
-     .bind(stage_budget_seconds).bind(now_unix).bind(now_unix.saturating_add(stage_budget_seconds))
-     .execute(&mut *tx).await.map_err(|e|e.to_string())?;
     let updated=sqlx::query(
         r#"UPDATE agent.agent_run_execution_state SET
            current_stage=$3,
