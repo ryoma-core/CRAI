@@ -2203,10 +2203,12 @@ async fn import_legacy_agent(pool: &SqlitePool, legacy: &Path) -> Result<(), sql
 /// serde_json's ordered map representation before hashing to normalize keys.
 pub async fn sqlite_live_table_content_checksum(
     pool: &SqlitePool,
+    target_schema: &str,
     table: &str,
     primary_key_columns: &[String],
 ) -> Result<(i64, String), String> {
-    if table.trim().is_empty() || table.len()>256 || primary_key_columns.is_empty()
+    if !matches!(target_schema,"user_domain"|"agent"|"runtime"|"evidence"|"knowledge"|"telemetry")
+        || table.trim().is_empty() || table.len()>256 || primary_key_columns.is_empty()
         || primary_key_columns.len()>16
         || primary_key_columns.iter().any(|key|key.trim().is_empty()||key.len()>256) {
         return Err("Invalid SQLite live table checksum identity".into());
@@ -2233,7 +2235,7 @@ pub async fn sqlite_live_table_content_checksum(
     let rows:Vec<String>=query.build_query_scalar().fetch_all(pool).await.map_err(|e|e.to_string())?;
     let mut hasher=sha2::Sha256::new();
     hasher.update(b"CRAI-POSTGRES-LIVE-TABLE-CHECKSUM-V1");
-    hasher.update(b"sqlite-source");
+    hasher.update(target_schema.as_bytes());
     hasher.update([0]);
     hasher.update(table.as_bytes());
     hasher.update([0]);

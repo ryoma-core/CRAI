@@ -737,3 +737,10 @@ Added `pg_live_table_content_checksum`, which streams the current target table r
 ## Live SQLite source checksum primitive
 
 Added `database::sqlite_live_table_content_checksum` to read a live SQLite source table, validate the requested ordered primary-key columns against `pragma_table_info`, stream the rows in deterministic key order, normalize each JSON row through `serde_json`, and calculate a SHA-256 digest with the same row-boundary framing identifier as the PostgreSQL live checksum. This is a source-side primitive, not an automatic six-domain parity runner. Before comparing arbitrary tables, validate SQLite/ PostgreSQL type normalization for BLOB/bytea, floating-point, timestamp, and JSON columns; tables with unsupported or semantically transformed types must fail closed rather than be declared matching. The function is not wired to cutover gates yet.
+
+
+## Paired live SQLite/PostgreSQL parity comparison
+
+Added `pg_compare_and_record_live_table_checksum`, which reads the current SQLite source and PostgreSQL target table, computes both row-count/SHA-256 values, and records the pair in `runtime.domain_table_checksums`. Both sides now use the same versioned digest header, target schema/table/ordered primary-key identity, compact `serde_json` row normalization, and length-prefixed row boundaries. The SQLite checksum function now requires the target schema so its identity matches PostgreSQL. The comparison records mismatches rather than treating them as success; callers must inspect `source_row_count == target_row_count` and digest equality, then invoke the domain parity gate only after all required tables have been compared at the same revision.
+
+This is a callable per-table comparison primitive, not yet a six-domain automated inventory runner. It assumes SQLite and PostgreSQL row JSON values have equivalent representations; BLOB/bytea, timestamp/time-zone, floating-point, generated columns, and transformed import tables require explicit mapping or exclusion before a production parity claim. No cutover gate is automatically opened by this helper.

@@ -2857,9 +2857,11 @@ pub async fn pg_live_table_content_checksum(
     }
     let mut row_count = 0_i64;
     while let Some(row_json) = stream.try_next().await.map_err(|e|e.to_string())? {
-        let bytes = row_json.as_bytes();
-        hasher.update((bytes.len() as u64).to_be_bytes());
-        hasher.update(bytes);
+        let value: serde_json::Value = serde_json::from_str(&row_json)
+            .map_err(|e| format!("CHECKSUM_JSON_PARSE_FAILED: {e}"))?;
+        let canonical = serde_json::to_vec(&value).map_err(|e| e.to_string())?;
+        hasher.update((canonical.len() as u64).to_be_bytes());
+        hasher.update(canonical);
         row_count = row_count.checked_add(1)
             .ok_or_else(|| "CHECKSUM_ROW_COUNT_OVERFLOW".to_owned())?;
     }
@@ -2992,6 +2994,36 @@ pub async fn pg_generate_domain_table_checksums(
         ));
     }
     Ok(results)
+}
+
+/// Compute both live sides using the same canonical row encoding, persist
+/// the comparison, and return whether counts and digests are identical.
+pub async fn pg_compare_and_record_live_table_checksum(
+    sqlite_pool: &sqlx::SqlitePool,
+    postgres_pool: &PgPool,
+    domain: &str,
+    target_schema: &str,
+    table: &str,
+    primary_key_columns: &[String],
+    source_revision: i64,
+) -> Result<PgDomainTableChecksum, String> {
+    if !matches!(domain,"user"|"agent"|"runtime"|"evidence"|"knowledge"|"telemetry")
+        || source_revision < 0 {
+        return Err("Invalid live parity comparison identity".into());
+    }
+    let (source_row_count,source_digest)=crate::database::sqlite_live_table_content_checksum(
+        sqlite_pool,target_schema,table,primary_key_columns
+    ).await?;
+    let (target_row_count,target_digest)=pg_live_table_content_checksum(
+        postgres_pool,target_schema,table,primary_key_columns
+    ).await?;
+    let result=PgDomainTableChecksum{
+        domain:domain.to_owned(),table_name:table.to_owned(),
+        source_row_count,target_row_count,source_digest,target_digest,
+        source_revision,imported_revision:source_revision,
+    };
+    pg_record_domain_table_checksum(postgres_pool,&result).await?;
+    Ok(result)
 }
 
 pub async fn pg_record_domain_table_checksum(
