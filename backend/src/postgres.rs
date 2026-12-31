@@ -119,9 +119,9 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    if migration_version < 23 {
+    if migration_version < 24 {
         return Err(format!(
-            "PostgreSQL migration version {migration_version} is below required version 23"
+            "PostgreSQL migration version {migration_version} is below required version 24"
         )
         .into());
     }
@@ -824,6 +824,101 @@ pub async fn pg_save_fenced_agent_task_role_state(
     }
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok(true)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PgAgentInterMessage {
+    pub id:String,pub project_id:String,pub run_id:String,pub task_id:String,
+    pub dispatch_id:String,pub lease_epoch:i64,pub sequence:i64,pub sender_role:String,
+    pub recipient_role:String,pub message_type:String,pub body:String,
+    pub evidence_refs_json:serde_json::Value,pub created_at_unix:i64,
+}
+#[derive(Debug, Clone)]
+pub struct PgAgentEvidenceAttestation {
+    pub attestation_id:String,pub message_id:String,pub project_id:String,pub run_id:String,
+    pub task_id:String,pub producer_role:String,pub artifact_locator:String,
+    pub sha256:String,pub byte_length:i64,pub verified_at_unix:i64,
+}
+
+/// Allocate a task-local sequence and append a message under the current dispatch
+/// lease fence. The cursor and message are committed atomically.
+pub async fn pg_append_agent_inter_message(
+    pool:&PgPool,message:&PgAgentInterMessage,lease_owner:&str,
+) -> Result<i64,String> {
+    if !matches!(message.sender_role.as_str(),"Architect"|"Developer"|"Reviewer"|"Tester")
+        || !matches!(message.recipient_role.as_str(),"Architect"|"Developer"|"Reviewer"|"Tester")
+        || !matches!(message.message_type.as_str(),"request"|"response"|"finding"|"decision"|"handoff"|"status")
+        || lease_owner.trim().is_empty() || message.lease_epoch<1 {
+        return Err("Invalid Agent message or dispatch fence".into());
+    }
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    let valid=sqlx::query(
+        "SELECT id FROM agent.agent_task_dispatches WHERE id=$1 AND project_id=$2 AND task_id=$3
+         AND agent_run_id=$4 AND status='running' AND lease_owner=$5 AND lease_epoch=$6
+         AND lease_expires_at_unix>$7 FOR UPDATE"
+    ).bind(&message.dispatch_id).bind(&message.project_id).bind(&message.task_id)
+     .bind(&message.run_id).bind(lease_owner).bind(message.lease_epoch)
+     .bind(message.created_at_unix).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+    if valid.is_none(){return Err("Stale or expired Agent dispatch cannot publish messages".into());}
+    let sequence:i64=sqlx::query_scalar(
+        r#"INSERT INTO agent.agent_inter_message_cursors(run_id,task_id,last_sequence)
+           VALUES($1,$2,1) ON CONFLICT(run_id,task_id) DO UPDATE
+           SET last_sequence=agent.agent_inter_message_cursors.last_sequence+1
+           RETURNING last_sequence"#
+    ).bind(&message.run_id).bind(&message.task_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    sqlx::query(
+        r#"INSERT INTO agent.agent_inter_messages
+           (id,project_id,run_id,task_id,dispatch_id,lease_epoch,sequence,sender_role,
+            recipient_role,message_type,body,evidence_refs_json,created_at_unix)
+           VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)"#
+    ).bind(&message.id).bind(&message.project_id).bind(&message.run_id).bind(&message.task_id)
+     .bind(&message.dispatch_id).bind(message.lease_epoch).bind(sequence).bind(&message.sender_role)
+     .bind(&message.recipient_role).bind(&message.message_type).bind(&message.body)
+     .bind(&message.evidence_refs_json).bind(message.created_at_unix)
+     .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    tx.commit().await.map_err(|e|e.to_string())?;
+    Ok(sequence)
+}
+
+pub async fn pg_list_agent_inter_messages(
+    pool:&PgPool,project_id:&str,run_id:&str,task_id:&str,after_sequence:i64,limit:i64,
+) -> Result<Vec<PgAgentInterMessage>,sqlx::Error> {
+    use sqlx::Row;
+    let rows=sqlx::query(
+        r#"SELECT id,project_id,run_id,task_id,dispatch_id,lease_epoch,sequence,sender_role,
+           recipient_role,message_type,body,evidence_refs_json,created_at_unix
+           FROM agent.agent_inter_messages WHERE project_id=$1 AND run_id=$2 AND task_id=$3
+             AND sequence>$4 ORDER BY sequence LIMIT $5"#
+    ).bind(project_id).bind(run_id).bind(task_id).bind(after_sequence.max(0))
+     .bind(limit.clamp(1,1000)).fetch_all(pool).await?;
+    rows.into_iter().map(|r|Ok(PgAgentInterMessage{
+        id:r.try_get("id")?,project_id:r.try_get("project_id")?,run_id:r.try_get("run_id")?,
+        task_id:r.try_get("task_id")?,dispatch_id:r.try_get("dispatch_id")?,
+        lease_epoch:r.try_get("lease_epoch")?,sequence:r.try_get("sequence")?,
+        sender_role:r.try_get("sender_role")?,recipient_role:r.try_get("recipient_role")?,
+        message_type:r.try_get("message_type")?,body:r.try_get("body")?,
+        evidence_refs_json:r.try_get("evidence_refs_json")?,created_at_unix:r.try_get("created_at_unix")?,
+    })).collect()
+}
+
+pub async fn pg_create_agent_evidence_attestation(
+    pool:&PgPool,a:&PgAgentEvidenceAttestation,
+) -> Result<bool,String> {
+    if a.sha256.len()!=64 || !a.sha256.bytes().all(|b|b.is_ascii_hexdigit())
+        || a.byte_length<0 || a.artifact_locator.trim().is_empty() {
+        return Err("Invalid Agent evidence attestation digest, size, or locator".into());
+    }
+    let result=sqlx::query(
+        r#"INSERT INTO agent.agent_evidence_attestations
+           (attestation_id,message_id,project_id,run_id,task_id,producer_role,artifact_locator,sha256,byte_length,verified_at_unix)
+           SELECT $1,$2,$3,$4,$5,$6,$7,lower($8),$9,$10
+           WHERE EXISTS(SELECT 1 FROM agent.agent_inter_messages
+             WHERE id=$2 AND project_id=$3 AND run_id=$4 AND task_id=$5 AND sender_role=$6)
+           ON CONFLICT(attestation_id) DO NOTHING"#
+    ).bind(&a.attestation_id).bind(&a.message_id).bind(&a.project_id).bind(&a.run_id)
+     .bind(&a.task_id).bind(&a.producer_role).bind(&a.artifact_locator).bind(&a.sha256)
+     .bind(a.byte_length).bind(a.verified_at_unix).execute(pool).await.map_err(|e|e.to_string())?;
+    Ok(result.rows_affected()==1)
 }
 
 /// Durable Agent execution identity and lifecycle state.

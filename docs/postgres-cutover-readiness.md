@@ -257,3 +257,17 @@ messages, evidence attestations, dispatch claim/reclaim/retry, or repair/job
 links. The SQLite Agent writer remains authoritative for those workflows and
 for the current HTTP/worker call paths. Migration 0023 is schema/repository
 foundation only; it does not copy existing rows.
+
+
+## Inter-Agent messaging and evidence attestations (migration 0024)
+
+Migration 0024 adds ordered task-scoped messages, monotonic per-run/task
+sequence cursors, delivery idempotency records, and evidence attestations.
+Message publication validates the active dispatch lease owner and epoch while
+holding the dispatch row lock, then allocates the sequence and inserts the
+message in one transaction. Attestations require a 64-character hexadecimal
+SHA-256 and are bound to the exact message/project/run/task and sender role.
+
+These APIs are not yet called by Agent workers. Delivery scheduling, cursor
+consumption, message acknowledgement, and SQLite-to-PostgreSQL data import
+remain outstanding; SQLite continues to own the live messaging workflow.
