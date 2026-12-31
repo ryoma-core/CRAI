@@ -660,32 +660,57 @@ pub async fn pg_create_agent_run(pool: &PgPool, run: &PgAgentRun) -> Result<(), 
             actions_json,result_json,error_text,started_at_unix,updated_at_unix,finished_at_unix)
            VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)"#,
     )
-    .bind(&run.id).bind(&run.parent_execution_id).bind(&run.project_id)
-    .bind(&run.conversation_id).bind(&run.status).bind(&run.request_text)
-    .bind(&run.request_payload_json).bind(&run.initial_answer).bind(&run.tool_feedback_text)
-    .bind(&run.final_answer).bind(&run.actions_json).bind(&run.result_json)
-    .bind(&run.error_text).bind(run.started_at_unix).bind(run.updated_at_unix)
-    .bind(run.finished_at_unix).execute(pool).await?;
+    .bind(&run.id)
+    .bind(&run.parent_execution_id)
+    .bind(&run.project_id)
+    .bind(&run.conversation_id)
+    .bind(&run.status)
+    .bind(&run.request_text)
+    .bind(&run.request_payload_json)
+    .bind(&run.initial_answer)
+    .bind(&run.tool_feedback_text)
+    .bind(&run.final_answer)
+    .bind(&run.actions_json)
+    .bind(&run.result_json)
+    .bind(&run.error_text)
+    .bind(run.started_at_unix)
+    .bind(run.updated_at_unix)
+    .bind(run.finished_at_unix)
+    .execute(pool)
+    .await?;
     Ok(())
 }
 
 /// Update lifecycle fields without allowing project/run identity reassignment.
 pub async fn pg_update_agent_run_status(
-    pool: &PgPool, run_id: &str, project_id: &str, status: &str,
-    updated_at_unix: i64, finished_at_unix: Option<i64>, error_text: Option<&str>,
+    pool: &PgPool,
+    run_id: &str,
+    project_id: &str,
+    status: &str,
+    updated_at_unix: i64,
+    finished_at_unix: Option<i64>,
+    error_text: Option<&str>,
 ) -> Result<bool, sqlx::Error> {
     let result = sqlx::query(
         r#"UPDATE agent.agent_runs SET status=$3,updated_at_unix=$4,
            finished_at_unix=$5,error_text=$6
            WHERE id=$1 AND project_id=$2"#,
-    ).bind(run_id).bind(project_id).bind(status).bind(updated_at_unix)
-     .bind(finished_at_unix).bind(error_text).execute(pool).await?;
+    )
+    .bind(run_id)
+    .bind(project_id)
+    .bind(status)
+    .bind(updated_at_unix)
+    .bind(finished_at_unix)
+    .bind(error_text)
+    .execute(pool)
+    .await?;
     Ok(result.rows_affected() == 1)
 }
 
 /// Persist revisioned specialist state. Existing run/project ownership is immutable.
 pub async fn pg_save_agent_role_state(
-    pool: &PgPool, state: &PgAgentRoleState,
+    pool: &PgPool,
+    state: &PgAgentRoleState,
 ) -> Result<bool, sqlx::Error> {
     let result = sqlx::query(
         r#"INSERT INTO agent.agent_run_role_states
@@ -704,7 +729,8 @@ pub async fn pg_save_agent_role_state(
 }
 
 pub async fn pg_save_agent_execution_state(
-    pool: &PgPool, state: &PgAgentExecutionState,
+    pool: &PgPool,
+    state: &PgAgentExecutionState,
 ) -> Result<bool, sqlx::Error> {
     let result = sqlx::query(
         r#"INSERT INTO agent.agent_run_execution_state
@@ -733,20 +759,29 @@ pub async fn pg_save_agent_execution_state(
 
 /// Atomically append an action checkpoint and advance its run/round projection.
 pub async fn pg_save_agent_checkpoint(
-    pool: &PgPool, checkpoint: &PgAgentCheckpoint,
-    actions_json: &serde_json::Value, result_json: &serde_json::Value,
-    round_action_count: i64, updated_at_unix: i64,
+    pool: &PgPool,
+    checkpoint: &PgAgentCheckpoint,
+    actions_json: &serde_json::Value,
+    result_json: &serde_json::Value,
+    round_action_count: i64,
+    updated_at_unix: i64,
 ) -> Result<bool, String> {
     if !(1..=2).contains(&checkpoint.action_round)
-        || checkpoint.action_index < 0 || !(1..=12).contains(&round_action_count)
-        || checkpoint.action_index >= round_action_count {
+        || checkpoint.action_index < 0
+        || !(1..=12).contains(&round_action_count)
+        || checkpoint.action_index >= round_action_count
+    {
         return Err("Invalid Agent checkpoint round, index, or action count".into());
     }
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     let run_status: Option<String> = sqlx::query_scalar(
         "SELECT status FROM agent.agent_runs WHERE id=$1 AND project_id=$2 FOR UPDATE",
-    ).bind(&checkpoint.run_id).bind(&checkpoint.project_id)
-     .fetch_optional(&mut *tx).await.map_err(|e| e.to_string())?;
+    )
+    .bind(&checkpoint.run_id)
+    .bind(&checkpoint.project_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
     if run_status.as_deref() != Some("running") {
         return Ok(false);
     }
@@ -763,10 +798,20 @@ pub async fn pg_save_agent_checkpoint(
         let existing: (String, serde_json::Value, serde_json::Value) = sqlx::query_as(
             "SELECT action_type,action_json,result_json FROM agent.agent_run_checkpoints
              WHERE run_id=$1 AND action_round=$2 AND action_index=$3",
-        ).bind(&checkpoint.run_id).bind(checkpoint.action_round).bind(checkpoint.action_index)
-         .fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
-        if existing.0 != checkpoint.action_type || existing.1 != checkpoint.action_json || existing.2 != checkpoint.result_json {
-            return Err("AGENT_CHECKPOINT_CONFLICT: action index already contains different data".into());
+        )
+        .bind(&checkpoint.run_id)
+        .bind(checkpoint.action_round)
+        .bind(checkpoint.action_index)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        if existing.0 != checkpoint.action_type
+            || existing.1 != checkpoint.action_json
+            || existing.2 != checkpoint.result_json
+        {
+            return Err(
+                "AGENT_CHECKPOINT_CONFLICT: action index already contains different data".into(),
+            );
         }
         tx.commit().await.map_err(|e| e.to_string())?;
         return Ok(false);
@@ -774,9 +819,15 @@ pub async fn pg_save_agent_checkpoint(
     let updated = sqlx::query(
         "UPDATE agent.agent_runs SET actions_json=$3,result_json=$4,updated_at_unix=$5
          WHERE id=$1 AND project_id=$2 AND status='running'",
-    ).bind(&checkpoint.run_id).bind(&checkpoint.project_id)
-     .bind(actions_json).bind(result_json).bind(updated_at_unix)
-     .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    )
+    .bind(&checkpoint.run_id)
+    .bind(&checkpoint.project_id)
+    .bind(actions_json)
+    .bind(result_json)
+    .bind(updated_at_unix)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
     if updated.rows_affected() != 1 {
         return Err("Agent Run stopped accepting checkpoints before persistence completed".into());
     }
