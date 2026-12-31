@@ -224,9 +224,14 @@ pub async fn pg_claim_domain_outbox(
            'aggregate_id',event.aggregate_id,'event_type',event.event_type,
            'schema_version',event.schema_version,'payload',event.payload,
            'idempotency_key',event.idempotency_key,'source_revision',event.source_revision
-         )"
-    ).bind(domain).bind(worker).bind(limit.clamp(1,250) as i32)
-     .bind(lease_seconds.clamp(5,3600) as i32).fetch_all(pool).await?;
+         )",
+    )
+    .bind(domain)
+    .bind(worker)
+    .bind(limit.clamp(1, 250) as i32)
+    .bind(lease_seconds.clamp(5, 3600) as i32)
+    .fetch_all(pool)
+    .await?;
     Ok(rows)
 }
 
@@ -243,34 +248,50 @@ pub async fn pg_ack_domain_outbox(
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM runtime.domain_outbox WHERE event_id=$1 AND lease_owner=$2 AND processed_at IS NULL)"
     ).bind(event_id).bind(worker).fetch_one(&mut *tx).await?;
-    if !exists { return Ok(false); }
+    if !exists {
+        return Ok(false);
+    }
     sqlx::query(
         "INSERT INTO runtime.domain_outbox_deliveries(event_id,consumer,result_digest)
-         VALUES($1,$2,$3) ON CONFLICT(event_id,consumer) DO NOTHING"
-    ).bind(event_id).bind(consumer).bind(result_digest).execute(&mut *tx).await?;
+         VALUES($1,$2,$3) ON CONFLICT(event_id,consumer) DO NOTHING",
+    )
+    .bind(event_id)
+    .bind(consumer)
+    .bind(result_digest)
+    .execute(&mut *tx)
+    .await?;
     sqlx::query(
         "UPDATE runtime.domain_outbox SET processed_at=now(),lease_owner=NULL,lease_expires_at=NULL
-         WHERE event_id=$1 AND lease_owner=$2"
-    ).bind(event_id).bind(worker).execute(&mut *tx).await?;
+         WHERE event_id=$1 AND lease_owner=$2",
+    )
+    .bind(event_id)
+    .bind(worker)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await?;
     Ok(true)
 }
 
 /// Explicit fail-closed gate. A domain cannot be switched until a verified
 /// digest is present and the cutover approval was recorded by an operator.
-pub async fn pg_assert_domain_cutover_ready(
-    pool: &PgPool,
-    domain: &str,
-) -> Result<(), String> {
+pub async fn pg_assert_domain_cutover_ready(pool: &PgPool, domain: &str) -> Result<(), String> {
     let ready: bool = sqlx::query_scalar(
         "SELECT EXISTS(
            SELECT 1 FROM runtime.domain_migration_state
            WHERE domain=$1 AND status='cutover'
              AND source_digest IS NOT NULL AND source_digest=target_digest
              AND parity_verified_at IS NOT NULL AND cutover_approved_at IS NOT NULL
-         )"
-    ).bind(domain).fetch_one(pool).await.map_err(|e| e.to_string())?;
-    if ready { Ok(()) } else { Err(format!("CUTOVER_NOT_READY: domain={domain}")) }
+         )",
+    )
+    .bind(domain)
+    .fetch_one(pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    if ready {
+        Ok(())
+    } else {
+        Err(format!("CUTOVER_NOT_READY: domain={domain}"))
+    }
 }
 
 /// PostgreSQL User-domain repository primitives. These remain opt-in until
