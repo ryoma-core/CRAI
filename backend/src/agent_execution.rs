@@ -12256,8 +12256,69 @@ pub(crate) async fn create_agent_run_in_writer_transaction(
 
 async fn create_agent_run_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
+    postgres: Option<&crate::postgres::PostgresPools>,
     command: CreateAgentRunCommand,
 ) -> Result<(), String> {
+    let postgres_agent_writes = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    if postgres_agent_writes {
+        let pools = postgres.ok_or_else(|| {
+            "CRAI_POSTGRES_AGENT_WRITES is enabled but PostgreSQL pools are unavailable".to_owned()
+        })?;
+        let request_payload_json: Value = serde_json::from_str(&command.request_payload_json)
+            .map_err(|error| format!("Invalid Agent request payload JSON: {error}"))?;
+        let actions_json: Value = serde_json::from_str(&command.initial_actions_json)
+            .map_err(|error| format!("Invalid initial Agent actions JSON: {error}"))?;
+        let run = crate::postgres::PgAgentRun {
+            id: command.run_id.clone(),
+            parent_execution_id: command.parent_execution_id.clone(),
+            project_id: command.project_id.clone(),
+            conversation_id: command.conversation_id.clone(),
+            status: "running".to_owned(),
+            request_text: command.request_text.clone(),
+            request_payload_json,
+            initial_answer: command.initial_answer.clone(),
+            tool_feedback_text: String::new(),
+            final_answer: String::new(),
+            actions_json,
+            result_json: json!([]),
+            error_text: None,
+            started_at_unix: command.now_unix,
+            updated_at_unix: command.now_unix,
+            finished_at_unix: None,
+        };
+        let state = crate::postgres::PgAgentExecutionState {
+            run_id: command.run_id.clone(),
+            project_id: command.project_id.clone(),
+            plan_json: execution_plan_document(),
+            current_stage: command.initial_stage.clone(),
+            current_round: 0,
+            current_action_index: 0,
+            stage_budget_seconds: command.initial_budget_seconds,
+            stage_started_at_unix: command.now_unix,
+            deadline_at_unix: command.now_unix.saturating_add(
+                command.initial_budget_seconds.min(MAX_AGENT_RUN_DURATION_SECONDS)
+            ),
+            updated_at_unix: command.now_unix,
+        };
+        if let Some(dispatch) = command.dispatch.as_ref() {
+            let binding = crate::postgres::PgAgentRunDispatchBinding {
+                dispatch_id: dispatch.dispatch_id.clone(),
+                task_id: dispatch.task_id.clone(),
+                lease_owner: dispatch.lease_owner.clone(),
+                lease_epoch: dispatch.lease_epoch,
+            };
+            crate::postgres::pg_create_agent_run_with_dispatch(
+                &pools.agent, &run, &state, &binding
+            ).await?;
+        } else {
+            crate::postgres::pg_create_agent_run_with_execution_state(
+                &pools.agent, &run, &state
+            ).await?;
+        }
+        return Ok(());
+    }
+
     let task = crate::workspace::workspace_writer_task("agent.run.create");
     let ticket = writer.submit_create_agent_run_task(&task, command).await?;
     ticket
@@ -12508,6 +12569,7 @@ pub async fn process_chat_response(
     };
     create_agent_run_queued(
         &state.agent_writer,
+        state.postgres.as_ref(),
         CreateAgentRunCommand {
             run_id: run_id.clone(),
             project_id: project_id.clone(),
