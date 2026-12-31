@@ -119,9 +119,9 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    if migration_version < 25 {
+    if migration_version < 26 {
         return Err(format!(
-            "PostgreSQL migration version {migration_version} is below required version 25"
+            "PostgreSQL migration version {migration_version} is below required version 26"
         )
         .into());
     }
@@ -1406,6 +1406,56 @@ pub async fn pg_save_agent_experience_embedding_consolidation(
     Ok(r.rows_affected() == 1)
 }
 
+#[derive(Debug,Clone)]
+pub struct PgOutboxEvent {
+ pub id:String,pub project_id:String,pub aggregate_type:String,pub aggregate_id:String,
+ pub event_type:String,pub idempotency_key:String,pub payload_json:serde_json::Value,
+ pub available_at_unix:i64,pub created_at_unix:i64,
+}
+#[derive(Debug,Clone)]
+pub struct PgClaimedOutboxEvent {
+ pub id:String,pub project_id:String,pub aggregate_type:String,pub aggregate_id:String,
+ pub event_type:String,pub payload_json:serde_json::Value,pub attempt_count:i64,pub lease_epoch:i64,
+}
+pub async fn pg_enqueue_agent_outbox_event(pool:&PgPool,e:&PgOutboxEvent)->Result<bool,String>{
+ if [e.aggregate_type.as_str(),e.aggregate_id.as_str(),e.event_type.as_str(),e.idempotency_key.as_str()].iter().any(|v|v.trim().is_empty()){return Err("Incomplete outbox event identity".into());}
+ let r=sqlx::query("INSERT INTO agent.agent_outbox (id,project_id,aggregate_type,aggregate_id,event_type,idempotency_key,payload_json,status,available_at_unix,created_at_unix,updated_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,'pending',$8,$9,$9) ON CONFLICT(idempotency_key) DO NOTHING")
+ .bind(&e.id).bind(&e.project_id).bind(&e.aggregate_type).bind(&e.aggregate_id).bind(&e.event_type).bind(&e.idempotency_key).bind(&e.payload_json).bind(e.available_at_unix).bind(e.created_at_unix).execute(pool).await.map_err(|e|e.to_string())?;
+ Ok(r.rows_affected()==1)
+}
+pub async fn pg_claim_agent_outbox_event(pool:&PgPool,worker_id:&str,now:i64,lease_ttl_secs:i64)->Result<Option<PgClaimedOutboxEvent>,String>{
+ if worker_id.trim().is_empty()||lease_ttl_secs<=0{return Err("Invalid outbox worker lease".into());}
+ let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+ let row=sqlx::query("SELECT id,project_id,aggregate_type,aggregate_id,event_type,payload_json,attempt_count,lease_epoch FROM agent.agent_outbox WHERE (status='pending' AND available_at_unix<=$1) OR (status='processing' AND lease_expires_at_unix<=$1) ORDER BY available_at_unix,created_at_unix,id FOR UPDATE SKIP LOCKED LIMIT 1")
+ .bind(now).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+ let Some(row)=row else {tx.commit().await.map_err(|e|e.to_string())?;return Ok(None)};
+ use sqlx::Row;
+ let id:String=row.try_get("id").map_err(|e|e.to_string())?;
+ let epoch:i64=row.try_get::<i64,_>("lease_epoch").map_err(|e|e.to_string())?.saturating_add(1);
+ let attempt:i64=row.try_get::<i64,_>("attempt_count").map_err(|e|e.to_string())?.saturating_add(1);
+ sqlx::query("UPDATE agent.agent_outbox SET status='processing',attempt_count=$2,lease_owner=$3,lease_epoch=$4,lease_expires_at_unix=$5,updated_at_unix=$6 WHERE id=$1")
+ .bind(&id).bind(attempt).bind(worker_id).bind(epoch).bind(now.saturating_add(lease_ttl_secs)).bind(now).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+ let event=PgClaimedOutboxEvent{id,project_id:row.try_get("project_id").map_err(|e|e.to_string())?,aggregate_type:row.try_get("aggregate_type").map_err(|e|e.to_string())?,aggregate_id:row.try_get("aggregate_id").map_err(|e|e.to_string())?,event_type:row.try_get("event_type").map_err(|e|e.to_string())?,payload_json:row.try_get("payload_json").map_err(|e|e.to_string())?,attempt_count:attempt,lease_epoch:epoch};
+ tx.commit().await.map_err(|e|e.to_string())?;Ok(Some(event))
+}
+pub async fn pg_finish_agent_outbox_event(pool:&PgPool,id:&str,worker_id:&str,epoch:i64,now:i64)->Result<bool,String>{
+ let r=sqlx::query("UPDATE agent.agent_outbox SET status='delivered',delivered_at_unix=$5,updated_at_unix=$5,lease_owner=NULL,lease_expires_at_unix=NULL WHERE id=$1 AND status='processing' AND lease_owner=$2 AND lease_epoch=$3 AND lease_expires_at_unix>$4")
+ .bind(id).bind(worker_id).bind(epoch).bind(now).bind(now).execute(pool).await.map_err(|e|e.to_string())?;Ok(r.rows_affected()==1)
+}
+pub async fn pg_retry_agent_outbox_event(pool:&PgPool,id:&str,worker_id:&str,epoch:i64,now:i64,available_at:i64,error:&str,max_attempts:i64)->Result<bool,String>{
+ if max_attempts<1{return Err("Outbox max attempts must be positive".into());}
+ let r=sqlx::query("UPDATE agent.agent_outbox SET status=CASE WHEN attempt_count >= $7 THEN 'dead_letter' ELSE 'pending' END,available_at_unix=$5,last_error=$6,updated_at_unix=$5,lease_owner=NULL,lease_expires_at_unix=NULL WHERE id=$1 AND status='processing' AND lease_owner=$2 AND lease_epoch=$3 AND lease_expires_at_unix>$4")
+ .bind(id).bind(worker_id).bind(epoch).bind(now).bind(available_at).bind(error).bind(max_attempts).execute(pool).await.map_err(|e|e.to_string())?;Ok(r.rows_affected()==1)
+}
+pub async fn pg_link_agent_run_asset_job(pool:&PgPool,id:&str,project_id:&str,run_id:&str,action_key:&str,asset_project_id:&str,job_id:&str,created_at:i64)->Result<bool,String>{
+ let r=sqlx::query("INSERT INTO agent.agent_run_asset_jobs(id,project_id,run_id,action_key,asset_project_id,job_id,created_at_unix) SELECT $1,$2,$3,$4,$5,$6,$7 WHERE EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$3 AND project_id=$2) ON CONFLICT DO NOTHING")
+ .bind(id).bind(project_id).bind(run_id).bind(action_key).bind(asset_project_id).bind(job_id).bind(created_at).execute(pool).await.map_err(|e|e.to_string())?;Ok(r.rows_affected()==1)
+}
+pub async fn pg_record_agent_arbitration_label(pool:&PgPool,id:&str,project_id:&str,run_id:&str,finding_id:&str,expected:&str,actual:&str,labeler:&str,rationale:&str,evidence:&serde_json::Value,created_at:i64)->Result<bool,String>{
+ if !["accept","reject","defer"].contains(&expected)||!["accept","reject","defer"].contains(&actual){return Err("Invalid arbitration decision".into());}
+ let r=sqlx::query("INSERT INTO agent.agent_arbitration_labels(id,project_id,run_id,finding_id,expected_decision,actual_decision,labeler_id,rationale,evidence_refs_json,created_at_unix) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10 WHERE EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$3 AND project_id=$2) ON CONFLICT(id) DO NOTHING")
+ .bind(id).bind(project_id).bind(run_id).bind(finding_id).bind(expected).bind(actual).bind(labeler).bind(rationale).bind(evidence).bind(created_at).execute(pool).await.map_err(|e|e.to_string())?;Ok(r.rows_affected()==1)
+}
 /// Durable Agent execution identity and lifecycle state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PgAgentRun {

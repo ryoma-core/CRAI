@@ -308,3 +308,16 @@ embedding consolidation persistence. Verified-success and unresolved counters
 advance only for matching outcomes; the last verified run is retained when a
 later outcome is not verified. These primitives do not yet replace the live
 SQLite repair coordinator or experience consolidation worker.
+
+
+## Cross-domain outbox and Agent operational ledgers (migration 0026)
+
+Migration 0026 adds a transactional Agent outbox with idempotency keys,
+SKIP LOCKED claiming, lease epochs, delivery completion, retry scheduling and
+dead-letter transition. It also adds PostgreSQL ledgers for Agent-to-Asset job
+links, arbitration labels, Runtime probe health and Runtime pool leases.
+
+The outbox is a durable delivery primitive; it is not yet connected to every
+Agent/Asset/Knowledge write transaction. Existing SQLite workflows remain
+authoritative, and cross-domain event producers/consumers still require
+transaction-boundary integration and reconciliation.
