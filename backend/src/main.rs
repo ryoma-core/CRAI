@@ -1288,6 +1288,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
+    if postgres_pool.is_some() {
+        println!("CRAI Runtime admission authority: PostgreSQL (shared priority queue and expiring leases).");
+    } else {
+        println!("CRAI Runtime admission authority: SQLite Writer (legacy fallback).");
+    }
     let workspace_manager = Arc::new(cognitive_workspace::WorkspaceManager::from_env()?);
     println!(
         "CRAI Elasticsearch Workspace configuration: enabled={}, required={}, endpoint={}",

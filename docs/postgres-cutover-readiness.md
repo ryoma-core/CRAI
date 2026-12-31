@@ -199,3 +199,25 @@ uses the SQLite Writer-backed admission path, so this migration must not be
 interpreted as a live Runtime cutover. A later integration must preserve waiter
 registration, cancellation cleanup, lease renewal/loss detection, and all
 failover endpoint behavior before changing the authoritative store.
+
+
+## RuntimeManager PostgreSQL admission integration
+
+When PostgreSQL is configured at startup, RuntimeManager now receives the
+PostgreSQL Runtime pool and uses the PostgreSQL admission repository for
+cross-process waiter registration, priority/aging queue arbitration, slot
+acquisition, lease renewal, and release. SQLite Writer-backed admission remains
+the fallback only when no PostgreSQL Runtime pool is configured.
+
+The in-flight lease is monitored by a renewal task. A failed renewal marks the
+lease lost; RuntimeManager checks that state before dispatch and RuntimeLease
+also exposes the existing admission-validity check. Dropping the lease stops
+renewal and asynchronously releases the PostgreSQL slot, with TTL expiry as
+crash recovery.
+
+This changes the live admission authority when CRAI_POSTGRES_URL is configured.
+All Backend instances sharing a Runtime endpoint must be restarted together
+during deployment; mixed old/new instances would otherwise arbitrate against
+different stores. Runtime resource-pressure sampling still reads the existing
+SQLite engineering telemetry source. Runtime admission does not migrate Agent
+run lifecycle, model state, or other Runtime data.
