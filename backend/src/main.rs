@@ -1651,6 +1651,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     spawn_knowledge_refresh_scheduler(state.clone());
+    spawn_knowledge_outbox_consumer(state.clone());
     memory_lifecycle::spawn_cleanup_worker_queued(state.user_writer.clone(), state.user_db.clone());
     engineering_intelligence::spawn_experience_evaluation_worker(
         state.agent_db.clone(),
@@ -3307,6 +3308,72 @@ async fn list_knowledge_refresh_schedules(State(state):State<Arc<AppState>>)->Re
  let pg=std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
  if pg{let pool=&state.postgres.as_ref().ok_or_else(||(StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))))?.knowledge;let rows=sqlx::query("SELECT r.source_id,s.canonical_url,s.title,r.interval_seconds,r.enabled,r.next_refresh_at_unix,r.last_refresh_at_unix,r.last_error,r.failure_count,r.lease_owner,r.lease_expires_at_unix,r.lease_generation FROM knowledge.refresh_schedules r JOIN knowledge.sources s ON s.id=r.source_id ORDER BY r.next_refresh_at_unix,r.source_id").fetch_all(pool).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Refresh schedules could not be listed","details":e.to_string()}))))?;let schedules:Vec<Value>=rows.into_iter().map(|r|json!({"source_id":sqlx::Row::get::<String,_>(&r,"source_id"),"canonical_url":sqlx::Row::get::<String,_>(&r,"canonical_url"),"title":sqlx::Row::get::<Option<String>,_>(&r,"title"),"interval_seconds":sqlx::Row::get::<i64,_>(&r,"interval_seconds"),"enabled":sqlx::Row::get::<bool,_>(&r,"enabled"),"next_refresh_at_unix":sqlx::Row::get::<i64,_>(&r,"next_refresh_at_unix"),"last_refresh_at_unix":sqlx::Row::get::<Option<i64>,_>(&r,"last_refresh_at_unix"),"last_error":sqlx::Row::get::<Option<String>,_>(&r,"last_error"),"failure_count":sqlx::Row::get::<i64,_>(&r,"failure_count"),"lease_owner":sqlx::Row::get::<Option<String>,_>(&r,"lease_owner"),"lease_expires_at_unix":sqlx::Row::get::<Option<i64>,_>(&r,"lease_expires_at_unix"),"lease_generation":sqlx::Row::get::<i64,_>(&r,"lease_generation")})).collect();return Ok(Json(json!({"schedules":schedules,"storage":"postgresql"})));}
  let rows=sqlx::query("SELECT r.source_id,s.canonical_url,s.title,r.interval_seconds,r.enabled,r.next_refresh_at_unix,r.last_refresh_at_unix,r.last_error,r.failure_count FROM knowledge_refresh_schedules r JOIN knowledge_sources s ON s.id=r.source_id ORDER BY r.next_refresh_at_unix").fetch_all(&state.agent_db).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Refresh schedules could not be listed","details":e.to_string()}))))?;let schedules:Vec<Value>=rows.into_iter().map(|r|json!({"source_id":sqlx::Row::get::<String,_>(&r,"source_id"),"canonical_url":sqlx::Row::get::<String,_>(&r,"canonical_url"),"title":sqlx::Row::get::<Option<String>,_>(&r,"title"),"interval_seconds":sqlx::Row::get::<i64,_>(&r,"interval_seconds"),"enabled":sqlx::Row::get::<i64,_>(&r,"enabled")!=0,"next_refresh_at_unix":sqlx::Row::get::<i64,_>(&r,"next_refresh_at_unix"),"last_refresh_at_unix":sqlx::Row::get::<Option<i64>,_>(&r,"last_refresh_at_unix"),"last_error":sqlx::Row::get::<Option<String>,_>(&r,"last_error"),"failure_count":sqlx::Row::get::<i64,_>(&r,"failure_count")})).collect();Ok(Json(json!({"schedules":schedules})))
+}
+
+fn spawn_knowledge_outbox_consumer(state: Arc<AppState>) {
+    tokio::spawn(async move {
+        let worker = format!("crai-knowledge-outbox-{}", Uuid::new_v4());
+        let consumer = "crai-elasticsearch-knowledge-v1";
+        let Some(pools) = state.postgres.as_ref() else {
+            eprintln!("Knowledge Outbox consumer disabled: PostgreSQL is not configured");
+            return;
+        };
+        let pool = pools.runtime.clone();
+        loop {
+            match crate::postgres::pg_claim_domain_outbox(&pool, "knowledge", &worker, 16, 120).await {
+                Ok(events) if events.is_empty() => tokio::time::sleep(Duration::from_secs(2)).await,
+                Ok(events) => {
+                    for event in events {
+                        let event_id = event.get("event_id").and_then(Value::as_str).unwrap_or_default().to_owned();
+                        let generation = event.get("lease_generation").and_then(Value::as_i64).unwrap_or(0);
+                        let event_type = event.get("event_type").and_then(Value::as_str).unwrap_or_default();
+                        let payload = event.get("payload").cloned().unwrap_or(Value::Null);
+                        let source_id = payload.get("source_id").and_then(Value::as_str).unwrap_or_default();
+                        let version_id = payload.get("source_version_id").and_then(Value::as_str).unwrap_or_default();
+                        let result = if event_type != "knowledge.source_acquired" || event_id.is_empty() || generation < 1 {
+                            Err(format!("Unsupported or malformed Knowledge outbox event: {event_type}"))
+                        } else {
+                            state.workspace_manager.project_knowledge_source(source_id, version_id, &payload).await
+                        };
+                        match result {
+                            Ok(document_id) => {
+                                let digest = serde_json::to_vec(&json!({
+                                    "event_id": event_id,
+                                    "document_id": document_id,
+                                    "payload": payload
+                                })).map(|bytes| format!("{:x}", sha2::Sha256::digest(bytes)));
+                                match digest {
+                                    Ok(digest) => match crate::postgres::pg_ack_domain_outbox(
+                                        &pool, &event_id, &worker, generation, consumer, Some(&digest)
+                                    ).await {
+                                        Ok(true) => println!("Knowledge Outbox event projected and acknowledged: {event_id}"),
+                                        Ok(false) => eprintln!("Knowledge Outbox ACK rejected by lease fence: {event_id}"),
+                                        Err(error) => eprintln!("Knowledge Outbox ACK failed for {event_id}: {error}"),
+                                    },
+                                    Err(error) => {
+                                        let message = error.to_string();
+                                        let _ = crate::postgres::pg_nack_domain_outbox(&pool, &event_id, &worker, generation, &message).await;
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                eprintln!("Knowledge Outbox projection failed for {event_id}: {error}");
+                                if let Err(nack_error) = crate::postgres::pg_nack_domain_outbox(
+                                    &pool, &event_id, &worker, generation, &error
+                                ).await {
+                                    eprintln!("Knowledge Outbox NACK failed for {event_id}: {nack_error}");
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(error) => {
+                    eprintln!("Knowledge Outbox claim failed: {error}");
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                }
+            }
+        }
+    });
 }
 
 fn spawn_knowledge_refresh_scheduler(state:Arc<AppState>){tokio::spawn(async move{
