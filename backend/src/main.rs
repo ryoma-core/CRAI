@@ -348,6 +348,8 @@ async fn runtime_core_chat_stream_response(
     if let Some(lease) = lease_guard.as_ref() {
         lease.ensure_admission_valid()?;
     }
+    let continuation_request_id = request_id.clone();
+    let continuation_class = class.clone();
     let request = runtime_generation_request_from_payload(payload, request_id)?;
     let ticket = core
         .submit(model_id.to_owned(), request, class)
@@ -416,8 +418,8 @@ async fn runtime_core_chat_stream_response(
                         worker_core.clone(),
                         &next_payload,
                         &continuation_model_id,
-                        format!("{}-continuation-{rounds}", next_payload.get("request_id").and_then(Value::as_str).unwrap_or("chat")),
-                        RuntimeRequestClass::InteractiveChat,
+                        format!("{continuation_request_id}-continuation-{rounds}"),
+                        continuation_class.clone(),
                     ).await {
                         Ok((body, _stats)) => {
                             let content = body.pointer("/choices/0/message/content").and_then(Value::as_str).unwrap_or_default();
