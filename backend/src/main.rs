@@ -15146,7 +15146,7 @@ mod runtime_core_chat_adapter_tests {
     #[tokio::test]
     async fn runtime_sse_sink_emits_valid_sse_frames() {
         let (sender, mut receiver) = tokio::sync::mpsc::channel(2);
-        let mut sink = RuntimeChannelTokenSink { sender };
+        let mut sink = RuntimeChannelTokenSink { sender, accumulated_content: String::new(), finish_reason: None };
         sink.push(RuntimeGenerationEvent::OpenAiChunk(
             r#"{"choices":[{"index":0,"delta":{"content":"hello"}}]}"#.to_owned(),
         ))
