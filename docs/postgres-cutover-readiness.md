@@ -144,3 +144,13 @@ Cross-database atomicity is not claimed. An outbox event must be committed in
 the same database transaction as its owning aggregate; consumers must use the
 unique idempotency key and delivery receipt to make retries safe. Existing
 SQLite writes are not automatically dual-written by this migration.
+
+
+## Outbox retry and dead-letter lifecycle
+
+The PostgreSQL outbox repository now exposes explicit negative acknowledgement,
+retry-budget exhaustion, and operator-reviewed dead-letter requeue operations.
+Retries use bounded exponential backoff; exhausted events are not silently
+dropped and require an explicit requeue action. These primitives are not yet
+wired to every existing SQLite writer or projection consumer. No existing
+domain is considered migrated merely because these operations are available.

@@ -272,6 +272,78 @@ pub async fn pg_ack_domain_outbox(
     Ok(true)
 }
 
+/// Release a failed delivery with bounded exponential backoff. The final
+/// failed attempt is moved to the dead-letter state and cannot be reclaimed.
+pub async fn pg_nack_domain_outbox(
+    pool: &PgPool,
+    event_id: &str,
+    worker: &str,
+    error: &str,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE runtime.domain_outbox
+         SET last_error=left($3,4000),
+             dead_lettered_at=CASE WHEN attempt_count >= max_attempts THEN now() ELSE NULL END,
+             available_at=CASE WHEN attempt_count >= max_attempts THEN available_at
+                 ELSE now() + make_interval(secs => LEAST(3600, (5 * power(2, LEAST(attempt_count,9)))::INT)) END,
+             lease_owner=NULL,lease_expires_at=NULL
+         WHERE event_id=$1 AND lease_owner=$2 AND processed_at IS NULL AND dead_lettered_at IS NULL"
+    ).bind(event_id).bind(worker).bind(error).execute(pool).await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Move expired events that exhausted their retry budget into dead-letter state.
+/// This is safe to call periodically and is idempotent.
+pub async fn pg_dead_letter_exhausted_domain_outbox(
+    pool: &PgPool,
+    limit: i64,
+) -> Result<u64, sqlx::Error> {
+    let result = sqlx::query(
+        "WITH exhausted AS (
+            SELECT event_id FROM runtime.domain_outbox
+            WHERE processed_at IS NULL AND dead_lettered_at IS NULL
+              AND attempt_count >= max_attempts
+              AND (lease_expires_at IS NULL OR lease_expires_at <= now())
+            ORDER BY occurred_at,event_id
+            FOR UPDATE SKIP LOCKED LIMIT $1
+         )
+         UPDATE runtime.domain_outbox AS event
+         SET dead_lettered_at=now(),lease_owner=NULL,lease_expires_at=NULL,
+             last_error=COALESCE(last_error,'retry budget exhausted')
+         FROM exhausted WHERE event.event_id=exhausted.event_id"
+    ).bind(limit.clamp(1,1000) as i32).execute(pool).await?;
+    Ok(result.rows_affected())
+}
+
+/// Explicitly requeue a dead-letter event after operator review. The audit
+/// reason is mandatory and recorded before the event becomes claimable again.
+pub async fn pg_requeue_domain_outbox(
+    pool: &PgPool,
+    event_id: &str,
+    actor: &str,
+    reason: &str,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = pool.begin().await?;
+    let row = sqlx::query(
+        "SELECT domain FROM runtime.domain_outbox WHERE event_id=$1 AND dead_lettered_at IS NOT NULL FOR UPDATE"
+    ).bind(event_id).fetch_optional(&mut *tx).await?;
+    let Some(row) = row else { return Ok(false); };
+    use sqlx::Row;
+    let domain: String = row.try_get("domain")?;
+    sqlx::query(
+        "INSERT INTO runtime.domain_cutover_audit(domain,action,actor,reason)
+         VALUES($1,'rollback',$2,$3)"
+    ).bind(&domain).bind(actor).bind(format!("outbox requeue {event_id}: {reason}"))
+     .execute(&mut *tx).await?;
+    sqlx::query(
+        "UPDATE runtime.domain_outbox SET dead_lettered_at=NULL,attempt_count=0,
+         available_at=now(),lease_owner=NULL,lease_expires_at=NULL,last_error=NULL
+         WHERE event_id=$1"
+    ).bind(event_id).execute(&mut *tx).await?;
+    tx.commit().await?;
+    Ok(true)
+}
+
 /// Explicit fail-closed gate. A domain cannot be switched until a verified
 /// digest is present and the cutover approval was recorded by an operator.
 pub async fn pg_assert_domain_cutover_ready(pool: &PgPool, domain: &str) -> Result<(), String> {
