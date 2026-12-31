@@ -9579,7 +9579,7 @@ async fn run_additional_action_cycles(
             stopped_early = true;
             break;
         }
-        if agent_run_cancel_requested(&state.agent_db, &project_id, &run_id).await? {
+        if agent_run_cancel_requested_selected(&state.agent_db, state.postgres.clone(), &project_id, &run_id).await? {
             stopped_early = true;
             break;
         }
@@ -9803,7 +9803,7 @@ async fn run_additional_action_cycles(
     // Re-run QA perspectives sequentially after Developer follow-up actions.
     // The first consultation reviews the pre-change state; this gate reviews the
     // resulting state and never emits additional write actions.
-    if !agent_run_cancel_requested(&state.agent_db, &project_id, &run_id).await? {
+    if !agent_run_cancel_requested_selected(&state.agent_db, state.postgres.clone(), &project_id, &run_id).await? {
         let independent_final_review =
             independent_specialist_consultation_enabled(&request_payload, &state.runtime_url);
         let reviewer_result = run_tool_followup(ToolFollowupRequest {
@@ -12864,7 +12864,7 @@ pub async fn process_chat_response(
             {
                 checkpoint_failed = true;
                 cancellation_requested |=
-                    agent_run_cancel_requested(&state.agent_db, &project_id, &run_id)
+                    agent_run_cancel_requested_selected(&state.agent_db, state.postgres.clone(), &project_id, &run_id)
                         .await
                         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
                 results
@@ -12880,7 +12880,7 @@ pub async fn process_chat_response(
     };
     let mut deferred_actions = false;
     let mut action_rounds = if actions.is_empty() { 0usize } else { 1usize };
-    cancellation_requested |= agent_run_cancel_requested(&state.agent_db, &project_id, &run_id)
+    cancellation_requested |= agent_run_cancel_requested_selected(&state.agent_db, state.postgres.clone(), &project_id, &run_id)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if cancellation_requested {
@@ -13194,7 +13194,7 @@ pub async fn process_chat_response(
                 == Some(true)
         })
     };
-    cancellation_requested |= agent_run_cancel_requested(&state.agent_db, &project_id, &run_id)
+    cancellation_requested |= agent_run_cancel_requested_selected(&state.agent_db, state.postgres.clone(), &project_id, &run_id)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if cancellation_requested
@@ -14392,10 +14392,18 @@ pub(crate) async fn request_agent_run_cancel_in_writer_transaction(
 
 async fn request_agent_run_cancel_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
+    postgres: Option<&crate::postgres::PostgresPools>,
     project_id: &str,
     run_id: &str,
     requested_at_unix: i64,
 ) -> Result<bool, String> {
+    let postgres_agent_writes = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    if postgres_agent_writes {
+        let pools = postgres.ok_or_else(|| "CRAI_POSTGRES_AGENT_WRITES is enabled but PostgreSQL pools are unavailable".to_owned())?;
+        let (requested,_,_)=crate::postgres::pg_request_agent_run_cancel(&pools.agent,project_id,run_id,requested_at_unix).await?;
+        return Ok(requested);
+    }
     let command = RequestAgentRunCancelCommand {
         project_id: project_id.to_owned(),
         run_id: run_id.to_owned(),
@@ -14465,8 +14473,9 @@ fn request_agent_run_cancel(
     }
 }
 
-fn agent_run_cancel_requested(
+fn agent_run_cancel_requested_selected(
     pool: &sqlx::SqlitePool,
+    postgres: Option<crate::postgres::PostgresPools>,
     project_id: &str,
     run_id: &str,
 ) -> impl std::future::Future<Output = Result<bool, String>> + Send + 'static {
@@ -14476,6 +14485,12 @@ fn agent_run_cancel_requested(
     let project_id = project_id.to_owned();
     let run_id = run_id.to_owned();
     async move {
+        let postgres_agent_writes = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
+            .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+        if postgres_agent_writes {
+            let pools = postgres.ok_or_else(|| "CRAI_POSTGRES_AGENT_WRITES is enabled but PostgreSQL pools are unavailable".to_owned())?;
+            return crate::postgres::pg_agent_run_cancel_requested(&pools.agent,&project_id,&run_id).await;
+        }
         let mut connection = pool.acquire().await.map_err(|error| error.to_string())?;
         let requested: Option<Option<i64>> = sqlx::query_scalar::<_, Option<i64>>(
             "SELECT cancel_requested_at_unix FROM agent_runs WHERE id=? AND project_id=?",
@@ -14489,6 +14504,14 @@ fn agent_run_cancel_requested(
             .ok_or_else(|| "Agent Run disappeared while checking cancellation".to_string())?;
         Ok(requested.is_some())
     }
+}
+
+fn agent_run_cancel_requested(
+    pool: &sqlx::SqlitePool,
+    project_id: &str,
+    run_id: &str,
+) -> impl std::future::Future<Output = Result<bool, String>> + Send + 'static {
+    agent_run_cancel_requested_selected(pool, None, project_id, run_id)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -14658,7 +14681,7 @@ async fn execute_resumable_round(request: ExecuteResumableRoundRequest<'_>) -> R
         if completed.contains(&index) {
             continue;
         }
-        if agent_run_cancel_requested(&state.agent_db, &project_id, &run_id).await? {
+        if agent_run_cancel_requested_selected(&state.agent_db, state.postgres.clone(), &project_id, &run_id).await? {
             return Err("Agent Run cancellation requested by user".into());
         }
         require_execution_stage_budget(state.agent_db.clone(), state.postgres.as_ref(), project_id.clone(), run_id.clone())
@@ -14737,7 +14760,7 @@ pub async fn cancel_run(
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     let now = now_unix();
-    let updated = request_agent_run_cancel_queued(&state.agent_writer, &project_id, &run_id, now)
+    let updated = request_agent_run_cancel_queued(&state.agent_writer, state.postgres.as_ref(), &project_id, &run_id, now)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if updated {
@@ -15260,7 +15283,7 @@ pub(crate) async fn resume_run_impl(
     if execution_error.is_none()
         && tool_feedback.is_empty()
         && (!results.is_empty() || round1.is_some())
-        && !agent_run_cancel_requested(&state.agent_db, &project_id, &run_id)
+        && !agent_run_cancel_requested_selected(&state.agent_db, state.postgres.clone(), &project_id, &run_id)
             .await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
     {
@@ -15386,7 +15409,7 @@ pub(crate) async fn resume_run_impl(
 
     if execution_error.is_none()
         && !repair_turn_used
-        && !agent_run_cancel_requested(&state.agent_db, &project_id, &run_id)
+        && !agent_run_cancel_requested_selected(&state.agent_db, state.postgres.clone(), &project_id, &run_id)
             .await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
     {
@@ -15606,7 +15629,7 @@ pub(crate) async fn resume_run_impl(
         }
     }
     let mut cancellation_requested =
-        agent_run_cancel_requested(&state.agent_db, &project_id, &run_id)
+        agent_run_cancel_requested_selected(&state.agent_db, state.postgres.clone(), &project_id, &run_id)
             .await
             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let mut final_answer = if tool_feedback.is_empty() {
@@ -15653,7 +15676,7 @@ pub(crate) async fn resume_run_impl(
             Err(error) => execution_error = Some(error),
         }
     }
-    cancellation_requested |= agent_run_cancel_requested(&state.agent_db, &project_id, &run_id)
+    cancellation_requested |= agent_run_cancel_requested_selected(&state.agent_db, state.postgres.clone(), &project_id, &run_id)
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if cancellation_requested

@@ -1305,6 +1305,19 @@ pub async fn pg_recover_stale_agent_runs(
     Ok(recovered)
 }
 
+/// Read the durable cancellation flag from the selected PostgreSQL Agent authority.
+pub async fn pg_agent_run_cancel_requested(
+    pool: &PgPool,
+    project_id: &str,
+    run_id: &str,
+) -> Result<bool, String> {
+    let requested: Option<Option<i64>> = sqlx::query_scalar(
+        "SELECT cancel_requested_at_unix FROM agent.agent_runs WHERE id=$1 AND project_id=$2"
+    ).bind(run_id).bind(project_id).fetch_optional(pool).await.map_err(|e|e.to_string())?;
+    requested.map(|value|value.is_some())
+        .ok_or_else(||"Agent Run disappeared while checking cancellation".to_owned())
+}
+
 pub async fn pg_request_agent_run_cancel(
     pool:&PgPool,project_id:&str,run_id:&str,now_unix:i64
 )->Result<(bool,String,Option<i64>),String>{

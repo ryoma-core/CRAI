@@ -645,3 +645,8 @@ The PostgreSQL stage transition no longer synthesizes a missing execution-state 
 ## Agent execution-budget read routing
 
 Added `pg_agent_execution_stage_budget_remaining`, which calculates the effective deadline from the persisted PostgreSQL execution-state deadline and the Agent Run global duration cap. The execution-budget helpers now select this read path whenever `CRAI_POSTGRES_AGENT_WRITES=1`; action-round execution and model-follow-up budget checks pass the PostgreSQL pools through. With the flag disabled, the existing SQLite query remains in use. This closes a split-authority hazard where stage transitions/checkpoints could be written to PostgreSQL while subsequent budget enforcement still consulted stale SQLite state. Agent cancellation probes and resume checkpoint discovery remain separate read paths and are not claimed as migrated here.
+
+
+## Agent cancellation authority routing
+
+The Agent cancellation endpoint now calls `pg_request_agent_run_cancel` when `CRAI_POSTGRES_AGENT_WRITES=1`; cancellation requests update the PostgreSQL Agent Run, fence active task dispatches, and emit the cancellation outbox event in one transaction. Worker cancellation probes now read `cancel_requested_at_unix` from the same PostgreSQL authority under that flag, including model-follow-up and action-loop checks. The legacy SQLite probe remains available for SQLite mode and existing isolated test paths. This avoids a PostgreSQL-write/SQLite-cancel-read split that could otherwise allow cancelled work to continue. Finalization still needs to be routed through PostgreSQL for the lifecycle to be fully coherent.
