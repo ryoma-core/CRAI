@@ -610,3 +610,8 @@ Backend startup now rejects enabled PostgreSQL User read/write, Agent write, or 
 ## Operator-facing domain parity report
 
 Added `pg_domain_parity_report(pool, domain, source_revision)`. It returns every recorded table checksum with source/target row counts, source/target digests, and source/imported revisions, plus the required-table count and explicit missing-required-table list. `verified` is true only when at least one table is recorded, every recorded table matches the requested revision and digest/count equality, and every configured required table is present. This is a read-only diagnostic over the existing import-ledger-derived checksums; it does not claim to recalculate hashes from live SQLite and PostgreSQL table contents. The existing freeze/cutover gates remain authoritative and must only be used after a real source freeze and final import reconciliation.
+
+
+## Atomic Agent run creation from a fenced dispatch lease
+
+Added `pg_create_agent_run_with_dispatch`. It creates the Agent run and initial execution-state row, consumes the exact claimed dispatch lease (dispatch ID, project, task, parent execution, owner, lease epoch, and unexpired timestamp), extends the lease to the run deadline plus the existing recovery grace, and enqueues `agent.run.started` in one PostgreSQL transaction. A stale/reassigned lease returns a conflict and transaction rollback removes the tentative run/state rows. The outbox payload carries dispatch/task/lease identity for downstream projections. This is a repository-level atomic primitive; the existing HTTP/Worker create path is still SQLite-backed and has not yet been switched to call it. Do not enable Agent PostgreSQL write routing on the strength of this primitive alone.
