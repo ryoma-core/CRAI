@@ -119,9 +119,9 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    if migration_version < 34 {
+    if migration_version < 38 {
         return Err(format!(
-            "PostgreSQL migration version {migration_version} is below required version 34 (Agent execution spans)"
+            "PostgreSQL migration version {migration_version} is below required version 38 (domain write-freeze and TRUNCATE guard coverage)"
         )
         .into());
     }
@@ -168,6 +168,17 @@ async fn verify_postgres_foundation(
             )
             .into());
         }
+    }
+    let unguarded:i64=sqlx::query_scalar(
+        "SELECT COUNT(*)::BIGINT FROM runtime.domain_write_guard_coverage()
+         WHERE NOT row_guard OR NOT truncate_guard"
+    ).fetch_one(pool).await?;
+    if unguarded>0 {
+        let sample:Vec<(String,String)>=sqlx::query_as(
+            "SELECT schema_name,table_name FROM runtime.domain_write_guard_coverage()
+             WHERE NOT row_guard OR NOT truncate_guard ORDER BY schema_name,table_name LIMIT 20"
+        ).fetch_all(pool).await?;
+        return Err(format!("PostgreSQL domain write guard coverage is incomplete: unguarded_tables={unguarded}, sample={sample:?}").into());
     }
     let pending: i64 =
         sqlx::query_scalar("SELECT COUNT(*)::BIGINT FROM _sqlx_migrations WHERE success=false")

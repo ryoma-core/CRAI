@@ -785,3 +785,10 @@ This enforces the PostgreSQL side of the freeze and prevents application code fr
 ## Freeze barrier against in-flight PostgreSQL writes
 
 Migration `0037_freeze_waits_for_inflight_writes.sql` replaces the domain write guard's migration-state lookup with `SELECT ... FOR SHARE`. Each application DML transaction now retains a shared lock on its domain state row until commit/rollback. The operator's freeze transition updates that same row and therefore waits for already-admitted writes to finish; after the freeze commits, subsequent DML observes `frozen` and is rejected. This closes the race where a write could pass the state check before freeze and commit after the freeze operation reported success. The freeze still must be coordinated with SQLite admission and final source/target parity; this migration has not been applied to a live database.
+
+
+## TRUNCATE protection and startup guard-coverage verification
+
+Migration `0038_guard_truncate_and_verify_coverage.sql` closes a PostgreSQL write-freeze bypass: row-level INSERT/UPDATE/DELETE triggers do not execute for `TRUNCATE`. A statement-level `BEFORE TRUNCATE` trigger now checks the same domain migration state under `FOR SHARE` and rejects truncation while frozen or rolling back. The migration also exposes `runtime.domain_write_guard_coverage()` to enumerate application tables and report row-trigger and truncate-trigger coverage.
+
+Backend startup now requires migration version 38 and fails closed if any existing application table in the six domain schemas lacks either guard. This detects tables added after the guard-installation migration instead of silently running with an unprotected table. It does not automatically attach triggers to tables created after startup; a schema migration that adds a domain table must also install both guards or restart will fail on the next startup. This check is a PostgreSQL safeguard only and does not implement SQLite write admission freeze.
