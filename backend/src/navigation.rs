@@ -983,12 +983,18 @@ async fn record_trace(
 /// the writer queue or exceed its per-request statement limit.
 async fn record_trace_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
+    postgres_pool: Option<&sqlx::PgPool>,
     trace_id: &str,
     query_text: &str,
     project_id: Option<&str>,
     strategy: &Value,
     refs: &Value,
 ) -> Result<(), String> {
+    if let Some(pool)=postgres_pool {
+        return crate::postgres::pg_record_navigation_trace(
+            pool,trace_id,query_text,project_id,strategy,refs
+        ).await;
+    }
     use crate::sqlite_writer::{SqliteValue as V, WriteStatement as S};
 
     let mut statements = vec![S::new(
@@ -2185,6 +2191,9 @@ pub async fn search(
     });
     record_trace_queued(
         &state.agent_writer,
+        if std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+            state.postgres.as_ref().map(|p| &p.agent)
+        } else { None },
         &trace_id,
         query,
         request.project_id.as_deref(),
@@ -2922,6 +2931,9 @@ pub async fn search_workspace(
     });
     record_trace_queued(
         &state.agent_writer,
+        if std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+            state.postgres.as_ref().map(|p| &p.agent)
+        } else { None },
         &trace_id,
         query,
         Some(project_id),

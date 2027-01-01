@@ -119,9 +119,9 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    if migration_version < 39 {
+    if migration_version < 40 {
         return Err(format!(
-            "PostgreSQL migration version {migration_version} is below required version 39 (PostgreSQL Navigation catalog)"
+            "PostgreSQL migration version {migration_version} is below required version 40 (PostgreSQL Navigation trace persistence)"
         )
         .into());
     }
@@ -146,6 +146,8 @@ async fn verify_postgres_foundation(
         ("user_domain", "messages"),
         ("user_domain", "attachments"),
         ("agent", "navigation_source_catalog"),
+        ("agent", "navigation_traces"),
+        ("agent", "navigation_query_links"),
         ("agent", "agent_execution_spans"),
         ("agent", "agent_task_dispatches"),
         ("evidence", "query_executions"),
@@ -2135,6 +2137,58 @@ pub struct PgKnowledgeArtifact {
 /// Reconcile the Knowledge Item locator projection in PostgreSQL from the
 /// immutable active-generation manifest. Chunk bodies remain in generation
 /// files; this transaction only stores metadata and relative artifact locators.
+
+/// Persist a Navigation trace, its optional execution link, and bounded source
+/// locator projections atomically in the Agent PostgreSQL pool.
+pub async fn pg_record_navigation_trace(
+    pool: &PgPool,
+    trace_id: &str,
+    query_text: &str,
+    project_id: Option<&str>,
+    strategy: &serde_json::Value,
+    refs: &serde_json::Value,
+) -> Result<(), String> {
+    let mut tx=pool.begin().await.map_err(|error|format!("Navigation trace transaction begin failed: {error}"))?;
+    sqlx::query(
+        "INSERT INTO agent.navigation_traces
+         (id,query_text,project_id,strategy_json,result_refs_json)
+         VALUES ($1,$2,$3,$4,$5)"
+    ).bind(trace_id).bind(query_text).bind(project_id)
+     .bind(strategy).bind(refs).execute(&mut *tx).await
+     .map_err(|error|format!("Navigation trace insert failed: {error}"))?;
+    if let Some(query_execution_id)=strategy.get("query_execution_id").and_then(serde_json::Value::as_str) {
+        sqlx::query(
+            "INSERT INTO agent.navigation_query_links
+             (trace_id,query_execution_id,parent_execution_id,project_id)
+             VALUES ($1,$2,$3,$4)"
+        ).bind(trace_id).bind(query_execution_id)
+         .bind(strategy.get("parent_execution_id").and_then(serde_json::Value::as_str))
+         .bind(project_id).execute(&mut *tx).await
+         .map_err(|error|format!("Navigation execution link insert failed: {error}"))?;
+    }
+    if let Some(items)=refs.as_array() {
+        for item in items {
+            let source_kind=item.get("source_kind").and_then(serde_json::Value::as_str).unwrap_or("");
+            let source_id=item.get("source_id").and_then(serde_json::Value::as_str).unwrap_or("");
+            if source_kind.is_empty() || source_id.is_empty() { continue; }
+            sqlx::query(
+                "INSERT INTO agent.navigation_source_catalog
+                 (source_kind,namespace,native_id,project_id,display_label,metadata_json)
+                 VALUES ($1,$2,$3,$4,$5,$6)
+                 ON CONFLICT(source_kind,namespace,native_id) DO UPDATE SET
+                   project_id=EXCLUDED.project_id,display_label=EXCLUDED.display_label,
+                   metadata_json=EXCLUDED.metadata_json,updated_at=now()"
+            ).bind(source_kind)
+             .bind(item.get("namespace").and_then(serde_json::Value::as_str).unwrap_or(""))
+             .bind(source_id).bind(project_id)
+             .bind(item.get("title").and_then(serde_json::Value::as_str).unwrap_or(""))
+             .bind(item).execute(&mut *tx).await
+             .map_err(|error|format!("Navigation source projection failed: {error}"))?;
+        }
+    }
+    tx.commit().await.map_err(|error|format!("Navigation trace transaction commit failed: {error}"))
+}
+
 pub async fn pg_synchronize_knowledge_navigation_catalog(
     pool: &PgPool,
     knowledge_root: &std::path::Path,
