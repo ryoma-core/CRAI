@@ -878,3 +878,8 @@ Migration 0041 adds agent.cognitive_memory_nodes with the same hierarchy node fi
 ## Additional PostgreSQL Navigation search adapters
 
 Navigation Search now reads Agent Run rows from `agent.agent_runs` and Knowledge Item locators from `agent.navigation_source_catalog` when CRAI_POSTGRES_KNOWLEDGE_WRITES is enabled. Project ID is applied directly in the Agent Run SQL predicate. These paths no longer query the corresponding SQLite tables in PostgreSQL mode. Agent Run display titles are intentionally blank in this path because the project-name lookup still depends on the legacy project catalog; project catalog migration remains outstanding. Knowledge chunk ranking, Workspace, Asset, Project, archive search, and QueryExecution/working-memory side effects still have SQLite dependencies and are not represented as fully migrated.
+
+
+## PostgreSQL Project Navigation adapter
+
+Navigation Search and Resolve now read the Project catalog from `agent.projects` in PostgreSQL mode. The Search adapter applies the requested Project ID and text predicates in SQL; Resolve retrieves the same Project metadata from PostgreSQL. The generic SQLite contract import remains responsible for provisioning this catalog, so this does not constitute a standalone Project-domain write migration. Project CRUD writers and full Project parity/cutover are still outstanding.

@@ -1807,28 +1807,22 @@ pub async fn search(
     }
 
     if source_enabled(&request, "project") {
-        let rows = sqlx::query(
-            "SELECT id,name,description,root_path FROM projects
-             WHERE id=? AND (lower(name) LIKE ? OR lower(COALESCE(description,'')) LIKE ?)
-             ORDER BY updated_at DESC LIMIT ?",
-        )
-        .bind(request.project_id.as_deref())
-        .bind(&pattern)
-        .bind(&pattern)
-        .bind(limit as i64)
-        .fetch_all(&state.agent_db)
-        .await
-        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let rows=if postgres_navigation_enabled() {
+            let pool=&state.postgres.as_ref().ok_or_else(||error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Project catalog is unavailable"))?.agent;
+            sqlx::query("SELECT id,name,description,root_path FROM agent.projects WHERE ($1::TEXT IS NULL OR id=$1) AND (lower(name) LIKE $2 OR lower(COALESCE(description,'')) LIKE $2) ORDER BY updated_at DESC LIMIT $3")
+                .bind(request.project_id.as_deref()).bind(&pattern).bind(limit as i64)
+                .fetch_all(pool).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        } else {
+            sqlx::query("SELECT id,name,description,root_path FROM projects WHERE id=? AND (lower(name) LIKE ? OR lower(COALESCE(description,'')) LIKE ?) ORDER BY updated_at DESC LIMIT ?")
+                .bind(request.project_id.as_deref()).bind(&pattern).bind(&pattern).bind(limit as i64)
+                .fetch_all(&state.agent_db).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        };
         searched.push("project".into());
         for row in rows {
-            let id: String = row.try_get("id").unwrap_or_default();
-            let name: String = row.try_get("name").unwrap_or_default();
-            let description: Option<String> = row.try_get("description").unwrap_or(None);
-            hits.push(json!({
-                "source_kind":"project","source_id":id,"namespace":"",
-                "project_id":id,"title":name,"snippet":description.unwrap_or_default(),
-                "root_path":row.try_get::<Option<String>,_>("root_path").unwrap_or(None)
-            }));
+            let id:String=row.try_get("id").unwrap_or_default();
+            let name:String=row.try_get("name").unwrap_or_default();
+            let description:Option<String>=row.try_get("description").unwrap_or(None);
+            hits.push(json!({"source_kind":"project","source_id":id,"namespace":"","project_id":id,"title":name,"snippet":description.unwrap_or_default(),"root_path":row.try_get::<Option<String>,_>("root_path").unwrap_or(None)}));
         }
     }
 
@@ -2549,19 +2543,16 @@ pub async fn resolve(
 
     let result = match request.source_kind.as_str() {
         "project" => {
-            let row = sqlx::query(
-                "SELECT id,name,description,root_path,created_at,updated_at FROM projects WHERE id=?",
-            )
-            .bind(&request.source_id)
-            .fetch_optional(&state.agent_db)
-            .await
-            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            row.map(|row| json!({
-                "source_kind":"project","source_id":row.get::<String,_>("id"),
-                "name":row.get::<String,_>("name"),"description":row.get::<Option<String>,_>("description"),
-                "root_path":row.get::<Option<String>,_>("root_path"),
-                "created_at":row.get::<String,_>("created_at"),"updated_at":row.get::<String,_>("updated_at")
-            }))
+            if postgres_navigation_enabled() {
+                let pool=&state.postgres.as_ref().ok_or_else(||error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Project catalog is unavailable"))?.agent;
+                let row=sqlx::query("SELECT id,name,description,root_path,created_at,updated_at FROM agent.projects WHERE id=$1")
+                    .bind(&request.source_id).fetch_optional(pool).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                row.map(|r|json!({"source_kind":"project","source_id":r.get::<String,_>("id"),"name":r.get::<String,_>("name"),"description":r.get::<Option<String>,_>("description"),"root_path":r.get::<Option<String>,_>("root_path"),"created_at":r.get::<String,_>("created_at"),"updated_at":r.get::<String,_>("updated_at")}))
+            } else {
+                let row=sqlx::query("SELECT id,name,description,root_path,created_at,updated_at FROM projects WHERE id=?")
+                    .bind(&request.source_id).fetch_optional(&state.agent_db).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                row.map(|r|json!({"source_kind":"project","source_id":r.get::<String,_>("id"),"name":r.get::<String,_>("name"),"description":r.get::<Option<String>,_>("description"),"root_path":r.get::<Option<String>,_>("root_path"),"created_at":r.get::<String,_>("created_at"),"updated_at":r.get::<String,_>("updated_at")}))
+            }
         }
         "asset_project" => {
             let row = sqlx::query(
