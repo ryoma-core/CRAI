@@ -427,6 +427,10 @@ async fn run_vision_qa(
 fn err(status: StatusCode, message: impl ToString) -> (StatusCode, Json<Value>) {
     (status, Json(json!({"error": message.to_string()})))
 }
+fn postgres_asset_enabled() -> bool {
+    std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"))
+}
+
 async fn validate_target_project(
     state: &AppState,
     target_project_id: Option<String>,
@@ -435,17 +439,13 @@ async fn validate_target_project(
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty());
     if let Some(target_id) = target_project_id.as_deref() {
-        let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id=?")
-            .bind(target_id)
-            .fetch_one(&state.agent_db)
-            .await
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        if exists == 0 {
-            return Err(err(
-                StatusCode::NOT_FOUND,
-                "Linked game project was not found",
-            ));
-        }
+        let exists:i64=if postgres_asset_enabled() {
+            let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
+            sqlx::query_scalar("SELECT COUNT(*) FROM agent.projects WHERE id=$1").bind(target_id).fetch_one(pool).await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?
+        } else {
+            sqlx::query_scalar("SELECT COUNT(*) FROM projects WHERE id=?").bind(target_id).fetch_one(&state.agent_db).await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?
+        };
+        if exists==0 { return Err(err(StatusCode::NOT_FOUND,"Linked game project was not found")); }
     }
     Ok(target_project_id)
 }
@@ -513,27 +513,19 @@ pub async fn create_project(
             .await?;
     }
     let id = Uuid::new_v4().to_string();
-    state
-        .agent_writer
-        .execute(
-            "asset.create_project",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "INSERT INTO asset_projects(id,name,description,target_project_id) VALUES(?,?,?,?)",
-                vec![
-                    crate::sqlite_writer::SqliteValue::Text(id.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(name.to_owned()),
-                    p.description
-                        .map(crate::sqlite_writer::SqliteValue::Text)
-                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                    target_project_id
-                        .clone()
-                        .map(crate::sqlite_writer::SqliteValue::Text)
-                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                ],
-            )],
-        )
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if postgres_asset_enabled() {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
+        sqlx::query("INSERT INTO agent.asset_projects(id,name,description,target_project_id) VALUES($1,$2,$3,$4)")
+            .bind(&id).bind(name).bind(p.description.as_deref()).bind(target_project_id.as_deref())
+            .execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    } else {
+        state.agent_writer.execute("asset.create_project",vec![crate::sqlite_writer::WriteStatement::new(
+            "INSERT INTO asset_projects(id,name,description,target_project_id) VALUES(?,?,?,?)",
+            vec![crate::sqlite_writer::SqliteValue::Text(id.clone()),crate::sqlite_writer::SqliteValue::Text(name.to_owned()),
+                p.description.map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                target_project_id.clone().map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null)]
+        )]).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    }
     Ok(Json(
         json!({"id":id,"name":name,"target_project_id":target_project_id,"project_type":"asset","agent_status":"not_paired"}),
     ))
@@ -583,19 +575,18 @@ pub async fn update_target_project(
         crate::agent_control::require_permission(&state, project_id, "workspace.write", "project")
             .await?;
     }
-    let changed = state.agent_writer.execute(
-        "asset.update_project_target",
-        vec![crate::sqlite_writer::WriteStatement::new(
+    let changed_rows=if postgres_asset_enabled() {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
+        sqlx::query("UPDATE agent.asset_projects SET target_project_id=$1 WHERE id=$2")
+            .bind(target_project_id.as_deref()).bind(&id).execute(pool).await
+            .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?.rows_affected()
+    } else {
+        state.agent_writer.execute("asset.update_project_target",vec![crate::sqlite_writer::WriteStatement::new(
             "UPDATE asset_projects SET target_project_id=?, updated_at=CURRENT_TIMESTAMP WHERE id=?",
-            vec![
-                target_project_id.clone().map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                crate::sqlite_writer::SqliteValue::Text(id.clone()),
-            ],
-        )],
-    ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if changed.rows_affected == 0 {
-        return Err(err(StatusCode::NOT_FOUND, "Asset Project was not found"));
-    }
+            vec![target_project_id.clone().map(crate::sqlite_writer::SqliteValue::Text).unwrap_or(crate::sqlite_writer::SqliteValue::Null),crate::sqlite_writer::SqliteValue::Text(id.clone())]
+        )]).await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?.rows_affected
+    };
+    if changed_rows==0 { return Err(err(StatusCode::NOT_FOUND,"Asset Project was not found")); }
     Ok(Json(json!({
         "asset_project_id": id,
         "target_project_id": target_project_id,
