@@ -2847,6 +2847,85 @@ async fn search_knowledge_sources(
         Json(json!({"error":"No search provider is configured","details":"Set CRAI_SEARCH_ENDPOINT to a SearXNG /search endpoint"})),
     ))?;
     let request_id = request.request_id;
+    let postgres_knowledge = std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|value| {
+        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    });
+    if postgres_knowledge {
+        let pool=&state.postgres.as_ref().ok_or_else(||(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+        ))?.knowledge;
+        if let Some(id)=request_id.as_deref() {
+            let changed=crate::postgres::pg_transition_knowledge_research_request(
+                pool,id,"pending","searching",None,unix_timestamp()?
+            ).await.map_err(|error|(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"Research request status could not be updated","details":error}))
+            ))?;
+            if !changed {
+                return Err((StatusCode::CONFLICT,Json(json!({
+                    "error":"Research request is not pending or was already claimed",
+                    "request_id":id
+                }))));
+            }
+        }
+        let provider=knowledge_search::SearxngProvider::new(endpoint);
+        return match knowledge_search::KnowledgeSearchProvider::search(&provider,&query,request.limit).await {
+            Ok(candidates)=>{
+                let now=unix_timestamp()?;
+                let mut persisted=Vec::with_capacity(candidates.len());
+                for mut candidate in candidates {
+                    crate::postgres::pg_upsert_knowledge_research_candidate(
+                        pool,&candidate.candidate_id,request_id.as_deref(),
+                        &candidate.title,&candidate.url,&candidate.domain,
+                        Some(&candidate.snippet),candidate.engine.as_deref(),
+                        candidate.published_at.as_deref(),candidate.relevance_score,
+                        "discovered",now
+                    ).await.map_err(|error|(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error":"Search candidate could not be persisted","details":error}))
+                    ))?;
+                    if let Some(id)=request_id.as_deref() {
+                        candidate.candidate_id=sqlx::query_scalar(
+                            "SELECT id FROM knowledge.research_candidates
+                             WHERE research_request_id=$1 AND canonical_url=$2"
+                        ).bind(id).bind(&candidate.url).fetch_one(pool).await.map_err(|error|(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({"error":"Persisted candidate ID could not be loaded","details":error.to_string()}))
+                        ))?;
+                    }
+                    persisted.push(candidate);
+                }
+                if let Some(id)=request_id.as_deref() {
+                    let changed=crate::postgres::pg_transition_knowledge_research_request(
+                        pool,id,"searching","completed",None,unix_timestamp()?
+                    ).await.map_err(|error|(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error":"Research request completion could not be saved","details":error}))
+                    ))?;
+                    if !changed {
+                        return Err((StatusCode::CONFLICT,Json(json!({"error":"Research request state changed while persisting candidates","request_id":id}))));
+                    }
+                }
+                Ok(Json(json!({
+                    "query":query,
+                    "provider":knowledge_search::KnowledgeSearchProvider::provider_name(&provider),
+                    "candidates":persisted,
+                    "storage":"postgresql"
+                })))
+            }
+            Err(error)=>{
+                if let Some(id)=request_id.as_deref() {
+                    let _=crate::postgres::pg_transition_knowledge_research_request(
+                        pool,id,"searching","failed",Some(&error),unix_timestamp()?
+                    ).await;
+                }
+                Err((StatusCode::BAD_GATEWAY,Json(json!({
+                    "error":"Knowledge source search failed","details":error
+                }))))
+            }
+        };
+    }
     if let Some(id) = request_id.as_deref() {
         state.agent_writer.execute("knowledge.mark_research_searching", vec![
             sqlite_writer::WriteStatement::new(

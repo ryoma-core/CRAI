@@ -843,3 +843,8 @@ The startup routing-flag validation now includes `CRAI_POSTGRES_EVIDENCE_WRITES`
 ## Agent Run Detail PostgreSQL schema mismatch corrected
 
 The PostgreSQL `get_run` endpoint no longer selects the legacy `agent_runs.repair_attempted` column, which is not part of the PostgreSQL Agent schema. It derives the response boolean from the already-selected `agent_run_repair_attempts` count (`repair_attempt_count > 0`). This prevents the PostgreSQL detail route from failing with an undefined-column error and keeps the response contract consistent with the durable repair-attempt ledger.
+
+
+## Knowledge web research API PostgreSQL persistence
+
+`search_knowledge_sources` now uses the PostgreSQL Knowledge pool when `CRAI_POSTGRES_KNOWLEDGE_WRITES` is enabled. Research-request transitions (`pending` to `searching`, then `completed` or `failed`) use the fenced PostgreSQL repository method, and discovered candidates are persisted through `pg_upsert_knowledge_research_candidate`. Candidate IDs are re-read by `(research_request_id, canonical_url)` from PostgreSQL. The PostgreSQL path fails closed when storage is unavailable and does not invoke the SQLite writer. The legacy SQLite path remains for staged migration mode until all deployments and data have been cut over.
