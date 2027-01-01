@@ -2775,30 +2775,49 @@ async fn knowledge_ready(
     }
 }
 
-async fn knowledge_index_status(State(state): State<Arc<AppState>>) -> Json<Value> {
+async fn knowledge_index_status(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let status = state.knowledge_status.read().await.clone();
-    let indexed_items: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM navigation_source_catalog WHERE source_kind='knowledge_item'",
-    )
-    .fetch_one(&state.agent_db)
-    .await
-    .unwrap_or(0);
-    let indexed_chunks: i64 = sqlx::query_scalar(
-        "SELECT COALESCE(SUM(CAST(json_extract(metadata_json,'$.chunk_count') AS INTEGER)),0)
-         FROM navigation_source_catalog WHERE source_kind='knowledge_item'",
-    )
-    .fetch_one(&state.agent_db)
-    .await
-    .unwrap_or(0);
-    Json(json!({
+    let postgres_knowledge = std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|value| {
+        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    });
+    let (indexed_items,indexed_chunks,retrieval_mode)=if postgres_knowledge {
+        let pool=&state.postgres.as_ref().ok_or_else(||(
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error":"PostgreSQL Knowledge catalog is required but unavailable"}))
+        ))?.agent;
+        let (items,chunks)=crate::postgres::pg_knowledge_navigation_index_status(pool)
+            .await.map_err(|error|(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"PostgreSQL Knowledge Navigation status lookup failed","details":error.to_string()}))
+            ))?;
+        (items,chunks,"postgresql_item_navigation_on_demand")
+    }else{
+        let items:i64=sqlx::query_scalar(
+            "SELECT COUNT(*) FROM navigation_source_catalog WHERE source_kind='knowledge_item'"
+        ).fetch_one(&state.agent_db).await.map_err(|error|(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"SQLite Knowledge Navigation status lookup failed","details":error.to_string()}))
+        ))?;
+        let chunks:i64=sqlx::query_scalar(
+            "SELECT COALESCE(SUM(CAST(json_extract(metadata_json,'$.chunk_count') AS INTEGER)),0)
+             FROM navigation_source_catalog WHERE source_kind='knowledge_item'"
+        ).fetch_one(&state.agent_db).await.map_err(|error|(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"SQLite Knowledge Navigation chunk status lookup failed","details":error.to_string()}))
+        ))?;
+        (items,chunks,"sqlite_item_navigation_on_demand")
+    };
+    Ok(Json(json!({
         "status":status,
         "indexed_items":indexed_items,
         "indexed_chunks":indexed_chunks,
         "searchable_chunks":indexed_chunks,
-        "retrieval_mode":"sqlite_item_navigation_on_demand",
+        "retrieval_mode":retrieval_mode,
         "vector_index_state":"not_loaded_by_navigation_runtime",
         "vector_documents":0
-    }))
+    })))
 }
 
 // On-demand Knowledge Acquisition

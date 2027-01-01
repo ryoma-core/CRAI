@@ -119,9 +119,9 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    if migration_version < 38 {
+    if migration_version < 39 {
         return Err(format!(
-            "PostgreSQL migration version {migration_version} is below required version 38 (domain write-freeze and TRUNCATE guard coverage)"
+            "PostgreSQL migration version {migration_version} is below required version 39 (PostgreSQL Navigation catalog)"
         )
         .into());
     }
@@ -145,6 +145,7 @@ async fn verify_postgres_foundation(
         ("user_domain", "conversations"),
         ("user_domain", "messages"),
         ("user_domain", "attachments"),
+        ("agent", "navigation_source_catalog"),
         ("agent", "agent_execution_spans"),
         ("agent", "agent_task_dispatches"),
         ("evidence", "query_executions"),
@@ -2126,6 +2127,31 @@ pub struct PgKnowledgeArtifact {
     pub content_sha256: String,
     pub created_at_unix: i64,
 }
+
+/// Return Navigation's Knowledge item and chunk counts from the PostgreSQL
+/// catalog. The catalog stores locators/metadata only; source payloads remain
+/// in their owning Knowledge tables and immutable generation files.
+pub async fn pg_knowledge_navigation_index_status(
+    pool: &PgPool,
+) -> Result<(i64, i64), sqlx::Error> {
+    let row = sqlx::query(
+        "SELECT COUNT(*)::BIGINT AS indexed_items,
+                COALESCE(SUM(
+                    CASE
+                      WHEN COALESCE(metadata_json->>'chunk_count','') ~ '^[0-9]+$'
+                      THEN (metadata_json->>'chunk_count')::BIGINT
+                      ELSE 0
+                    END
+                ),0)::BIGINT AS indexed_chunks
+         FROM agent.navigation_source_catalog
+         WHERE source_kind='knowledge_item'"
+    ).fetch_one(pool).await?;
+    Ok((
+        sqlx::Row::get(&row,"indexed_items"),
+        sqlx::Row::get(&row,"indexed_chunks"),
+    ))
+}
+
 pub async fn pg_create_knowledge_research_request(
     pool: &PgPool,
     id: &str,

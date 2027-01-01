@@ -848,3 +848,8 @@ The PostgreSQL `get_run` endpoint no longer selects the legacy `agent_runs.repai
 ## Knowledge web research API PostgreSQL persistence
 
 `search_knowledge_sources` now uses the PostgreSQL Knowledge pool when `CRAI_POSTGRES_KNOWLEDGE_WRITES` is enabled. Research-request transitions (`pending` to `searching`, then `completed` or `failed`) use the fenced PostgreSQL repository method, and discovered candidates are persisted through `pg_upsert_knowledge_research_candidate`. Candidate IDs are re-read by `(research_request_id, canonical_url)` from PostgreSQL. The PostgreSQL path fails closed when storage is unavailable and does not invoke the SQLite writer. The legacy SQLite path remains for staged migration mode until all deployments and data have been cut over.
+
+
+## PostgreSQL Navigation catalog foundation and status API
+
+Migration 0039 adds agent.navigation_source_catalog, a rebuildable locator/metadata projection with JSONB metadata and project/source-kind indexes. PostgreSQL startup now requires migration version 39 and verifies the table exists. The Knowledge index status API reads item and chunk counts from this PostgreSQL catalog whenever CRAI_POSTGRES_KNOWLEDGE_WRITES is enabled; missing PostgreSQL storage or query errors are returned rather than hidden as zero counts. The SQLite status query remains only in staged legacy mode. This migration does not yet move the full Navigation catalog synchronization writer or all Navigation search/resolve APIs; those remain explicit conversion work.
