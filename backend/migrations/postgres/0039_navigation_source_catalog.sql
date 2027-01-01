@@ -14,3 +14,15 @@ CREATE INDEX IF NOT EXISTS idx_pg_navigation_catalog_project
     ON agent.navigation_source_catalog(project_id,source_kind,updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_pg_navigation_catalog_kind
     ON agent.navigation_source_catalog(source_kind,updated_at DESC);
+
+-- Migration 0039 runs after the original guard-install migrations, so attach
+-- both write guards explicitly to this newly created domain table.
+DROP TRIGGER IF EXISTS crai_domain_write_state_guard ON agent.navigation_source_catalog;
+CREATE TRIGGER crai_domain_write_state_guard
+    BEFORE INSERT OR UPDATE OR DELETE ON agent.navigation_source_catalog
+    FOR EACH ROW EXECUTE FUNCTION runtime.enforce_domain_write_state();
+
+DROP TRIGGER IF EXISTS crai_domain_truncate_guard ON agent.navigation_source_catalog;
+CREATE TRIGGER crai_domain_truncate_guard
+    BEFORE TRUNCATE ON agent.navigation_source_catalog
+    FOR EACH STATEMENT EXECUTE FUNCTION runtime.enforce_domain_truncate_state();
