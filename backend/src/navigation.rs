@@ -2478,6 +2478,106 @@ pub async fn resolve(
             "project-scoped source resolution requires project_id",
         ));
     }
+    let postgres_navigation = std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|value| {
+        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    });
+    if postgres_navigation {
+        let pools=state.postgres.as_ref().ok_or_else(||error(
+            StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Navigation storage is unavailable"
+        ))?;
+        let resolved=match request.source_kind.as_str() {
+            "conversation" => {
+                let row=sqlx::query(
+                    "SELECT m.id,m.conversation_id,m.role,m.content,
+                            to_char(m.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
+                            c.project_id,c.title
+                     FROM user_domain.messages m
+                     JOIN user_domain.conversations c ON c.id=m.conversation_id
+                     WHERE m.id=$1 AND ($2::TEXT IS NULL OR c.project_id=$2)"
+                ).bind(&request.source_id).bind(request.project_id.as_deref())
+                 .fetch_optional(&pools.user).await
+                 .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                row.map(|r|json!({
+                    "source_kind":"conversation","source_id":r.get::<String,_>("id"),
+                    "conversation_id":r.get::<String,_>("conversation_id"),
+                    "project_id":r.get::<Option<String>,_>("project_id"),
+                    "title":r.get::<String,_>("title"),"role":r.get::<String,_>("role"),
+                    "content":r.get::<String,_>("content"),"created_at":r.get::<String,_>("created_at")
+                }))
+            }
+            "agent_run" => {
+                let row=sqlx::query(
+                    "SELECT id,project_id,status,request_text,final_answer,actions_json,result_json
+                     FROM agent.agent_runs
+                     WHERE id=$1 AND ($2::TEXT IS NULL OR project_id=$2)"
+                ).bind(&request.source_id).bind(request.project_id.as_deref())
+                 .fetch_optional(&pools.agent).await
+                 .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                row.map(|r|json!({
+                    "source_kind":"agent_run","source_id":r.get::<String,_>("id"),
+                    "project_id":r.get::<String,_>("project_id"),"status":r.get::<String,_>("status"),
+                    "request_text":r.get::<String,_>("request_text"),"final_answer":r.get::<String,_>("final_answer"),
+                    "actions":r.get::<Value,_>("actions_json"),"result":r.get::<Value,_>("result_json")
+                }))
+            }
+            "knowledge_item" => {
+                let generation_id=request.namespace.as_deref().or(request.generation_id.as_deref())
+                    .ok_or_else(||error(StatusCode::BAD_REQUEST,"knowledge_item resolution requires namespace=generation_id"))?;
+                let row=sqlx::query(
+                    "SELECT metadata_json FROM agent.navigation_source_catalog
+                     WHERE source_kind='knowledge_item' AND native_id=$1 AND namespace=$2"
+                ).bind(&request.source_id).bind(generation_id)
+                 .fetch_optional(&pools.agent).await
+                 .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                let Some(row)=row else { return Err(error(StatusCode::NOT_FOUND,"Knowledge Item is not in the PostgreSQL Navigation catalog")); };
+                let metadata:Value=row.get("metadata_json");
+                let manifest_path=state.knowledge_root.join("Generations").join(generation_id).join("manifest.json");
+                let manifest:Value=serde_json::from_slice(&fs::read(&manifest_path)
+                    .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?)
+                    .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                let document=manifest.get("documents").and_then(|v|v.get(&request.source_id))
+                    .ok_or_else(||error(StatusCode::NOT_FOUND,"Knowledge Item is absent from the active generation manifest"))?;
+                let expected=format!("documents/{}.jsonl",request.source_id);
+                if metadata.get("artifact").and_then(Value::as_str)!=Some(expected.as_str()) {
+                    return Err(error(StatusCode::CONFLICT,"Knowledge Item artifact locator mismatch"));
+                }
+                Some(json!({"source_kind":"knowledge_item","source_id":request.source_id,
+                    "namespace":generation_id,"generation_id":generation_id,"document":document}))
+            }
+            "knowledge_chunk" => {
+                let (Some(document_id),Some(generation_id))=(request.namespace.as_deref(),request.generation_id.as_deref())
+                else { return Err(error(StatusCode::BAD_REQUEST,"knowledge_chunk resolution requires namespace=document_id and generation_id")); };
+                let Some((resolved_document_id,chunk_index))=parse_knowledge_chunk_reference(&request.source_id)
+                else { return Err(error(StatusCode::BAD_REQUEST,"invalid Knowledge Chunk ID")); };
+                if resolved_document_id!=document_id {
+                    return Err(error(StatusCode::CONFLICT,"Knowledge Chunk ID does not belong to the requested Item"));
+                }
+                let row=sqlx::query(
+                    "SELECT metadata_json FROM agent.navigation_source_catalog
+                     WHERE source_kind='knowledge_item' AND native_id=$1 AND namespace=$2"
+                ).bind(document_id).bind(generation_id).fetch_optional(&pools.agent).await
+                 .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+                 .ok_or_else(||error(StatusCode::NOT_FOUND,"Knowledge Item is not in the PostgreSQL Navigation catalog"))?;
+                let metadata:Value=row.get("metadata_json");
+                let expected=format!("documents/{document_id}.jsonl");
+                if metadata.get("artifact").and_then(Value::as_str)!=Some(expected.as_str()) {
+                    return Err(error(StatusCode::CONFLICT,"Knowledge Item artifact locator mismatch"));
+                }
+                let chunk_count=metadata.get("chunk_count").and_then(Value::as_u64).unwrap_or(0) as usize;
+                if chunk_index>=chunk_count { return Err(error(StatusCode::NOT_FOUND,"Knowledge Chunk index is outside the Item")); }
+                load_generation_chunk_by_index(&state.knowledge_root,generation_id,document_id,chunk_index,MAX_CHUNK_LOCATOR_BYTES as usize)
+                    .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+                    .map(|chunk|json!({"source_kind":"knowledge_chunk","source_id":request.source_id,
+                        "namespace":document_id,"generation_id":generation_id,"source_path":chunk.get("source_path"),
+                        "extension":chunk.get("extension"),"chunk_index":chunk.get("chunk_index"),
+                        "content":chunk.get("content"),"chunk":chunk}))
+            }
+            _ => return Err(error(StatusCode::SERVICE_UNAVAILABLE,
+                format!("PostgreSQL Navigation resolver is not implemented for source_kind={}",request.source_kind))),
+        };
+        return resolved.map(Json).ok_or_else(||error(StatusCode::NOT_FOUND,"source reference not found in requested scope"));
+    }
+
     let result = match request.source_kind.as_str() {
         "project" => {
             let row = sqlx::query(

@@ -863,3 +863,8 @@ The Knowledge pipeline's Navigation reconciliation now selects the PostgreSQL pa
 ## PostgreSQL Navigation trace persistence
 
 Migration 0040 adds durable `agent.navigation_traces` and `agent.navigation_query_links` tables with project/execution indexes and the domain write-freeze plus TRUNCATE guards. Navigation search and workspace semantic search now persist trace, optional QueryExecution link, and source locator projections in a single Agent PostgreSQL transaction when `CRAI_POSTGRES_KNOWLEDGE_WRITES` is enabled. The legacy single-writer path remains for staged SQLite mode. Startup requires migration 40 and verifies both trace tables.
+
+
+## PostgreSQL Navigation Resolve API
+
+The Navigation Resolve API now selects PostgreSQL-backed resolution when CRAI_POSTGRES_KNOWLEDGE_WRITES is enabled. Implemented source kinds are `conversation` (user_domain.messages/conversations), `agent_run` (agent.agent_runs), `knowledge_item`, and `knowledge_chunk` (PostgreSQL Navigation catalog metadata plus the validated immutable generation artifact). Project scope is applied in SQL for conversation and Agent run records, and Knowledge locators are checked against the requested generation and expected relative artifact path. Unsupported source kinds fail closed with HTTP 503 in PostgreSQL mode instead of silently reading the legacy SQLite databases. Project, cognitive-memory, workspace, asset, and archive resolvers still need PostgreSQL domain repositories and are not considered migrated.
