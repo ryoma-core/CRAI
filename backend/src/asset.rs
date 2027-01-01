@@ -54,16 +54,19 @@ async fn require_asset_project_write(
     state: &AppState,
     asset_project_id: &str,
 ) -> Result<Option<String>, (StatusCode, Json<Value>)> {
-    let row = sqlx::query("SELECT target_project_id FROM asset_projects WHERE id=?")
-        .bind(asset_project_id)
-        .fetch_optional(&state.agent_db)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-        .ok_or_else(|| err(StatusCode::NOT_FOUND, "Asset Project was not found"))?;
-    let target_project_id: Option<String> = row.get("target_project_id");
-    if let Some(project_id) = target_project_id.as_deref() {
-        crate::agent_control::require_permission(state, project_id, "workspace.write", "project")
-            .await?;
+    let row=if postgres_asset_enabled() {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
+        sqlx::query("SELECT target_project_id FROM agent.asset_projects WHERE id=$1")
+            .bind(asset_project_id).fetch_optional(pool).await
+            .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?
+    } else {
+        sqlx::query("SELECT target_project_id FROM asset_projects WHERE id=?")
+            .bind(asset_project_id).fetch_optional(&state.agent_db).await
+            .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?
+    }.ok_or_else(||err(StatusCode::NOT_FOUND,"Asset Project was not found"))?;
+    let target_project_id:Option<String>=row.get("target_project_id");
+    if let Some(project_id)=target_project_id.as_deref() {
+        crate::agent_control::require_permission(state,project_id,"workspace.write","project").await?;
     }
     Ok(target_project_id)
 }
@@ -461,31 +464,30 @@ fn agent_token(headers: &HeaderMap) -> Result<String, (StatusCode, Json<Value>)>
 async fn authenticate_agent(
     state: &AppState,
     headers: &HeaderMap,
-) -> Result<(String, String), (StatusCode, Json<Value>)> {
-    let token = agent_token(headers)?;
-    let row = sqlx::query("SELECT id, asset_project_id FROM asset_agents WHERE token_hash = ? AND status IN ('paired','online')")
-        .bind(hash(&token)).fetch_optional(&state.agent_db).await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-        .ok_or_else(|| err(StatusCode::UNAUTHORIZED,"Agent token is not recognized or has been revoked"))?;
-    let id: String = row.get("id");
-    let project_id: String = row.get("asset_project_id");
-    let refreshed = state.agent_writer.execute(
-        "asset.authenticate_agent",
-        vec![crate::sqlite_writer::WriteStatement::new(
+) -> Result<(String,String),(StatusCode,Json<Value>)> {
+    let token=agent_token(headers)?;
+    let row=if postgres_asset_enabled() {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
+        sqlx::query("SELECT id,asset_project_id FROM agent.asset_agents WHERE token_hash=$1 AND status IN ('paired','online')")
+            .bind(hash(&token)).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    } else {
+        sqlx::query("SELECT id,asset_project_id FROM asset_agents WHERE token_hash=? AND status IN ('paired','online')")
+            .bind(hash(&token)).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    }.ok_or_else(||err(StatusCode::UNAUTHORIZED,"Agent token is not recognized or has been revoked"))?;
+    let id:String=row.get("id");
+    let project_id:String=row.get("asset_project_id");
+    let affected=if postgres_asset_enabled() {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
+        sqlx::query("UPDATE agent.asset_agents SET last_seen_unix=$1,status='online' WHERE id=$2 AND status IN ('paired','online')")
+            .bind(now()).bind(&id).execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?.rows_affected()
+    } else {
+        state.agent_writer.execute("asset.authenticate_agent",vec![crate::sqlite_writer::WriteStatement::new(
             "UPDATE asset_agents SET last_seen_unix=?,status='online' WHERE id=? AND status IN ('paired','online')",
-            vec![
-                crate::sqlite_writer::SqliteValue::Integer(now()),
-                crate::sqlite_writer::SqliteValue::Text(id.clone()),
-            ],
-        )],
-    ).await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if refreshed.rows_affected != 1 {
-        return Err(err(
-            StatusCode::UNAUTHORIZED,
-            "Agent was revoked while authentication was in progress",
-        ));
-    }
-    Ok((id, project_id))
+            vec![crate::sqlite_writer::SqliteValue::Integer(now()),crate::sqlite_writer::SqliteValue::Text(id.clone())]
+        )]).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?.rows_affected
+    };
+    if affected!=1 { return Err(err(StatusCode::UNAUTHORIZED,"Agent was revoked while authentication was in progress")); }
+    Ok((id,project_id))
 }
 
 #[derive(Deserialize)]

@@ -893,3 +893,8 @@ Migration 0042 adds agent.asset_projects with a target-project/name index and do
 ## PostgreSQL Asset Project listing adapter
 
 Migration 0043 extends the Asset Project projection with timestamps and adds Asset Agent plus game-project directory metadata tables. Asset Project List now joins these PostgreSQL tables in PostgreSQL mode and preserves the existing online/offline/revoked status calculation. Agent enrollment, pairing, heartbeat, directory writes, jobs, artifacts, and their data import/checksum are still not fully migrated; this listing adapter alone is not an Asset subsystem cutover.
+
+
+## PostgreSQL Asset Agent authentication foundation
+
+Migration 0044 adds agent.asset_pairing_codes with expiry/consumption fields, a project lookup index, and domain write-freeze/TRUNCATE guards. Asset Project authorization lookup and Agent token authentication/last-seen refresh now use PostgreSQL in PostgreSQL mode. Pairing-code issuance and Agent enrollment remain to be switched; enrollment must be migrated transactionally before PostgreSQL mode can support new Agent enrollment.
