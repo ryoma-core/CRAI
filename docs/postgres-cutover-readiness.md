@@ -883,3 +883,8 @@ Navigation Search now reads Agent Run rows from `agent.agent_runs` and Knowledge
 ## PostgreSQL Project Navigation adapter
 
 Navigation Search and Resolve now read the Project catalog from `agent.projects` in PostgreSQL mode. The Search adapter applies the requested Project ID and text predicates in SQL; Resolve retrieves the same Project metadata from PostgreSQL. The generic SQLite contract import remains responsible for provisioning this catalog, so this does not constitute a standalone Project-domain write migration. Project CRUD writers and full Project parity/cutover are still outstanding.
+
+
+## PostgreSQL Asset Project Resolve adapter
+
+Migration 0042 adds agent.asset_projects with a target-project/name index and domain write-freeze/TRUNCATE guards. Navigation Resolve now uses this PostgreSQL projection when CRAI_POSTGRES_KNOWLEDGE_WRITES is enabled, with target Project scoping applied in SQL. This is a read projection only: Asset Project CRUD, asset jobs/agents/artifacts, and the projection synchronization/import/checksum process are still outstanding; do not remove the SQLite Asset subsystem yet.

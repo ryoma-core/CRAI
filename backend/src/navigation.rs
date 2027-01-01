@@ -2555,20 +2555,16 @@ pub async fn resolve(
             }
         }
         "asset_project" => {
-            let row = sqlx::query(
-                "SELECT id,name,description,target_project_id FROM asset_projects WHERE id=? AND (? IS NULL OR target_project_id=?)",
-            )
-            .bind(&request.source_id)
-            .bind(request.project_id.as_deref())
-            .bind(request.project_id.as_deref())
-            .fetch_optional(&state.agent_db)
-            .await
-            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            row.map(|row| json!({
-                "source_kind":"asset_project","source_id":row.get::<String,_>("id"),
-                "name":row.get::<String,_>("name"),"description":row.get::<Option<String>,_>("description"),
-                "project_id":row.get::<Option<String>,_>("target_project_id")
-            }))
+            if postgres_navigation_enabled() {
+                let pool=&state.postgres.as_ref().ok_or_else(||error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Project catalog is unavailable"))?.agent;
+                let row=sqlx::query("SELECT id,name,description,target_project_id FROM agent.asset_projects WHERE id=$1 AND ($2::TEXT IS NULL OR target_project_id=$2)")
+                    .bind(&request.source_id).bind(request.project_id.as_deref()).fetch_optional(pool).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                row.map(|r|json!({"source_kind":"asset_project","source_id":r.get::<String,_>("id"),"name":r.get::<String,_>("name"),"description":r.get::<Option<String>,_>("description"),"project_id":r.get::<Option<String>,_>("target_project_id")}))
+            } else {
+                let row=sqlx::query("SELECT id,name,description,target_project_id FROM asset_projects WHERE id=? AND (? IS NULL OR target_project_id=?)")
+                    .bind(&request.source_id).bind(request.project_id.as_deref()).bind(request.project_id.as_deref()).fetch_optional(&state.agent_db).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                row.map(|r|json!({"source_kind":"asset_project","source_id":r.get::<String,_>("id"),"name":r.get::<String,_>("name"),"description":r.get::<Option<String>,_>("description"),"project_id":r.get::<Option<String>,_>("target_project_id")}))
+            }
         }
         "conversation" => {
             let row = sqlx::query(
