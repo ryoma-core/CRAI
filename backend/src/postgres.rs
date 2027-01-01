@@ -2131,6 +2131,83 @@ pub struct PgKnowledgeArtifact {
 /// Return Navigation's Knowledge item and chunk counts from the PostgreSQL
 /// catalog. The catalog stores locators/metadata only; source payloads remain
 /// in their owning Knowledge tables and immutable generation files.
+
+/// Reconcile the Knowledge Item locator projection in PostgreSQL from the
+/// immutable active-generation manifest. Chunk bodies remain in generation
+/// files; this transaction only stores metadata and relative artifact locators.
+pub async fn pg_synchronize_knowledge_navigation_catalog(
+    pool: &PgPool,
+    knowledge_root: &std::path::Path,
+) -> Result<serde_json::Value, String> {
+    let generation_id=std::fs::read_to_string(
+        knowledge_root.join("State").join("active-generation.txt")
+    ).map_err(|error|format!("Active Knowledge Generation pointer is unavailable: {error}"))?
+        .trim().to_owned();
+    if generation_id.is_empty()
+        || generation_id.contains('/')
+        || generation_id.contains('\\')
+        || generation_id=="." || generation_id==".." {
+        return Err("Active Knowledge Generation ID is invalid".into());
+    }
+    let generation_dir=knowledge_root.join("Generations").join(&generation_id);
+    let manifest_path=generation_dir.join("manifest.json");
+    let manifest:serde_json::Value=serde_json::from_slice(
+        &std::fs::read(&manifest_path).map_err(|error|format!("Knowledge manifest read failed: {error}"))?
+    ).map_err(|error|format!("Knowledge manifest parse failed: {error}"))?;
+    let documents=manifest.get("documents").and_then(serde_json::Value::as_object)
+        .ok_or("Knowledge manifest has no documents map")?;
+    let mut tx=pool.begin().await.map_err(|error|format!("Navigation catalog transaction begin failed: {error}"))?;
+    let mut items=0i64;
+    let mut chunks=0i64;
+    for (document_id,document) in documents {
+        let source_path=document.get("source_path").and_then(serde_json::Value::as_str).unwrap_or("");
+        let artifact=document.get("artifact").and_then(serde_json::Value::as_str).unwrap_or("");
+        let expected=format!("documents/{document_id}.jsonl");
+        if artifact!=expected {
+            return Err(format!("Knowledge Item artifact locator mismatch for {document_id}"));
+        }
+        if !generation_dir.join(&expected).is_file() {
+            return Err(format!("Knowledge Item artifact is missing for {document_id}"));
+        }
+        let chunk_count=document.get("chunk_count").and_then(serde_json::Value::as_i64).unwrap_or(0);
+        if chunk_count<0 { return Err(format!("Negative Knowledge chunk count for {document_id}")); }
+        let category=source_path.rsplit('/').nth(1).unwrap_or("root");
+        let metadata=serde_json::json!({
+            "document_id":document_id,"source_path":source_path,"category":category,
+            "generation_id":generation_id,"chunk_count":chunk_count,
+            "source_version":document.get("source_version"),
+            "artifact":artifact,"artifact_size_bytes":document.get("artifact_size_bytes"),
+            "size_bytes":document.get("size_bytes")
+        });
+        sqlx::query(
+            "INSERT INTO agent.navigation_source_catalog
+             (source_kind,namespace,native_id,project_id,display_label,metadata_json)
+             VALUES ('knowledge_item',$1,$2,NULL,$3,$4)
+             ON CONFLICT(source_kind,namespace,native_id) DO UPDATE SET
+               display_label=EXCLUDED.display_label,metadata_json=EXCLUDED.metadata_json,
+               updated_at=now()"
+        ).bind(&generation_id).bind(document_id).bind(source_path).bind(metadata)
+         .execute(&mut *tx).await.map_err(|error|format!("Knowledge Item PostgreSQL catalog upsert failed: {error}"))?;
+        items+=1;
+        chunks=chunks.saturating_add(chunk_count);
+    }
+    sqlx::query(
+        "DELETE FROM agent.navigation_source_catalog
+         WHERE source_kind='knowledge_item' AND namespace<>$1"
+    ).bind(&generation_id).execute(&mut *tx).await
+     .map_err(|error|format!("Stale Knowledge Item PostgreSQL catalog cleanup failed: {error}"))?;
+    sqlx::query(
+        "DELETE FROM agent.navigation_source_catalog WHERE source_kind='knowledge_chunk'"
+    ).execute(&mut *tx).await
+     .map_err(|error|format!("Legacy Knowledge Chunk PostgreSQL catalog cleanup failed: {error}"))?;
+    tx.commit().await.map_err(|error|format!("Navigation catalog transaction commit failed: {error}"))?;
+    Ok(serde_json::json!({
+        "generation_id":generation_id,"knowledge_items_indexed":items,
+        "knowledge_chunks_available":chunks,"storage":"postgresql",
+        "catalog_scope":"knowledge_item_locators_only"
+    }))
+}
+
 pub async fn pg_knowledge_navigation_index_status(
     pool: &PgPool,
 ) -> Result<(i64, i64), sqlx::Error> {

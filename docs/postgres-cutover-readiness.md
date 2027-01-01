@@ -853,3 +853,8 @@ The PostgreSQL `get_run` endpoint no longer selects the legacy `agent_runs.repai
 ## PostgreSQL Navigation catalog foundation and status API
 
 Migration 0039 adds agent.navigation_source_catalog, a rebuildable locator/metadata projection with JSONB metadata and project/source-kind indexes. PostgreSQL startup now requires migration version 39 and verifies the table exists. The Knowledge index status API reads item and chunk counts from this PostgreSQL catalog whenever CRAI_POSTGRES_KNOWLEDGE_WRITES is enabled; missing PostgreSQL storage or query errors are returned rather than hidden as zero counts. The SQLite status query remains only in staged legacy mode. This migration does not yet move the full Navigation catalog synchronization writer or all Navigation search/resolve APIs; those remain explicit conversion work.
+
+
+## PostgreSQL Knowledge Navigation synchronization
+
+The Knowledge pipeline's Navigation reconciliation now selects the PostgreSQL path when CRAI_POSTGRES_KNOWLEDGE_WRITES is enabled. The PostgreSQL repository reads the active immutable Generation manifest, validates each document's relative artifact locator and file existence, upserts Knowledge Item locator metadata in a single transaction, and removes stale generation locators. The manual Navigation sync endpoint and both pipeline activation paths (new generation and reused active generation) use this repository. This is intentionally the Knowledge Item projection only: Workspace, Project, Asset, Agent, and other Navigation source adapters and the Navigation search/resolve query engine still require separate PostgreSQL implementations before the SQLite Navigation module can be removed.
