@@ -535,13 +535,14 @@ pub async fn list_projects(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let rows=sqlx::query("SELECT p.id,p.name,p.description,p.target_project_id,p.created_at,
-        g.display_label AS game_project_directory_label,
-        a.id AS agent_id,a.name AS agent_name,CASE WHEN a.status='revoked' THEN 'revoked' WHEN a.last_seen_unix IS NULL OR a.last_seen_unix < (strftime('%s','now') - 30) THEN 'offline' ELSE a.status END AS agent_status,a.blender_version,a.last_seen_unix FROM asset_projects p
-         LEFT JOIN asset_game_project_directories g ON g.asset_project_id=p.id AND g.game_project_id=p.target_project_id
-         LEFT JOIN asset_agents a ON a.asset_project_id=p.id
-         ORDER BY p.updated_at DESC")
-        .fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let rows=if postgres_asset_enabled() {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
+        sqlx::query("SELECT p.id,p.name,p.description,p.target_project_id,p.created_at,g.display_label AS game_project_directory_label,a.id AS agent_id,a.name AS agent_name,CASE WHEN a.status='revoked' THEN 'revoked' WHEN a.last_seen_unix IS NULL OR a.last_seen_unix < (extract(epoch from now())::BIGINT - 30) THEN 'offline' ELSE a.status END AS agent_status,a.blender_version,a.last_seen_unix FROM agent.asset_projects p LEFT JOIN agent.asset_game_project_directories g ON g.asset_project_id=p.id AND g.game_project_id=p.target_project_id LEFT JOIN agent.asset_agents a ON a.asset_project_id=p.id ORDER BY p.updated_at DESC")
+            .fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    } else {
+        sqlx::query("SELECT p.id,p.name,p.description,p.target_project_id,p.created_at,g.display_label AS game_project_directory_label,a.id AS agent_id,a.name AS agent_name,CASE WHEN a.status='revoked' THEN 'revoked' WHEN a.last_seen_unix IS NULL OR a.last_seen_unix < (strftime('%s','now') - 30) THEN 'offline' ELSE a.status END AS agent_status,a.blender_version,a.last_seen_unix FROM asset_projects p LEFT JOIN asset_game_project_directories g ON g.asset_project_id=p.id AND g.game_project_id=p.target_project_id LEFT JOIN asset_agents a ON a.asset_project_id=p.id ORDER BY p.updated_at DESC")
+            .fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    };
     let items:Vec<Value>=rows.into_iter().map(|r|json!({
         "id":r.get::<String,_>("id"),"name":r.get::<String,_>("name"),
         "description":r.get::<Option<String>,_>("description"),

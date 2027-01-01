@@ -119,9 +119,9 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    if migration_version < 42 {
+    if migration_version < 43 {
         return Err(format!(
-            "PostgreSQL migration version {migration_version} is below required version 42 (PostgreSQL Asset Project Navigation projection)"
+            "PostgreSQL migration version {migration_version} is below required version 43 (PostgreSQL Asset Project listing projection)"
         )
         .into());
     }
@@ -150,6 +150,8 @@ async fn verify_postgres_foundation(
         ("agent", "navigation_query_links"),
         ("agent", "cognitive_memory_nodes"),
         ("agent", "asset_projects"),
+        ("agent", "asset_agents"),
+        ("agent", "asset_game_project_directories"),
         ("agent", "agent_execution_spans"),
         ("agent", "agent_task_dispatches"),
         ("evidence", "query_executions"),

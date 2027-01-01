@@ -888,3 +888,8 @@ Navigation Search and Resolve now read the Project catalog from `agent.projects`
 ## PostgreSQL Asset Project Resolve adapter
 
 Migration 0042 adds agent.asset_projects with a target-project/name index and domain write-freeze/TRUNCATE guards. Navigation Resolve now uses this PostgreSQL projection when CRAI_POSTGRES_KNOWLEDGE_WRITES is enabled, with target Project scoping applied in SQL. This is a read projection only: Asset Project CRUD, asset jobs/agents/artifacts, and the projection synchronization/import/checksum process are still outstanding; do not remove the SQLite Asset subsystem yet.
+
+
+## PostgreSQL Asset Project listing adapter
+
+Migration 0043 extends the Asset Project projection with timestamps and adds Asset Agent plus game-project directory metadata tables. Asset Project List now joins these PostgreSQL tables in PostgreSQL mode and preserves the existing online/offline/revoked status calculation. Agent enrollment, pairing, heartbeat, directory writes, jobs, artifacts, and their data import/checksum are still not fully migrated; this listing adapter alone is not an Asset subsystem cutover.
