@@ -1097,6 +1097,10 @@ fn execution_scope_matches(
     execution_project == requested_project && execution_parent == requested_parent
 }
 
+fn postgres_navigation_enabled() -> bool {
+    std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"))
+}
+
 fn source_enabled(request: &SearchRequest, source: &str) -> bool {
     request.sources.is_empty()
         || request
@@ -1799,28 +1803,18 @@ pub async fn search(
     }
 
     if source_enabled(&request, "cognitive_memory") {
-        let rows = sqlx::query(
-            "SELECT n.id,n.tier,n.category,n.confidence,n.content_json,n.updated_at_unix
-             FROM cognitive_memory_nodes n
-             WHERE lower(n.content_json) LIKE ?
-             ORDER BY n.confidence DESC,n.updated_at_unix DESC LIMIT ?",
-        )
-        .bind(&pattern)
-        .bind(limit as i64)
-        .fetch_all(&state.agent_db)
-        .await
-        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let rows = if postgres_navigation_enabled() {
+            let pool=&state.postgres.as_ref().ok_or_else(||error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Memory storage is unavailable"))?.agent;
+            sqlx::query("SELECT id,tier,category,confidence,content_json,updated_at_unix FROM agent.cognitive_memory_nodes WHERE lower(content_json::text) LIKE $1 ORDER BY confidence DESC,updated_at_unix DESC LIMIT $2")
+                .bind(&pattern).bind(limit as i64).fetch_all(pool).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        } else {
+            sqlx::query("SELECT n.id,n.tier,n.category,n.confidence,n.content_json,n.updated_at_unix FROM cognitive_memory_nodes n WHERE lower(n.content_json) LIKE ? ORDER BY n.confidence DESC,n.updated_at_unix DESC LIMIT ?")
+                .bind(&pattern).bind(limit as i64).fetch_all(&state.agent_db).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        };
         searched.push("cognitive_memory".into());
         for row in rows {
-            let content: String = row.try_get("content_json").unwrap_or_default();
-            hits.push(json!({
-                "source_kind":"cognitive_memory", "source_id":row.try_get::<String,_>("id").unwrap_or_default(),
-                "tier":row.try_get::<String,_>("tier").unwrap_or_default(),
-                "category":row.try_get::<String,_>("category").unwrap_or_default(),
-                "confidence":row.try_get::<f64,_>("confidence").unwrap_or(0.0),
-                "updated_at_unix":row.try_get::<i64,_>("updated_at_unix").unwrap_or_default(),
-                "snippet":content.chars().take(1200).collect::<String>()
-            }));
+            let content=if postgres_navigation_enabled() { row.try_get::<Value,_>("content_json").map(|v|v.to_string()).unwrap_or_default() } else { row.try_get::<String,_>("content_json").unwrap_or_default() };
+            hits.push(json!({"source_kind":"cognitive_memory","source_id":row.try_get::<String,_>("id").unwrap_or_default(),"tier":row.try_get::<String,_>("tier").unwrap_or_default(),"category":row.try_get::<String,_>("category").unwrap_or_default(),"confidence":row.try_get::<f64,_>("confidence").unwrap_or(0.0),"updated_at_unix":row.try_get::<i64,_>("updated_at_unix").unwrap_or_default(),"snippet":content.chars().take(1200).collect::<String>()}));
         }
     }
 
@@ -2645,13 +2639,16 @@ pub async fn resolve(
                 "result":serde_json::from_str::<Value>(&r.get::<String,_>("result_json")).unwrap_or(Value::Array(vec![]))}))
         }
         "cognitive_memory" => {
-            let row = sqlx::query("SELECT id,tier,category,confidence,content_json,updated_at_unix FROM cognitive_memory_nodes WHERE id=?")
-                .bind(&request.source_id).fetch_optional(&state.agent_db).await
-                .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-            row.map(|r| json!({"source_kind":"cognitive_memory","source_id":r.get::<String,_>("id"),
-                "tier":r.get::<String,_>("tier"),"category":r.get::<String,_>("category"),
-                "confidence":r.get::<f64,_>("confidence"),"content":serde_json::from_str::<Value>(&r.get::<String,_>("content_json")).unwrap_or(Value::Null),
-                "updated_at_unix":r.get::<i64,_>("updated_at_unix")}))
+            if postgres_navigation_enabled() {
+                let pool=&state.postgres.as_ref().ok_or_else(||error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Memory storage is unavailable"))?.agent;
+                let row=sqlx::query("SELECT id,tier,category,confidence,content_json,updated_at_unix FROM agent.cognitive_memory_nodes WHERE id=$1")
+                    .bind(&request.source_id).fetch_optional(pool).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                row.map(|r|json!({"source_kind":"cognitive_memory","source_id":r.get::<String,_>("id"),"tier":r.get::<String,_>("tier"),"category":r.get::<String,_>("category"),"confidence":r.get::<f64,_>("confidence"),"content":r.get::<Value,_>("content_json"),"updated_at_unix":r.get::<i64,_>("updated_at_unix")}))
+            } else {
+                let row=sqlx::query("SELECT id,tier,category,confidence,content_json,updated_at_unix FROM cognitive_memory_nodes WHERE id=?")
+                    .bind(&request.source_id).fetch_optional(&state.agent_db).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                row.map(|r|json!({"source_kind":"cognitive_memory","source_id":r.get::<String,_>("id"),"tier":r.get::<String,_>("tier"),"category":r.get::<String,_>("category"),"confidence":r.get::<f64,_>("confidence"),"content":serde_json::from_str::<Value>(&r.get::<String,_>("content_json")).unwrap_or(Value::Null),"updated_at_unix":r.get::<i64,_>("updated_at_unix")}))
+            }
         }
         "knowledge_item" => {
             let generation_id = request

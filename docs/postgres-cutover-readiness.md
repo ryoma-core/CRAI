@@ -868,3 +868,8 @@ Migration 0040 adds durable `agent.navigation_traces` and `agent.navigation_quer
 ## PostgreSQL Navigation Resolve API
 
 The Navigation Resolve API now selects PostgreSQL-backed resolution when CRAI_POSTGRES_KNOWLEDGE_WRITES is enabled. Implemented source kinds are `conversation` (user_domain.messages/conversations), `agent_run` (agent.agent_runs), `knowledge_item`, and `knowledge_chunk` (PostgreSQL Navigation catalog metadata plus the validated immutable generation artifact). Project scope is applied in SQL for conversation and Agent run records, and Knowledge locators are checked against the requested generation and expected relative artifact path. Unsupported source kinds fail closed with HTTP 503 in PostgreSQL mode instead of silently reading the legacy SQLite databases. Project, cognitive-memory, workspace, asset, and archive resolvers still need PostgreSQL domain repositories and are not considered migrated.
+
+
+## PostgreSQL Cognitive Memory read path
+
+Migration 0041 adds agent.cognitive_memory_nodes with the same hierarchy node fields used by the SQLite projection, supporting indexes, and write-freeze/TRUNCATE guards. Navigation Search and Resolve read Cognitive Memory nodes from PostgreSQL when CRAI_POSTGRES_KNOWLEDGE_WRITES is enabled. This is read-path migration only: Cognitive Memory consolidation and projection writers are not yet switched to PostgreSQL, so this source is not fully cut over until writer parity and data import/checksum are implemented.

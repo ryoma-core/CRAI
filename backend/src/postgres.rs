@@ -119,9 +119,9 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    if migration_version < 40 {
+    if migration_version < 41 {
         return Err(format!(
-            "PostgreSQL migration version {migration_version} is below required version 40 (PostgreSQL Navigation trace persistence)"
+            "PostgreSQL migration version {migration_version} is below required version 41 (PostgreSQL Cognitive Memory projection)"
         )
         .into());
     }
@@ -148,6 +148,7 @@ async fn verify_postgres_foundation(
         ("agent", "navigation_source_catalog"),
         ("agent", "navigation_traces"),
         ("agent", "navigation_query_links"),
+        ("agent", "cognitive_memory_nodes"),
         ("agent", "agent_execution_spans"),
         ("agent", "agent_task_dispatches"),
         ("evidence", "query_executions"),
