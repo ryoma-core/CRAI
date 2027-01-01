@@ -873,3 +873,8 @@ The Navigation Resolve API now selects PostgreSQL-backed resolution when CRAI_PO
 ## PostgreSQL Cognitive Memory read path
 
 Migration 0041 adds agent.cognitive_memory_nodes with the same hierarchy node fields used by the SQLite projection, supporting indexes, and write-freeze/TRUNCATE guards. Navigation Search and Resolve read Cognitive Memory nodes from PostgreSQL when CRAI_POSTGRES_KNOWLEDGE_WRITES is enabled. This is read-path migration only: Cognitive Memory consolidation and projection writers are not yet switched to PostgreSQL, so this source is not fully cut over until writer parity and data import/checksum are implemented.
+
+
+## Additional PostgreSQL Navigation search adapters
+
+Navigation Search now reads Agent Run rows from `agent.agent_runs` and Knowledge Item locators from `agent.navigation_source_catalog` when CRAI_POSTGRES_KNOWLEDGE_WRITES is enabled. Project ID is applied directly in the Agent Run SQL predicate. These paths no longer query the corresponding SQLite tables in PostgreSQL mode. Agent Run display titles are intentionally blank in this path because the project-name lookup still depends on the legacy project catalog; project catalog migration remains outstanding. Knowledge chunk ranking, Workspace, Asset, Project, archive search, and QueryExecution/working-memory side effects still have SQLite dependencies and are not represented as fully migrated.

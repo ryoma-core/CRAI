@@ -1771,34 +1771,22 @@ pub async fn search(
     }
 
     if request.project_id.is_some() && source_enabled(&request, "agent_run") {
-        let rows = sqlx::query(
-            "SELECT r.id,r.project_id,r.status,r.request_text,r.final_answer,r.started_at_unix,p.name AS project_name
-             FROM agent_runs r JOIN projects p ON p.id=r.project_id
-             WHERE (lower(r.request_text) LIKE ? OR lower(r.final_answer) LIKE ?)
-               AND (? IS NULL OR r.project_id=?)
-             ORDER BY r.updated_at_unix DESC LIMIT ?",
-        )
-        .bind(&pattern).bind(&pattern)
-        .bind(request.project_id.as_deref()).bind(request.project_id.as_deref())
-        .bind(limit as i64)
-        .fetch_all(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let rows=if postgres_navigation_enabled() {
+            let pool=&state.postgres.as_ref().ok_or_else(||error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent storage is unavailable"))?.agent;
+            sqlx::query("SELECT id,project_id,status,request_text,final_answer,started_at_unix FROM agent.agent_runs WHERE (lower(request_text) LIKE $1 OR lower(final_answer) LIKE $1) AND project_id=$2 ORDER BY updated_at_unix DESC LIMIT $3")
+                .bind(&pattern).bind(request.project_id.as_deref().unwrap_or_default()).bind(limit as i64)
+                .fetch_all(pool).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        } else {
+            sqlx::query("SELECT r.id,r.project_id,r.status,r.request_text,r.final_answer,r.started_at_unix FROM agent_runs r WHERE (lower(r.request_text) LIKE ? OR lower(r.final_answer) LIKE ?) AND r.project_id=? ORDER BY r.updated_at_unix DESC LIMIT ?")
+                .bind(&pattern).bind(&pattern).bind(request.project_id.as_deref().unwrap_or_default()).bind(limit as i64)
+                .fetch_all(&state.agent_db).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        };
         searched.push("agent_run".into());
         for row in rows {
-            let request_text: String = row.try_get("request_text").unwrap_or_default();
-            let answer: String = row.try_get("final_answer").unwrap_or_default();
-            let text = if request_text.to_lowercase().contains(&query.to_lowercase()) {
-                request_text
-            } else {
-                answer
-            };
-            hits.push(json!({
-                "source_kind":"agent_run", "source_id":row.try_get::<String,_>("id").unwrap_or_default(),
-                "project_id":row.try_get::<String,_>("project_id").unwrap_or_default(),
-                "title":row.try_get::<String,_>("project_name").unwrap_or_default(),
-                "status":row.try_get::<String,_>("status").unwrap_or_default(),
-                "created_at_unix":row.try_get::<i64,_>("started_at_unix").unwrap_or_default(),
-                "snippet":text.chars().take(1200).collect::<String>()
-            }));
+            let request_text:String=row.try_get("request_text").unwrap_or_default();
+            let answer:String=row.try_get("final_answer").unwrap_or_default();
+            let snippet=if request_text.to_lowercase().contains(&query.to_lowercase()){request_text}else{answer};
+            hits.push(json!({"source_kind":"agent_run","source_id":row.try_get::<String,_>("id").unwrap_or_default(),"project_id":row.try_get::<String,_>("project_id").unwrap_or_default(),"title":"","status":row.try_get::<String,_>("status").unwrap_or_default(),"created_at_unix":row.try_get::<i64,_>("started_at_unix").unwrap_or_default(),"snippet":snippet.chars().take(1200).collect::<String>()}));
         }
     }
 
@@ -1845,32 +1833,19 @@ pub async fn search(
     }
 
     if source_enabled(&request, "knowledge_item") {
-        let rows = sqlx::query(
-            "SELECT namespace,native_id,display_label,metadata_json
-             FROM navigation_source_catalog
-             WHERE source_kind='knowledge_item'
-               AND (lower(display_label) LIKE ? OR lower(json_extract(metadata_json,'$.source_path')) LIKE ?)
-             ORDER BY updated_at DESC LIMIT ?",
-        )
-        .bind(&pattern)
-        .bind(&pattern)
-        .bind(limit as i64)
-        .fetch_all(&state.agent_db)
-        .await
-        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let rows=if postgres_navigation_enabled() {
+            let pool=&state.postgres.as_ref().ok_or_else(||error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Navigation catalog is unavailable"))?.agent;
+            sqlx::query("SELECT namespace,native_id,display_label,metadata_json FROM agent.navigation_source_catalog WHERE source_kind='knowledge_item' AND (lower(display_label) LIKE $1 OR lower(metadata_json->>'source_path') LIKE $1) ORDER BY updated_at DESC LIMIT $2")
+                .bind(&pattern).bind(limit as i64).fetch_all(pool).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        } else {
+            sqlx::query("SELECT namespace,native_id,display_label,metadata_json FROM navigation_source_catalog WHERE source_kind='knowledge_item' AND (lower(display_label) LIKE ? OR lower(json_extract(metadata_json,'$.source_path')) LIKE ?) ORDER BY updated_at DESC LIMIT ?")
+                .bind(&pattern).bind(&pattern).bind(limit as i64).fetch_all(&state.agent_db).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        };
         searched.push("knowledge_item".into());
         for row in rows {
-            let metadata_raw: String = row.try_get("metadata_json").unwrap_or_default();
-            let metadata = serde_json::from_str::<Value>(&metadata_raw).unwrap_or(Value::Null);
-            hits.push(json!({
-                "source_kind":"knowledge_item",
-                "source_id":row.try_get::<String,_>("native_id").unwrap_or_default(),
-                "namespace":row.try_get::<String,_>("namespace").unwrap_or_default(),
-                "generation_id":row.try_get::<String,_>("namespace").unwrap_or_default(),
-                "title":row.try_get::<String,_>("display_label").unwrap_or_default(),
-                "source_path":metadata.get("source_path"),
-                "snippet":metadata.get("source_path")
-            }));
+            let metadata=if postgres_navigation_enabled(){row.try_get::<Value,_>("metadata_json").unwrap_or(Value::Null)}else{let raw:String=row.try_get("metadata_json").unwrap_or_default();serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null)};
+            let namespace:String=row.try_get("namespace").unwrap_or_default();
+            hits.push(json!({"source_kind":"knowledge_item","source_id":row.try_get::<String,_>("native_id").unwrap_or_default(),"namespace":namespace,"generation_id":namespace,"title":row.try_get::<String,_>("display_label").unwrap_or_default(),"source_path":metadata.get("source_path"),"snippet":metadata.get("source_path")}));
         }
     }
 
