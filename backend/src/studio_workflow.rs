@@ -2484,7 +2484,6 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                         }
                     })
                 else { continue; };
-                let recovery_lease_owner = format!("{}:{}",worker_id,"recovery");
                 // Read the exact owner assigned by the claim transaction. It is
                 // persisted in the dispatch row and paired with the new epoch.
                 let recovery_lease_owner: String = match sqlx::query_scalar(
