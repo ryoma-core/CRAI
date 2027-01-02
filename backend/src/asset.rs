@@ -3948,6 +3948,106 @@ pub async fn report_asset_job_result_postgres(
         .await
         .map_err(|e| format!("ASSET_JOB_RESULT_DB_ERROR: {e}"))?;
     }
+    let linked_project_ids: Vec<String> = sqlx::query_scalar(
+        "SELECT game_project_id FROM agent.asset_game_project_directories WHERE asset_project_id=$1
+         UNION
+         SELECT target_project_id FROM agent.asset_projects
+         WHERE id=$1 AND target_project_id IS NOT NULL",
+    )
+    .bind(&project_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| format!("ASSET_JOB_RESULT_DB_ERROR: {e}"))?;
+    let event_suffix = if cancelled { "cancelled" } else if effective_success { "succeeded" } else { "failed" };
+    let lifecycle_event = format!("asset.job.{event_suffix}");
+    let event_source = if matches!(
+        job_type.as_str(),
+        "static_prop" | "humanoid_character" | "image_to_3d" | "modular_environment"
+            | "animation_authoring" | "rig_retargeting" | "facial_animation"
+            | "texture_atlas" | "lod_generation" | "asset_pipeline_e2e"
+    ) {
+        "blender"
+    } else if matches!(job_type.as_str(), "game_e2e" | "gameplay_e2e" | "multiplayer_e2e") {
+        "game"
+    } else {
+        "asset"
+    };
+    let cross_event_type = match event_source {
+        "blender" => format!("blender.job.{event_suffix}"),
+        "game" => format!("game.e2e.{event_suffix}"),
+        _ => lifecycle_event.clone(),
+    };
+    for target_project_id in linked_project_ids {
+        let cross_event_id = format!("asset-job-cross-domain:{}:{}:{}", command.job_id, target_project_id, cross_event_type);
+        let cross_payload = json!({
+            "asset_project_id": project_id,
+            "job_id": command.job_id,
+            "job_type": job_type,
+            "status": status,
+            "output_count": command.result.output_files.len(),
+            "output_files": command.result.output_files.iter().take(16).map(|v| v.chars().take(512).collect::<String>()).collect::<Vec<_>>(),
+            "quality_passed": command.result.quality_report.as_ref().and_then(|v| v.get("passed")).and_then(Value::as_bool),
+            "glb_validation_passed": command.result.glb_validation.as_ref().and_then(|v| v.get("passed")).and_then(Value::as_bool),
+            "verification_passed": command.result.verification_report.as_ref().and_then(|v| v.get("passed")).and_then(Value::as_bool),
+            "vision_status": command.vision_report.as_ref().and_then(|v| v.get("status")).and_then(Value::as_str),
+            "error": command.result.error.as_deref().map(|v| v.chars().take(512).collect::<String>())
+        });
+        sqlx::query(
+            "INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,created_at,available_at)
+             VALUES($1,'project',$2,$3,$4::jsonb,to_timestamp($5),to_timestamp($5))
+             ON CONFLICT(event_id) DO NOTHING",
+        )
+        .bind(cross_event_id)
+        .bind(&target_project_id)
+        .bind(&cross_event_type)
+        .bind(cross_payload.to_string())
+        .bind(now())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("ASSET_JOB_RESULT_DB_ERROR: {e}"))?;
+        let control_event_id = format!("asset-job-control:{}:{}:{}", command.job_id, target_project_id, lifecycle_event);
+        sqlx::query(
+            "INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,created_at,available_at)
+             VALUES($1,'project',$2,$3,$4::jsonb,to_timestamp($5),to_timestamp($5))
+             ON CONFLICT(event_id) DO NOTHING",
+        )
+        .bind(control_event_id)
+        .bind(&target_project_id)
+        .bind(&lifecycle_event)
+        .bind(json!({
+            "asset_project_id": project_id,
+            "job_type": job_type,
+            "status": status,
+            "output_files": command.result.output_files.iter().take(16).collect::<Vec<_>>(),
+            "verification_report": command.result.verification_report,
+            "error": command.result.error.as_deref().map(|v| v.chars().take(2000).collect::<String>())
+        }).to_string())
+        .bind(now())
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("ASSET_JOB_RESULT_DB_ERROR: {e}"))?;
+        if let Some(followup) = followup_job.as_ref() {
+            let followup_type = if followup.get("status").and_then(Value::as_str) == Some("blocked_by_global_policy") {
+                "asset.job.rework_blocked"
+            } else {
+                "asset.job.rework_requested"
+            };
+            let followup_control_id = format!("asset-job-control-rework:{}:{}:{}", command.job_id, target_project_id, followup_type);
+            sqlx::query(
+                "INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,created_at,available_at)
+                 VALUES($1,'project',$2,$3,$4::jsonb,to_timestamp($5),to_timestamp($5))
+                 ON CONFLICT(event_id) DO NOTHING",
+            )
+            .bind(followup_control_id)
+            .bind(&target_project_id)
+            .bind(followup_type)
+            .bind(json!({"source_job_id":command.job_id,"followup_job":followup}).to_string())
+            .bind(now())
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| format!("ASSET_JOB_RESULT_DB_ERROR: {e}"))?;
+        }
+    }
     tx.commit().await.map_err(|e| format!("ASSET_JOB_RESULT_DB_ERROR: {e}"))?;
     Ok(json!({
         "accepted": true,
