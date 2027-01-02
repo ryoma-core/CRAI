@@ -79,3 +79,34 @@ $env:CRAI_POSTGRES_IMPORT_BATCH_SIZE = "250"
 The operation is resumable from its durable per-table batch ledger. A table is only finalized after structural, foreign-key, and import-ledger validation. The mode does not enable PostgreSQL write routing and does not modify or delete SQLite.
 
 This import mode is not a domain cutover approval. After import, configure and run the reviewed live-domain checksum/parity inventory for each domain. Do not freeze or cut over a domain until every required table has matching live source/target content digests and the rollback window has been operationally verified.
+
+## Reviewed mapped live-content parity
+
+After the reviewed import has completed, run the separate mapped parity mode. Unlike the legacy same-name comparison path, this mode reads the exact `source_table`, `target_schema`, and `target_table` registered in the current-fingerprint `runtime.migration_table_runs` records. The source and target column sets and primary-key definitions must currently match; unsupported type transformations fail closed. A successful result compares complete row payloads using a shared target-identity SHA-256 format.
+
+This is a read-only comparison of SQLite source data plus checksum metadata writes in PostgreSQL. It does not freeze writes, enable routing, or approve cutover.
+
+PowerShell example:
+
+```powershell
+$env:CRAI_POSTGRES_VERIFY_MAPPED_PARITY = "1"
+$env:CRAI_POSTGRES_PARITY_CONFIRM = "VERIFY_REVIEWED_SQLITE_POSTGRES_MAPPINGS"
+$env:CRAI_POSTGRES_PARITY_SOURCE_INSTANCE = "crai-maintenance-host"
+# Use a positive revision that is greater than the previous parity run.
+$env:CRAI_POSTGRES_PARITY_SOURCE_REVISION = "1"
+
+# Ensure all CRAI_POSTGRES_*_WRITES flags are disabled and stop all
+# CRAI processes that can write to either SQLite source database.
+& "C:\\PATH\\TO\\crai-backend.exe"
+
+$LASTEXITCODE
+Remove-Item Env:CRAI_POSTGRES_VERIFY_MAPPED_PARITY
+Remove-Item Env:CRAI_POSTGRES_PARITY_CONFIRM
+Remove-Item Env:CRAI_POSTGRES_PARITY_SOURCE_INSTANCE
+Remove-Item Env:CRAI_POSTGRES_PARITY_SOURCE_REVISION
+```
+
+Use a new, strictly increasing `CRAI_POSTGRES_PARITY_SOURCE_REVISION` for each later snapshot. Reusing or lowering a revision is rejected by the checksum recorder. Both SQLite databases are inventoried immediately before comparison; every reviewed mapping tied to the current source schema fingerprint must have a completed import run. The mode exits on an incomplete run, missing table, unsupported schema/type/primary-key mapping, or content mismatch.
+
+A matching mapped checksum is necessary but not sufficient for domain cutover. Domain required-table inventories must still be configured and checked, domain-level parity must be verified, cross-domain recovery/outbox behavior must be rehearsed, and rollback must be validated before any freeze or cutover operation.
+
