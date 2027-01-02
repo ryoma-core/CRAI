@@ -7,7 +7,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::Digest;
-use sqlx::{Connection, Row, SqliteConnection, SqlitePool};
+use sqlx::{Connection, PgPool, Row, SqliteConnection, SqlitePool};
 use std::{
     sync::Arc,
     time::{SystemTime, UNIX_EPOCH},
@@ -3282,6 +3282,104 @@ pub async fn run_completion_judge_in_transaction(
         );
     }
     Ok(judgement)
+}
+
+async fn controlled_verification_is_acceptable_postgres(
+    tx:&mut sqlx::Transaction<'_,sqlx::Postgres>,project_id:&str,run_id:&str,verification:Option<&Value>
+)->Result<bool,sqlx::Error>{
+    let Some(value)=verification else{return Ok(false)};
+    if value.get("status").and_then(Value::as_str)!=Some("succeeded")
+        || value.get("passed").and_then(Value::as_bool)!=Some(true)
+        || value.get("exit_code").and_then(Value::as_i64)!=Some(0)
+        || value.get("timed_out").and_then(Value::as_bool)!=Some(false)
+        || value.get("output_limited").and_then(Value::as_bool)!=Some(false){return Ok(false);}
+    let Some(check_id)=value.get("check_id").and_then(Value::as_str).filter(|v|!v.trim().is_empty()) else{return Ok(false)};
+    let check=sqlx::query("SELECT c.status,c.exit_code,c.timed_out,c.output_limited,c.started_at_unix FROM agent.compiler_checks c JOIN agent.agent_run_verification_checks a ON a.check_id=c.id AND a.project_id=c.project_id WHERE c.id=$1 AND c.project_id=$2 AND a.run_id=$3")
+        .bind(check_id).bind(project_id).bind(run_id).fetch_optional(&mut **tx).await?;
+    let Some(check)=check else{return Ok(false)};
+    let status:String=check.get("status");let exit_code:Option<i64>=check.get("exit_code");
+    let timed_out:bool=check.get("timed_out");let output_limited:bool=check.get("output_limited");
+    let started_at:i64=check.get("started_at_unix");
+    let latest_patch_at:Option<i64>=sqlx::query_scalar("SELECT MAX(EXTRACT(EPOCH FROM batch.updated_at)::bigint) FROM agent.project_patch_batches batch WHERE batch.project_id=$1 AND batch.task_id IN (SELECT DISTINCT task_id FROM agent.agent_task_dispatches WHERE project_id=$1 AND agent_run_id=$2) AND batch.status='applied'")
+        .bind(project_id).bind(run_id).fetch_one(&mut **tx).await?;
+    Ok(status=="succeeded"&&exit_code==Some(0)&&!timed_out&&!output_limited&&latest_patch_at.is_none_or(|patched|started_at>patched))
+}
+
+async fn run_completion_judge_postgres(pool:&PgPool,command:&CompletionJudgeCommand)->ApiResult{
+    let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let run=sqlx::query("SELECT status,result_json FROM agent.agent_runs WHERE id=$1 AND project_id=$2 FOR UPDATE")
+        .bind(&command.run_id).bind(&command.project_id).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        .ok_or_else(||err(StatusCode::NOT_FOUND,"Agent Run not found"))?;
+    let run_status:String=run.get("status");
+    if run_status=="running"{return Err(err(StatusCode::CONFLICT,"Independent completion judgement requires a stopped Agent Run"));}
+    let results:Value=run.get("result_json");
+    let task_ids:Vec<String>=sqlx::query_scalar("SELECT DISTINCT task_id FROM agent.agent_task_dispatches WHERE project_id=$1 AND agent_run_id=$2 ORDER BY task_id")
+        .bind(&command.project_id).bind(&command.run_id).fetch_all(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let links=sqlx::query("SELECT id,task_id,criterion_id,status,test_kind,test_ref,compiler_check_id FROM agent.acceptance_test_links WHERE project_id=$1 AND task_id=ANY($2::text[]) ORDER BY task_id,criterion_id,id")
+        .bind(&command.project_id).bind(&task_ids).fetch_all(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let link_evidence:Vec<Value>=links.iter().map(|r|json!({"link_id":r.get::<String,_>("id"),"task_id":r.get::<String,_>("task_id"),
+        "criterion_id":r.get::<String,_>("criterion_id"),"status":r.get::<String,_>("status"),"test_kind":r.get::<String,_>("test_kind"),
+        "test_ref":r.get::<String,_>("test_ref"),"compiler_check_id":r.get::<Option<String>,_>("compiler_check_id")})).collect();
+    let all_dispatched_tasks_mapped=!task_ids.is_empty()&&task_ids.iter().all(|task|links.iter().any(|link|link.get::<String,_>("task_id")==*task));
+    let items=results.as_array().cloned().unwrap_or_default();
+    let latest_patch_index=items.iter().enumerate().filter_map(|(index,item)|is_applied_patch_result(item).then_some(index)).next_back();
+    let review_index=items.iter().rposition(|item|item.get("type").and_then(Value::as_str)==Some("independent_post_change_review"));
+    let review=review_index.map(|index|&items[index]);
+    let latest_patch_at:Option<i64>=sqlx::query_scalar("SELECT MAX(EXTRACT(EPOCH FROM updated_at)::bigint) FROM agent.project_patch_batches WHERE project_id=$1 AND task_id=ANY($2::text[]) AND status='applied'")
+        .bind(&command.project_id).bind(&task_ids).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let review_after_patch=review_index.is_some_and(|index|latest_patch_index.is_none_or(|patch_index|index>patch_index)
+        &&review.and_then(|v|v.get("reviewed_at_unix")).and_then(Value::as_i64).is_some_and(|reviewed|latest_patch_at.is_none_or(|patched|reviewed>patched)));
+    let review_ok=review_after_patch&&independent_review_is_acceptable(review);
+    let verification=items.iter().rev().find(|item|item.get("type").and_then(Value::as_str)==Some("controlled_verification"));
+    let verification_ok=controlled_verification_is_acceptable_postgres(&mut tx,&command.project_id,&command.run_id,verification).await
+        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let verification_failed=controlled_verification_reports_failure(verification);
+    let any_failed=links.iter().any(|r|r.get::<String,_>("status")=="failed")||verification_failed;
+    let all_passed=!links.is_empty()&&links.iter().all(|r|r.get::<String,_>("status")=="passed");
+    let (verdict,rationale)=if any_failed||verification.is_some_and(|v|v.get("passed").and_then(Value::as_bool)==Some(false)){
+        ("reject","At least one mapped acceptance test or executable verification failed.")
+    }else if matches!(run_status.as_str(),"completed"|"awaiting_user_verification")&&all_dispatched_tasks_mapped&&all_passed&&review_ok&&verification_ok{
+        ("approve","Every dispatched task has acceptance mappings; all mapped acceptance tests passed, executable verification passed, and an independent-runtime post-change review is evidence-consistent.")
+    }else{("defer","One or more dispatched tasks lack acceptance mappings, or required acceptance evidence, fresh executable verification, or independent-runtime review evidence is missing or incomplete.")};
+    let evidence=json!({"task_ids":task_ids,"acceptance_links":link_evidence,"acceptance_link_count":links.len(),
+        "all_dispatched_tasks_mapped":all_dispatched_tasks_mapped,
+        "unmapped_dispatched_task_ids":task_ids.iter().filter(|task|!links.iter().any(|link|link.get::<String,_>("task_id")==***task)).cloned().collect::<Vec<_>>(),
+        "all_acceptance_links_passed":all_passed,"independent_review_present":review.is_some(),"independent_review_acceptable":review_ok,
+        "independent_review_after_latest_patch":review_after_patch,"independent_review_reviewed_at_unix":review.and_then(|v|v.get("reviewed_at_unix")).cloned().unwrap_or(Value::Null),
+        "latest_applied_patch_at_unix":latest_patch_at,"independent_review_status":review.and_then(|v|v.get("status")).cloned().unwrap_or(Value::Null),
+        "controlled_verification_present":verification.is_some(),"controlled_verification_passed":verification_ok,
+        "controlled_verification_failed":verification_failed,"agent_run_status":run_status});
+    let input=json!({"run_id":command.run_id,"results":results,"evidence":evidence});
+    let input_sha256=hex::encode(sha2::Sha256::digest(input.to_string().as_bytes()));
+    let id=Uuid::new_v4().to_string();let now=now_unix();
+    sqlx::query("INSERT INTO agent.independent_completion_judgements(id,project_id,run_id,judge_identity,verdict,rationale,evidence_json,input_sha256,created_at_unix) VALUES($1,$2,$3,'crai-deterministic-evidence-judge/1',$4,$5,$6,$7,$8) ON CONFLICT(project_id,run_id,judge_identity,input_sha256) DO NOTHING")
+        .bind(&id).bind(&command.project_id).bind(&command.run_id).bind(verdict).bind(rationale).bind(&evidence).bind(&input_sha256).bind(now)
+        .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let transition=if run_status=="awaiting_user_verification"&&matches!(verdict,"approve"|"reject"){
+        let next=if verdict=="approve"{"completed"}else{"failed"};
+        let updated=sqlx::query("UPDATE agent.agent_runs SET status=$1,error_text=$2,updated_at_unix=$3,finished_at_unix=$3 WHERE id=$4 AND project_id=$5 AND status='awaiting_user_verification'")
+            .bind(next).bind(if verdict=="approve"{None}else{Some(rationale)}).bind(now).bind(&command.run_id).bind(&command.project_id)
+            .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if updated.rows_affected()!=1{return Err(err(StatusCode::CONFLICT,"Agent Run status changed during completion judgement"));}
+        let task_status=if verdict=="approve"{"completed"}else{"failed"};
+        sqlx::query("UPDATE agent.project_tasks task SET status=$1,updated_at=now() WHERE task.project_id=$2 AND task.status='implemented' AND task.id IN (SELECT DISTINCT dispatch.task_id FROM agent.agent_task_dispatches dispatch WHERE dispatch.project_id=$2 AND dispatch.agent_run_id=$3 AND dispatch.status='completed') AND NOT EXISTS(SELECT 1 FROM agent.agent_task_dispatches active WHERE active.project_id=task.project_id AND active.task_id=task.id AND active.status IN ('claimed','running'))")
+            .bind(task_status).bind(&command.project_id).bind(&command.run_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        sqlx::query("UPDATE agent.agent_run_execution_state SET current_stage=$1,stage_budget_seconds=0,stage_started_at_unix=$2,deadline_at_unix=$2,updated_at_unix=$2,revision=revision+1 WHERE project_id=$3 AND run_id=$4")
+            .bind(next).bind(now).bind(&command.project_id).bind(&command.run_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        crate::postgres_integrity::append_project_audit(&mut tx,&command.project_id,"agent_run.completion_judge_transition",Some(&command.run_id),"crai-deterministic-evidence-judge/1",
+            json!({"from":"awaiting_user_verification","to":next,"verdict":verdict}),now).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        Some(next)
+    }else{
+        crate::postgres_integrity::append_project_audit(&mut tx,&command.project_id,"agent_run.completion_judged",Some(&command.run_id),"crai-deterministic-evidence-judge/1",
+            json!({"verdict":verdict,"acceptance_link_count":links.len(),"review_acceptable":review_ok,"controlled_verification_passed":verification_ok}),now)
+            .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        None
+    };
+    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"run_id":command.run_id,"verdict":verdict,"rationale":rationale,"evidence":evidence,"input_sha256":input_sha256,
+        "judge_identity":"crai-deterministic-evidence-judge/1","independent_of_agent_model":true,"recorded":true,
+        "run_status_transition":transition,"storage":"postgresql",
+        "enforcement":"acceptance-mapped runs require approve; unmapped legacy runs retain the existing completion gate"})))
 }
 
 pub async fn run_completion_judge(
