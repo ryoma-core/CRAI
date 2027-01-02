@@ -1382,6 +1382,57 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("CRAI PostgreSQL operator import and parity verification completed. SQLite source data was not modified; domain write routing remains unchanged.");
         return Ok(());
     }
+    // Explicit full reviewed-table import. This is separate from the narrow
+    // User/Evidence/telemetry workflow and imports only tables whose ownership,
+    // dependency order, DDL approval, and migration run were reviewed beforehand.
+    let import_all_reviewed_requested = std::env::var("CRAI_POSTGRES_IMPORT_ALL_REVIEWED")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    if import_all_reviewed_requested {
+        const CONFIRMATION: &str = "IMPORT_ALL_REVIEWED_SQLITE_TABLES";
+        let confirmation = std::env::var("CRAI_POSTGRES_IMPORT_CONFIRM").unwrap_or_default();
+        if confirmation != CONFIRMATION {
+            return Err(std::io::Error::other(
+                "Full PostgreSQL import refused: set CRAI_POSTGRES_IMPORT_CONFIRM=IMPORT_ALL_REVIEWED_SQLITE_TABLES explicitly.",
+            ).into());
+        }
+        let any_postgres_writes_enabled = [
+            "CRAI_POSTGRES_USER_WRITES",
+            "CRAI_POSTGRES_AGENT_WRITES",
+            "CRAI_POSTGRES_EVIDENCE_WRITES",
+            "CRAI_POSTGRES_KNOWLEDGE_WRITES",
+        ].iter().any(|name| std::env::var(name).is_ok_and(|value| {
+            matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+        }));
+        if any_postgres_writes_enabled {
+            return Err(std::io::Error::other(
+                "Full PostgreSQL import requires an offline maintenance window with all domain write-routing flags disabled.",
+            ).into());
+        }
+        let pools = postgres_pool.as_ref().ok_or_else(|| {
+            std::io::Error::other("Full PostgreSQL import requires verified PostgreSQL domain pools")
+        })?;
+        let batch_size = std::env::var("CRAI_POSTGRES_IMPORT_BATCH_SIZE")
+            .ok().and_then(|value| value.parse::<usize>().ok()).unwrap_or(250);
+        if !(1..=1000).contains(&batch_size) {
+            return Err(std::io::Error::other("CRAI_POSTGRES_IMPORT_BATCH_SIZE must be between 1 and 1000").into());
+        }
+        println!("CRAI PostgreSQL full reviewed import started; SQLite sources remain read-only.");
+        let (user_imports, agent_imports) = postgres::import_all_reviewed_sqlite_domains(
+            pools, &databases.user, &databases.agent, batch_size,
+        ).await.map_err(|error| {
+            std::io::Error::other(format!("Full reviewed PostgreSQL import failed: {error}"))
+        })?;
+        println!("CRAI PostgreSQL full reviewed import completed: user_tables={}, agent_tables={}, batch_size={batch_size}",
+            user_imports.len(), agent_imports.len());
+        for (table, rows) in user_imports {
+            println!("CRAI PostgreSQL reviewed import [user]: table={table}, rows={rows}");
+        }
+        for (table, rows) in agent_imports {
+            println!("CRAI PostgreSQL reviewed import [agent]: table={table}, rows={rows}");
+        }
+        println!("CRAI PostgreSQL full reviewed import finished. No SQLite source data was modified and no write routing was enabled.");
+        return Ok(());
+    }
     database::spawn_pool_telemetry(databases.user.clone(), databases.agent.clone());
     if let Some(postgres_pools) = postgres_pool.as_ref() {
         println!("CRAI PostgreSQL foundation verified (repository migration 0071); SQLite remains active only for domains not yet cut over.");
