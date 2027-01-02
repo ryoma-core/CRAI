@@ -1742,9 +1742,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     workspace_manager.spawn_maintenance_worker();
 
-    let agent_pool=postgres_pool.as_ref().ok_or_else(||{
-        std::io::Error::other("PostgreSQL Agent repository is required for production startup")
-    })?.agent.clone();
+    if postgres_pool.is_none() {
+        return Err(std::io::Error::other(
+            "PostgreSQL Agent repository is required for production startup"
+        ).into());
+    }
     println!("CRAI Engineering Intelligence storage: PostgreSQL; legacy SQLite schema initialization disabled.");
     if postgres_pool.is_none() {
         } else {
