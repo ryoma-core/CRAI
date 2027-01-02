@@ -337,232 +337,45 @@ pub(crate) struct AgentExecutionSpanStart {
 }
 
 pub async fn start_agent_execution_span_queued(
-    writer:crate::sqlite_writer::SqliteWriteQueue,
+    _writer:crate::sqlite_writer::SqliteWriteQueue,
     postgres:Option<&sqlx::PgPool>,
     request:AgentExecutionSpanStart,
 )->Result<String,String>{
-    let AgentExecutionSpanStart {
-        project_id,
-        task_id,
-        dispatch_id,
-        agent_run_id,
-        span_kind,
-        agent_role,
-        lease_owner,
-        lease_epoch,
-    } = request;
-    if !bounded_text(&project_id, 128)
-        || !bounded_text(&task_id, 128)
-        || !bounded_text(&dispatch_id, 128)
-        || !bounded_text(&span_kind, 64)
-        || !bounded_text(&agent_role, 64)
-        || !bounded_text(&lease_owner, 256)
-        || lease_epoch <= 0
-    {
+    let AgentExecutionSpanStart{
+        project_id,task_id,dispatch_id,agent_run_id,span_kind,agent_role,lease_owner,lease_epoch
+    }=request;
+    if !bounded_text(&project_id,128)||!bounded_text(&task_id,128)
+        ||!bounded_text(&dispatch_id,128)||!bounded_text(&span_kind,64)
+        ||!bounded_text(&agent_role,64)||!bounded_text(&lease_owner,256)||lease_epoch<=0 {
         return Err("Invalid Agent execution span identity".into());
     }
+    let pool=postgres.ok_or_else(||"PostgreSQL Agent Execution Span repository is unavailable".to_owned())?;
     let span_id=Uuid::new_v4().to_string();
-    let now=now_unix();
-    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")){
-        let pool=postgres.ok_or_else(||"PostgreSQL Agent Execution Span repository is unavailable".to_owned())?;
-        let inserted=crate::postgres::pg_start_agent_execution_span(pool,&span_id,&project_id,&task_id,&dispatch_id,
-            agent_run_id.as_deref(),&span_kind,&agent_role,&lease_owner,lease_epoch,now_unix_ms()).await?;
-        return if inserted{Ok(span_id)}else{Err("Dispatch lease changed or expired before Agent span creation".into())};
-    }
-    writer
-        .execute(
-            "engineering.agent_span.start",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "INSERT INTO agent_execution_spans(
-                span_id,project_id,task_id,dispatch_id,agent_run_id,span_kind,agent_role,
-                lease_owner,lease_epoch,status,started_at_unix_ms
-             )
-             SELECT ?,?,?,?,?,?,?,?,?,'running',?
-             WHERE EXISTS (
-                SELECT 1 FROM agent_task_dispatches
-                WHERE id=? AND project_id=? AND task_id=?
-                  AND lease_owner=? AND lease_epoch=?
-                  AND lease_expires_at_unix>=? AND status IN ('claimed','running')
-                  AND (? IS NULL OR agent_run_id=?)
-             )",
-                vec![
-                    crate::sqlite_writer::SqliteValue::Text(span_id.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(task_id.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(dispatch_id.clone()),
-                    agent_run_id
-                        .clone()
-                        .map(crate::sqlite_writer::SqliteValue::Text)
-                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                    crate::sqlite_writer::SqliteValue::Text(span_kind),
-                    crate::sqlite_writer::SqliteValue::Text(agent_role),
-                    crate::sqlite_writer::SqliteValue::Text(lease_owner.clone()),
-                    crate::sqlite_writer::SqliteValue::Integer(lease_epoch),
-                    crate::sqlite_writer::SqliteValue::Integer(now_unix_ms()),
-                    crate::sqlite_writer::SqliteValue::Text(dispatch_id),
-                    crate::sqlite_writer::SqliteValue::Text(project_id),
-                    crate::sqlite_writer::SqliteValue::Text(task_id),
-                    crate::sqlite_writer::SqliteValue::Text(lease_owner),
-                    crate::sqlite_writer::SqliteValue::Integer(lease_epoch),
-                    crate::sqlite_writer::SqliteValue::Integer(now),
-                    agent_run_id
-                        .clone()
-                        .map(crate::sqlite_writer::SqliteValue::Text)
-                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                    agent_run_id
-                        .map(crate::sqlite_writer::SqliteValue::Text)
-                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                ],
-            )
-            .expect_rows_affected(1)],
-        )
-        .await
-        .map_err(|error| {
-            if error.contains("expected 1 affected row(s), received 0") {
-                "Dispatch lease changed or expired before Agent span creation".to_owned()
-            } else {
-                format!("Persist Agent execution span through Writer: {error}")
-            }
-        })?;
-    Ok(span_id)
+    let inserted=crate::postgres::pg_start_agent_execution_span(
+        pool,&span_id,&project_id,&task_id,&dispatch_id,agent_run_id.as_deref(),
+        &span_kind,&agent_role,&lease_owner,lease_epoch,now_unix_ms()
+    ).await?;
+    if inserted { Ok(span_id) } else { Err("Dispatch lease changed or expired before Agent span creation".into()) }
 }
 
 pub async fn finish_agent_execution_span_queued(
-    writer:crate::sqlite_writer::SqliteWriteQueue,
+    _writer:crate::sqlite_writer::SqliteWriteQueue,
     postgres:Option<&sqlx::PgPool>,
     span_id:String,
-    dispatch_id: String,
-    lease_owner: String,
-    lease_epoch: i64,
-    status: String,
-    failure_stage: Option<String>,
-) -> Result<bool, String> {
-    if !matches!(
-        status.as_str(),
-        "completed" | "failed" | "cancelled" | "interrupted"
-    ) {
+    dispatch_id:String,
+    lease_owner:String,
+    lease_epoch:i64,
+    status:String,
+    failure_stage:Option<String>,
+)->Result<bool,String>{
+    if !matches!(status.as_str(),"completed"|"failed"|"cancelled"|"interrupted") {
         return Err("Invalid Agent execution span terminal status".into());
     }
-    let now=now_unix_ms();
-    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")){
-        let pool=postgres.ok_or_else(||"PostgreSQL Agent Execution Span repository is unavailable".to_owned())?;
-        return crate::postgres::pg_finish_agent_execution_span(pool,&span_id,&dispatch_id,&lease_owner,lease_epoch,
-            &status,failure_stage.as_deref(),now).await;
-    }
-    let result = writer
-        .execute(
-            "engineering.agent_span.finish",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "UPDATE agent_execution_spans
-             SET status=?,ended_at_unix_ms=?,
-                 duration_ms=MAX(0,?-started_at_unix_ms),failure_stage=?
-             WHERE span_id=? AND dispatch_id=? AND lease_owner=? AND lease_epoch=?
-               AND status='running'
-               AND EXISTS (
-                 SELECT 1 FROM agent_task_dispatches d
-                 WHERE d.id=? AND d.lease_owner=? AND d.lease_epoch=?
-                   AND d.lease_expires_at_unix>=?
-                   AND d.status IN ('claimed','running','completed','failed','cancelled')
-               )",
-                vec![
-                    crate::sqlite_writer::SqliteValue::Text(status),
-                    crate::sqlite_writer::SqliteValue::Integer(now),
-                    crate::sqlite_writer::SqliteValue::Integer(now),
-                    failure_stage
-                        .map(|value| {
-                            crate::sqlite_writer::SqliteValue::Text(
-                                value.chars().take(128).collect::<String>(),
-                            )
-                        })
-                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                    crate::sqlite_writer::SqliteValue::Text(span_id),
-                    crate::sqlite_writer::SqliteValue::Text(dispatch_id.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(lease_owner.clone()),
-                    crate::sqlite_writer::SqliteValue::Integer(lease_epoch),
-                    crate::sqlite_writer::SqliteValue::Text(dispatch_id),
-                    crate::sqlite_writer::SqliteValue::Text(lease_owner),
-                    crate::sqlite_writer::SqliteValue::Integer(lease_epoch),
-                    crate::sqlite_writer::SqliteValue::Integer(now_unix()),
-                ],
-            )],
-        )
-        .await?;
-    Ok(result.rows_affected == 1)
-}
-
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)] // Test helper mirrors the persisted agent-span fields.
-pub async fn start_agent_execution_span(
-    pool: SqlitePool,
-    project_id: String,
-    task_id: String,
-    dispatch_id: String,
-    agent_run_id: Option<String>,
-    span_kind: String,
-    agent_role: String,
-    lease_owner: String,
-    lease_epoch: i64,
-) -> Result<String, String> {
-    let writer = crate::sqlite_writer::SqliteWriteQueue::start(pool, "agent-span-test")
-        .await
-        .map_err(|error| error.to_string())?;
-    let result = start_agent_execution_span_queued(
-        writer.clone(),
-        None,
-        AgentExecutionSpanStart {
-            project_id,
-            task_id,
-            dispatch_id,
-            agent_run_id,
-            span_kind,
-            agent_role,
-            lease_owner,
-            lease_epoch,
-        },
-    )
-    .await;
-    let shutdown = writer.shutdown().await;
-    if let Err(error) = shutdown {
-        return Err(match result {
-            Ok(_) => format!("Agent span Writer shutdown failed: {error}"),
-            Err(operation_error) => format!("{operation_error}; Writer shutdown failed: {error}"),
-        });
-    }
-    result
-}
-
-#[cfg(test)]
-pub async fn finish_agent_execution_span(
-    pool: SqlitePool,
-    span_id: String,
-    dispatch_id: String,
-    lease_owner: String,
-    lease_epoch: i64,
-    status: String,
-    failure_stage: Option<String>,
-) -> Result<bool, String> {
-    let writer = crate::sqlite_writer::SqliteWriteQueue::start(pool, "agent-span-test")
-        .await
-        .map_err(|error| error.to_string())?;
-    let result = finish_agent_execution_span_queued(
-        writer.clone(),
-        None,
-        span_id,
-        dispatch_id,
-        lease_owner,
-        lease_epoch,
-        status,
-        failure_stage,
-    )
-    .await;
-    let shutdown = writer.shutdown().await;
-    if let Err(error) = shutdown {
-        return Err(match result {
-            Ok(_) => format!("Agent span Writer shutdown failed: {error}"),
-            Err(operation_error) => format!("{operation_error}; Writer shutdown failed: {error}"),
-        });
-    }
-    result
+    let pool=postgres.ok_or_else(||"PostgreSQL Agent Execution Span repository is unavailable".to_owned())?;
+    crate::postgres::pg_finish_agent_execution_span(
+        pool,&span_id,&dispatch_id,&lease_owner,lease_epoch,&status,
+        failure_stage.as_deref(),now_unix_ms()
+    ).await
 }
 
 #[derive(Deserialize)]
