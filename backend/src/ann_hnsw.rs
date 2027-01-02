@@ -154,7 +154,7 @@ pub fn build_artifact(
         embedding_model_id: embedding_model_id.into(),
         dimensions,
         vector_count,
-        source_embedding_sha256: current_hash.clone(),
+        source_embedding_sha256: source_hash.clone(),
         build_duration_ms: started.elapsed().as_millis(),
     })
 }
