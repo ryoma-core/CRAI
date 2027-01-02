@@ -404,13 +404,12 @@ pub async fn list_jobs(
 
 pub async fn get_job(
     State(state): State<Arc<AppState>>,
-    Path((asset_project_id, research_job_id)): Path<(String, String)>,
+    Path((asset_project_id,research_job_id)): Path<(String,String)>,
     headers: HeaderMap,
 ) -> ApiResult {
-    authorize_project(&state, &headers, &asset_project_id, false).await?;
-
+    authorize_project(&state,&headers,&asset_project_id,false).await?;
     let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    let (job,sources,relations,claims,claim_reviews,brief)=if postgres_enabled {
+    let (job,sources,relations,claims,reviews,brief)=if postgres_enabled {
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
         let job=sqlx::query("SELECT id,query,status,error,created_at_unix,started_at_unix,completed_at_unix,updated_at_unix FROM agent.asset_research_jobs WHERE id=$1 AND asset_project_id=$2")
             .bind(&research_job_id).bind(&asset_project_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
@@ -425,6 +424,12 @@ pub async fn get_job(
             .bind(&research_job_id).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         let brief=sqlx::query("SELECT id,content,status,content_sha256,created_at_unix,updated_at_unix,approved_at_unix FROM agent.asset_design_briefs WHERE research_job_id=$1")
             .bind(&research_job_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let job=json!({"id":job.get::<String,_>("id"),"query":job.get::<String,_>("query"),"status":job.get::<String,_>("status"),"error":job.get::<Option<String>,_>("error"),"created_at_unix":job.get::<i64,_>("created_at_unix"),"started_at_unix":job.get::<Option<i64>,_>("started_at_unix"),"completed_at_unix":job.get::<Option<i64>,_>("completed_at_unix"),"updated_at_unix":job.get::<i64,_>("updated_at_unix")});
+        let sources:Vec<Value>=sources.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"provider":r.get::<String,_>("provider"),"title":r.get::<String,_>("title"),"url":r.get::<String,_>("source_url"),"excerpt":r.get::<String,_>("excerpt"),"license":r.get::<String,_>("license"),"sha256":r.get::<String,_>("sha256"),"retrieved_at_unix":r.get::<i64,_>("retrieved_at_unix")})).collect();
+        let relations:Vec<Value>=relations.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"left_claim_id":r.get::<String,_>("left_claim_id"),"right_claim_id":r.get::<String,_>("right_claim_id"),"relation_type":r.get::<String,_>("relation_type"),"relation_direction":r.get::<String,_>("relation_direction"),"confidence":r.get::<f64,_>("confidence"),"analysis_method":r.get::<String,_>("analysis_method"),"rationale":r.get::<String,_>("rationale"),"created_at_unix":r.get::<i64,_>("created_at_unix")})).collect();
+        let claims:Vec<Value>=claims.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"source_id":r.get::<String,_>("source_id"),"source_sha256":r.get::<String,_>("source_sha256"),"claim_text":r.get::<String,_>("claim_text"),"evidence_quote":r.get::<String,_>("evidence_quote"),"normalized_text":r.get::<String,_>("normalized_text"),"subject":r.get::<Option<String>,_>("subject"),"predicate":r.get::<Option<String>,_>("predicate"),"object":r.get::<Option<String>,_>("object"),"structure_status":r.get::<String,_>("structure_status"),"polarity":r.get::<i64,_>("polarity"),"extraction_method":r.get::<String,_>("extraction_method"),"validation_status":r.get::<String,_>("validation_status"),"created_at_unix":r.get::<i64,_>("created_at_unix"),"source":{"provider":r.get::<String,_>("provider"),"title":r.get::<String,_>("title"),"url":r.get::<String,_>("source_url")}})).collect();
+        let reviews:Vec<Value>=reviews.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"claim_id":r.get::<String,_>("claim_id"),"reviewer":r.get::<String,_>("reviewer"),"disposition":r.get::<String,_>("disposition"),"rationale":r.get::<String,_>("rationale"),"evidence_sha256":r.get::<String,_>("evidence_sha256"),"created_at_unix":r.get::<i64,_>("created_at_unix")})).collect();
+        let brief=brief.map(|r|json!({"id":r.get::<String,_>("id"),"content":r.get::<String,_>("content"),"status":r.get::<String,_>("status"),"sha256":r.get::<String,_>("content_sha256"),"created_at_unix":r.get::<i64,_>("created_at_unix"),"updated_at_unix":r.get::<i64,_>("updated_at_unix"),"approved_at_unix":r.get::<Option<i64>,_>("approved_at_unix")}));
         (job,sources,relations,claims,reviews,brief)
     }else{
         let job=sqlx::query("SELECT id,query,status,error,created_at_unix,started_at_unix,completed_at_unix,updated_at_unix FROM asset_research_jobs WHERE id=? AND asset_project_id=?")
@@ -440,117 +445,15 @@ pub async fn get_job(
             .bind(&research_job_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         let brief=sqlx::query("SELECT id,content,status,content_sha256,created_at_unix,updated_at_unix,approved_at_unix FROM asset_design_briefs WHERE research_job_id=?")
             .bind(&research_job_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let job=json!({"id":job.get::<String,_>("id"),"query":job.get::<String,_>("query"),"status":job.get::<String,_>("status"),"error":job.get::<Option<String>,_>("error"),"created_at_unix":job.get::<i64,_>("created_at_unix"),"started_at_unix":job.get::<Option<i64>,_>("started_at_unix"),"completed_at_unix":job.get::<Option<i64>,_>("completed_at_unix"),"updated_at_unix":job.get::<i64,_>("updated_at_unix")});
+        let sources:Vec<Value>=sources.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"provider":r.get::<String,_>("provider"),"title":r.get::<String,_>("title"),"url":r.get::<String,_>("source_url"),"excerpt":r.get::<String,_>("excerpt"),"license":r.get::<String,_>("license"),"sha256":r.get::<String,_>("sha256"),"retrieved_at_unix":r.get::<i64,_>("retrieved_at_unix")})).collect();
+        let relations:Vec<Value>=relations.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"left_claim_id":r.get::<String,_>("left_claim_id"),"right_claim_id":r.get::<String,_>("right_claim_id"),"relation_type":r.get::<String,_>("relation_type"),"relation_direction":r.get::<String,_>("relation_direction"),"confidence":r.get::<f64,_>("confidence"),"analysis_method":r.get::<String,_>("analysis_method"),"rationale":r.get::<String,_>("rationale"),"created_at_unix":r.get::<i64,_>("created_at_unix")})).collect();
+        let claims:Vec<Value>=claims.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"source_id":r.get::<String,_>("source_id"),"source_sha256":r.get::<String,_>("source_sha256"),"claim_text":r.get::<String,_>("claim_text"),"evidence_quote":r.get::<String,_>("evidence_quote"),"normalized_text":r.get::<String,_>("normalized_text"),"subject":r.get::<Option<String>,_>("subject"),"predicate":r.get::<Option<String>,_>("predicate"),"object":r.get::<Option<String>,_>("object"),"structure_status":r.get::<String,_>("structure_status"),"polarity":r.get::<i64,_>("polarity"),"extraction_method":r.get::<String,_>("extraction_method"),"validation_status":r.get::<String,_>("validation_status"),"created_at_unix":r.get::<i64,_>("created_at_unix"),"source":{"provider":r.get::<String,_>("provider"),"title":r.get::<String,_>("title"),"url":r.get::<String,_>("source_url")}})).collect();
+        let reviews:Vec<Value>=reviews.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"claim_id":r.get::<String,_>("claim_id"),"reviewer":r.get::<String,_>("reviewer"),"disposition":r.get::<String,_>("disposition"),"rationale":r.get::<String,_>("rationale"),"evidence_sha256":r.get::<String,_>("evidence_sha256"),"created_at_unix":r.get::<i64,_>("created_at_unix")})).collect();
+        let brief=brief.map(|r|json!({"id":r.get::<String,_>("id"),"content":r.get::<String,_>("content"),"status":r.get::<String,_>("status"),"sha256":r.get::<String,_>("content_sha256"),"created_at_unix":r.get::<i64,_>("created_at_unix"),"updated_at_unix":r.get::<i64,_>("updated_at_unix"),"approved_at_unix":r.get::<Option<i64>,_>("approved_at_unix")}));
         (job,sources,relations,claims,reviews,brief)
     };
-
-
-
-    let source_values: Vec<Value> = sources
-        .into_iter()
-        .map(|row| {
-            json!({
-                "id":row.get::<String,_>("id"),
-                "provider":row.get::<String,_>("provider"),
-                "title":row.get::<String,_>("title"),
-                "url":row.get::<String,_>("source_url"),
-                "excerpt":row.get::<String,_>("excerpt"),
-                "license":row.get::<String,_>("license"),
-                "sha256":row.get::<String,_>("sha256"),
-                "retrieved_at_unix":row.get::<i64,_>("retrieved_at_unix")
-            })
-        })
-        .collect();
-
-
-    let relation_values: Vec<Value> = relations
-        .into_iter()
-        .map(|row| {
-            json!({
-                "id":row.get::<String,_>("id"),
-                "left_claim_id":row.get::<String,_>("left_claim_id"),
-                "right_claim_id":row.get::<String,_>("right_claim_id"),
-                "relation_type":row.get::<String,_>("relation_type"),
-                "relation_direction":row.get::<String,_>("relation_direction"),
-                "confidence":row.get::<f64,_>("confidence"),
-                "analysis_method":row.get::<String,_>("analysis_method"),
-                "rationale":row.get::<String,_>("rationale"),
-                "created_at_unix":row.get::<i64,_>("created_at_unix")
-            })
-        })
-        .collect();
-
-
-    let claim_values: Vec<Value> = claims
-        .into_iter()
-        .map(|row| {
-            json!({
-                "id":row.get::<String,_>("id"),
-                "source_id":row.get::<String,_>("source_id"),
-                "source_sha256":row.get::<String,_>("source_sha256"),
-                "claim_text":row.get::<String,_>("claim_text"),
-                "evidence_quote":row.get::<String,_>("evidence_quote"),
-                "normalized_text":row.get::<String,_>("normalized_text"),
-                "subject":row.get::<Option<String>,_>("subject"),
-                "predicate":row.get::<Option<String>,_>("predicate"),
-                "object":row.get::<Option<String>,_>("object"),
-                "structure_status":row.get::<String,_>("structure_status"),
-                "polarity":row.get::<i64,_>("polarity"),
-                "extraction_method":row.get::<String,_>("extraction_method"),
-                "validation_status":row.get::<String,_>("validation_status"),
-                "created_at_unix":row.get::<i64,_>("created_at_unix"),
-                "source":{
-                    "provider":row.get::<String,_>("provider"),
-                    "title":row.get::<String,_>("title"),
-                    "url":row.get::<String,_>("source_url")
-                }
-            })
-        })
-        .collect();
-
-
-    let claim_review_values: Vec<Value> = claim_reviews
-        .into_iter()
-        .map(|row| {
-            json!({
-                "id":row.get::<String,_>("id"),
-                "claim_id":row.get::<String,_>("claim_id"),
-                "reviewer":row.get::<String,_>("reviewer"),
-                "disposition":row.get::<String,_>("disposition"),
-                "rationale":row.get::<String,_>("rationale"),
-                "evidence_sha256":row.get::<String,_>("evidence_sha256"),
-                "created_at_unix":row.get::<i64,_>("created_at_unix")
-            })
-        })
-        .collect();
-
-
-    let brief=brief.map(|row|json!({
-        "id":row.get::<String,_>("id"),
-        "content":row.get::<String,_>("content"),
-        "status":row.get::<String,_>("status"),
-        "sha256":row.get::<String,_>("content_sha256"),
-        "created_at_unix":row.get::<i64,_>("created_at_unix"),
-        "updated_at_unix":row.get::<i64,_>("updated_at_unix"),
-        "approved_at_unix":row.get::<Option<i64>,_>("approved_at_unix")
-    }));
-
-    Ok(Json(json!({
-        "job":{
-            "id":job.get::<String,_>("id"),
-            "query":job.get::<String,_>("query"),
-            "status":job.get::<String,_>("status"),
-            "error":job.get::<Option<String>,_>("error"),
-            "created_at_unix":job.get::<i64,_>("created_at_unix"),
-            "started_at_unix":job.get::<Option<i64>,_>("started_at_unix"),
-            "completed_at_unix":job.get::<Option<i64>,_>("completed_at_unix"),
-            "updated_at_unix":job.get::<i64,_>("updated_at_unix")
-        },
-        "sources":source_values,
-        "claims":claim_values,
-        "claim_relations":relation_values,
-        "claim_reviews":claim_review_values,
-        "brief":brief
-    })))
+    Ok(Json(json!({"job":job,"sources":sources,"claims":claims,"claim_relations":relations,"claim_reviews":reviews,"brief":brief})))
 }
 
 pub async fn resolve_claim(
