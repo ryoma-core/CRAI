@@ -1106,9 +1106,6 @@ pub async fn analyze_knowledge_gaps(
     State(state): State<Arc<AppState>>,
     Json(request): Json<KnowledgeGapRequest>,
 ) -> ApiResult {
-    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Knowledge Graph operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
-    }
     const MAX_ENTITIES: usize = 100;
     const MAX_PREDICATES: usize = 32;
     const MAX_ASSERTIONS: i64 = 5_000;
@@ -1144,6 +1141,42 @@ pub async fn analyze_knowledge_gaps(
                 "required_predicates must be unique, non-empty, and at most 128 bytes",
             ));
         }
+    }
+
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Knowledge Graph repository is unavailable"))?.agent;
+        let ids=entity_ids.iter().cloned().collect::<Vec<_>>();
+        let required=predicates.iter().cloned().collect::<Vec<_>>();
+        let known_rows=sqlx::query("SELECT id FROM agent.knowledge_graph_entities WHERE id=ANY($1::text[])")
+            .bind(&ids).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let known_entities=known_rows.into_iter().map(|r|r.get::<String,_>("id")).collect::<BTreeSet<_>>();
+        let rows=if known_entities.is_empty(){Vec::new()}else{
+            let known=known_entities.iter().cloned().collect::<Vec<_>>();
+            sqlx::query("SELECT r.subject_entity_id,r.predicate,r.object_entity_id,c.validation_status FROM agent.knowledge_graph_relations r JOIN knowledge.claims c ON c.id=r.source_claim_id WHERE r.subject_entity_id=ANY($1::text[]) AND r.predicate=ANY($2::text[]) AND c.validation_status IN ('verified','unverified','conflicted') AND r.valid_from_unix<=$3 AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=$3) ORDER BY r.subject_entity_id,r.predicate,r.id LIMIT $4")
+                .bind(&known).bind(&required).bind(as_of).bind(MAX_ASSERTIONS+1).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        };
+        let truncated=rows.len() as i64>MAX_ASSERTIONS;
+        let mut grouped=BTreeMap::<(String,String),Vec<(String,String)>>::new();
+        for row in rows.into_iter().take(MAX_ASSERTIONS as usize){
+            let key=(row.get::<String,_>("subject_entity_id"),row.get::<String,_>("predicate"));
+            grouped.entry(key).or_default().push((row.get::<String,_>("object_entity_id"),row.get::<String,_>("validation_status")));
+        }
+        let mut results=Vec::with_capacity(entity_ids.len()*predicates.len());
+        for entity_id in &entity_ids{for predicate in &predicates{
+            let known=known_entities.contains(entity_id);
+            let assertions=grouped.get(&(entity_id.clone(),predicate.clone())).cloned().unwrap_or_default();
+            let observed_status=if known{Some(classify_knowledge_gap(&assertions))}else{None};
+            results.push(json!({"entity_id":entity_id,"predicate":predicate,
+                "status":if !known{"unknown_entity"}else if truncated{"partial"}else{observed_status.unwrap_or("missing")},
+                "observed_status":observed_status,"assertion_count":assertions.len(),
+                "distinct_object_count":assertions.iter().map(|(object,_)|object).collect::<BTreeSet<_>>().len()}));
+        }}
+        return Ok(Json(json!({"format":"crai-knowledge-gap-analysis-v1","status":if truncated{"partial"}else{"complete"},
+            "as_of_unix":as_of,"entity_count":entity_ids.len(),"known_entity_count":known_entities.len(),
+            "predicate_count":predicates.len(),"scanned_assertion_count":grouped.values().map(Vec::len).sum::<usize>(),
+            "assertion_limit":MAX_ASSERTIONS,"truncated":truncated,"results":results,
+            "storage":"postgresql","policy":"Missing means no eligible assertion is stored, not that the proposition is false."})));
     }
 
     let mut known_builder = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
