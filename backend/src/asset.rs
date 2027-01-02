@@ -203,18 +203,10 @@ async fn persist_vision_report(
             "sha256": digest,
             "size_bytes": bytes.len()
         });
-        sqlx::query(
-            "INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,created_at,available_at)
-             VALUES($1,'asset_job',$2,'asset.vision_report.persisted',$3::jsonb,to_timestamp($4),to_timestamp($4))
-             ON CONFLICT(event_id) DO NOTHING"
-        )
-        .bind(event_id)
-        .bind(job_id)
-        .bind(payload.to_string())
-        .bind(now())
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| error.to_string())?;
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,&event_id,"asset","asset_job",job_id,
+            "asset.vision_report.persisted",&payload,&event_id,now()
+        ).await.map_err(|error|error.to_string())?;
         tx.commit().await.map_err(|error| error.to_string())?;
     } else {
         state.agent_writer.execute(
@@ -2391,9 +2383,10 @@ pub async fn create_job(
             .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         let event_id=format!("{}:created",command.id);
         let payload=json!({"asset_project_id":command.asset_project_id,"job_id":command.id,"job_type":command.job_type,"status":"awaiting_approval","priority":command.priority,"approval_required":true});
-        sqlx::query("INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,created_at,available_at) VALUES($1,'asset_job',$2,'asset.job.created',$3::jsonb,to_timestamp($4),to_timestamp($4)) ON CONFLICT(event_id) DO NOTHING")
-            .bind(event_id).bind(&command.id).bind(payload.to_string()).bind(command.timestamp_unix)
-            .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,&event_id,"asset","asset_job",&command.id,
+            "asset.job.created",&payload,&event_id,command.timestamp_unix
+        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         return Ok(Json(json!({"id":command.id,"status":"awaiting_approval","job_type":command.job_type,"priority":command.priority})));
     }
@@ -2926,9 +2919,10 @@ pub async fn update_job_priority(
             .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         if updated.rows_affected()!=1 { return Err(err(StatusCode::CONFLICT,"ASSET_JOB_PRIORITY_CONFLICT: Job not found or is no longer editable")); }
         let payload=json!({"asset_project_id":command.asset_project_id,"job_id":command.job_id,"priority":command.priority,"target_project_id":command.target_project_id});
-        sqlx::query("INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,created_at,available_at) VALUES($1,'asset_job',$2,'asset.job.priority.updated',$3::jsonb,to_timestamp($4),to_timestamp($4)) ON CONFLICT(event_id) DO NOTHING")
-            .bind(&command.event_id).bind(&command.job_id).bind(payload.to_string()).bind(command.timestamp_unix)
-            .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,&command.event_id,"asset","asset_job",&command.job_id,
+            "asset.job.priority.updated",&payload,&command.event_id,command.timestamp_unix
+        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         return Ok(Json(json!({"id":command.job_id,"priority":command.priority,"outbox_event":"asset.job.priority.updated"})));
     }
@@ -3044,14 +3038,10 @@ pub async fn add_conversation_message(
             "message_id": id,
             "role": "user"
         });
-        sqlx::query(
-            "INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,created_at,available_at)
-             VALUES($1,'asset_conversation_message',$2,'asset.conversation.message.created',$3::jsonb,to_timestamp($4),to_timestamp($4))
-             ON CONFLICT(event_id) DO NOTHING"
-        )
-        .bind(event_id).bind(&id).bind(payload.to_string()).bind(timestamp)
-        .execute(&mut *tx).await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,&event_id,"asset","asset_conversation_message",&id,
+            "asset.conversation.message.created",&payload,&event_id,timestamp
+        ).await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
         tx.commit().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     } else {
         let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM asset_projects WHERE id=?")
@@ -3176,8 +3166,10 @@ pub async fn approve_job(
         if updated.rows_affected()!=1 { return Err(err(StatusCode::CONFLICT,"ASSET_JOB_APPROVAL_CONFLICT: Job not found or is not awaiting approval")); }
         let event_id=format!("{}:approved",command.job_id);
         let payload=json!({"asset_project_id":command.asset_project_id,"job_id":command.job_id,"status":"queued","target_project_id":command.target_project_id,"approval":"explicit_user_action"});
-        sqlx::query("INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,created_at,available_at) VALUES($1,'asset_job',$2,'asset.job.approved',$3::jsonb,to_timestamp($4),to_timestamp($4)) ON CONFLICT(event_id) DO NOTHING")
-            .bind(event_id).bind(&command.job_id).bind(payload.to_string()).bind(command.timestamp_unix).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,&event_id,"asset","asset_job",&command.job_id,
+            "asset.job.approved",&payload,&event_id,command.timestamp_unix
+        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         return Ok(Json(json!({"id":command.job_id,"status":"queued","audit_recorded":false,"outbox_event":"asset.job.approved"})));
     }
@@ -3580,14 +3572,10 @@ pub async fn upload_artifact(
             "sha256": command.sha256,
             "size_bytes": command.size_bytes
         });
-        sqlx::query(
-            "INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,created_at,available_at)
-             VALUES($1,'asset_job',$2,'asset.artifact.uploaded',$3::jsonb,to_timestamp($4),to_timestamp($4))
-             ON CONFLICT(event_id) DO NOTHING"
-        )
-        .bind(event_id).bind(&command.job_id).bind(payload.to_string()).bind(command.timestamp_unix)
-        .execute(&mut *tx).await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,&event_id,"asset","asset_job",&command.job_id,
+            "asset.artifact.uploaded",&payload,&event_id,command.timestamp_unix
+        ).await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
         tx.commit().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         previous
     } else {
@@ -5272,13 +5260,10 @@ pub async fn cancel_job(
             "status": "cancelled",
             "worker_stop": "requested"
         });
-        sqlx::query(
-            "INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,created_at,available_at)
-             VALUES($1,'asset_job',$2,'asset.job.cancelled',$3::jsonb,to_timestamp($4),to_timestamp($4))
-             ON CONFLICT(event_id) DO NOTHING"
-        )
-        .bind(event_id).bind(&command.job_id).bind(payload.to_string()).bind(command.timestamp_unix)
-        .execute(&mut *tx).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,&event_id,"asset","asset_job",&command.job_id,
+            "asset.job.cancelled",&payload,&event_id,command.timestamp_unix
+        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         tx.commit().await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         return Ok(Json(json!({
             "job_id": command.job_id,
