@@ -871,32 +871,18 @@ pub async fn production_handoff(
 ) -> ApiResult {
     authorize_project(&state, &headers, &asset_project_id, false).await?;
     let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    if postgres_enabled {
-        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"Asset Research production handoff is not yet migrated to PostgreSQL"));
-    }
-    let row = sqlx::query(
-        "SELECT b.id,b.content,b.content_sha256,j.query
-         FROM asset_design_briefs b
-         JOIN asset_research_jobs j ON j.id=b.research_job_id
-         WHERE b.research_job_id=? AND b.asset_project_id=?
-           AND b.status='approved' AND j.status='succeeded'",
-    )
-    .bind(&research_job_id)
-    .bind(&asset_project_id)
-    .fetch_optional(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    .ok_or_else(|| {
-        err(
-            StatusCode::CONFLICT,
-            "Approve a completed Design Brief before production handoff",
-        )
-    })?;
-
-    let brief_id: String = row.get("id");
-    let brief_content: String = row.get("content");
-    let brief_sha256: String = row.get("content_sha256");
-    let query: String = row.get("query");
+    let (brief_id,brief_content,brief_sha256,query):(String,String,String,String)=if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
+        let row=sqlx::query("SELECT b.id,b.content,b.content_sha256,j.query FROM agent.asset_design_briefs b JOIN agent.asset_research_jobs j ON j.id=b.research_job_id WHERE b.research_job_id=$1 AND b.asset_project_id=$2 AND b.status='approved' AND j.status='succeeded'")
+            .bind(&research_job_id).bind(&asset_project_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+            .ok_or_else(||err(StatusCode::CONFLICT,"Approve a completed Design Brief before production handoff"))?;
+        (row.get("id"),row.get("content"),row.get("content_sha256"),row.get("query"))
+    }else{
+        let row=sqlx::query("SELECT b.id,b.content,b.content_sha256,j.query FROM asset_design_briefs b JOIN asset_research_jobs j ON j.id=b.research_job_id WHERE b.research_job_id=? AND b.asset_project_id=? AND b.status='approved' AND j.status='succeeded'")
+            .bind(&research_job_id).bind(&asset_project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+            .ok_or_else(||err(StatusCode::CONFLICT,"Approve a completed Design Brief before production handoff"))?;
+        (row.get("id"),row.get("content"),row.get("content_sha256"),row.get("query"))
+    };
 
     let job_type = input.job_type.unwrap_or_else(|| "static_prop".to_string());
     if !matches!(
@@ -917,14 +903,14 @@ pub async fn production_handoff(
         ));
     }
 
-    let source_ids: Vec<String> = sqlx::query_scalar(
-        "SELECT id FROM asset_research_sources
-         WHERE research_job_id=? ORDER BY id",
-    )
-    .bind(&research_job_id)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let source_ids:Vec<String>=if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
+        sqlx::query_scalar("SELECT id FROM agent.asset_research_sources WHERE research_job_id=$1 ORDER BY id")
+            .bind(&research_job_id).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    }else{
+        sqlx::query_scalar("SELECT id FROM asset_research_sources WHERE research_job_id=? ORDER BY id")
+            .bind(&research_job_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    };
 
     let title = input
         .title
