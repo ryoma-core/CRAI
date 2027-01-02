@@ -3845,76 +3845,53 @@ async fn analyze_symbol_impact(
     project_id: String,
     symbol: String,
     limit: usize,
-) -> Result<Value, String> {
-    let scan_id = latest_semantic_scan_id(state.clone(), project_id.to_owned()).await?;
-    let postgres_agent = std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|value| {
-        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-    });
-    let rows:Vec<(String,String,String)>=if postgres_agent {
-        let pool=&state.postgres.as_ref()
-            .ok_or_else(||"PostgreSQL Agent storage is required but unavailable".to_owned())?.agent;
-        sqlx::query_as(
-            "SELECT path,language,analysis_json FROM agent.workspace_semantic_files
-             WHERE scan_id=$1 AND analysis_json IS NOT NULL AND octet_length(analysis_json)<=32768
-             ORDER BY path LIMIT 2048"
-        ).bind(&scan_id).fetch_all(pool).await
-            .map_err(|error|format!("PostgreSQL semantic impact lookup failed: {error}"))?
-    }else{
-        sqlx::query_as(
-            "SELECT path,language,analysis_json FROM workspace_semantic_files
-             WHERE scan_id=? AND analysis_json IS NOT NULL
-               AND length(CAST(analysis_json AS BLOB))<=32768
-             ORDER BY path LIMIT 2048"
-        ).bind(&scan_id).fetch_all(&state.agent_db).await.map_err(|e|e.to_string())?
+) -> Result<Value,String> {
+    let scan_id=latest_semantic_scan_id(state.clone(),project_id.clone()).await?;
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||"PostgreSQL Agent pool is unavailable for symbol impact analysis".to_owned())?
+        .agent;
+    let rows:Vec<(String,String,Value)>=sqlx::query_as(
+        "SELECT path,language,analysis_json
+         FROM agent.workspace_semantic_files
+         WHERE scan_id=$1 AND analysis_json IS NOT NULL
+           AND octet_length(analysis_json::text)<=32768
+         ORDER BY path LIMIT 2048",
+    ).bind(&scan_id).fetch_all(pool).await
+      .map_err(|error|format!("PostgreSQL semantic impact lookup failed: {error}"))?;
+    let needle=symbol.trim();
+    let matches_symbol=|candidate:&str|{
+        candidate==needle||candidate.rsplit("::").next()==Some(needle)
+            ||candidate.rsplit('.').next()==Some(needle)
     };
-    let needle = symbol.trim();
-    let matches_symbol = |candidate: &str| {
-        candidate == needle
-            || candidate.rsplit("::").next() == Some(needle)
-            || candidate.rsplit('.').next() == Some(needle)
-    };
-    let mut definitions = Vec::new();
-    let mut references = Vec::new();
-    let mut definition_count = 0usize;
-    let mut reference_count = 0usize;
-    let mut impacted = BTreeSet::<String>::new();
-    let mut malformed = 0usize;
-    let semantic_record_count = rows.len();
-    for (path, language, raw) in rows {
-        if !valid_relative_path(&path) || sensitive_project_path(&path) {
-            continue;
-        }
-        let Ok(analysis) = serde_json::from_str::<Value>(&raw) else {
-            malformed += 1;
-            continue;
-        };
-        if let Some(symbols) = analysis.get("symbols").and_then(Value::as_array) {
+    let mut definitions=Vec::new();
+    let mut references=Vec::new();
+    let mut definition_count=0usize;
+    let mut reference_count=0usize;
+    let mut impacted=BTreeSet::<String>::new();
+    let semantic_record_count=rows.len();
+    for (path,language,analysis) in rows {
+        if !valid_relative_path(&path)||sensitive_project_path(&path) { continue; }
+        if let Some(symbols)=analysis.get("symbols").and_then(Value::as_array) {
             for item in symbols {
-                let name = item.get("name").and_then(Value::as_str).unwrap_or_default();
-                let qualified = item
-                    .get("qualified_name")
-                    .and_then(Value::as_str)
-                    .unwrap_or(name);
-                if matches_symbol(name) || matches_symbol(qualified) {
-                    definition_count = definition_count.saturating_add(1);
-                    if definitions.len() < limit {
+                let name=item.get("name").and_then(Value::as_str).unwrap_or_default();
+                let qualified=item.get("qualified_name").and_then(Value::as_str).unwrap_or(name);
+                if matches_symbol(name)||matches_symbol(qualified) {
+                    definition_count=definition_count.saturating_add(1);
+                    if definitions.len()<limit {
                         definitions.push(json!({
-                        "path":path.clone(),"language":language.clone(),"name":name,"qualified_name":qualified,
-                        "kind":item.get("kind"),"public":item.get("public")
-                    }));
+                            "path":path.clone(),"language":language.clone(),"name":name,
+                            "qualified_name":qualified,"kind":item.get("kind"),"public":item.get("public")
+                        }));
                     }
                 }
             }
         }
-        if let Some(dependencies) = analysis.get("dependencies").and_then(Value::as_array) {
+        if let Some(dependencies)=analysis.get("dependencies").and_then(Value::as_array) {
             for dependency in dependencies {
-                let target = dependency
-                    .get("target")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
+                let target=dependency.get("target").and_then(Value::as_str).unwrap_or_default();
                 if matches_symbol(target) {
-                    reference_count = reference_count.saturating_add(1);
-                    if references.len() < limit {
+                    reference_count=reference_count.saturating_add(1);
+                    if references.len()<limit {
                         references.push(json!({
                             "path":path.clone(),"target":target,
                             "kind":dependency.get("dependency_kind"),
@@ -3926,17 +3903,23 @@ async fn analyze_symbol_impact(
             }
         }
     }
-    let impacted_count = impacted.len();
-    let impacted_files: Vec<String> = impacted.into_iter().take(limit).collect();
+    let impacted_count=impacted.len();
+    let impacted_files:Vec<String>=impacted.into_iter().take(limit).collect();
     Ok(json!({
         "scan_id":scan_id,"symbol":needle,
         "resolution":{"status":if definition_count==1 {"unique"} else if definition_count>1 {"ambiguous"} else {"unresolved"},
-            "definition_count":definition_count,"definitions":definitions,"truncated":definition_count > limit},
-        "impact":{"reference_count":reference_count,"files":impacted_files,"references":references,"truncated":reference_count > limit || impacted_count > limit},
-        "index":{"malformed_files":malformed,"semantic_file_limit":MAX_SEMANTIC_SCAN_ROWS,"analysis_record_byte_limit":MAX_ANALYSIS_JSON_BYTES,"scan_truncated":semantic_record_count == MAX_SEMANTIC_SCAN_ROWS,"freshness":"snapshot_based"},
+            "definition_count":definition_count,"definitions":definitions,"truncated":definition_count>limit},
+        "impact":{"reference_count":reference_count,"files":impacted_files,
+            "references":references,"truncated":reference_count>limit||impacted_count>limit},
+        "index":{"malformed_files":0,"semantic_file_limit":MAX_SEMANTIC_SCAN_ROWS,
+            "analysis_record_byte_limit":MAX_ANALYSIS_JSON_BYTES,
+            "scan_truncated":semantic_record_count==MAX_SEMANTIC_SCAN_ROWS,
+            "freshness":"snapshot_based"},
         "note":"Use inspect_project_file to confirm current source and SHA-256 before editing.",
-        "limitations":["Static syntax-derived references are not compiler-grade name resolution.",
-            "Dynamic dispatch, macro expansion and conditional compilation may be incomplete."]
+        "limitations":[
+            "Static syntax-derived references are not compiler-grade name resolution.",
+            "Dynamic dispatch, macro expansion and conditional compilation may be incomplete."
+        ]
     }))
 }
 
