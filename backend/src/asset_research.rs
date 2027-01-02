@@ -436,27 +436,41 @@ pub async fn get_job(
 ) -> ApiResult {
     authorize_project(&state, &headers, &asset_project_id, false).await?;
 
-    let job = sqlx::query(
-        "SELECT id,query,status,error,created_at_unix,started_at_unix,
-                completed_at_unix,updated_at_unix
-         FROM asset_research_jobs WHERE id=? AND asset_project_id=?",
-    )
-    .bind(&research_job_id)
-    .bind(&asset_project_id)
-    .fetch_optional(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Research Job was not found"))?;
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let (job,sources,relations,claims,claim_reviews,brief)=if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
+        let job=sqlx::query("SELECT id,query,status,error,created_at_unix,started_at_unix,completed_at_unix,updated_at_unix FROM agent.asset_research_jobs WHERE id=$1 AND asset_project_id=$2")
+            .bind(&research_job_id).bind(&asset_project_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+            .ok_or_else(||err(StatusCode::NOT_FOUND,"Research Job was not found"))?;
+        let sources=sqlx::query("SELECT id,provider,title,source_url,excerpt,license,sha256,retrieved_at_unix FROM agent.asset_research_sources WHERE research_job_id=$1 ORDER BY retrieved_at_unix,id")
+            .bind(&research_job_id).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let relations=sqlx::query("SELECT id,left_claim_id,right_claim_id,relation_type,relation_direction,confidence,analysis_method,rationale,created_at_unix FROM agent.asset_research_claim_relations WHERE research_job_id=$1 ORDER BY confidence DESC,created_at_unix,id")
+            .bind(&research_job_id).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let claims=sqlx::query("SELECT c.id,c.source_id,c.source_sha256,c.claim_text,c.evidence_quote,c.normalized_text,c.subject,c.predicate,c.object,c.structure_status,c.polarity,c.extraction_method,c.validation_status,c.created_at_unix,s.provider,s.title,s.source_url FROM agent.asset_research_claims c JOIN agent.asset_research_sources s ON s.id=c.source_id WHERE c.research_job_id=$1 ORDER BY c.created_at_unix,c.id")
+            .bind(&research_job_id).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let reviews=sqlx::query("SELECT r.id,r.claim_id,r.reviewer,r.disposition,r.rationale,r.evidence_sha256,r.created_at_unix FROM agent.asset_research_claim_reviews r JOIN agent.asset_research_claims c ON c.id=r.claim_id WHERE c.research_job_id=$1 ORDER BY r.created_at_unix,r.id")
+            .bind(&research_job_id).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let brief=sqlx::query("SELECT id,content,status,content_sha256,created_at_unix,updated_at_unix,approved_at_unix FROM agent.asset_design_briefs WHERE research_job_id=$1")
+            .bind(&research_job_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        (job,sources,relations,claims,reviews,brief)
+    }else{
+        let job=sqlx::query("SELECT id,query,status,error,created_at_unix,started_at_unix,completed_at_unix,updated_at_unix FROM asset_research_jobs WHERE id=? AND asset_project_id=?")
+            .bind(&research_job_id).bind(&asset_project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+            .ok_or_else(||err(StatusCode::NOT_FOUND,"Research Job was not found"))?;
+        let sources=sqlx::query("SELECT id,provider,title,source_url,excerpt,license,sha256,retrieved_at_unix FROM asset_research_sources WHERE research_job_id=? ORDER BY retrieved_at_unix,id")
+            .bind(&research_job_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let relations=sqlx::query("SELECT id,left_claim_id,right_claim_id,relation_type,relation_direction,confidence,analysis_method,rationale,created_at_unix FROM asset_research_claim_relations WHERE research_job_id=? ORDER BY confidence DESC,created_at_unix,id")
+            .bind(&research_job_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let claims=sqlx::query("SELECT c.id,c.source_id,c.source_sha256,c.claim_text,c.evidence_quote,c.normalized_text,c.subject,c.predicate,c.object,c.structure_status,c.polarity,c.extraction_method,c.validation_status,c.created_at_unix,s.provider,s.title,s.source_url FROM asset_research_claims c JOIN asset_research_sources s ON s.id=c.source_id WHERE c.research_job_id=? ORDER BY c.created_at_unix,c.id")
+            .bind(&research_job_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let reviews=sqlx::query("SELECT r.id,r.claim_id,r.reviewer,r.disposition,r.rationale,r.evidence_sha256,r.created_at_unix FROM asset_research_claim_reviews r JOIN asset_research_claims c ON c.id=r.claim_id WHERE c.research_job_id=? ORDER BY r.created_at_unix,r.id")
+            .bind(&research_job_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let brief=sqlx::query("SELECT id,content,status,content_sha256,created_at_unix,updated_at_unix,approved_at_unix FROM asset_design_briefs WHERE research_job_id=?")
+            .bind(&research_job_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        (job,sources,relations,claims,reviews,brief)
+    };
 
-    let sources = sqlx::query(
-        "SELECT id,provider,title,source_url,excerpt,license,sha256,retrieved_at_unix
-         FROM asset_research_sources WHERE research_job_id=?
-         ORDER BY retrieved_at_unix,id",
-    )
-    .bind(&research_job_id)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
 
     let source_values: Vec<Value> = sources
         .into_iter()
@@ -474,17 +488,7 @@ pub async fn get_job(
         })
         .collect();
 
-    let relations = sqlx::query(
-        "SELECT id,left_claim_id,right_claim_id,relation_type,relation_direction,confidence,
-                analysis_method,rationale,created_at_unix
-         FROM asset_research_claim_relations
-         WHERE research_job_id=?
-         ORDER BY confidence DESC,created_at_unix,id",
-    )
-    .bind(&research_job_id)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
     let relation_values: Vec<Value> = relations
         .into_iter()
         .map(|row| {
@@ -502,20 +506,7 @@ pub async fn get_job(
         })
         .collect();
 
-    let claims = sqlx::query(
-        "SELECT c.id,c.source_id,c.source_sha256,c.claim_text,c.evidence_quote,
-                c.normalized_text,c.subject,c.predicate,c.object,c.structure_status,
-                c.polarity,c.extraction_method,c.validation_status,
-                c.created_at_unix,s.provider,s.title,s.source_url
-         FROM asset_research_claims c
-         JOIN asset_research_sources s ON s.id=c.source_id
-         WHERE c.research_job_id=?
-         ORDER BY c.created_at_unix,c.id",
-    )
-    .bind(&research_job_id)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
     let claim_values: Vec<Value> = claims
         .into_iter()
         .map(|row| {
@@ -543,18 +534,7 @@ pub async fn get_job(
         })
         .collect();
 
-    let claim_reviews = sqlx::query(
-        "SELECT r.id,r.claim_id,r.reviewer,r.disposition,r.rationale,
-                r.evidence_sha256,r.created_at_unix
-         FROM asset_research_claim_reviews r
-         JOIN asset_research_claims c ON c.id=r.claim_id
-         WHERE c.research_job_id=?
-         ORDER BY r.created_at_unix,r.id",
-    )
-    .bind(&research_job_id)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
     let claim_review_values: Vec<Value> = claim_reviews
         .into_iter()
         .map(|row| {
@@ -570,16 +550,7 @@ pub async fn get_job(
         })
         .collect();
 
-    let brief = sqlx::query(
-        "SELECT id,content,status,content_sha256,created_at_unix,
-                updated_at_unix,approved_at_unix
-         FROM asset_design_briefs WHERE research_job_id=?",
-    )
-    .bind(&research_job_id)
-    .fetch_optional(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    .map(|row| {
+
         json!({
             "id":row.get::<String,_>("id"),
             "content":row.get::<String,_>("content"),
