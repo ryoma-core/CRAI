@@ -1786,11 +1786,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         knowledge_graph::initialize(&databases.agent).await?;
         cognitive_memory::initialize(&databases.agent).await?;
     }
-    if !postgres_knowledge_writes_enabled() {
-        navigation::initialize(&databases.agent).await?;
-    } else {
-        println!("CRAI Navigation storage: PostgreSQL; SQLite Navigation schema initialization skipped.");
-    }
+    println!("CRAI Navigation storage: PostgreSQL; SQLite Navigation schema initialization disabled.");
     if !std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")){
         memory_lifecycle::initialize(&databases.user).await?;
     }
@@ -14423,23 +14419,19 @@ async fn run_knowledge_pipeline(
             if track_sync_job {
                 let _ = state.sync_jobs.set_stage("navigation_catalog");
             }
-            let navigation_catalog = if postgres_knowledge_writes_enabled() {
-                let pool=&state.postgres.as_ref().ok_or_else(||(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({"error":"PostgreSQL Knowledge catalog is required but unavailable"}))
-                ))?.agent;
-                crate::postgres::pg_synchronize_knowledge_navigation_catalog(pool,&knowledge_root)
-                    .await.map_err(|error|(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(json!({"error":"PostgreSQL Navigation catalog synchronization failed","details":error,"active_generation":stats.generation_id}))
-                    ))?
-            } else {
-                navigation::synchronize_catalog_queued(&state.agent_writer,&knowledge_root)
-                    .await.map_err(|error|(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(json!({"error":"Navigation catalog synchronization failed","details":error,"active_generation":stats.generation_id}))
-                    ))?
-            };
+            let navigation_pool = &state.postgres.as_ref().ok_or_else(||(
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(json!({"error":"PostgreSQL Knowledge catalog is required but unavailable"}))
+            ))?.agent;
+            let navigation_catalog = crate::postgres::pg_synchronize_knowledge_navigation_catalog(
+                navigation_pool,
+                &knowledge_root,
+            )
+            .await
+            .map_err(|error|(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"PostgreSQL Navigation catalog synchronization failed","details":error,"active_generation":stats.generation_id}))
+            ))?;
             eprintln!(
                 "Knowledge pipeline no-op complete: generation={}, chunks={}, elapsed_ms={}",
                 stats.generation_id,
@@ -14640,23 +14632,19 @@ async fn run_knowledge_pipeline(
     if track_sync_job {
         let _ = state.sync_jobs.set_stage("navigation_catalog");
     }
-    let navigation_catalog = if postgres_knowledge_writes_enabled() {
-        let pool=&state.postgres.as_ref().ok_or_else(||(
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error":"PostgreSQL Knowledge catalog is required but unavailable"}))
-        ))?.agent;
-        crate::postgres::pg_synchronize_knowledge_navigation_catalog(pool,&knowledge_root)
-            .await.map_err(|error|(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error":"PostgreSQL Navigation catalog synchronization failed after generation activation","details":error,"active_generation":stats.generation_id}))
-            ))?
-    } else {
-        navigation::synchronize_catalog_queued(&state.agent_writer,&knowledge_root)
-            .await.map_err(|error|(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error":"Navigation catalog synchronization failed after generation activation","details":error,"active_generation":stats.generation_id}))
-            ))?
-    };
+    let navigation_pool = &state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error":"PostgreSQL Knowledge catalog is required but unavailable"}))
+    ))?.agent;
+    let navigation_catalog = crate::postgres::pg_synchronize_knowledge_navigation_catalog(
+        navigation_pool,
+        &knowledge_root,
+    )
+    .await
+    .map_err(|error|(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"PostgreSQL Navigation catalog synchronization failed after generation activation","details":error,"active_generation":stats.generation_id}))
+    ))?;
 
     if let Some(model_id) = embedding_stats.model_id.as_deref() {
         if let Err(error) =
@@ -14735,23 +14723,20 @@ async fn run_knowledge_pipeline(
 async fn sync_navigation_catalog(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if postgres_knowledge_writes_enabled() {
-        let pool=&state.postgres.as_ref().ok_or_else(||(
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(||(
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({"error":"PostgreSQL Knowledge catalog is required but unavailable"}))
-        ))?.agent;
-        let result=crate::postgres::pg_synchronize_knowledge_navigation_catalog(pool,&state.knowledge_root)
-            .await.map_err(|error|(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error":"PostgreSQL Navigation catalog synchronization failed","details":error}))
-            ))?;
-        return Ok(Json(result));
-    }
-    navigation::synchronize_catalog_queued(&state.agent_writer,&state.knowledge_root)
-        .await.map(Json)
+        ))?
+        .agent;
+    crate::postgres::pg_synchronize_knowledge_navigation_catalog(pool, &state.knowledge_root)
+        .await
+        .map(Json)
         .map_err(|error|(
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"Navigation catalog synchronization failed","details":error}))
+            Json(json!({"error":"PostgreSQL Navigation catalog synchronization failed","details":error}))
         ))
 }
 
