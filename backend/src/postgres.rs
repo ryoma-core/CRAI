@@ -4740,7 +4740,7 @@ pub async fn pg_finalize_agent_run(
     error_text: Option<&str>,
     finished_at_unix: i64,
     dispatch_lease: Option<&(String, String, i64)>,
-) -> Result<bool, String> {
+) -> Result<(bool, bool), String> {
     if !matches!(status, "completed" | "awaiting_approval" | "awaiting_user_verification" | "failed") {
         return Err("Unsupported terminal Agent Run status".into());
     }
@@ -4777,7 +4777,7 @@ pub async fn pg_finalize_agent_run(
     .execute(&mut *tx).await.map_err(|error| error.to_string())?;
     if updated.rows_affected() != 1 {
         tx.rollback().await.map_err(|error| error.to_string())?;
-        return Ok(false);
+        return Ok((false, cancelled));
     }
     let parent_execution_id: Option<String> = sqlx::query_scalar(
         "SELECT parent_execution_id FROM agent.agent_runs WHERE id=$1 AND project_id=$2"
@@ -4868,7 +4868,7 @@ pub async fn pg_finalize_agent_run(
         },finished_at_unix
     ).await?;
     tx.commit().await.map_err(|error| error.to_string())?;
-    Ok(true)
+    Ok((true, cancelled))
 }
 
 pub struct PgConversation {
