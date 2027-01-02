@@ -673,12 +673,11 @@ pub async fn reconcile_events(
                 Json(json!({"error":message})),
             )
         })?;
-    let rows: Vec<(String,String,String,String,String,String)> =
+    let rows: Vec<(String,String,String,String,String)> =
         if let Some(pools) = state.postgres.as_ref() {
             let placeholders = (1..=expected_events.len()).map(|i| format!("${}", i + 2)).collect::<Vec<_>>().join(",");
             let statement = format!(
-                "SELECT external_event_id,id,event_hash,event_type,payload_json::text AS payload_json,
-                        evidence_refs_json::text AS evidence_refs_json
+                "SELECT external_event_id,id,event_hash,event_type,payload_sha256
                  FROM runtime.cross_system_events
                  WHERE project_id=$1 AND source=$2 AND external_event_id IN ({placeholders})
                  ORDER BY external_event_id"
@@ -689,7 +688,7 @@ pub async fn reconcile_events(
                 .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?
                 .into_iter().map(|row| (
                     row.get("external_event_id"),row.get("id"),row.get("event_hash"),
-                    row.get("event_type"),row.get("payload_json"),row.get("evidence_refs_json")
+                    row.get("event_type"),row.get("payload_sha256")
                 )).collect()
         } else {
             let placeholders = vec!["?"; expected_events.len()].join(",");
@@ -705,12 +704,14 @@ pub async fn reconcile_events(
                 .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?
                 .into_iter().map(|row| (
                     row.get("external_event_id"),row.get("id"),row.get("event_hash"),
-                    row.get("event_type"),row.get("payload_json"),row.get("evidence_refs_json")
+                    row.get("event_type"),event_payload_sha256(
+                        &row.get::<String,_>("payload_json"),
+                        &row.get::<String,_>("evidence_refs_json")
+                    )
                 )).collect()
         };
     let mut present_by_id = BTreeMap::<String, Value>::new();
-    for (external_id,event_id,event_hash,event_type,payload_json,evidence_refs_json) in rows {
-        let payload_digest = event_payload_sha256(&payload_json, &evidence_refs_json);
+    for (external_id,event_id,event_hash,event_type,payload_digest) in rows {
         present_by_id.insert(external_id.clone(), json!({
             "external_event_id":external_id,
             "event_id":event_id,
