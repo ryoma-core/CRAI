@@ -2667,12 +2667,12 @@ pub async fn resolve(
         }
         "conversation" => {
             let row=sqlx::query(
-                "SELECT m.id,m.conversation_id,m.role,m.content,
-                        to_char(m.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
-                        c.project_id,c.title
-                 FROM user_domain.messages m
-                 JOIN user_domain.conversations c ON c.id=m.conversation_id
-                 WHERE m.id=$1 AND ($2::TEXT IS NULL OR c.project_id=$2)"
+                r#"SELECT m.id,m.conversation_id,m.role,m.content,
+                          to_char(m.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
+                          c.project_id,c.title
+                   FROM user_domain.messages m
+                   JOIN user_domain.conversations c ON c.id=m.conversation_id
+                   WHERE m.id=$1 AND ($2::TEXT IS NULL OR c.project_id=$2)"#
             ).bind(&request.source_id).bind(request.project_id.as_deref())
              .fetch_optional(&pools.user).await
              .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
