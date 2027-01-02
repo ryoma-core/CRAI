@@ -505,11 +505,10 @@ async fn ensure_entity_postgres(conn:&mut PgConnection,input:&GraphEntityInput,n
 }
 
 pub async fn ingest(
-    State(state): State<Arc<AppState>>,
-    Json(request): Json<GraphIngestRequest>,
-) -> ApiResult {
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    let result=if postgres_enabled {
+    State(state):State<Arc<AppState>>,
+    Json(request):Json<GraphIngestRequest>,
+)->ApiResult{
+    let result={
         if request.entities.is_empty()||request.entities.len()>256||request.relations.is_empty()||request.relations.len()>512{
             return Err(err(StatusCode::BAD_REQUEST,"Graph ingest requires 1..=256 entities and 1..=512 relations"));
         }
@@ -541,17 +540,7 @@ pub async fn ingest(
         }
         tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         json!({"written_relations":inserted,"entity_count":ids.len(),"storage":"postgresql","identity_policy":"caller-supplied stable identity_key; display-name equality never merges entities","confidence_policy":"extraction_confidence multiplied by claim-validation factor","temporal_policy":"valid-time interval plus immutable observed-at timestamp"})
-    }else{
-        ingest_queued(&state.agent_writer,request).await.map_err(|error| {
-            let (status, message) = if let Some(message) = error.strip_prefix("BAD_REQUEST: ") {
-                (StatusCode::BAD_REQUEST, message.to_owned())
-            } else if let Some(message) = error.strip_prefix("CONFLICT: ") {
-                (StatusCode::CONFLICT, message.to_owned())
-            } else {
-                (StatusCode::INTERNAL_SERVER_ERROR, error)
-            };
-            err(status, message)
-        })?
+
     };
     Ok(Json(result))
 }
@@ -565,135 +554,91 @@ pub struct EntityResolveQuery {
 }
 
 pub async fn resolve_entity(
-    State(state): State<Arc<AppState>>,
-    Query(query): Query<EntityResolveQuery>,
-) -> ApiResult {
-    let requested = canonical_key(&query.name);
-    if requested.is_empty()
-        || query.name.len() > 256
-        || query
-            .entity_type
-            .as_deref()
-            .is_some_and(|value| value.trim().is_empty() || value.len() > 64)
-    {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Entity name or type is invalid",
-        ));
+    State(state):State<Arc<AppState>>,
+    Query(query):Query<EntityResolveQuery>,
+)->ApiResult{
+    let requested=canonical_key(&query.name);
+    if requested.is_empty()||query.name.len()>256
+        ||query.entity_type.as_deref().is_some_and(|value|value.trim().is_empty()||value.len()>64) {
+        return Err(err(StatusCode::BAD_REQUEST,"Entity name or type is invalid"));
     }
-    let entity_type = query
-        .entity_type
-        .as_deref()
-        .map(|value| value.trim().to_lowercase());
-
-    // Exact canonical and alias lookups are indexed and are not subject to the
-    // bounded fuzzy-discovery window.
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|value|matches!(value.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    let (canonical_rows,alias_rows):(Vec<(String,String,String,String)>,Vec<(String,String,String,String)>)=if postgres_enabled {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Knowledge Graph repository is unavailable"))?.agent;
-        let canonical=sqlx::query("SELECT id,entity_type,canonical_name,identity_key FROM agent.knowledge_graph_entities WHERE canonical_key=$1 AND ($2::text IS NULL OR entity_type=$2) ORDER BY entity_type,id")
-            .bind(&requested).bind(entity_type.as_deref()).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-            .into_iter().map(|r|(r.get("id"),r.get("entity_type"),r.get("canonical_name"),r.get("identity_key"))).collect();
-        let aliases=sqlx::query("SELECT e.id,e.entity_type,e.canonical_name,e.identity_key FROM agent.knowledge_graph_entity_aliases a JOIN agent.knowledge_graph_entities e ON e.id=a.entity_id WHERE a.alias_key=$1 AND ($2::text IS NULL OR a.entity_type=$2) ORDER BY e.entity_type,e.id")
-            .bind(&requested).bind(entity_type.as_deref()).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-            .into_iter().map(|r|(r.get("id"),r.get("entity_type"),r.get("canonical_name"),r.get("identity_key"))).collect();
-        (canonical,aliases)
-    }else{
-        let canonical=sqlx::query("SELECT id,entity_type,canonical_name,identity_key FROM knowledge_graph_entities WHERE canonical_key=? AND (? IS NULL OR entity_type=?) ORDER BY entity_type,id")
-            .bind(&requested).bind(entity_type.as_deref()).bind(entity_type.as_deref()).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-            .into_iter().map(|r|(r.get("id"),r.get("entity_type"),r.get("canonical_name"),r.get("identity_key"))).collect();
-        let aliases=sqlx::query("SELECT e.id,e.entity_type,e.canonical_name,e.identity_key FROM knowledge_graph_entity_aliases a JOIN knowledge_graph_entities e ON e.id=a.entity_id WHERE a.alias_key=? AND (? IS NULL OR a.entity_type=?) ORDER BY e.entity_type,e.id")
-            .bind(&requested).bind(entity_type.as_deref()).bind(entity_type.as_deref()).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-            .into_iter().map(|r|(r.get("id"),r.get("entity_type"),r.get("canonical_name"),r.get("identity_key"))).collect();
-        (canonical,aliases)
-    };
-    let mut matches_by_id = BTreeMap::<String, Value>::new();
-    for (id,entity_type,name,identity_key) in canonical_rows {
-        matches_by_id.insert(
-            id.clone(),
-            json!({
-                "id":id,
-                "entity_type":entity_type,
-                "name":name,
-                "identity_key":identity_key,
-                "matched_by":"canonical_name"
-            }),
-        );
+    let entity_type=query.entity_type.as_deref().map(|value|value.trim().to_lowercase());
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Knowledge Graph repository is unavailable"))?.agent;
+    let canonical_rows=sqlx::query(
+        "SELECT id,entity_type,canonical_name,identity_key
+         FROM agent.knowledge_graph_entities
+         WHERE canonical_key=$1 AND ($2::text IS NULL OR entity_type=$2)
+         ORDER BY entity_type,id"
+    ).bind(&requested).bind(entity_type.as_deref()).fetch_all(pool).await
+      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+      .into_iter().map(|row|(
+          row.get::<String,_>("id"),row.get::<String,_>("entity_type"),
+          row.get::<String,_>("canonical_name"),row.get::<String,_>("identity_key")
+      )).collect::<Vec<_>>();
+    let alias_rows=sqlx::query(
+        "SELECT e.id,e.entity_type,e.canonical_name,e.identity_key
+         FROM agent.knowledge_graph_entity_aliases a
+         JOIN agent.knowledge_graph_entities e ON e.id=a.entity_id
+         WHERE a.alias_key=$1 AND ($2::text IS NULL OR a.entity_type=$2)
+         ORDER BY e.entity_type,e.id"
+    ).bind(&requested).bind(entity_type.as_deref()).fetch_all(pool).await
+      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+      .into_iter().map(|row|(
+          row.get::<String,_>("id"),row.get::<String,_>("entity_type"),
+          row.get::<String,_>("canonical_name"),row.get::<String,_>("identity_key")
+      )).collect::<Vec<_>>();
+    let mut matches_by_id=BTreeMap::<String,Value>::new();
+    for (id,kind,name,key) in canonical_rows {
+        matches_by_id.insert(id.clone(),json!({"id":id,"entity_type":kind,
+            "name":name,"identity_key":key,"matched_by":"canonical_name"}));
     }
-    for (id,entity_type,name,identity_key) in alias_rows {
-        matches_by_id.entry(id.clone()).or_insert_with(|| {
-            json!({
-                "id":id,
-                "entity_type":entity_type,
-                "name":name,
-                "identity_key":identity_key,
-                "matched_by":"alias"
-            })
-        });
+    for (id,kind,name,key) in alias_rows {
+        matches_by_id.entry(id.clone()).or_insert_with(||json!({
+            "id":id,"entity_type":kind,"name":name,"identity_key":key,"matched_by":"alias"
+        }));
     }
-    let matches = matches_by_id.into_values().collect::<Vec<_>>();
-
-    let mut fuzzy_candidates = Vec::<(f64, Value)>::new();
-    let mut scan_truncated = false;
-    if query.fuzzy && matches.is_empty() {
-        let rows:Vec<(String,String,String,String,String)>=if postgres_enabled {
-            let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Knowledge Graph repository is unavailable"))?.agent;
-            sqlx::query("SELECT id,entity_type,canonical_name,identity_key,aliases_json::text AS aliases_json FROM agent.knowledge_graph_entities WHERE ($1::text IS NULL OR entity_type=$1) ORDER BY entity_type,canonical_key LIMIT 2001")
-                .bind(entity_type.as_deref()).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-                .into_iter().map(|r|(r.get("id"),r.get("entity_type"),r.get("canonical_name"),r.get("identity_key"),r.get("aliases_json"))).collect()
-        }else{
-            sqlx::query("SELECT id,entity_type,canonical_name,identity_key,aliases_json FROM knowledge_graph_entities WHERE (? IS NULL OR entity_type=?) ORDER BY entity_type,canonical_key LIMIT 2001")
-                .bind(entity_type.as_deref()).bind(entity_type.as_deref()).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-                .into_iter().map(|r|(r.get("id"),r.get("entity_type"),r.get("canonical_name"),r.get("identity_key"),r.get("aliases_json"))).collect()
-        };
+    let matches=matches_by_id.into_values().collect::<Vec<_>>();
+    let mut fuzzy_candidates=Vec::<(f64,Value)>::new();
+    let mut scan_truncated=false;
+    if query.fuzzy&&matches.is_empty() {
+        let rows=sqlx::query(
+            "SELECT id,entity_type,canonical_name,identity_key,aliases_json
+             FROM agent.knowledge_graph_entities
+             WHERE ($1::text IS NULL OR entity_type=$1)
+             ORDER BY entity_type,canonical_key LIMIT 2001"
+        ).bind(entity_type.as_deref()).fetch_all(pool).await
+          .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         scan_truncated=rows.len()>2000;
-        for (id,entity_type,name,identity_key,aliases_json) in rows.into_iter().take(2000) {
-            let aliases:Vec<String>=serde_json::from_str(&aliases_json).unwrap_or_default();
-            let best_score = std::iter::once(&name)
-                .chain(aliases.iter())
-                .map(|candidate| normalized_similarity(&requested, &canonical_key(candidate)))
-                .fold(0.0_f64, f64::max);
-            if best_score >= 0.82 {
-                fuzzy_candidates.push((
-                    best_score,
-                    json!({
-                        "id":id,
-                        "entity_type":entity_type,
-                        "name":name,
-                        "identity_key":identity_key,
-                        "similarity":(best_score * 1000.0).round() / 1000.0,
-                        "matched_by":"fuzzy_candidate"
-                    }),
-                ));
+        for row in rows.into_iter().take(2000) {
+            let id:String=row.get("id");
+            let kind:String=row.get("entity_type");
+            let name:String=row.get("canonical_name");
+            let key:String=row.get("identity_key");
+            let aliases:Vec<String>=row.get("aliases_json");
+            let score=std::iter::once(&name).chain(aliases.iter())
+                .map(|candidate|normalized_similarity(&requested,&canonical_key(candidate)))
+                .fold(0.0_f64,f64::max);
+            if score>=0.82 {
+                fuzzy_candidates.push((score,json!({"id":id,"entity_type":kind,"name":name,
+                    "identity_key":key,"similarity":(score*1000.0).round()/1000.0,
+                    "matched_by":"fuzzy_candidate"})));
             }
         }
-        fuzzy_candidates.sort_by(|left, right| right.0.total_cmp(&left.0));
+        fuzzy_candidates.sort_by(|left,right|right.0.total_cmp(&left.0));
         fuzzy_candidates.truncate(10);
     }
-
-    let status = if !matches.is_empty() {
-        if matches.len() == 1 {
-            "resolved"
-        } else {
-            "ambiguous"
-        }
-    } else if scan_truncated {
-        "incomplete"
-    } else if query.fuzzy && !fuzzy_candidates.is_empty() {
-        "fuzzy_candidates"
-    } else {
-        "unresolved"
-    };
+    let status=if matches.len()==1{"resolved"}
+        else if !matches.is_empty(){"ambiguous"}
+        else if scan_truncated{"incomplete"}
+        else if query.fuzzy&&!fuzzy_candidates.is_empty(){"fuzzy_candidates"}
+        else{"unresolved"};
     Ok(Json(json!({
-        "status":status,
-        "query":query.name,
-        "entity_type":entity_type,
+        "status":status,"query":query.name,"entity_type":entity_type,
         "matches":matches,
-        "fuzzy_candidates":fuzzy_candidates.into_iter().map(|(_,candidate)| candidate).collect::<Vec<_>>(),
-        "fuzzy_enabled":query.fuzzy,
-        "exact_lookup":"indexed_canonical_and_alias",
-        "fuzzy_scan_limit":2000,
-        "scan_truncated":scan_truncated,
+        "fuzzy_candidates":fuzzy_candidates.into_iter().map(|(_,candidate)|candidate).collect::<Vec<_>>(),
+        "fuzzy_enabled":query.fuzzy,"exact_lookup":"indexed_canonical_and_alias",
+        "fuzzy_scan_limit":2000,"scan_truncated":scan_truncated,
         "policy":"Exact canonical-name/alias matches are indexed and authoritative regardless of graph size. Fuzzy matches are bounded ranked suggestions only and never merge or resolve identities automatically; incomplete fuzzy scans are not definitive."
     })))
 }
