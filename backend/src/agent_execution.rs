@@ -14150,22 +14150,18 @@ pub async fn attach_verification(
         return Err(api_error(StatusCode::BAD_REQUEST, "check_id is invalid"));
     }
 
-    let attached = attach_verification_queued(
-        &state.agent_writer,
-        project_id.clone(),
-        run_id.clone(),
-        payload.check_id.clone(),
-    )
-    .await
-    .map_err(|error| {
-        let (status, message) = if let Some(message) = error.strip_prefix("NOT_FOUND: ") {
-            (StatusCode::NOT_FOUND, message.to_owned())
-        } else if let Some(message) = error.strip_prefix("CONFLICT: ") {
-            (StatusCode::CONFLICT, message.to_owned())
-        } else {
-            (StatusCode::INTERNAL_SERVER_ERROR, error)
-        };
-        api_error(status, message)
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let attached_result=if postgres_enabled{
+        let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent verification repository is unavailable"))?.agent;
+        attach_agent_run_verification_postgres(pool,AttachAgentRunVerificationCommand{project_id:project_id.clone(),run_id:run_id.clone(),check_id:payload.check_id.clone(),attached_at_unix:now_unix()}).await
+    }else{
+        attach_verification_queued(&state.agent_writer,project_id.clone(),run_id.clone(),payload.check_id.clone()).await
+    };
+    let attached=attached_result.map_err(|error|{
+        let(status,message)=if let Some(message)=error.strip_prefix("NOT_FOUND: "){(StatusCode::NOT_FOUND,message.to_owned())}
+        else if let Some(message)=error.strip_prefix("CONFLICT: "){(StatusCode::CONFLICT,message.to_owned())}
+        else{(StatusCode::INTERNAL_SERVER_ERROR,error)};
+        api_error(status,message)
     })?;
     if attached.get("duplicate").and_then(Value::as_bool) == Some(true) {
         return Ok(Json(json!({
@@ -14202,20 +14198,14 @@ pub async fn attach_verification(
     // rollback. The rollback handler re-reads every touched file and refuses to
     // restore any file whose current hash no longer matches the applied hash.
     let automatic_rollback = if !succeeded {
-        let batch_id = sqlx::query_scalar::<_, String>(
-            "SELECT b.id
-             FROM agent_run_patch_batches l
-             JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
-             WHERE l.project_id=? AND l.run_id=? AND b.status='applied'
-               AND EXISTS(SELECT 1 FROM agent_run_repair_attempts a WHERE a.project_id=l.project_id AND a.run_id=l.run_id)
-               AND NOT EXISTS(SELECT 1 FROM project_patch_batch_rollbacks r WHERE r.batch_id=b.id)
-             ORDER BY b.rowid DESC LIMIT 1",
-        )
-        .bind(project_id.clone())
-        .bind(run_id.clone())
-        .fetch_optional(&state.agent_db)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let batch_id=if postgres_enabled{
+            let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Patch Batch repository is unavailable"))?.agent;
+            sqlx::query_scalar::<_,String>("SELECT batch.id FROM agent.agent_run_patch_batches link JOIN agent.project_patch_batches batch ON batch.id=link.batch_id AND batch.project_id=link.project_id WHERE link.project_id=$1 AND link.run_id=$2 AND batch.status='applied' AND EXISTS(SELECT 1 FROM agent.agent_run_repair_attempts attempt WHERE attempt.project_id=link.project_id AND attempt.run_id=link.run_id) AND NOT EXISTS(SELECT 1 FROM agent.project_patch_batch_rollbacks rollback WHERE rollback.batch_id=batch.id) ORDER BY batch.updated_at DESC,batch.id DESC LIMIT 1")
+                .bind(&project_id).bind(&run_id).fetch_optional(pool).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        }else{
+            sqlx::query_scalar::<_,String>("SELECT b.id FROM agent_run_patch_batches l JOIN project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id WHERE l.project_id=? AND l.run_id=? AND b.status='applied' AND EXISTS(SELECT 1 FROM agent_run_repair_attempts a WHERE a.project_id=l.project_id AND a.run_id=l.run_id) AND NOT EXISTS(SELECT 1 FROM project_patch_batch_rollbacks r WHERE r.batch_id=b.id) ORDER BY b.rowid DESC LIMIT 1")
+                .bind(project_id.clone()).bind(run_id.clone()).fetch_optional(&state.agent_db).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        };
         if let Some(batch_id) = batch_id {
             match crate::workspace::rollback_patch_batch(
                 State(state.clone()),
@@ -14247,22 +14237,18 @@ pub async fn attach_verification(
         if let Some(items) = results.as_array_mut() {
             items.push(rollback_result);
         }
-        state
-            .agent_writer
-            .execute(
-                "agent_execution.persist_automatic_rollback_result",
-                vec![crate::sqlite_writer::WriteStatement::new(
-                    "UPDATE agent_runs SET result_json=?,updated_at_unix=? WHERE id=? AND project_id=?",
-                    vec![
-                        crate::sqlite_writer::SqliteValue::Text(results.to_string()),
-                        crate::sqlite_writer::SqliteValue::Integer(now_unix()),
-                        crate::sqlite_writer::SqliteValue::Text(run_id.clone()),
-                        crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
-                    ],
-                )],
-            )
-            .await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if postgres_enabled{
+            let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent Run repository is unavailable"))?.agent;
+            sqlx::query("UPDATE agent.agent_runs SET result_json=$1,updated_at_unix=$2 WHERE id=$3 AND project_id=$4")
+                .bind(&results).bind(now_unix()).bind(&run_id).bind(&project_id).execute(pool).await
+                .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        }else{
+            state.agent_writer.execute("agent_execution.persist_automatic_rollback_result",vec![crate::sqlite_writer::WriteStatement::new(
+                "UPDATE agent_runs SET result_json=?,updated_at_unix=? WHERE id=? AND project_id=?",
+                vec![crate::sqlite_writer::SqliteValue::Text(results.to_string()),crate::sqlite_writer::SqliteValue::Integer(now_unix()),
+                    crate::sqlite_writer::SqliteValue::Text(run_id.clone()),crate::sqlite_writer::SqliteValue::Text(project_id.clone())])])
+                .await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        }
     }
 
     let repair_memory_result = record_repair_strategy_outcomes_queued(
