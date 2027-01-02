@@ -8056,17 +8056,29 @@ pub async fn pg_claim_recovery_agent_dispatch(
              SELECT 1 FROM agent.project_dag_schedulers scheduler
              WHERE scheduler.project_id=dispatch.project_id AND scheduler.enabled=TRUE
            )
-         RETURNING lease_epoch,agent_run_id",
+         RETURNING lease_epoch,agent_run_id,attempt",
     ).bind(&owner).bind(now_unix.saturating_add(lease_seconds)).bind(now_unix)
      .bind(dispatch_id).bind(project_id).bind(expected_attempt)
      .fetch_optional(&mut *tx).await.map_err(|e|format!("DAG recovery dispatch claim failed: {e}"))?;
     let result=if let Some(row)=row {
         use sqlx::Row;
-        Some((row.try_get("lease_epoch").map_err(|e|e.to_string())?,
-              row.try_get("agent_run_id").map_err(|e|e.to_string())?))
+        let epoch:i64=row.try_get("lease_epoch").map_err(|e|e.to_string())?;
+        let run_id:String=row.try_get("agent_run_id").map_err(|e|e.to_string())?;
+        let attempt:i64=row.try_get("attempt").map_err(|e|e.to_string())?;
+        let event_id=uuid::Uuid::new_v4().to_string();
+        let payload=serde_json::json!({
+            "dispatch_id":dispatch_id,"agent_run_id":run_id,
+            "attempt":attempt,"lease_epoch":epoch,"lease_owner":owner
+        });
+        pg_enqueue_domain_outbox(
+            &mut tx,&event_id,"agent","agent_task_dispatch",dispatch_id,
+            "agent_task.recovery_claimed",&payload,
+            &format!("agent_task.recovery_claimed:{dispatch_id}:{epoch}"),epoch
+        ).await.map_err(|e|format!("DAG recovery claim Outbox insert failed: {e}"))?;
+        Some((epoch,run_id))
     } else { None };
     tx.commit().await.map_err(|e|e.to_string())?;
-    Ok(result.map(|(epoch,run_id)|(epoch,run_id)))
+    Ok(result)
 }
 
 /// Fenced terminal failure for a newly dispatched Studio DAG task.
