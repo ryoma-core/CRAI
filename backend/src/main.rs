@@ -10865,9 +10865,13 @@ async fn chat(
         let mut archive_fallback_count = 0usize;
         if archive_fallback_attempted {
             let archive_query = queries.join(" ");
-            let archive_search_result = if std::env::var("CRAI_POSTGRES_USER_READS").is_ok_and(|value| {
-                matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-            }) {
+            let postgres_cold_archive_enabled = |name: &str| {
+                std::env::var(name).is_ok_and(|value| {
+                    matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+                })
+            };
+            let archive_search_result = if postgres_cold_archive_enabled("CRAI_POSTGRES_USER_READS")
+                && postgres_cold_archive_enabled("CRAI_POSTGRES_USER_WRITES") {
                 match state.postgres.as_ref() {
                     Some(pools) => cold_archive::search_archives_postgres(
                         &pools.user,
