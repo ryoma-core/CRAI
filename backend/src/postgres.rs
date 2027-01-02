@@ -368,7 +368,7 @@ pub async fn pg_claim_domain_outbox(
               AND (lease_expires_at IS NULL OR lease_expires_at <= now())
               AND attempt_count < max_attempts
             ORDER BY occurred_at,event_id
-            FOR UPDATE SKIP LOCKED LIMIT $3
+            LIMIT $3 FOR UPDATE SKIP LOCKED
          )
          UPDATE runtime.domain_outbox AS event
          SET lease_owner=$2, lease_generation=lease_generation+1,
@@ -854,7 +854,7 @@ pub async fn pg_dead_letter_exhausted_domain_outbox(
               AND attempt_count >= max_attempts
               AND (lease_expires_at IS NULL OR lease_expires_at <= now())
             ORDER BY occurred_at,event_id
-            FOR UPDATE SKIP LOCKED LIMIT $1
+            LIMIT $1 FOR UPDATE SKIP LOCKED
          )
          UPDATE runtime.domain_outbox AS event
          SET dead_lettered_at=now(),lease_owner=NULL,lease_expires_at=NULL,
@@ -2294,7 +2294,7 @@ pub async fn pg_expire_agent_dispatch_leases(
     let rows = sqlx::query(
         r#"SELECT id,task_id,agent_run_id,lease_epoch FROM agent.agent_task_dispatches
            WHERE project_id=$1 AND status IN ('claimed','running') AND lease_expires_at_unix<=$2
-           ORDER BY lease_expires_at_unix,id FOR UPDATE SKIP LOCKED LIMIT $3"#,
+           ORDER BY lease_expires_at_unix,id LIMIT $3 FOR UPDATE SKIP LOCKED"#,
     )
     .bind(project_id)
     .bind(now_unix)
@@ -11797,8 +11797,8 @@ pub async fn claim_outbox_events(
                  AND available_at <= now()
                  AND (lease_expires_at IS NULL OR lease_expires_at <= now())
                ORDER BY available_at, created_at, event_id
-               FOR UPDATE SKIP LOCKED
                LIMIT $1
+               FOR UPDATE SKIP LOCKED
            )
            UPDATE runtime.outbox_events AS event
            SET lease_owner = $2,
