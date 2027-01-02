@@ -247,160 +247,88 @@ fn workspace_writer_result(
 }
 
 pub async fn create_patch_proposal(
-    State(state): State<Arc<AppState>>,
-    Path(project_id): Path<String>,
-    Json(payload): Json<CreatePatchProposal>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_permission(&state, &project_id, "workspace.write", &payload.path)
-        .await?;
-    let root: Option<String> = if let Some(pools) = state.postgres.as_ref() {
-        sqlx::query_scalar("SELECT root_path FROM agent.projects WHERE id=$1")
-            .bind(&project_id).fetch_optional(&pools.agent).await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?
-    } else {
-        let row = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
-            .bind(&project_id).fetch_optional(&state.agent_db).await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
-        row.get("root_path")
+    State(state):State<Arc<AppState>>,
+    Path(project_id):Path<String>,
+    Json(payload):Json<CreatePatchProposal>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    agent_control::require_permission(&state,&project_id,"workspace.write",&payload.path).await?;
+    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent repository is unavailable"))?;
+    let root:Option<String>=sqlx::query_scalar("SELECT root_path FROM agent.projects WHERE id=$1")
+        .bind(&project_id).fetch_optional(&pools.agent).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
+        .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Project not found"))?;
+    let root=root.ok_or_else(||api_error(StatusCode::CONFLICT,"Project directory is not connected"))?;
+    let file=project_patch_file(&root,&payload.path).await?;
+    let current=tokio::fs::read(&file).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let proposal=patch_engine::create_proposal(&payload.path,&current,payload.proposed_content.as_bytes())
+        .map_err(|error|api_error(StatusCode::BAD_REQUEST,error))?;
+    let command=PatchProposalCreateCommand{
+        id:Uuid::new_v4().to_string(),project_id,path:proposal.path,
+        expected_sha256:proposal.expected_sha256,proposed_sha256:proposal.proposed_sha256,
+        original_content:proposal.original_content,proposed_content:proposal.proposed_content,
+        unified_diff:proposal.unified_diff
     };
-    let root = root
-        .ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
-    let file = project_patch_file(&root, &payload.path).await?;
-    let current = tokio::fs::read(&file)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let proposal =
-        patch_engine::create_proposal(&payload.path, &current, payload.proposed_content.as_bytes())
-            .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
-    let command = PatchProposalCreateCommand {
-        id: Uuid::new_v4().to_string(),
-        project_id,
-        path: proposal.path,
-        expected_sha256: proposal.expected_sha256,
-        proposed_sha256: proposal.proposed_sha256,
-        original_content: proposal.original_content,
-        proposed_content: proposal.proposed_content,
-        unified_diff: proposal.unified_diff,
-    };
-    if let Some(pools) = state.postgres.as_ref() {
-        let mut tx = pools.agent.begin().await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        sqlx::query(
-            "INSERT INTO agent.project_patch_proposals
-             (id,project_id,path,expected_sha256,proposed_sha256,original_content,
-              proposed_content,unified_diff,status)
-             VALUES($1,$2,$3,$4,$5,$6,$7,$8,'proposed')"
-        ).bind(&command.id).bind(&command.project_id).bind(&command.path)
-         .bind(&command.expected_sha256).bind(&command.proposed_sha256)
-         .bind(&command.original_content).bind(&command.proposed_content)
-         .bind(&command.unified_diff).execute(&mut *tx).await
-         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        sqlx::query(
-            "INSERT INTO agent.project_patch_events
-             (id,proposal_id,project_id,event_type,from_status,to_status,actor)
-             VALUES($1,$2,$3,'created',NULL,'proposed','api_client')"
-        ).bind(Uuid::new_v4().to_string()).bind(&command.id).bind(&command.project_id)
-         .execute(&mut *tx).await
-         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        crate::postgres_integrity::append_project_audit(
-            &mut *tx,&command.project_id,"patch.proposed",Some(&command.id),"local_user",
-            json!({"path":command.path,"expected_sha256":command.expected_sha256,
-                   "proposed_sha256":command.proposed_sha256}),
-            chrono::Utc::now().timestamp()
-        ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        tx.commit().await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        return Ok(Json(json!({
-            "id":command.id,"project_id":command.project_id,"path":command.path,
-            "status":"proposed","expected_sha256":command.expected_sha256,
-            "proposed_sha256":command.proposed_sha256,"unified_diff":command.unified_diff,
-            "applied":false,"audit_recorded":true
-        })));
-    }
-    let task = workspace_writer_task("workspace.patch_proposal.create");
-    let ticket = state.agent_writer.submit_patch_proposal_create_task(&task, command)
-        .await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let result = ticket.wait().await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    Ok(Json(workspace_writer_result(result)?))
+    let mut tx=pools.agent.begin().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    sqlx::query(
+        "INSERT INTO agent.project_patch_proposals
+         (id,project_id,path,expected_sha256,proposed_sha256,original_content,proposed_content,unified_diff,status)
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,'proposed')"
+    ).bind(&command.id).bind(&command.project_id).bind(&command.path)
+     .bind(&command.expected_sha256).bind(&command.proposed_sha256)
+     .bind(&command.original_content).bind(&command.proposed_content).bind(&command.unified_diff)
+     .execute(&mut *tx).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    sqlx::query(
+        "INSERT INTO agent.project_patch_events(id,proposal_id,project_id,event_type,from_status,to_status,actor)
+         VALUES($1,$2,$3,'created',NULL,'proposed','api_client')"
+    ).bind(Uuid::new_v4().to_string()).bind(&command.id).bind(&command.project_id)
+     .execute(&mut *tx).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let payload=json!({"path":command.path,"expected_sha256":command.expected_sha256,"proposed_sha256":command.proposed_sha256});
+    crate::postgres_integrity::append_project_audit(&mut *tx,&command.project_id,"patch.proposed",Some(&command.id),"local_user",payload.clone(),chrono::Utc::now().timestamp())
+        .await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let event_id=Uuid::new_v4().to_string();
+    crate::postgres::pg_enqueue_domain_outbox(&mut tx,&event_id,"agent","patch_proposal",&command.id,
+        "agent.patch_proposal.created",&payload,&event_id,chrono::Utc::now().timestamp())
+        .await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    tx.commit().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    Ok(Json(json!({
+        "id":command.id,"project_id":command.project_id,"path":command.path,"status":"proposed",
+        "expected_sha256":command.expected_sha256,"proposed_sha256":command.proposed_sha256,
+        "unified_diff":command.unified_diff,"applied":false,"audit_recorded":true,"storage":"postgresql"
+    })))
 }
-
 pub async fn approve_patch_proposal(
-    State(state): State<Arc<AppState>>,
-    Path((project_id, patch_id)): Path<(String, String)>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let path: Option<String> = if let Some(pools) = state.postgres.as_ref() {
-        sqlx::query_scalar(
-            "SELECT path FROM agent.project_patch_proposals
-             WHERE id=$1 AND project_id=$2 AND status='proposed'"
-        ).bind(&patch_id).bind(&project_id).fetch_optional(&pools.agent).await
-         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    } else {
-        sqlx::query_scalar(
-            "SELECT path FROM project_patch_proposals WHERE id=? AND project_id=? AND status='proposed'"
-        ).bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
-         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    };
-    let path = path.ok_or_else(|| {
-        api_error(
-            StatusCode::CONFLICT,
-            "Patch proposal not found or not in proposed state",
-        )
-    })?;
-    agent_control::require_permission(&state, &project_id, "workspace.write", &path).await?;
-    let command = PatchProposalApproveCommand {
-        project_id,
-        patch_id,
-    };
-    if let Some(pools) = state.postgres.as_ref() {
-        let mut tx = pools.agent.begin().await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        let updated = sqlx::query(
-            "UPDATE agent.project_patch_proposals SET status='approved',updated_at=now()
-             WHERE id=$1 AND project_id=$2 AND status='proposed'"
-        ).bind(&patch_id).bind(&project_id).execute(&mut *tx).await
-         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        if updated.rows_affected()!=1 {
-            return Err(api_error(StatusCode::CONFLICT,
-                "Patch proposal not found or not in proposed state"));
-        }
-        sqlx::query(
-            "INSERT INTO agent.project_patch_events
-             (id,proposal_id,project_id,event_type,from_status,to_status,actor)
-             VALUES($1,$2,$3,'approved','proposed','approved','local_user')"
-        ).bind(Uuid::new_v4().to_string()).bind(&patch_id).bind(&project_id)
-         .execute(&mut *tx).await
-         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        crate::postgres_integrity::append_project_audit(
-            &mut *tx,&project_id,"patch.approved",Some(&patch_id),"local_user",json!({}),
-            chrono::Utc::now().timestamp()
-        ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        return Ok(Json(json!({"id":patch_id,"status":"approved","applied":false,"audit_recorded":true})));
-    }
-    let task = workspace_writer_task("workspace.patch_proposal.approve");
-    let ticket = state.agent_writer.submit_patch_proposal_approve_task(&task, command)
-        .await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    let result = ticket.wait().await.map_err(|error| {
-        if error.contains("PATCH_PROPOSAL_CONFLICT:") {
-            api_error(StatusCode::CONFLICT, error)
-        } else {
-            api_error(StatusCode::INTERNAL_SERVER_ERROR, error)
-        }
-    })?;
-    Ok(Json(workspace_writer_result(result)?))
+    State(state):State<Arc<AppState>>,
+    Path((project_id,patch_id)):Path<(String,String)>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent repository is unavailable"))?;
+    let path:Option<String>=sqlx::query_scalar(
+        "SELECT path FROM agent.project_patch_proposals WHERE id=$1 AND project_id=$2 AND status='proposed'"
+    ).bind(&patch_id).bind(&project_id).fetch_optional(&pools.agent).await
+     .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let path=path.ok_or_else(||api_error(StatusCode::CONFLICT,"Patch proposal not found or not in proposed state"))?;
+    agent_control::require_permission(&state,&project_id,"workspace.write",&path).await?;
+    let mut tx=pools.agent.begin().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let updated=sqlx::query(
+        "UPDATE agent.project_patch_proposals SET status='approved',updated_at=now()
+         WHERE id=$1 AND project_id=$2 AND status='proposed'"
+    ).bind(&patch_id).bind(&project_id).execute(&mut *tx).await
+     .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    if updated.rows_affected()!=1{return Err(api_error(StatusCode::CONFLICT,"Patch proposal not found or not in proposed state"));}
+    sqlx::query(
+        "INSERT INTO agent.project_patch_events(id,proposal_id,project_id,event_type,from_status,to_status,actor)
+         VALUES($1,$2,$3,'approved','proposed','approved','local_user')"
+    ).bind(Uuid::new_v4().to_string()).bind(&patch_id).bind(&project_id)
+     .execute(&mut *tx).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let payload=json!({"proposal_id":patch_id,"status":"approved"});
+    crate::postgres_integrity::append_project_audit(&mut *tx,&project_id,"patch.approved",Some(&patch_id),"local_user",payload.clone(),chrono::Utc::now().timestamp())
+        .await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let event_id=Uuid::new_v4().to_string();
+    crate::postgres::pg_enqueue_domain_outbox(&mut tx,&event_id,"agent","patch_proposal",&patch_id,
+        "agent.patch_proposal.approved",&payload,&event_id,chrono::Utc::now().timestamp())
+        .await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    tx.commit().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    Ok(Json(json!({"id":patch_id,"status":"approved","applied":false,"audit_recorded":true,"storage":"postgresql"})))
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct PatchProposalRejectCommand {
-    pub project_id: String,
-    pub patch_id: String,
-}
-
 pub async fn reject_patch_proposal_in_transaction(
     connection: &mut sqlx::SqliteConnection,
     command: &PatchProposalRejectCommand,
