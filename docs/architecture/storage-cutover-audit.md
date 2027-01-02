@@ -27,9 +27,20 @@ User writes require User reads, but the remaining flags still permit mixed per-d
 
 `backend/src/asset.rs` contains many `postgres_asset_enabled()` branches with direct `state.agent_db` reads and `state.agent_writer` writes in the alternate branch. It also retains `SqliteConnection`-typed helpers. The presence of PostgreSQL SQL in a handler does not prove the handler is PostgreSQL-only.
 
-### 4. Navigation still contains SQLite-backed retrieval and catalog paths
+### 4. Navigation HTTP and catalog runtime paths are PostgreSQL-authoritative
 
-`backend/src/navigation.rs` uses `postgres_navigation_enabled()` and other PostgreSQL feature gates. Several paths still read `state.agent_db`; the module also retains SQLite pool initialization, connection-typed helpers, and SQLite writer-based operations.
+The Navigation runtime has been cut over at the HTTP and Knowledge catalog synchronization boundaries:
+
+- Navigation Search no longer reads `state.agent_db`, `state.user_db`, or uses the SQLite writer queues. The adapter branches now query PostgreSQL Agent, User, and Evidence schemas.
+- Navigation Resolve has had the duplicate legacy SQLite resolver removed. Project, Agent Run, Cognitive Memory, Knowledge Item/Chunk, Workspace, Asset, and Conversation resolution use their PostgreSQL owner pools.
+- Knowledge Chunk candidate retrieval and bounded chunk loading resolve metadata through PostgreSQL Navigation catalog records; chunk payloads remain in immutable Local Storage Generation artifacts.
+- Navigation traces, execution links, and source locator projections are persisted by the PostgreSQL transaction helper.
+- Working Memory retrieval evidence is stored through the PostgreSQL repository, and Cold Archive search uses its PostgreSQL repository.
+- Navigation status reads PostgreSQL trace/catalog/index state.
+- Main startup no longer initializes the SQLite Navigation schema for production. Knowledge Generation activation, reuse, and manual Navigation catalog synchronization call `pg_synchronize_knowledge_navigation_catalog` directly.
+- Navigation module references to AppState SQLite pools/writers and per-domain PostgreSQL feature flags are now zero.
+
+The module still contains SQLite pool/connection helpers and fixtures used by legacy SQLite-focused unit tests. These are not reached by the PostgreSQL-only Navigation HTTP paths. They require a separate test-only/legacy importer cleanup pass; this is not a claim that all SQLite dependencies have been removed from the Backend.
 
 ### 5. Shared state and database infrastructure remain SQLite-coupled
 
@@ -158,4 +169,4 @@ The migration has not been applied to the user's local PostgreSQL database in th
 
 ## Next implementation target
 
-Start with **Agent/Asset**, because both share the `agent` PostgreSQL pool/schema but currently expose extensive SQLite fallback paths. Migrate one complete workflow at a time, including reads, writes, workers, permissions, and recovery. Do not flip the global startup switch until all production domains are migrated.
+Continue the remaining domain cutover in this order: User and Evidence production read/write paths and their workers; Knowledge lifecycle repositories and generation metadata; Runtime and Telemetry persistence; Outbox consumers and recovery; then remove SQLite production initialization, pools, and queues globally. Do not start the final full CI run until all source migration slices and verification fixes are complete.
