@@ -896,117 +896,70 @@ pub async fn scan_project(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> Result<Json<WorkspaceScanReport>, (StatusCode, Json<Value>)> {
-    agent_control::require_permission(&state, &id, "workspace.read", "project").await?;
-    let root_path: Option<String> = if let Some(pools)=state.postgres.as_ref() {
-        sqlx::query("SELECT root_path FROM agent.projects WHERE id=$1")
-            .bind(&id).fetch_optional(&pools.agent).await
-            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-            .map(|row|row.get("root_path"))
-    } else {
-        sqlx::query("SELECT root_path FROM projects WHERE id = ?")
-            .bind(&id).fetch_optional(&state.agent_db).await
-            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-            .map(|row|row.get("root_path"))
+    agent_control::require_permission(&state,&id,"workspace.read","project").await?;
+    let pool=&state.postgres.as_ref().ok_or_else(||api_error(
+        StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent workspace repository is unavailable"
+    ))?.agent;
+    let project=sqlx::query("SELECT root_path FROM agent.projects WHERE id=$1")
+        .bind(&id).fetch_optional(pool).await
+        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let Some(project)=project else {
+        return Err(api_error(StatusCode::NOT_FOUND,"Project not found"));
     };
+    let root_path:Option<String>=project.get("root_path");
     let Some(root_path)=root_path else {
-        let exists=if let Some(pools)=state.postgres.as_ref() {
-            sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM agent.projects WHERE id=$1)")
-                .bind(&id).fetch_one(&pools.agent).await.unwrap_or(false)
-        } else {
-            sqlx::query_scalar::<_,i64>("SELECT COUNT(*) FROM projects WHERE id=?")
-                .bind(&id).fetch_one(&state.agent_db).await.unwrap_or(0)>0
-        };
-        return Err(if exists {api_error(StatusCode::CONFLICT,"Project directory is not connected")}
-            else {api_error(StatusCode::NOT_FOUND,"Project not found")});
+        return Err(api_error(StatusCode::CONFLICT,"Project directory is not connected"));
     };
-
-
-    let scan_id = Uuid::new_v4().to_string();
-
-    let result =
-        tokio::task::spawn_blocking(move || scan_workspace(PathBuf::from(root_path), scan_id))
-            .await
-            .map_err(|e| {
-                api_error(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("Workspace scan task failed: {e}"),
-                )
-            })?;
-
-    let report = result.map_err(|e| api_error(StatusCode::BAD_REQUEST, e))?;
-
-    if let Some(pools)=state.postgres.as_ref() {
-        persist_scan_report_postgres(&pools.agent,&id,&report).await
-    } else {
-        persist_scan_report_queued(&state.agent_db,&state.agent_writer,&id,&report).await
-    }.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Failed to persist workspace scan: {e}")))?;
-
+    let scan_id=Uuid::new_v4().to_string();
+    let result=tokio::task::spawn_blocking(move||scan_workspace(PathBuf::from(root_path),scan_id))
+        .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Workspace scan task failed: {e}")))?;
+    let report=result.map_err(|e|api_error(StatusCode::BAD_REQUEST,e))?;
+    persist_scan_report_postgres(pool,&id,&report).await
+        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Failed to persist workspace scan: {e}")))?;
     Ok(Json(report))
 }
 
+
 async fn latest_scan_id(
-    pool: &sqlx::SqlitePool,
-    project_id: &str,
-) -> Result<Option<String>, sqlx::Error> {
-    sqlx::query_scalar::<_, String>(
-        "SELECT id FROM workspace_scan_runs
-         WHERE project_id = ? AND persistence_status = 'complete'
-         ORDER BY scanned_at_unix DESC, rowid DESC LIMIT 1",
-    )
-    .bind(project_id)
-    .fetch_optional(pool)
-    .await
+    pool:&sqlx::PgPool,
+    project_id:&str,
+)->Result<Option<String>,sqlx::Error>{
+    sqlx::query_scalar::<_,String>(
+        "SELECT id FROM agent.workspace_scan_runs
+         WHERE project_id=$1 AND persistence_status='complete'
+         ORDER BY scanned_at_unix DESC,id DESC LIMIT 1"
+    ).bind(project_id).fetch_optional(pool).await
 }
+
 
 pub async fn get_project_semantic_analysis(
-    State(state): State<Arc<AppState>>,
-    Path(id): Path<String>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_permission(&state, &id, "workspace.read", "project").await?;
-    let latest_scan = latest_scan_id(&state.agent_db, &id)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    let Some(scan_id) = latest_scan else {
-        return Err(api_error(
-            StatusCode::NOT_FOUND,
-            "Project has no workspace scan",
-        ));
-    };
-
-    let rows = sqlx::query(
-        "SELECT path, language, analysis_json, analysis_error FROM workspace_semantic_files WHERE scan_id = ? ORDER BY path LIMIT 500",
-    )
-    .bind(&scan_id)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-
-    let items: Vec<Value> = rows
-        .into_iter()
-        .map(|row| {
-            let analysis_json: Option<String> = row.get("analysis_json");
-            let analysis = analysis_json
-                .as_deref()
-                .and_then(|value| serde_json::from_str::<Value>(value).ok());
-            serde_json::json!({
-                "path": row.get::<String, _>("path"),
-                "language": row.get::<String, _>("language"),
-                "analysis": analysis,
-                "error": row.get::<Option<String>, _>("analysis_error"),
-            })
+    State(state):State<Arc<AppState>>,
+    Path(id):Path<String>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    agent_control::require_permission(&state,&id,"workspace.read","project").await?;
+    let pool=&state.postgres.as_ref().ok_or_else(||api_error(
+        StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent workspace repository is unavailable"
+    ))?.agent;
+    let scan_id=latest_scan_id(pool,&id).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
+        .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Project has no workspace scan"))?;
+    let rows=sqlx::query(
+        "SELECT path,language,analysis_json,analysis_error
+         FROM agent.workspace_semantic_files WHERE scan_id=$1 ORDER BY path LIMIT 500"
+    ).bind(&scan_id).fetch_all(pool).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let items:Vec<Value>=rows.into_iter().map(|row|{
+        json!({
+            "path":row.get::<String,_>("path"),
+            "language":row.get::<String,_>("language"),
+            "analysis":row.get::<Option<Value>,_>("analysis_json"),
+            "error":row.get::<Option<String>,_>("analysis_error")
         })
-        .collect();
-
-    let returned = items.len();
-    Ok(Json(serde_json::json!({
-        "project_id": id,
-        "scan_id": scan_id,
-        "items": items,
-        "returned": returned,
-        "limit": 500
-    })))
+    }).collect();
+    let returned=items.len();
+    Ok(Json(json!({"project_id":id,"scan_id":scan_id,"items":items,"returned":returned,"limit":500,"storage":"postgresql"})))
 }
+
 
 fn normalize_workspace_candidate(path: &std::path::Path) -> String {
     use std::path::Component;
