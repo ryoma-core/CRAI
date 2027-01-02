@@ -14996,8 +14996,9 @@ pub(crate) async fn resume_run_impl(
         agent_control::require_permission(&state, &project_id, "workspace.write", "project")
             .await?;
     }
-    let postgres_agent_writes=std::env::var("CRAI_POSTGRES_AGENT_WRITES")
-        .is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    // Agent Run resume is PostgreSQL-authoritative. Never silently resume
+    // against the legacy SQLite store when a runtime feature flag is absent.
+    let postgres_agent_writes = true;
     if postgres_agent_writes {
         let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?.agent;
         let now=now_unix();
