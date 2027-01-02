@@ -288,3 +288,7 @@ The following production call paths were moved away from SQLite routing:
 - Cursor updates, lifecycle events, and the corresponding Agent-domain Outbox event are committed in one PostgreSQL transaction. The production startup now launches this PostgreSQL worker instead of the SQLite Writer-backed worker.
 - The old SQLite lifecycle evaluator remains as legacy/test code and must be removed only after the remaining test adapters are reviewed.
 - No live PostgreSQL execution, Rust compilation, tests, or CI result is available for this change. The query and migration compatibility therefore remain unverified.
+
+## Verification checkpoint
+
+A consolidated Windows CI run is requested for the current PostgreSQL cutover changes. Until the workflow completes, formatting, compilation, Clippy, tests, release build, and frontend checks must all be treated as unverified. A passing CI run would validate repository build/test gates only; it would not prove local PostgreSQL migration application, data parity, live Outbox recovery, or operational cutover.
