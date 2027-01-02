@@ -2324,18 +2324,49 @@ pub async fn restore(
         })
 }
 
+pub fn spawn_auto_worker_postgres(
+    user_pool: sqlx::PgPool,
+    evidence_pool: sqlx::PgPool,
+    root: PathBuf,
+    disk_io: crate::disk_io_pressure::DiskIoPressure,
+) {
+    let enabled = std::env::var("CRAI_COLD_ARCHIVE_AUTO_COMPACT")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    if !enabled {
+        return;
+    }
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(24 * 60 * 60)).await;
+            loop {
+                let backoff = disk_io.background_backoff().await;
+                if backoff.is_zero() { break; }
+                eprintln!("PostgreSQL Cold Archive maintenance deferred for {backoff:?} due to disk I/O pressure.");
+                tokio::time::sleep(backoff).await;
+            }
+            match compact_eligible_postgres(
+                &user_pool,
+                &evidence_pool,
+                root.clone(),
+                RETENTION_DAYS,
+                100,
+            ).await {
+                Ok(stats) => println!(
+                    "PostgreSQL Cold Archive maintenance: {} conversations and {} messages archived.",
+                    stats.conversations_archived, stats.messages_archived
+                ),
+                Err(error) => eprintln!("PostgreSQL Cold Archive maintenance failed: {error}"),
+            }
+        }
+    });
+}
+
 pub fn spawn_auto_worker(
     pool: SqlitePool,
     writer: crate::sqlite_writer::SqliteWriteQueue,
     root: PathBuf,
     disk_io: crate::disk_io_pressure::DiskIoPressure,
 ) {
-    if std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|value| {
-        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-    }) {
-        eprintln!("Cold Archive automatic compaction is disabled until the PostgreSQL compaction worker is available.");
-        return;
-    }
     let enabled = std::env::var("CRAI_COLD_ARCHIVE_AUTO_COMPACT")
         .map(|v| {
             matches!(
