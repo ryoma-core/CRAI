@@ -240,6 +240,7 @@ pub async fn rebuild_project_projection(
     let mut type_counts = std::collections::BTreeMap::<String,u64>::new();
     let mut errors = Vec::<Value>::new();
     let mut incomplete = false;
+    let mut integrity_failed = false;
     let mut last_sequence = 0i64;
     for row in &events {
         let sequence: i64 = row.get("ledger_sequence");
@@ -261,16 +262,25 @@ pub async fn rebuild_project_projection(
                 correlation.as_deref(),&actor,occurred,payload,evidence,previous.as_deref(),received);
             (digest,expected_hash)
         });
-        if stored_previous != previous && errors.len() < 100 {
-            errors.push(json!({"ledger":"cross_system","sequence":sequence,"event_id":id,"reason":"previous_hash_mismatch"}));
+        if stored_previous != previous {
+            integrity_failed = true;
+            if errors.len() < 100 {
+                errors.push(json!({"ledger":"cross_system","sequence":sequence,"event_id":id,"reason":"previous_hash_mismatch"}));
+            }
         }
         if let Some((digest,expected_hash)) = expected_hash {
             let stored_digest: String = row.get("payload_sha256");
-            if stored_digest != digest && errors.len() < 100 {
-                errors.push(json!({"ledger":"cross_system","sequence":sequence,"event_id":id,"reason":"payload_sha256_mismatch"}));
+            if stored_digest != digest {
+                integrity_failed = true;
+                if errors.len() < 100 {
+                    errors.push(json!({"ledger":"cross_system","sequence":sequence,"event_id":id,"reason":"payload_sha256_mismatch"}));
+                }
             }
-            if stored_hash != expected_hash && errors.len() < 100 {
-                errors.push(json!({"ledger":"cross_system","sequence":sequence,"event_id":id,"reason":"event_hash_mismatch"}));
+            if stored_hash != expected_hash {
+                integrity_failed = true;
+                if errors.len() < 100 {
+                    errors.push(json!({"ledger":"cross_system","sequence":sequence,"event_id":id,"reason":"event_hash_mismatch"}));
+                }
             }
         } else {
             incomplete = true;
@@ -307,12 +317,18 @@ pub async fn rebuild_project_projection(
         let created: i64 = row.get("created_at_unix");
         let expected_hash = details.as_ref().map(|details| audit_hash(&id,project_id,&event_type,resource_id.as_deref(),
             &actor,audit_previous.as_deref(),created,details));
-        if stored_previous != audit_previous && errors.len() < 100 {
-            errors.push(json!({"ledger":"project_audit","sequence":sequence,"event_id":id,"reason":"previous_hash_mismatch"}));
+        if stored_previous != audit_previous {
+            integrity_failed = true;
+            if errors.len() < 100 {
+                errors.push(json!({"ledger":"project_audit","sequence":sequence,"event_id":id,"reason":"previous_hash_mismatch"}));
+            }
         }
         if let Some(expected_hash) = expected_hash {
-            if stored_hash != expected_hash && errors.len() < 100 {
-                errors.push(json!({"ledger":"project_audit","sequence":sequence,"event_id":id,"reason":"event_hash_mismatch"}));
+            if stored_hash != expected_hash {
+                integrity_failed = true;
+                if errors.len() < 100 {
+                    errors.push(json!({"ledger":"project_audit","sequence":sequence,"event_id":id,"reason":"event_hash_mismatch"}));
+                }
             }
         } else {
             incomplete = true;
@@ -325,10 +341,7 @@ pub async fn rebuild_project_projection(
         if errors.len() >= 100 { break; }
     }
     let audit_count = audits.len() as u64;
-    let failed = errors.iter().any(|error|
-        !matches!(error.get("reason").and_then(Value::as_str),
-            Some("canonical_payload_unavailable_for_legacy_event" | "canonical_details_unavailable_for_legacy_event"))
-    );
+    let failed = integrity_failed;
     let verification_status = if failed {"failed"} else if incomplete {"incomplete"} else {"verified"};
     let summary = json!({
         "schema_version":2,"project_id":project_id,
