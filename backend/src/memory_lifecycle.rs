@@ -766,7 +766,6 @@ pub async fn reconcile_terminal_runs(pool: &SqlitePool) -> Result<u64, sqlx::Err
     Ok(result.rows_affected())
 }
 
-#[cfg(test)]
 fn unix_time() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

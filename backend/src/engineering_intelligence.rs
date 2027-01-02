@@ -962,7 +962,7 @@ pub async fn update_resource_policy(
             "Resource policy values are outside supported bounds",
         ));
     }
-    let pool = &state
+    let pool = state
         .postgres
         .as_ref()
         .ok_or_else(|| {
@@ -971,7 +971,8 @@ pub async fn update_resource_policy(
                 "PostgreSQL Engineering Intelligence repository is unavailable",
             )
         })?
-        .agent;
+        .agent
+        .clone();
     let now = now_unix();
     sqlx::query(
         "INSERT INTO agent.engineering_resource_policies
