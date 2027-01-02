@@ -2308,12 +2308,16 @@ pub async fn search(
         && request.project_id.is_none()
         && (request.include_archived || hits.len() < 2)
     {
-        let archive_hits = crate::cold_archive::search_archives(
-            state.user_db.clone(),
+        let archive_pool = &state
+            .postgres
+            .as_ref()
+            .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Cold Archive storage is required"))?
+            .user;
+        let archive_hits = crate::cold_archive::search_archives_postgres(
+            archive_pool,
             state.archive_root.clone(),
             query.to_string(),
             8,
-            Some(&state.user_writer),
         )
         .await
         .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
@@ -2392,20 +2396,18 @@ pub async fn search(
 
     let mut working_memory_stored = 0usize;
     if let Some(query_execution_id) = request.query_execution_id.as_deref() {
-        let postgres_user_writes = postgres_user_reads_enabled();
-        let active: bool = if postgres_user_writes {
-            let pool = &state.postgres.as_ref().ok_or_else(||error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "PostgreSQL Working Memory storage is enabled but unavailable",
-            ))?.user;
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM user_domain.working_memory_entries WHERE run_id=$1)")
-                .bind(query_execution_id).fetch_one(pool).await
-                .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-        } else {
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM working_memory_entries WHERE run_id=?)")
-                .bind(query_execution_id).fetch_one(&state.user_db).await
-                .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-        };
+        let user_pool = &state
+            .postgres
+            .as_ref()
+            .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Working Memory storage is required"))?
+            .user;
+        let active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM user_domain.working_memory_entries WHERE run_id=$1)",
+        )
+        .bind(query_execution_id)
+        .fetch_one(user_pool)
+        .await
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         if active {
             let evidence = hits
                 .iter()
@@ -2443,10 +2445,9 @@ pub async fn search(
                     }
                 })
                 .collect::<Vec<_>>();
-            working_memory_stored = crate::memory_lifecycle::store_retrieval_items_queued(
-                &state.user_writer,
-                state.postgres.as_ref().map(|pools| &pools.user),
-                query_execution_id.to_string(),
+            working_memory_stored = crate::memory_lifecycle::store_retrieval_items_postgres(
+                user_pool,
+                query_execution_id,
                 evidence,
             )
             .await
@@ -3046,15 +3047,18 @@ pub async fn search_workspace(
 
     let mut working_memory_stored = 0usize;
     if let Some(query_execution_id) = query_execution_id.as_deref() {
-        let postgres_user_writes = postgres_user_reads_enabled();
-        let active: bool = if postgres_user_writes {
-            let pool = &state.postgres.as_ref().ok_or_else(|| "PostgreSQL Working Memory storage is enabled but unavailable".to_string())?.user;
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM user_domain.working_memory_entries WHERE run_id=$1)")
-                .bind(query_execution_id).fetch_one(pool).await.map_err(|error| error.to_string())?
-        } else {
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM working_memory_entries WHERE run_id=?)")
-                .bind(query_execution_id).fetch_one(&state.user_db).await.map_err(|error| error.to_string())?
-        };
+        let user_pool = &state
+            .postgres
+            .as_ref()
+            .ok_or_else(|| "PostgreSQL Working Memory storage is required".to_string())?
+            .user;
+        let active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM user_domain.working_memory_entries WHERE run_id=$1)",
+        )
+        .bind(query_execution_id)
+        .fetch_one(user_pool)
+        .await
+        .map_err(|error| error.to_string())?;
         if active {
             let evidence = items
                 .iter()
@@ -3090,10 +3094,9 @@ pub async fn search_workspace(
                     }
                 })
                 .collect::<Vec<_>>();
-            working_memory_stored = crate::memory_lifecycle::store_retrieval_items_queued(
-                &state.user_writer,
-                state.postgres.as_ref().map(|pools| &pools.user),
-                query_execution_id.to_string(),
+            working_memory_stored = crate::memory_lifecycle::store_retrieval_items_postgres(
+                user_pool,
+                query_execution_id,
                 evidence,
             )
             .await
