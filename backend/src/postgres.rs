@@ -2563,6 +2563,7 @@ pub async fn pg_create_asset_revision(
     parameters_json: &str,
     target_project_id: Option<&str>,
     source_glb_sha256: &str,
+    source_blend_available: bool,
     timestamp_unix: i64,
 ) -> Result<serde_json::Value, String> {
     if [id,asset_project_id,parent_job_id,job_type,parent_title,brief,source_glb_sha256]
@@ -2621,8 +2622,9 @@ pub async fn pg_create_asset_revision(
         "id":id,"source_job_id":parent_job_id,"parent_job_id":parent_job_id,
         "revision_number":next_revision,"job_type":job_type,
         "source_glb":format!(".crai/jobs/{parent_job_id}/asset.glb"),
-        "source_glb_sha256":source_glb_sha256,"status":"awaiting_approval",
-        "requires_explicit_approval":true
+        "source_glb_sha256":source_glb_sha256,
+        "source_blend_available":source_blend_available,
+        "status":"awaiting_approval","requires_explicit_approval":true
     }))
 }
 
