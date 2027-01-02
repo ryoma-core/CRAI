@@ -557,9 +557,37 @@ pub fn spawn_cleanup_worker_queued(
     tokio::spawn(async move {
         let mut ticker = interval(Duration::from_secs(60));
         ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        if let Some(postgres_pool) = postgres {
+            // PostgreSQL owns Working Memory in this mode. Do not touch the
+            // legacy SQLite writer or issue SQLite-only WAL maintenance.
+            loop {
+                ticker.tick().await;
+                let now = unix_time();
+                let cleanup = sqlx::query(
+                    "DELETE FROM user_domain.working_memory_entries entry
+                     WHERE entry.expires_at_unix <= $1
+                        OR EXISTS (
+                            SELECT 1 FROM evidence.query_executions execution
+                            WHERE execution.id = entry.run_id
+                              AND execution.status IN ('answered', 'interrupted', 'failed')
+                        )",
+                )
+                .bind(now)
+                .execute(&postgres_pool)
+                .await;
+                match cleanup {
+                    Ok(result) if result.rows_affected() > 0 => eprintln!(
+                        "Working Memory PostgreSQL recovery reclaimed {} terminal/expired run(s).",
+                        result.rows_affected()
+                    ),
+                    Ok(_) => {}
+                    Err(error) => eprintln!("Working Memory PostgreSQL cleanup deferred: {error}"),
+                }
+            }
+        }
         loop {
             ticker.tick().await;
-            match reconcile_terminal_runs_queued(&writer,postgres.as_ref()).await {
+            match reconcile_terminal_runs_queued(&writer,None).await {
                 Ok(reclaimed) if reclaimed > 0 => {
                     eprintln!("Working Memory recovery reclaimed {reclaimed} terminal run(s).");
                 }
