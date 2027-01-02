@@ -1861,8 +1861,28 @@ pub async fn delete_experience(
     headers: HeaderMap,
 ) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
-    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"Cognitive Memory deletion has not yet been migrated to PostgreSQL; refusing SQLite mutation"));
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if postgres_enabled {
+        if experience_id.trim().is_empty()||experience_id.len()>128{return Err(err(StatusCode::BAD_REQUEST,"Invalid experience id"));}
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Memory repository is unavailable"))?.agent;
+        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let row=sqlx::query("SELECT category,(SELECT COUNT(*) FROM agent.cognitive_experience_lifecycle_events lifecycle WHERE lifecycle.experience_id=experience.id) AS lifecycle_event_count FROM agent.cognitive_experiences experience WHERE id=$1 FOR UPDATE")
+            .bind(&experience_id).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+            .ok_or_else(||err(StatusCode::NOT_FOUND,"Cognitive experience not found"))?;
+        let category:String=row.get("category");
+        let lifecycle_event_count:i64=row.get("lifecycle_event_count");
+        let audit_id=Uuid::new_v4().to_string();
+        let deleted_at_unix=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+        sqlx::query("INSERT INTO agent.cognitive_experience_deletion_audit(id,experience_id,category,lifecycle_event_count,actor,deleted_at_unix) VALUES($1,$2,$3,$4,'control_operator',$5)")
+            .bind(&audit_id).bind(&experience_id).bind(&category).bind(lifecycle_event_count).bind(deleted_at_unix)
+            .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let deleted=sqlx::query("DELETE FROM agent.cognitive_experiences WHERE id=$1").bind(&experience_id)
+            .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if deleted.rows_affected()!=1{return Err(err(StatusCode::CONFLICT,"Cognitive experience changed during deletion"));}
+        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        return Ok(Json(json!({"deleted":true,"experience_id":experience_id,"audit_id":audit_id,
+            "lifecycle_event_count":lifecycle_event_count,"deleted_at_unix":deleted_at_unix,
+            "storage":"postgresql","policy":"Deletion is explicit and leaves an immutable audit record."})));
     }
     if experience_id.trim().is_empty() || experience_id.len() > 128 {
         return Err(err(StatusCode::BAD_REQUEST, "Invalid experience id"));
