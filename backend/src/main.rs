@@ -1227,11 +1227,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let env_enabled = |name: &str| {
         std::env::var(name).is_ok_and(|value| {
-            matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "1" | "true" | "yes" | "on"
+            )
         })
     };
     let postgres_import_requested = env_enabled("CRAI_POSTGRES_IMPORT_USER_EVIDENCE");
-    let configure_cutover_requirements = env_enabled("CRAI_POSTGRES_CONFIGURE_CUTOVER_REQUIREMENTS");
+    let configure_cutover_requirements =
+        env_enabled("CRAI_POSTGRES_CONFIGURE_CUTOVER_REQUIREMENTS");
     let mapped_parity_requested = env_enabled("CRAI_POSTGRES_VERIFY_MAPPED_PARITY");
     let import_all_reviewed_requested = env_enabled("CRAI_POSTGRES_IMPORT_ALL_REVIEWED");
     let operator_sqlite_source_mode = postgres_import_requested
@@ -1258,11 +1262,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "CRAI operator-only SQLite source paths: user={}, agent={}, legacy={}",
             user_database_path, agent_database_path, legacy_database_path
         );
-        Some(database::initialize_split(
-            &user_database_path,
-            &agent_database_path,
-            Some(&legacy_database_path),
-        ).await?)
+        Some(
+            database::initialize_split(
+                &user_database_path,
+                &agent_database_path,
+                Some(&legacy_database_path),
+            )
+            .await?,
+        )
     } else {
         None
     };
@@ -1284,7 +1291,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ).into());
         }
 
-        
         let databases = databases.as_ref().ok_or_else(|| {
             std::io::Error::other("PostgreSQL User/Evidence import requires an explicitly initialized SQLite source snapshot")
         })?;
@@ -1396,7 +1402,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .into());
         }
 
-        
         let pools = postgres_pool.as_ref().ok_or_else(|| {
             std::io::Error::other("Outbox cutover preflight requires verified PostgreSQL pools")
         })?;
@@ -1430,7 +1435,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ).into());
         }
 
-        
         let pools = postgres_pool.as_ref().ok_or_else(|| {
             std::io::Error::other("Outbox audit requires verified PostgreSQL domain pools")
         })?;
@@ -1473,7 +1477,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ).into());
         }
 
-        
         let databases = databases.as_ref().ok_or_else(|| {
             std::io::Error::other("PostgreSQL cutover inventory configuration requires an explicitly initialized SQLite source snapshot")
         })?;
@@ -1525,7 +1528,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ).into());
         }
 
-        
         let databases = databases.as_ref().ok_or_else(|| {
             std::io::Error::other("PostgreSQL mapped parity requires an explicitly initialized SQLite source snapshot")
         })?;
@@ -1612,7 +1614,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ).into());
         }
 
-        
         let databases = databases.as_ref().ok_or_else(|| {
             std::io::Error::other("PostgreSQL full reviewed import requires an explicitly initialized SQLite source snapshot")
         })?;
@@ -1660,7 +1661,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("CRAI PostgreSQL full reviewed import finished. No SQLite source data was modified and no write routing was enabled.");
         return Ok(());
     }
-    println!("CRAI Runtime admission authority: PostgreSQL (shared priority queue and expiring leases).");
+    println!(
+        "CRAI Runtime admission authority: PostgreSQL (shared priority queue and expiring leases)."
+    );
     let workspace_manager = Arc::new(cognitive_workspace::WorkspaceManager::from_env()?);
     println!(
         "CRAI Elasticsearch Workspace configuration: enabled={}, required={}, endpoint={}",
@@ -2968,7 +2971,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             })?;
         }
     }
-
 
     Ok(())
 }
