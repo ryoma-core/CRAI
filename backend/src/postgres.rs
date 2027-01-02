@@ -119,7 +119,7 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    const REQUIRED_MIGRATION_VERSION: i64 = 76;
+    const REQUIRED_MIGRATION_VERSION: i64 = 77;
     if migration_version < REQUIRED_MIGRATION_VERSION {
         return Err(format!(
             "PostgreSQL migration version {migration_version} is below required version {REQUIRED_MIGRATION_VERSION} (latest required PostgreSQL domain and Outbox recovery schema)"
@@ -197,6 +197,8 @@ async fn verify_postgres_foundation(
         ("agent", "project_patch_events"),
         ("agent", "project_patch_locks"),
         ("agent", "project_permission_grants"),
+        ("agent", "system_permission_grants"),
+        ("agent", "system_permission_audit"),
         ("runtime", "cross_system_events"),
         ("runtime", "project_execution_audit"),
         ("runtime", "cross_system_projection_checkpoints"),
