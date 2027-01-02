@@ -1180,109 +1180,83 @@ fn build_counterfactual_impact_paths(
 /// Reports graph paths whose evidence chain begins with relations backed by a
 /// selected claim. This is dependency-impact analysis, not causal inference.
 pub async fn analyze_counterfactual_impact(
-    State(state): State<Arc<AppState>>,
-    Json(request): Json<CounterfactualImpactRequest>,
-) -> ApiResult {
-    const MAX_EDGE_SCAN: i64 = 5_000;
-    const MAX_NODES: usize = 200;
-    const MAX_PATHS: usize = 500;
-    let source_claim_id = request.source_claim_id.trim();
-    if !bounded_graph_text(source_claim_id, 128) {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "source_claim_id must be non-empty and at most 128 bytes",
-        ));
+    State(state):State<Arc<AppState>>,
+    Json(request):Json<CounterfactualImpactRequest>,
+)->ApiResult{
+    const MAX_EDGE_SCAN:i64=5_000;
+    const MAX_NODES:usize=200;
+    const MAX_PATHS:usize=500;
+    let source_claim_id=request.source_claim_id.trim();
+    if !bounded_graph_text(source_claim_id,128) {
+        return Err(err(StatusCode::BAD_REQUEST,"source_claim_id must be non-empty and at most 128 bytes"));
     }
-    let max_depth = request.max_depth.unwrap_or(3);
+    let max_depth=request.max_depth.unwrap_or(3);
     if !(1..=4).contains(&max_depth) {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "max_depth must be between 1 and 4",
-        ));
+        return Err(err(StatusCode::BAD_REQUEST,"max_depth must be between 1 and 4"));
     }
-    let as_of = request.as_of_unix.unwrap_or_else(now_unix);
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    let postgres_pool=if postgres_enabled{Some(&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Knowledge Graph repository is unavailable"))?.agent)}else{None};
-    let removed_rows=if let Some(pool)=postgres_pool {
-        sqlx::query("SELECT r.id,r.subject_entity_id,subject.canonical_name AS subject_name,r.predicate,r.object_entity_id,object.canonical_name AS object_name,r.source_claim_id FROM agent.knowledge_graph_relations r JOIN agent.knowledge_graph_entities subject ON subject.id=r.subject_entity_id JOIN agent.knowledge_graph_entities object ON object.id=r.object_entity_id WHERE r.source_claim_id=$1 AND r.valid_from_unix<=$2 AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=$2) ORDER BY r.id LIMIT $3")
-            .bind(source_claim_id).bind(as_of).bind(MAX_EDGE_SCAN+1).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    }else{
-        sqlx::query("SELECT r.id,r.subject_entity_id,subject.canonical_name AS subject_name,r.predicate,r.object_entity_id,object.canonical_name AS object_name,r.source_claim_id FROM knowledge_graph_relations r JOIN knowledge_graph_entities subject ON subject.id=r.subject_entity_id JOIN knowledge_graph_entities object ON object.id=r.object_entity_id WHERE r.source_claim_id=? AND r.valid_from_unix<=? AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=?) ORDER BY r.id LIMIT ?")
-            .bind(source_claim_id).bind(as_of).bind(as_of).bind(MAX_EDGE_SCAN+1).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    };
+    let as_of=request.as_of_unix.unwrap_or_else(now_unix);
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Knowledge Graph repository is unavailable"))?.agent;
+    let removed_rows=sqlx::query(
+        "SELECT r.id,r.subject_entity_id,subject.canonical_name AS subject_name,
+                r.predicate,r.object_entity_id,object.canonical_name AS object_name,r.source_claim_id
+         FROM agent.knowledge_graph_relations r
+         JOIN agent.knowledge_graph_entities subject ON subject.id=r.subject_entity_id
+         JOIN agent.knowledge_graph_entities object ON object.id=r.object_entity_id
+         WHERE r.source_claim_id=$1 AND r.valid_from_unix<=$2
+           AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=$2)
+         ORDER BY r.id LIMIT $3"
+    ).bind(source_claim_id).bind(as_of).bind(MAX_EDGE_SCAN+1).fetch_all(pool).await
+      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if removed_rows.is_empty() {
-        return Err(err(
-            StatusCode::NOT_FOUND,
-            "No active graph relations were found for source_claim_id",
-        ));
+        return Err(err(StatusCode::NOT_FOUND,"No active graph relations were found for source_claim_id"));
     }
-    let removed_truncated = removed_rows.len() as i64 > MAX_EDGE_SCAN;
-    let removed_edges = removed_rows
-        .into_iter()
-        .take(MAX_EDGE_SCAN as usize)
-        .map(|row| CounterfactualEdge {
-            id: row.get("id"),
-            subject_id: row.get("subject_entity_id"),
-            subject_name: row.get("subject_name"),
-            predicate: row.get("predicate"),
-            object_id: row.get("object_entity_id"),
-            object_name: row.get("object_name"),
-            source_claim_id: row.get("source_claim_id"),
-        })
-        .collect::<Vec<_>>();
-
-    let remaining_rows=if let Some(pool)=postgres_pool {
-        sqlx::query("SELECT r.id,r.subject_entity_id,subject.canonical_name AS subject_name,r.predicate,r.object_entity_id,object.canonical_name AS object_name,r.source_claim_id FROM agent.knowledge_graph_relations r JOIN agent.knowledge_graph_entities subject ON subject.id=r.subject_entity_id JOIN agent.knowledge_graph_entities object ON object.id=r.object_entity_id JOIN knowledge.claims c ON c.id=r.source_claim_id WHERE r.source_claim_id<>$1 AND r.valid_from_unix<=$2 AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=$2) AND c.validation_status IN ('verified','unverified','conflicted') ORDER BY r.id LIMIT $3")
-            .bind(source_claim_id).bind(as_of).bind(MAX_EDGE_SCAN+1).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    }else{
-        sqlx::query("SELECT r.id,r.subject_entity_id,subject.canonical_name AS subject_name,r.predicate,r.object_entity_id,object.canonical_name AS object_name,r.source_claim_id FROM knowledge_graph_relations r JOIN knowledge_graph_entities subject ON subject.id=r.subject_entity_id JOIN knowledge_graph_entities object ON object.id=r.object_entity_id JOIN knowledge_claims c ON c.id=r.source_claim_id WHERE r.source_claim_id<>? AND r.valid_from_unix<=? AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=?) AND c.validation_status IN ('verified','unverified','conflicted') ORDER BY r.id LIMIT ?")
-            .bind(source_claim_id).bind(as_of).bind(as_of).bind(MAX_EDGE_SCAN+1).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    };
-    let remaining_truncated = remaining_rows.len() as i64 > MAX_EDGE_SCAN;
-    let remaining_edges = remaining_rows
-        .into_iter()
-        .take(MAX_EDGE_SCAN as usize)
-        .map(|row| CounterfactualEdge {
-            id: row.get("id"),
-            subject_id: row.get("subject_entity_id"),
-            subject_name: row.get("subject_name"),
-            predicate: row.get("predicate"),
-            object_id: row.get("object_entity_id"),
-            object_name: row.get("object_name"),
-            source_claim_id: row.get("source_claim_id"),
-        })
-        .collect::<Vec<_>>();
-    let (paths, traversal_truncation_reasons) = build_counterfactual_impact_paths(
-        &removed_edges,
-        &remaining_edges,
-        max_depth,
-        MAX_NODES,
-        MAX_PATHS,
+    let removed_truncated=removed_rows.len() as i64>MAX_EDGE_SCAN;
+    let removed_edges=removed_rows.into_iter().take(MAX_EDGE_SCAN as usize).map(|row|CounterfactualEdge{
+        id:row.get("id"),subject_id:row.get("subject_entity_id"),
+        subject_name:row.get("subject_name"),predicate:row.get("predicate"),
+        object_id:row.get("object_entity_id"),object_name:row.get("object_name"),
+        source_claim_id:row.get("source_claim_id")
+    }).collect::<Vec<_>>();
+    let remaining_rows=sqlx::query(
+        "SELECT r.id,r.subject_entity_id,subject.canonical_name AS subject_name,
+                r.predicate,r.object_entity_id,object.canonical_name AS object_name,r.source_claim_id
+         FROM agent.knowledge_graph_relations r
+         JOIN agent.knowledge_graph_entities subject ON subject.id=r.subject_entity_id
+         JOIN agent.knowledge_graph_entities object ON object.id=r.object_entity_id
+         JOIN knowledge.claims c ON c.id=r.source_claim_id
+         WHERE r.source_claim_id<>$1 AND r.valid_from_unix<=$2
+           AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=$2)
+           AND c.validation_status IN ('verified','unverified','conflicted')
+         ORDER BY r.id LIMIT $3"
+    ).bind(source_claim_id).bind(as_of).bind(MAX_EDGE_SCAN+1).fetch_all(pool).await
+      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let remaining_truncated=remaining_rows.len() as i64>MAX_EDGE_SCAN;
+    let remaining_edges=remaining_rows.into_iter().take(MAX_EDGE_SCAN as usize).map(|row|CounterfactualEdge{
+        id:row.get("id"),subject_id:row.get("subject_entity_id"),
+        subject_name:row.get("subject_name"),predicate:row.get("predicate"),
+        object_id:row.get("object_entity_id"),object_name:row.get("object_name"),
+        source_claim_id:row.get("source_claim_id")
+    }).collect::<Vec<_>>();
+    let (paths,traversal_truncation_reasons)=build_counterfactual_impact_paths(
+        &removed_edges,&remaining_edges,max_depth,MAX_NODES,MAX_PATHS
     );
-    let mut truncation_reasons = Vec::new();
-    if removed_truncated {
-        truncation_reasons.push("removed_relation_scan_limit");
-    }
-    if remaining_truncated {
-        truncation_reasons.push("remaining_relation_scan_limit");
-    }
+    let mut truncation_reasons=Vec::new();
+    if removed_truncated{truncation_reasons.push("removed_relation_scan_limit");}
+    if remaining_truncated{truncation_reasons.push("remaining_relation_scan_limit");}
     truncation_reasons.extend(traversal_truncation_reasons);
-    let truncated = !truncation_reasons.is_empty();
+    let truncated=!truncation_reasons.is_empty();
     Ok(Json(json!({
-        "format": "crai-counterfactual-dependency-impact-v1",
-        "status": if truncated { "partial" } else { "complete" },
-        "source_claim_id": source_claim_id,
-        "as_of_unix": as_of,
-        "removed_relation_count": removed_edges.len(),
-        "remaining_relation_scan_count": remaining_edges.len(),
-        "max_depth": max_depth,
-        "max_nodes_per_removed_edge": MAX_NODES,
-        "max_paths": MAX_PATHS,
-        "impact_path_count": paths.len(),
-        "impact_paths": paths,
-        "truncated": truncated,
-        "truncation_reasons": truncation_reasons,
-        "semantics": "Each path starts with a relation backed by the selected source claim and continues through currently eligible directed relations. The result identifies dependency paths that would lose this evidence link if the selected claim were invalidated. It does not establish that downstream claims are false, nor does it prove causal dependence; alternate evidence paths may exist."
+        "format":"crai-counterfactual-dependency-impact-v1",
+        "status":if truncated{"partial"}else{"complete"},
+        "source_claim_id":source_claim_id,"as_of_unix":as_of,
+        "removed_relation_count":removed_edges.len(),
+        "remaining_relation_scan_count":remaining_edges.len(),
+        "max_depth":max_depth,"max_nodes_per_removed_edge":MAX_NODES,
+        "max_paths":MAX_PATHS,"impact_path_count":paths.len(),"impact_paths":paths,
+        "truncated":truncated,"truncation_reasons":truncation_reasons,
+        "storage":"postgresql",
+        "semantics":"Each path starts with a relation backed by the selected source claim and continues through currently eligible directed relations. The result identifies dependency paths that would lose this evidence link if the selected claim were invalidated. It does not establish that downstream claims are false, nor does it prove causal dependence; alternate evidence paths may exist."
     })))
 }
 
