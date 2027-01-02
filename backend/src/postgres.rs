@@ -3830,7 +3830,7 @@ pub async fn pg_create_agent_run_with_dispatch(
             ).bind(dispatch_id).bind(project_id).bind(task_status).bind(finished_at_unix)
              .execute(&mut *tx).await.map_err(|e|e.to_string())?;
         }
-        let span_status=if cancelled {"cancelled"} else if final_status=="completed" || final_status=="awaiting_user_verification" {"completed"} else if final_status=="failed" {"failed"} else {"interrupted"};
+        let span_status=if cancelled {"cancelled"} else if final_status=="failed" {"failed"} else {"completed"};
         sqlx::query(
             "UPDATE agent.agent_execution_spans
              SET status=$4,ended_at_unix_ms=$5,
