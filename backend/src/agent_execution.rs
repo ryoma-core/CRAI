@@ -14054,6 +14054,66 @@ pub(crate) async fn attach_agent_run_verification_in_writer_transaction(
     }))
 }
 
+async fn attach_agent_run_verification_postgres(
+    pool:&sqlx::PgPool,command:AttachAgentRunVerificationCommand
+)->Result<Value,String>{
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    let run=sqlx::query("SELECT status,result_json,error_text,updated_at_unix,parent_execution_id FROM agent.agent_runs WHERE id=$1 AND project_id=$2 FOR UPDATE")
+        .bind(&command.run_id).bind(&command.project_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?
+        .ok_or_else(||"NOT_FOUND: Agent Run not found".to_owned())?;
+    let existing_status:String=run.get("status");
+    let parent_execution_id:Option<String>=run.get("parent_execution_id");
+    if !verification_can_attach(&existing_status){return Err("CONFLICT: Verification can only be attached after the Agent Run has stopped and all linked Patch Batches have left the approval state".into());}
+    let pending:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.agent_run_patch_batches link JOIN agent.project_patch_batches batch ON batch.id=link.batch_id AND batch.project_id=link.project_id WHERE link.project_id=$1 AND link.run_id=$2 AND batch.status IN ('proposed','approved'))")
+        .bind(&command.project_id).bind(&command.run_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    if pending{return Err("CONFLICT: Resolve every linked Patch Batch approval before attaching Compiler Check evidence".into());}
+    let mut results:Value=run.get("result_json");if !results.is_array(){results=json!([]);}
+    if results.as_array().is_some_and(|items|items.iter().any(|item|item.get("type").and_then(Value::as_str)==Some("controlled_verification")&&item.get("check_id").and_then(Value::as_str)==Some(command.check_id.as_str()))){
+        tx.commit().await.map_err(|e|e.to_string())?;
+        return Ok(json!({"duplicate":true,"agent_run_status":existing_status}));
+    }
+    let check=sqlx::query("SELECT command,status,exit_code,timed_out,output_limited,diagnostics_json,error_code,duration_ms,started_at_unix FROM agent.compiler_checks WHERE id=$1 AND project_id=$2")
+        .bind(&command.check_id).bind(&command.project_id).fetch_optional(&mut *tx).await.map_err(|e|format!("Could not load Compiler Check result: {e}"))?
+        .ok_or_else(||"NOT_FOUND: Compiler Check not found for this project".to_owned())?;
+    let run_updated_at:i64=run.get("updated_at_unix");let check_started_at:i64=check.get("started_at_unix");
+    if !verification_check_is_fresh(check_started_at,run_updated_at){return Err("CONFLICT: Compiler Check started before the latest Agent Run or Patch Batch state change. Run a new check and attach that result.".into());}
+    let inserted=sqlx::query("INSERT INTO agent.agent_run_verification_checks(check_id,project_id,run_id,attached_at_unix) VALUES($1,$2,$3,$4) ON CONFLICT(check_id) DO NOTHING")
+        .bind(&command.check_id).bind(&command.project_id).bind(&command.run_id).bind(command.attached_at_unix)
+        .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    if inserted.rows_affected()!=1{return Err("CONFLICT: This Compiler Check is already associated with another Agent Run".into());}
+    let check_status:String=check.get("status");let check_command:String=check.get("command");
+    let exit_code:Option<i64>=check.get("exit_code");let timed_out:bool=check.get("timed_out");
+    let output_limited:bool=check.get("output_limited");let diagnostics:Value=check.get("diagnostics_json");
+    let error_code:Option<String>=check.get("error_code");let duration_ms:i64=check.get("duration_ms");
+    let diagnostic_count=diagnostics.as_array().map(Vec::len).unwrap_or(0);
+    let succeeded=check_status=="succeeded"&&exit_code==Some(0)&&!timed_out&&!output_limited;
+    let summary=format!("{check_command}: passed={succeeded}, status={check_status}, exit_code={exit_code:?}, diagnostics={diagnostic_count}, timed_out={timed_out}, output_limited={output_limited}, error={}",error_code.as_deref().unwrap_or("none"));
+    results.as_array_mut().expect("results initialized").push(json!({"type":"controlled_verification","check_id":command.check_id,
+        "command":check_command,"status":check_status,"passed":succeeded,"exit_code":exit_code,"timed_out":timed_out,
+        "output_limited":output_limited,"diagnostics":diagnostics,"duration_ms":duration_ms,"summary":summary}));
+    let run_status=verification_run_status(&existing_status,succeeded);
+    let existing_error:Option<String>=run.get("error_text");
+    let next_error=if succeeded{existing_error}else{Some(summary.clone())};
+    let now=command.attached_at_unix;
+    let updated=sqlx::query("UPDATE agent.agent_runs SET status=$1,result_json=$2,error_text=$3,updated_at_unix=$4,finished_at_unix=COALESCE(finished_at_unix,$4) WHERE id=$5 AND project_id=$6 AND status=$7")
+        .bind(run_status).bind(&results).bind(next_error).bind(now).bind(&command.run_id).bind(&command.project_id).bind(&existing_status)
+        .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    if updated.rows_affected()!=1{return Err("CONFLICT: Agent Run changed while verification evidence was attached".into());}
+    let experience_id=Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO agent.agent_experiences(id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix) VALUES($1,$2,$3,'controlled_verification',$4,$5,$6,$7)")
+        .bind(experience_id).bind(&command.project_id).bind(&command.run_id).bind(if succeeded{"passed"}else{"failed"})
+        .bind(&summary).bind(if succeeded{0.75_f64}else{0.85_f64}).bind(now).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    let linked_batches=sqlx::query_scalar::<_,String>("SELECT batch.id FROM agent.agent_run_patch_batches link JOIN agent.project_patch_batches batch ON batch.id=link.batch_id AND batch.project_id=link.project_id WHERE link.project_id=$1 AND link.run_id=$2 ORDER BY link.created_at_unix,batch.id")
+        .bind(&command.project_id).bind(&command.run_id).fetch_all(&mut *tx).await.map_err(|e|e.to_string())?;
+    crate::postgres_integrity::append_project_audit(&mut tx,&command.project_id,"agent_run.verification_attached",Some(&command.run_id),"agent_execution",
+        json!({"check_id":command.check_id,"parent_execution_id":parent_execution_id,"command":check_command,
+            "status":check_status,"passed":succeeded,"exit_code":exit_code,"timed_out":timed_out,
+            "output_limited":output_limited,"diagnostic_count":diagnostic_count,"linked_patch_batch_ids":linked_batches}),now)
+        .await.map_err(|e|e.to_string())?;
+    tx.commit().await.map_err(|e|e.to_string())?;
+    Ok(json!({"duplicate":false,"check_status":check_status,"agent_run_status":run_status,"succeeded":succeeded,"summary":summary,"results":results}))
+}
+
 async fn attach_verification_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
     project_id: String,
