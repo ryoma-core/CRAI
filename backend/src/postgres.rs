@@ -1901,7 +1901,9 @@ pub async fn pg_record_agent_experience(
   r#"INSERT INTO agent.agent_experiences(id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix)
      SELECT $1,$2,$3,$4,$5,$6,$7,$8 WHERE EXISTS(
        SELECT 1 FROM agent.agent_runs WHERE id=$3 AND project_id=$2)
-     ON CONFLICT(id) DO NOTHING"#
+     ON CONFLICT(id) DO UPDATE SET action_type=EXCLUDED.action_type,outcome=EXCLUDED.outcome,
+       summary=EXCLUDED.summary,confidence=EXCLUDED.confidence,created_at_unix=EXCLUDED.created_at_unix
+     WHERE agent.agent_experiences.project_id=EXCLUDED.project_id AND agent.agent_experiences.run_id=EXCLUDED.run_id"#
  ).bind(id).bind(project_id).bind(run_id).bind(action_type).bind(outcome)
   .bind(summary).bind(confidence).bind(created_at).execute(pool).await.map_err(|e|e.to_string())?;
     Ok(r.rows_affected() == 1)
