@@ -3795,41 +3795,50 @@ fn spawn_agent_outbox_consumer(state: Arc<AppState>) {
                                     state.workspace_manager.project_agent_round_plan(run_id, action_round, &payload).await
                                 }
                                 "workspace.project.archive_upsert" => {
-                                    let pools = state.postgres.as_ref().ok_or_else(|| "PostgreSQL pools are unavailable".to_owned())?;
-                                    let user_pool = &pools.user;
-                                    let project_id = payload.get("project_id").and_then(Value::as_str).unwrap_or_default();
-                                    let title = payload.get("title").and_then(Value::as_str).unwrap_or("프로젝트");
-                                    if let Some(conversation_id) = payload.get("conversation_id").and_then(Value::as_str) {
-                                        sqlx::query(
-                                            "INSERT INTO user_domain.conversations(id,project_id,title,is_archived)
-                                             VALUES($1,$2,$3,TRUE)
-                                             ON CONFLICT(id) DO UPDATE SET title=EXCLUDED.title,is_archived=TRUE,updated_at=now()
-                                             WHERE user_domain.conversations.project_id=EXCLUDED.project_id"
-                                        ).bind(conversation_id).bind(project_id).bind(title).execute(user_pool).await
-                                         .map(|_| conversation_id.to_owned()).map_err(|error| error.to_string())
-                                    } else {
-                                        let existing: Option<String> = sqlx::query_scalar(
-                                            "SELECT id FROM user_domain.conversations WHERE project_id=$1
-                                             ORDER BY created_at ASC,id ASC LIMIT 1"
-                                        ).bind(project_id).fetch_optional(user_pool).await.map_err(|error| error.to_string())?;
-                                        if let Some(existing) = existing {
-                                            sqlx::query("UPDATE user_domain.conversations SET is_archived=TRUE,title=$2,updated_at=now() WHERE id=$1 AND project_id=$3")
-                                                .bind(&existing).bind(title).bind(project_id).execute(user_pool).await
-                                                .map(|_| existing).map_err(|error| error.to_string())
-                                        } else {
-                                            let new_id = Uuid::new_v4().to_string();
-                                            sqlx::query("INSERT INTO user_domain.conversations(id,project_id,title,is_archived) VALUES($1,$2,$3,TRUE)")
-                                                .bind(&new_id).bind(project_id).bind(title).execute(user_pool).await
-                                                .map(|_| new_id).map_err(|error| error.to_string())
+                                    match state.postgres.as_ref() {
+                                        None => Err("PostgreSQL pools are unavailable".to_owned()),
+                                        Some(pools) => {
+                                            let user_pool = &pools.user;
+                                            let project_id = payload.get("project_id").and_then(Value::as_str).unwrap_or_default();
+                                            let title = payload.get("title").and_then(Value::as_str).unwrap_or("프로젝트");
+                                            if let Some(conversation_id) = payload.get("conversation_id").and_then(Value::as_str) {
+                                                sqlx::query(
+                                                    "INSERT INTO user_domain.conversations(id,project_id,title,is_archived)
+                                                     VALUES($1,$2,$3,TRUE)
+                                                     ON CONFLICT(id) DO UPDATE SET title=EXCLUDED.title,is_archived=TRUE,updated_at=now()
+                                                     WHERE user_domain.conversations.project_id=EXCLUDED.project_id"
+                                                ).bind(conversation_id).bind(project_id).bind(title).execute(user_pool).await
+                                                 .map(|_| conversation_id.to_owned()).map_err(|error| error.to_string())
+                                            } else {
+                                                match sqlx::query_scalar::<_, Option<String>>(
+                                                    "SELECT (SELECT id FROM user_domain.conversations WHERE project_id=$1
+                                                     ORDER BY created_at ASC,id ASC LIMIT 1)"
+                                                ).bind(project_id).fetch_one(user_pool).await {
+                                                    Ok(Some(existing)) => sqlx::query("UPDATE user_domain.conversations SET is_archived=TRUE,title=$2,updated_at=now() WHERE id=$1 AND project_id=$3")
+                                                        .bind(&existing).bind(title).bind(project_id).execute(user_pool).await
+                                                        .map(|_| existing).map_err(|error| error.to_string()),
+                                                    Ok(None) => {
+                                                        let new_id = Uuid::new_v4().to_string();
+                                                        sqlx::query("INSERT INTO user_domain.conversations(id,project_id,title,is_archived) VALUES($1,$2,$3,TRUE)")
+                                                            .bind(&new_id).bind(project_id).bind(title).execute(user_pool).await
+                                                            .map(|_| new_id).map_err(|error| error.to_string())
+                                                    }
+                                                    Err(error) => Err(error.to_string()),
+                                                }
+                                            }
                                         }
                                     }
                                 }
                                 "workspace.project.archive_delete" => {
-                                    let pools = state.postgres.as_ref().ok_or_else(|| "PostgreSQL pools are unavailable".to_owned())?;
-                                    let project_id = payload.get("project_id").and_then(Value::as_str).unwrap_or_default();
-                                    sqlx::query("DELETE FROM user_domain.conversations WHERE project_id=$1")
-                                        .bind(project_id).execute(&pools.user).await
-                                        .map(|_| format!("project:{project_id}")).map_err(|error| error.to_string())
+                                    match state.postgres.as_ref() {
+                                        Some(pools) => {
+                                            let project_id = payload.get("project_id").and_then(Value::as_str).unwrap_or_default();
+                                            sqlx::query("DELETE FROM user_domain.conversations WHERE project_id=$1")
+                                                .bind(project_id).execute(&pools.user).await
+                                                .map(|_| format!("project:{project_id}")).map_err(|error| error.to_string())
+                                        }
+                                        None => Err("PostgreSQL pools are unavailable".to_owned()),
+                                    }
                                 }
                                 _ => Err(format!("Unsupported Agent outbox event: {event_type}"))
                             }
