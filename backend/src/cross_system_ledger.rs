@@ -1074,6 +1074,16 @@ pub async fn rebuild_projection(
         ).await.map_err(|error| (
             StatusCode::CONFLICT,Json(json!({"error":error,"storage":"postgresql"}))
         ))?;
+        if report["status"].as_str() != Some("verified") {
+            return Err((
+                StatusCode::CONFLICT,
+                Json(json!({
+                    "error":"PostgreSQL cross-system projection rebuild did not pass full ledger integrity verification",
+                    "storage":"postgresql",
+                    "report":report
+                }))
+            ));
+        }
         return Ok(Json(report));
     }
     let report = rebuild_project_projection_via_writer(&state, &project_id)
