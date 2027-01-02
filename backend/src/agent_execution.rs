@@ -15173,10 +15173,16 @@ pub(crate) async fn resume_run_impl(
     .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
     .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Agent Run not found"))?;
     let current_status: String = row.get("status");
-    let repair_attempts =
-        repair_attempt_count(state.agent_db.clone(), project_id.clone(), run_id.clone())
-            .await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let postgres_agent_writes=std::env::var("CRAI_POSTGRES_AGENT_WRITES")
+        .is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let repair_attempts=if postgres_agent_writes {
+        let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?.agent;
+        crate::postgres::pg_agent_repair_attempt_count(pool,&project_id,&run_id).await
+            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    } else {
+        repair_attempt_count(state.agent_db.clone(),project_id.clone(),run_id.clone()).await
+            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    };
     let repair_exhausted = repair_budget_exhausted(repair_attempts);
     let cancel_requested_at: Option<i64> = row.get("cancel_requested_at_unix");
     if cancel_requested_at.is_some() {
@@ -15255,10 +15261,14 @@ pub(crate) async fn resume_run_impl(
         }
     }
     let can_resume_approval = if current_status == "awaiting_approval" {
-        let (_, pending_patch, applied_patch, _) =
-            agent_run_patch_state(state.agent_db.clone(), project_id.clone(), run_id.clone())
-                .await
-                .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let (_,pending_patch,applied_patch,_)=if postgres_agent_writes {
+            let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?.agent;
+            crate::postgres::pg_agent_run_patch_state(pool,&project_id,&run_id).await
+                .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        } else {
+            agent_run_patch_state(state.agent_db.clone(),project_id.clone(),run_id.clone()).await
+                .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        };
         !pending_patch && ((has_approved_jobs && approved_jobs_terminal) || applied_patch)
     } else {
         false
@@ -15327,10 +15337,14 @@ pub(crate) async fn resume_run_impl(
                 format!("Stored Agent actions are invalid: {error}"),
             )
         })?;
-    let patch_summaries =
-        agent_run_patch_summaries(state.agent_db.clone(), project_id.clone(), run_id.clone())
-            .await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let patch_summaries=if postgres_agent_writes {
+        let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?.agent;
+        crate::postgres::pg_agent_run_patch_summaries(pool,&project_id,&run_id).await
+            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    } else {
+        agent_run_patch_summaries(state.agent_db.clone(),project_id.clone(),run_id.clone()).await
+            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    };
     if !patch_summaries.is_empty() {
         results.push(json!({
             "type":"patch_lifecycle","status":"current_state",
@@ -15382,14 +15396,14 @@ pub(crate) async fn resume_run_impl(
         all_actions = plan_actions;
     }
 
-    let claimed = claim_agent_run_resume_queued(
-        &state.agent_writer,
-        project_id.clone(),
-        run_id.clone(),
-        repair_exhausted,
-    )
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let claimed=if postgres_agent_writes {
+        let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?.agent;
+        crate::postgres::pg_claim_agent_run_resume(pool,&project_id,&run_id,repair_exhausted,now_unix()).await
+            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    } else {
+        claim_agent_run_resume_queued(&state.agent_writer,project_id.clone(),run_id.clone(),repair_exhausted).await
+            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    };
     if !claimed {
         if let (Some(dispatch_id), Some(lease_owner)) = (
             request_payload
