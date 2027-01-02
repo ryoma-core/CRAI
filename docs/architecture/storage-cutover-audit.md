@@ -178,6 +178,7 @@ This is a bounded Chat and worker cutover, not a claim that every User/Evidence 
 - Agent project semantic scan selection, symbol search, architecture inspection, and symbol-impact analysis now read PostgreSQL workspace scan and JSONB semantic-file repositories without SQLite fallback.
 - Agent Run creation (including atomic Dispatch-to-Run linking and start Outbox event), execution-span linking, and finalization (including Dispatch fencing, Task status update, finalized Outbox, and project audit) now use PostgreSQL without runtime SQLite fallback.
 - Agent Run resume now requires PostgreSQL for stale-run recovery, persisted run/checkpoint metadata, approval/job hydration, and fenced dispatch reacquisition; the runtime feature-flagged SQLite resume fallback is disabled.
+- Agent Run list/detail and cancellation endpoints now read and mutate PostgreSQL only; cancellation keeps the active Dispatch lease valid until the worker commits its fenced finalization.
 - Migration 0080_agent_dag_domain_write_guards.sql guards the core DAG task/dispatch/role-state tables. Migration 0081_project_dag_scheduler.sql adds the PostgreSQL scheduler table and its write/TRUNCATE guards. Required PostgreSQL migration version is 81.
 - Agent Outbox payload validation recognizes the new DAG dispatch and scheduler lifecycle event types.
 
