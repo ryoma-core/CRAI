@@ -5228,7 +5228,7 @@ fn parse_agent_parent_execution_id(payload: &Value) -> Result<Option<String>, &'
 }
 
 pub async fn build_project_code_context(
-    pool: sqlx::SqlitePool,
+    pool: sqlx::PgPool,
     project_id: String,
     canonical_root: PathBuf,
     question: String,
@@ -5240,16 +5240,11 @@ pub async fn build_project_code_context(
         return String::new();
     }
 
-    let scan_result = {
-        let mut connection = match pool.acquire().await {
-            Ok(connection) => connection,
-            Err(_) => return String::new(),
-        };
-        sqlx::query(
-        "SELECT id,root_path,truncated,scan_errors,total_files FROM workspace_scan_runs WHERE project_id=?
-         ORDER BY scanned_at_unix DESC,rowid DESC LIMIT 1"
-    ).bind(project_id.clone()).fetch_optional(&mut *connection).await
-    };
+    let scan_result=sqlx::query(
+        "SELECT id,root_path,truncated,scan_errors,total_files
+         FROM agent.workspace_scan_runs WHERE project_id=$1
+         ORDER BY scanned_at_unix DESC,id DESC LIMIT 1"
+    ).bind(project_id.clone()).fetch_optional(&pool).await;
     let scan = match scan_result {
         Ok(value) => value,
         Err(_) => return String::new(),
@@ -5259,7 +5254,7 @@ pub async fn build_project_code_context(
     };
     let scan_id: String = scan.get("id");
     let scan_root: String = scan.get("root_path");
-    let scan_truncated: i64 = scan.get("truncated");
+    let scan_truncated: bool = scan.get("truncated");
     let scan_errors: i64 = scan.get("scan_errors");
     let scan_total_files: i64 = scan.get("total_files");
     let Ok(indexed_root) = tokio::fs::canonicalize(scan_root).await else {
@@ -5269,19 +5264,14 @@ pub async fn build_project_code_context(
         return String::new();
     }
 
-    let rows_result = {
-        let mut connection = match pool.acquire().await {
-            Ok(connection) => connection,
-            Err(_) => return String::new(),
-        };
-        sqlx::query(
+    let rows_result=sqlx::query(
         "SELECT s.path,s.language,s.analysis_json,w.size_bytes
-         FROM workspace_semantic_files s
-         LEFT JOIN workspace_files w ON w.scan_id=s.scan_id AND w.path=s.path
-         WHERE s.scan_id=? AND s.analysis_json IS NOT NULL AND length(CAST(s.analysis_json AS BLOB)) <= 32768
+         FROM agent.workspace_semantic_files s
+         LEFT JOIN agent.workspace_files w ON w.scan_id=s.scan_id AND w.path=s.path
+         WHERE s.scan_id=$1 AND s.analysis_json IS NOT NULL
+           AND octet_length(s.analysis_json::text)<=32768
          ORDER BY s.path LIMIT 2048"
-    ).bind(scan_id.clone()).fetch_all(&mut *connection).await
-    };
+    ).bind(scan_id.clone()).fetch_all(&pool).await;
     let rows = match rows_result {
         Ok(rows) => rows,
         Err(_) => return String::new(),
@@ -5296,11 +5286,11 @@ pub async fn build_project_code_context(
             continue;
         }
         let language: String = row.get("language");
-        let raw: String = row.get("analysis_json");
-        let size_bytes: i64 = row.get::<Option<i64>, _>("size_bytes").unwrap_or(0);
-        let Ok(analysis) = serde_json::from_str::<Value>(&raw) else {
-            continue;
+        let analysis: Value = match row.try_get("analysis_json") {
+            Ok(value) => value,
+            Err(_) => continue,
         };
+        let size_bytes: i64 = row.get::<Option<i64>, _>("size_bytes").unwrap_or(0);
         let mut searchable = path.clone();
         let indexed_symbols = analysis
             .get("symbols")
