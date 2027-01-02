@@ -486,8 +486,10 @@ async fn ensure_entity_postgres(conn:&mut PgConnection,input:&GraphEntityInput,n
     if let Some(old)=previous_name{if canonical_key(&old)!=key{alias_set.insert(old);}}
     if let Some(raw)=previous_aliases.as_deref(){if let Ok(old)=serde_json::from_str::<Vec<String>>(raw){alias_set.extend(old.into_iter().filter(|v|!v.trim().is_empty()&&v.len()<=256&&canonical_key(v)!=key));}}
     if alias_set.len()>64{return Err("An entity may retain at most 64 aliases".into());}
-    let aliases=alias_set.into_iter().collect::<Vec<_>>(); let aliases_json=json!(aliases);
-    let changed=previous_aliases.as_deref()!=Some(aliases_json.to_string().as_str());
+    let aliases=alias_set.into_iter().collect::<Vec<_>>();
+    let aliases_json=json!(aliases);
+    let aliases_raw=aliases_json.to_string();
+    let changed=previous_aliases.as_deref()!=Some(aliases_raw.as_str());
     let id:String=sqlx::query_scalar("INSERT INTO agent.knowledge_graph_entities(id,entity_type,canonical_name,canonical_key,identity_key,aliases_json,created_at_unix,updated_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,$7) ON CONFLICT(identity_key) DO UPDATE SET canonical_name=EXCLUDED.canonical_name,canonical_key=EXCLUDED.canonical_key,aliases_json=EXCLUDED.aliases_json,updated_at_unix=EXCLUDED.updated_at_unix RETURNING id")
         .bind(Uuid::new_v4().to_string()).bind(&entity_type).bind(name).bind(&key).bind(identity_key).bind(&aliases_json).bind(now)
         .fetch_one(&mut *conn).await.map_err(|e|e.to_string())?;
