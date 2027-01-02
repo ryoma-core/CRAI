@@ -464,6 +464,416 @@ pub async fn get_snapshot(
         "manifest_sha256":snapshot.get::<String,_>("manifest_sha256"),"status":snapshot.get::<String,_>("status")
     },"files":files,"storage":"postgresql"})))
 }
+fn safe_relative_path(value: &str) -> Result<PathBuf, String> {
+    let path = FsPath::new(value);
+    if value.is_empty()
+        || path.is_absolute()
+        || value.contains('\0')
+        || path
+            .components()
+            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    {
+        return Err(format!("Unsafe Snapshot path: {value}"));
+    }
+    Ok(path.to_path_buf())
+}
+
+fn check_restore_path(root: &FsPath, target: &FsPath) -> Result<(), String> {
+    let relative = target
+        .strip_prefix(root)
+        .map_err(|_| "Restore target escaped project root".to_string())?;
+    let mut current = root.to_path_buf();
+    let components: Vec<_> = relative.components().collect();
+
+    for (index, component) in components.iter().enumerate() {
+        current.push(component.as_os_str());
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(format!("Restore refuses symlink: {}", current.display()));
+            }
+            Ok(metadata) if index + 1 < components.len() && !metadata.is_dir() => {
+                return Err(format!(
+                    "Restore parent is not a directory: {}",
+                    current.display()
+                ));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!("Restore path inspection failed: {error}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+struct RestoreEntry {
+    target: PathBuf,
+    backup: Option<PathBuf>,
+    placed: bool,
+}
+
+fn rollback_restore(applied: &[RestoreEntry]) -> Vec<String> {
+    let mut failures = Vec::new();
+
+    for entry in applied.iter().rev() {
+        if entry.placed {
+            if let Err(error) = fs::remove_file(&entry.target) {
+                if error.kind() != std::io::ErrorKind::NotFound {
+                    failures.push(format!(
+                        "Could not remove restored file {}: {error}",
+                        entry.target.display()
+                    ));
+                    continue;
+                }
+            }
+        }
+
+        if let Some(backup_path) = &entry.backup {
+            if let Err(error) = fs::rename(backup_path, &entry.target) {
+                failures.push(format!(
+                    "Could not restore original file {} from {}: {error}",
+                    entry.target.display(),
+                    backup_path.display()
+                ));
+            }
+        }
+    }
+
+    failures
+}
+
+fn restore_snapshot_files(
+    root_path: &str,
+    storage: &FsPath,
+    files: &[SnapshotFile],
+) -> Result<(usize, PathBuf), String> {
+    if files.len() > MAX_FILES {
+        return Err("Snapshot exceeds Restore file-count limit".to_string());
+    }
+
+    let root = fs::canonicalize(root_path)
+        .map_err(|error| format!("Project directory unavailable: {error}"))?;
+    if !root.is_dir() {
+        return Err("Project root is not a directory".to_string());
+    }
+
+    let parent = root
+        .parent()
+        .ok_or_else(|| "Project root has no safe parent".to_string())?;
+    let restore_id = Uuid::new_v4();
+    let staging = parent.join(format!(".crai-restore-staging-{restore_id}"));
+    let backup = parent.join(format!(".crai-restore-backup-{restore_id}"));
+
+    fs::create_dir(&staging).map_err(|error| format!("Staging creation failed: {error}"))?;
+    if let Err(error) = fs::create_dir(&backup) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(format!("Backup creation failed: {error}"));
+    }
+
+    let mut staged = Vec::with_capacity(files.len());
+    let mut total_bytes = 0u64;
+
+    let stage_result = (|| {
+        for file in files {
+            let relative = safe_relative_path(&file.path)?;
+            total_bytes = total_bytes.saturating_add(file.size_bytes);
+            if total_bytes > MAX_TOTAL_BYTES {
+                return Err("Snapshot exceeds Restore size limit".to_string());
+            }
+
+            let blob = blob_path(storage, &file.sha256)?;
+
+            let staged_file = staging.join(&relative);
+            fs::create_dir_all(
+                staged_file
+                    .parent()
+                    .ok_or_else(|| "Invalid staging path".to_string())?,
+            )
+            .map_err(|error| format!("Staging directory creation failed: {error}"))?;
+
+            let mut input =
+                File::open(&blob).map_err(|error| format!("Blob open failed: {error}"))?;
+            let mut output = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&staged_file)
+                .map_err(|error| format!("Staging file creation failed: {error}"))?;
+            std::io::copy(&mut input, &mut output)
+                .map_err(|error| format!("Staging copy failed: {error}"))?;
+            output
+                .sync_all()
+                .map_err(|error| format!("Staging flush failed: {error}"))?;
+            staged.push((relative, staged_file));
+        }
+        Ok(())
+    })();
+
+    if let Err(error) = stage_result {
+        let _ = fs::remove_dir_all(&staging);
+        let _ = fs::remove_dir_all(&backup);
+        return Err(error);
+    }
+
+    let mut applied: Vec<RestoreEntry> = Vec::new();
+    let apply_result = (|| {
+        for (relative, staged_file) in &staged {
+            let target = root.join(relative);
+            check_restore_path(&root, &target)?;
+
+            let target_parent = target
+                .parent()
+                .ok_or_else(|| "Invalid restore target".to_string())?;
+            fs::create_dir_all(target_parent)
+                .map_err(|error| format!("Target directory creation failed: {error}"))?;
+            check_restore_path(&root, &target)?;
+
+            let saved = match fs::symlink_metadata(&target) {
+                Ok(metadata) => {
+                    if !metadata.is_file() || metadata.file_type().is_symlink() {
+                        return Err(format!(
+                            "Restore target is not a regular file: {}",
+                            target.display()
+                        ));
+                    }
+
+                    let backup_file = backup.join(relative);
+                    fs::create_dir_all(
+                        backup_file
+                            .parent()
+                            .ok_or_else(|| "Invalid backup path".to_string())?,
+                    )
+                    .map_err(|error| format!("Backup directory creation failed: {error}"))?;
+                    fs::rename(&target, &backup_file)
+                        .map_err(|error| format!("Existing file backup failed: {error}"))?;
+                    Some(backup_file)
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => {
+                    return Err(format!("Target inspection failed: {error}"));
+                }
+            };
+
+            // Record the transaction immediately after the original is backed up,
+            // before attempting to place the replacement file.
+            let entry_index = applied.len();
+            applied.push(RestoreEntry {
+                target: target.clone(),
+                backup: saved,
+                placed: false,
+            });
+
+            fs::rename(staged_file, &target)
+                .map_err(|error| format!("Restore placement failed: {error}"))?;
+            applied[entry_index].placed = true;
+        }
+        Ok(())
+    })();
+
+    let _ = fs::remove_dir_all(&staging);
+    if let Err(error) = apply_result {
+        let rollback_failures = rollback_restore(&applied);
+        if rollback_failures.is_empty() {
+            let _ = fs::remove_dir_all(&backup);
+            return Err(error);
+        }
+
+        return Err(format!(
+            "{error}; rollback incomplete, original files retained where possible in {}: {}",
+            backup.display(),
+            rollback_failures.join("; ")
+        ));
+    }
+
+    Ok((staged.len(), backup))
+}
+
+pub async fn restore_snapshot(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, snapshot_id)): Path<(String, String)>,
+    Json(request): Json<RestoreSnapshotRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    // Keep referenced blobs alive until the restore has finished reading them.
+    let _storage_guard = state.snapshot_storage_lock.lock().await;
+    if !request.confirm {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Restore requires confirm=true",
+        ));
+    }
+
+    let project = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
+        .bind(&project_id)
+        .fetch_optional(&state.agent_db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let Some(project) = project else {
+        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+    };
+
+    let root_path: Option<String> = project.get("root_path");
+    let Some(root_path) = root_path else {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Project directory is not connected",
+        ));
+    };
+
+    let snapshot = sqlx::query(
+        "SELECT root_path, manifest_json FROM snapshots WHERE id = ? AND project_id = ? AND status = 'complete'",
+    )
+    .bind(&snapshot_id)
+    .bind(&project_id)
+    .fetch_optional(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let Some(snapshot) = snapshot else {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "Complete Snapshot not found",
+        ));
+    };
+
+    let snapshot_root: String = snapshot.get("root_path");
+    let manifest_json: Option<String> = snapshot.get("manifest_json");
+    let Some(manifest_json) = manifest_json else {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Snapshot manifest is missing",
+        ));
+    };
+
+    let manifest: SnapshotManifest = serde_json::from_str(&manifest_json).map_err(|error| {
+        api_error(
+            StatusCode::CONFLICT,
+            format!("Invalid Snapshot manifest: {error}"),
+        )
+    })?;
+    let canonical_root = fs::canonicalize(&root_path).map_err(|error| {
+        api_error(
+            StatusCode::CONFLICT,
+            format!("Project directory unavailable: {error}"),
+        )
+    })?;
+    let manifest_root = fs::canonicalize(&snapshot_root).map_err(|error| {
+        api_error(
+            StatusCode::CONFLICT,
+            format!("Snapshot root unavailable: {error}"),
+        )
+    })?;
+
+    if canonical_root != manifest_root
+        || manifest.project_id != project_id
+        || manifest.snapshot_id != snapshot_id
+        || manifest.root_path != manifest_root.to_string_lossy()
+    {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Snapshot identity or project root does not match",
+        ));
+    }
+
+    let rows = sqlx::query(
+        "SELECT path, size_bytes, modified_unix, blob_sha256 FROM snapshot_files WHERE snapshot_id = ? ORDER BY path",
+    )
+    .bind(&snapshot_id)
+    .fetch_all(&state.agent_db)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+
+    let db_files: Vec<SnapshotFile> = rows
+        .into_iter()
+        .map(|row| SnapshotFile {
+            path: row.get("path"),
+            size_bytes: row.get::<i64, _>("size_bytes").max(0) as u64,
+            modified_unix: row
+                .get::<Option<i64>, _>("modified_unix")
+                .map(|value| value.max(0) as u64),
+            sha256: row.get("blob_sha256"),
+        })
+        .collect();
+
+    if manifest.version != 1 {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            format!(
+                "Unsupported Snapshot manifest version: {}",
+                manifest.version
+            ),
+        ));
+    }
+    if manifest.files.len() > MAX_FILES {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Snapshot manifest exceeds the restore file-count limit",
+        ));
+    }
+    let mut manifest_files = manifest.files.clone();
+    manifest_files.sort_by(|left, right| left.path.cmp(&right.path));
+    if manifest_files
+        .windows(2)
+        .any(|pair| pair[0].path == pair[1].path)
+    {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Snapshot manifest contains duplicate paths",
+        ));
+    }
+    for file in &manifest_files {
+        safe_relative_path(&file.path).map_err(|error| api_error(StatusCode::CONFLICT, error))?;
+    }
+    if manifest_files != db_files {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Snapshot manifest does not match database metadata",
+        ));
+    }
+
+    let storage = storage_root();
+    let restore_root = root_path.clone();
+    let (restored_files, backup_path) = tokio::task::spawn_blocking(move || {
+        restore_snapshot_files(&restore_root, &storage, &db_files)
+    })
+    .await
+    .map_err(|error| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Restore task failed: {error}"),
+        )
+    })?
+    .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
+
+    let audit_recorded = agent_control::record_event(
+        &state,
+        &project_id,
+        "snapshot.restored",
+        Some(&snapshot_id),
+        json!({"restored_files":restored_files,"mode":"overlay","preserved_untracked_files":true}),
+    )
+    .await
+    .is_ok();
+    Ok(Json(json!({
+        "success": true,
+        "snapshot_id": snapshot_id,
+        "restored_files": restored_files,
+        "audit_recorded": audit_recorded,
+        "mode": "overlay",
+        "preserved_untracked_files": true,
+        "backup_path": backup_path,
+        "message": "Snapshot files restored. Files absent from the Snapshot were left unchanged."
+    })))
+}
+
+/// Remove content-addressed Snapshot blobs that are no longer referenced by any
+/// Snapshot. Database rows are deleted only after the corresponding file has
+/// been removed (or confirmed absent), so an interrupted cleanup is retryable.
+/// Remove finalized blob files that have no metadata row. This repairs the
+/// crash window where a blob was written successfully but the Snapshot DB
+/// transaction never committed. Call only during startup or while holding the
+/// AppState Snapshot storage lock.
+
 pub async fn restore_snapshot(
     State(state): State<Arc<AppState>>,
     Path((project_id, snapshot_id)): Path<(String, String)>,
