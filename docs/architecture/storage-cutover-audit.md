@@ -409,7 +409,7 @@ No Build, unit/integration tests, local database migration, data parity check, o
 
 - The fenced Agent role-state persistence path now checks for an existing PostgreSQL execution-to-workspace binding before persisting role output.
 - When an active binding exists, the full role output is staged in the shared Elasticsearch `AgentResults` workspace under a deterministic `source_id`. PostgreSQL receives compact role status metadata, a stable workspace record reference, and bounded evidence references instead of the full output body.
-- Unbound legacy Agent Runs retain their existing persistence path. This is deliberately transitional: root workspace binding for every independent Agent Run and background reasoning execution is still outstanding.
+- Agent role output staging now fails closed when the run has no active PostgreSQL workspace binding; it no longer falls back to persisting transient output bodies in PostgreSQL. Independent Agent roots and background reasoning still need their own workspace creation/retained-lease lifecycle.
 - The Elasticsearch write and PostgreSQL fenced role-state update are not a cross-store atomic transaction. A failure or lease race can leave a transient record until workspace cleanup. The next lifecycle pass must attach and enforce dispatch fencing metadata during retrieval and reconcile failed staging through the PostgreSQL recovery ledger.
 - No compilation or test result is claimed for this change. The previous Windows CI run failed in Backend `cargo check` on pre-existing repository issues including duplicate PostgreSQL function definitions, missing `chrono` dependency wiring, and a missing `serde_json::json` import. The new Agent staging commit has not yet received a CI run.
 
@@ -439,3 +439,11 @@ No Build, unit/integration tests, local database migration, data parity check, o
 - Added a backend-owned 30-second recovery worker. It checks whether the root workspace still exists in Elasticsearch, retries the fenced cleanup operation, and updates all root/child binding rows to `cleaned` when the workspace is absent or deletion completes.
 - If ES cleanup is deferred because active admissions/tasks remain, the worker leaves the durable state pending for a later pass. ES lookup/cleanup failures are logged and retain the pending state.
 - This worker is source-level implementation only. It has not been compiled or exercised under process crash, concurrent cleanup, or live PostgreSQL/Elasticsearch conditions.
+
+
+## 2027-01-03 follow-up: Fail-closed Agent output admission
+
+- Agent role output staging now requires an active PostgreSQL execution-to-workspace binding. Missing binding, missing PostgreSQL, or a non-active lifecycle state rejects the role output before persistence.
+- This removes the previous unbound legacy fallback that could persist the full transient role output in PostgreSQL.
+- Chat-associated Agent Runs join their parent QueryExecution root before role output persistence. Independent Agent/background roots remain unavailable until their own workspace ownership and retained lease lifecycle is implemented.
+- This intentionally prioritizes storage-boundary correctness over silently accepting an execution without its required workspace.
