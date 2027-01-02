@@ -222,3 +222,25 @@ Continue the Agent domain audit with Studio Workflow, task dispatch, Agent execu
 Continue the User/Evidence cutover by auditing remaining QueryExecution lease/recovery and cross-domain message-link call sites, then migrate Agent/Studio task and project context paths. Finish Knowledge lifecycle persistence and Runtime/Telemetry repositories/workers. Remove the remaining global SQLite production pool/writer startup only after all live call paths and recovery workers have been migrated. Run the final full CI after implementation and source audits are complete.
 Continue with the remaining User and Evidence domain paths outside Chat: QueryExecution recovery/lease workers, message/conversation persistence and message-to-execution linking, Evidence record and retrieval lifecycle APIs, Outbox consumers, and User Working Memory/Cold Archive workers. Then finish Knowledge lifecycle and Runtime/Telemetry persistence. Keep global PostgreSQL-required startup and SQLite infrastructure removal until every domain path and recovery worker is migrated. Run the final full CI only after those implementation slices and source audits are complete.
 Continue the remaining domain cutover in this order: User and Evidence production read/write paths and their workers; Knowledge lifecycle repositories and generation metadata; Runtime and Telemetry persistence; Outbox consumers and recovery; then remove SQLite production initialization, pools, and queues globally. Do not start the final full CI run until all source migration slices and verification fixes are complete.
+
+## 2027-01-02 implementation checkpoint
+
+The following additional PostgreSQL-only production slices have been committed:
+
+- Agent Message Bus: message publication, evidence attestations, and task-scoped sequence pagination use the Agent PostgreSQL pool. The production SQLite writer fallback and global SQLite rowid cursor are rejected.
+- Agent execution: project-root lookup, experience persistence/consolidation and embedding cache, action-round persistence, repair-round extension, checkpoint resume, arbitration reads, runtime probe health/recovery, and shared runtime endpoint capacity leases no longer branch on `CRAI_POSTGRES_AGENT_WRITES` or fall back to the Agent SQLite pool.
+- Engineering Intelligence: Cognitive Experience lifecycle evaluation/status/operator transitions, execution span persistence, resource policy, Acceptance links/evidence, Completion Judge, fault-injection plans/execution, and observability event writes/reads use PostgreSQL repositories.
+- Navigation: production search/status/trace/catalog synchronization already use PostgreSQL repositories and the local Generation artifacts. SQLite Navigation initialization and writer helpers remain test/legacy infrastructure; they are not a reason to restore a second Navigation authority.
+- Studio DAG: the production ready-task claim uses a PostgreSQL transaction, a global advisory admission lock, lease fencing, task/dispatch mutation and Outbox insertion in the same transaction. The persistent worker uses the PostgreSQL Agent pool and dispatch heartbeat renewals are PostgreSQL-backed.
+
+### Remaining verified cutover blockers
+
+- Startup still calls `database::initialize_split`, opens User and Agent SQLite databases, and starts both SQLite writer queues. This is intentionally not removed until all production domains and workers are migrated.
+- `RuntimeManager` still accepts SQLite pool/writer constructor arguments for legacy/test compatibility even though production distributed admission selects PostgreSQL and explicitly fails closed if the PG admission store is absent. Constructor and AppState simplification remains.
+- Asset Job lifecycle is not complete: job approval/claim/admission, lease/recovery, cancellation, result/QA rework, promotion, and cross-domain completion still require a full route/worker audit. Do not infer completion from the migrated project, artifact, command, or conversation slices.
+- User and Evidence still require a full production route and worker audit, including query-execution lease/recovery, message-to-execution links, Evidence lifecycle, and cold-archive/working-memory recovery.
+- Knowledge lifecycle and generation publication/recovery need end-to-end verification beyond Navigation's metadata/term catalog.
+- Outbox consumers, retry/dead-letter behavior, crash recovery, and cross-domain delivery remain acceptance blockers.
+- The prior CI run exposed a Rust parse failure in `backend/src/asset.rs` at an extra closing brace (workflow run `53295967127`, head `4375d8edda18ff0942e8bca9dc2b3470834a0be5`). The current master source no longer contains that duplicate delimiter, but a later full CI run was cancelled. Build, tests, and formatting for the latest commits therefore remain unverified.
+
+No local PostgreSQL migration was applied and no SQLite database was deleted. Cutover remains incomplete until the acceptance gates above pass.
