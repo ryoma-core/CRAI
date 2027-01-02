@@ -6382,32 +6382,18 @@ pub(crate) async fn record_runtime_probe_health_in_writer_transaction(
 }
 
 async fn record_runtime_probe_health_queued(
-    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    _writer: &crate::sqlite_writer::SqliteWriteQueue,
     postgres: Option<&crate::postgres::PostgresPools>,
     runtime_url: String,
     succeeded: bool,
-) -> Result<(), String> {
+) -> Result<(),String> {
     if canonical_runtime_identity(&runtime_url).is_none() {
         return Err("Refusing to persist an invalid Agent runtime endpoint identity".into());
     }
-    let command = RecordRuntimeProbeHealthCommand {
-        runtime_url,
-        succeeded,
-        now_unix: unix_now_seconds(),
-    };
-    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        let pool=&postgres.ok_or_else(||"PostgreSQL Runtime pool is unavailable for Agent probe health".to_owned())?.runtime;
-        return crate::postgres::pg_record_agent_runtime_probe_health(pool,&command.runtime_url,command.succeeded,command.now_unix).await;
-    }
-    let task = crate::workspace::workspace_writer_task("agent.runtime_probe.health.persist");
-    let ticket = writer
-        .submit_record_runtime_probe_health_task(&task, command)
-        .await?;
-    ticket
-        .wait()
-        .await
-        .map_err(|error| format!("Persist Agent runtime probe health: {error}"))?;
-    Ok(())
+    let pool=&postgres.ok_or_else(||"PostgreSQL Runtime pool is unavailable for Agent probe health".to_owned())?.runtime;
+    crate::postgres::pg_record_agent_runtime_probe_health(
+        pool,&runtime_url,succeeded,unix_now_seconds()
+    ).await
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -6439,34 +6425,15 @@ pub(crate) async fn claim_runtime_recovery_probe_in_writer_transaction(
 }
 
 async fn claim_runtime_recovery_probe_queued(
-    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    _writer: &crate::sqlite_writer::SqliteWriteQueue,
     postgres: Option<&crate::postgres::PostgresPools>,
     runtime_url: String,
     now_unix: i64,
-) -> Result<bool, String> {
-    let command = ClaimRuntimeRecoveryProbeCommand {
-        runtime_url,
-        now_unix,
-        lease_until_unix: now_unix.saturating_add(10),
-    };
-    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        let pool=&postgres.ok_or_else(||"PostgreSQL Runtime pool is unavailable for Agent recovery probe claim".to_owned())?.runtime;
-        return crate::postgres::pg_claim_agent_runtime_recovery_probe(pool,&command.runtime_url,command.now_unix,command.lease_until_unix).await;
-    }
-    let task = crate::workspace::workspace_writer_task("agent.runtime_probe.recovery.claim");
-    let ticket = writer
-        .submit_claim_runtime_recovery_probe_task(&task, command)
-        .await?;
-    let result = ticket
-        .wait()
-        .await
-        .map_err(|error| format!("Claim Agent runtime recovery probe: {error}"))?;
-    let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
-        .map_err(|error| format!("Decode Agent runtime recovery probe claim: {error}"))?;
-    Ok(payload
-        .get("claimed")
-        .and_then(Value::as_bool)
-        .unwrap_or(false))
+) -> Result<bool,String> {
+    let pool=&postgres.ok_or_else(||"PostgreSQL Runtime pool is unavailable for recovery probe claim".to_owned())?.runtime;
+    crate::postgres::pg_claim_agent_runtime_recovery_probe(
+        pool,&runtime_url,now_unix,now_unix.saturating_add(10)
+    ).await
 }
 
 fn filter_runtime_probe_candidates(
@@ -6490,44 +6457,27 @@ fn filter_runtime_probe_candidates(
 }
 
 async fn runtime_probe_candidates_queued(
-    pool: sqlx::SqlitePool,
+    _pool: sqlx::SqlitePool,
     writer: &crate::sqlite_writer::SqliteWriteQueue,
     postgres: Option<&crate::postgres::PostgresPools>,
     candidates: Vec<String>,
-) -> Result<Vec<String>, String> {
-    let now_unix = unix_now_seconds();
-    let now = std::time::Instant::now();
-    let rows:Vec<(String,Option<i64>)>=if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        let pg=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for runtime probe selection".to_owned())?.runtime;
-        crate::postgres::pg_list_agent_runtime_probe_health(pg).await?
-    }else{
-        let mut connection=pool.acquire().await.map_err(|e|format!("Acquire runtime probe connection: {e}"))?;
-        let rows=sqlx::query("SELECT runtime_url,open_until_unix FROM agent_runtime_probe_health")
-            .fetch_all(&mut *connection).await.map_err(|e|format!("Read Agent runtime probe health: {e}"))?;
-        rows.into_iter().map(|r|(r.get::<String,_>("runtime_url"),r.get::<Option<i64>,_>("open_until_unix"))).collect()
-    };
-    let mut health = std::collections::HashMap::with_capacity(rows.len());
+) -> Result<Vec<String>,String> {
+    let pool=&postgres.ok_or_else(||"PostgreSQL Runtime pool is unavailable for probe selection".to_owned())?.runtime;
+    let now_unix=unix_now_seconds();
+    let now=std::time::Instant::now();
+    let rows=crate::postgres::pg_list_agent_runtime_probe_health(pool).await?;
+    let mut health=std::collections::HashMap::with_capacity(rows.len());
     for (runtime_url,open_until_unix) in rows {
-        let open_until = open_until_unix
-            .filter(|until| *until > now_unix)
-            .map(|until| now + Duration::from_secs((until - now_unix) as u64));
-        health.insert(runtime_url, RuntimeProbeHealth { open_until });
+        let open_until=open_until_unix.filter(|until|*until>now_unix)
+            .map(|until|now+Duration::from_secs((until-now_unix) as u64));
+        health.insert(runtime_url,RuntimeProbeHealth{open_until});
     }
-    let all_open = !candidates.is_empty()
-        && candidates.iter().all(|candidate| {
-            health
-                .get(candidate)
-                .and_then(|state| state.open_until)
-                .is_some_and(|until| until > now)
-        });
-    if !all_open {
-        return Ok(filter_runtime_probe_candidates(candidates, &health, now));
-    }
-    // A short durable lease allows only one backend process to probe an endpoint
-    // when every configured circuit is open. PostgreSQL and SQLite both claim
-    // this lease atomically in their respective storage modes.
+    let all_open=!candidates.is_empty()&&candidates.iter().all(|candidate|{
+        health.get(candidate).and_then(|state|state.open_until).is_some_and(|until|until>now)
+    });
+    if !all_open { return Ok(filter_runtime_probe_candidates(candidates,&health,now)); }
     for candidate in candidates {
-        if claim_runtime_recovery_probe_queued(writer, postgres, candidate.clone(), now_unix).await? {
+        if claim_runtime_recovery_probe_queued(writer,postgres,candidate.clone(),now_unix).await? {
             return Ok(vec![candidate]);
         }
     }
@@ -9261,24 +9211,14 @@ async fn persist_round_plan_queued(
     postgres: Option<&crate::postgres::PostgresPools>,
     command: PersistAgentRoundPlanCommand,
 ) -> Result<(), String> {
-    let postgres_agent_writes=std::env::var("CRAI_POSTGRES_AGENT_WRITES")
-        .is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    if postgres_agent_writes {
-        let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for action-round persistence".to_owned())?.agent;
-        let round_actions=serde_json::to_value(&command.round_actions).map_err(|e|e.to_string())?;
-        let all_actions=serde_json::to_value(&command.all_actions).map_err(|e|e.to_string())?;
-        crate::postgres::pg_persist_agent_round_plan(pool,&command.project_id,&command.run_id,command.action_round as i64,
-            &round_actions,&all_actions,command.tool_feedback.as_deref(),&command.request_payload,now_unix()).await?;
-        return Ok(());
-    }
-    let task = crate::workspace::workspace_writer_task("agent.round_plan.persist");
-    let ticket = writer
-        .submit_persist_agent_round_plan_task(&task, command)
-        .await?;
-    ticket
-        .wait()
-        .await
-        .map_err(|error| format!("Persist Agent round plan: {error}"))?;
+    let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for action-round persistence".to_owned())?.agent;
+    let round_actions=serde_json::to_value(&command.round_actions).map_err(|e|e.to_string())?;
+    let all_actions=serde_json::to_value(&command.all_actions).map_err(|e|e.to_string())?;
+    crate::postgres::pg_persist_agent_round_plan(
+        pool,&command.project_id,&command.run_id,command.action_round as i64,
+        &round_actions,&all_actions,command.tool_feedback.as_deref(),
+        &command.request_payload,now_unix()
+    ).await?;
     Ok(())
 }
 
@@ -9292,39 +9232,16 @@ async fn append_round_two_actions_queued(
     tool_feedback: String,
     request_payload: Value,
 ) -> Result<(Vec<AgentAction>, Vec<AgentAction>), String> {
-    let postgres_agent_writes=std::env::var("CRAI_POSTGRES_AGENT_WRITES")
-        .is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    if postgres_agent_writes {
-        let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for repair-round persistence".to_owned())?.agent;
-        let new_json=serde_json::to_value(&new_actions).map_err(|e|e.to_string())?;
-        let all_json=serde_json::to_value(&all_actions).map_err(|e|e.to_string())?;
-        let (round,all)=crate::postgres::pg_append_agent_round_two_actions(pool,&project_id,&run_id,&new_json,&all_json,&tool_feedback,&request_payload,now_unix()).await?;
-        return Ok((serde_json::from_value(round).map_err(|e|e.to_string())?,serde_json::from_value(all).map_err(|e|e.to_string())?));
-    }
-    let command = AppendAgentRoundTwoActionsCommand {
-        project_id,
-        run_id,
-        new_actions,
-        all_actions,
-        tool_feedback,
-        request_payload,
-    };
-    let task = crate::workspace::workspace_writer_task("agent.round_two_actions.append");
-    let ticket = writer
-        .submit_append_agent_round_two_actions_task(&task, command)
-        .await?;
-    let result = ticket
-        .wait()
-        .await
-        .map_err(|error| format!("Append Agent round-two actions: {error}"))?;
-    let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
-        .map_err(|error| format!("Decode appended Agent actions: {error}"))?;
-    let round =
-        serde_json::from_value(payload.get("round_actions").cloned().unwrap_or(Value::Null))
-            .map_err(|error| format!("Decode appended Agent round plan: {error}"))?;
-    let all = serde_json::from_value(payload.get("all_actions").cloned().unwrap_or(Value::Null))
-        .map_err(|error| format!("Decode appended Agent action list: {error}"))?;
-    Ok((round, all))
+    let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for repair-round persistence".to_owned())?.agent;
+    let new_json=serde_json::to_value(&new_actions).map_err(|e|e.to_string())?;
+    let all_json=serde_json::to_value(&all_actions).map_err(|e|e.to_string())?;
+    let (round,all)=crate::postgres::pg_append_agent_round_two_actions(
+        pool,&project_id,&run_id,&new_json,&all_json,&tool_feedback,&request_payload,now_unix()
+    ).await?;
+    Ok((
+        serde_json::from_value(round).map_err(|e|e.to_string())?,
+        serde_json::from_value(all).map_err(|e|e.to_string())?
+    ))
 }
 
 pub(crate) fn is_sha256_fingerprint(value: &str) -> bool {
