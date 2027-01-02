@@ -2552,6 +2552,111 @@ pub async fn pg_link_agent_run_asset_job(
  .bind(id).bind(project_id).bind(run_id).bind(action_key).bind(asset_project_id).bind(job_id).bind(created_at).execute(pool).await.map_err(|e|e.to_string())?;
     Ok(r.rows_affected() == 1)
 }
+pub async fn pg_create_or_retry_asset_promotion(
+    pool: &PgPool,
+    promotion_id: &str,
+    command_id: &str,
+    asset_project_id: &str,
+    game_project_id: &str,
+    job_id: &str,
+    agent_id: &str,
+    digest: &str,
+    destination_relative_path: &str,
+    artifact_url: &str,
+    timestamp_unix: i64,
+) -> Result<serde_json::Value, String> {
+    if [promotion_id,command_id,asset_project_id,game_project_id,job_id,agent_id,digest,destination_relative_path,artifact_url]
+        .iter().any(|value| value.trim().is_empty()) || timestamp_unix < 0 {
+        return Err("Invalid Asset promotion request".into());
+    }
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let existing = sqlx::query(
+        "SELECT id,status,sha256,destination_relative_path FROM agent.asset_promotions
+         WHERE job_id=$1 AND game_project_id=$2 FOR UPDATE"
+    ).bind(job_id).bind(game_project_id).fetch_optional(&mut *tx).await
+        .map_err(|error| format!("ASSET_PROMOTION_LOOKUP_FAILED: {error}"))?;
+    let (effective_id,effective_destination,was_retry) = if let Some(row)=existing {
+        let id:String=row.get("id");
+        let status:String=row.get("status");
+        let existing_digest:String=row.get("sha256");
+        let destination:String=row.get("destination_relative_path");
+        if existing_digest != digest {
+            return Err("ASSET_PROMOTION_CONFLICT: Existing promotion references a different GLB digest".into());
+        }
+        if status=="completed" {
+            tx.commit().await.map_err(|error|error.to_string())?;
+            return Ok(serde_json::json!({"promotion_id":id,"job_id":job_id,
+                "game_project_id":game_project_id,"status":"completed",
+                "destination_relative_path":destination,"sha256":digest,"idempotent_replay":true}));
+        }
+        if !matches!(status.as_str(),"queued"|"failed") {
+            return Err("ASSET_PROMOTION_CONFLICT: Existing promotion has an unsupported state".into());
+        }
+        let pending:bool=sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent.asset_agent_commands
+             WHERE agent_id=$1 AND command_type='promote_asset' AND status IN ('pending','running')
+               AND payload_json->>'promotion_id'=$2)"
+        ).bind(agent_id).bind(&id).fetch_one(&mut *tx).await
+            .map_err(|error|format!("ASSET_PROMOTION_COMMAND_LOOKUP_FAILED: {error}"))?;
+        if pending {
+            tx.commit().await.map_err(|error|error.to_string())?;
+            return Ok(serde_json::json!({"promotion_id":id,"job_id":job_id,
+                "game_project_id":game_project_id,"status":"queued",
+                "destination_relative_path":destination,"sha256":digest,"idempotent_replay":true}));
+        }
+        sqlx::query(
+            "UPDATE agent.asset_promotions SET status='queued',error_text=NULL,updated_at_unix=$1
+             WHERE id=$2 AND status IN ('queued','failed')"
+        ).bind(timestamp_unix).bind(&id).execute(&mut *tx).await
+            .map_err(|error|format!("ASSET_PROMOTION_RETRY_UPDATE_FAILED: {error}"))?;
+        (id,destination,true)
+    } else {
+        sqlx::query(
+            "INSERT INTO agent.asset_promotions(
+                id,asset_project_id,game_project_id,job_id,agent_id,sha256,
+                destination_relative_path,status,created_at_unix,updated_at_unix
+             ) VALUES($1,$2,$3,$4,$5,$6,$7,'queued',$8,$8)"
+        ).bind(promotion_id).bind(asset_project_id).bind(game_project_id).bind(job_id)
+         .bind(agent_id).bind(digest).bind(destination_relative_path).bind(timestamp_unix)
+         .execute(&mut *tx).await.map_err(|error|format!("ASSET_PROMOTION_INSERT_FAILED: {error}"))?;
+        (promotion_id.to_owned(),destination_relative_path.to_owned(),false)
+    };
+    let payload=serde_json::json!({
+        "promotion_id":effective_id,"game_project_id":game_project_id,
+        "artifact_url":artifact_url,"sha256":digest,
+        "destination_relative_path":effective_destination,"job_id":job_id
+    });
+    sqlx::query(
+        "INSERT INTO agent.asset_agent_commands(
+            id,asset_project_id,agent_id,command_type,payload_json,created_at_unix
+         ) VALUES($1,$2,$3,'promote_asset',$4,$5)"
+    ).bind(command_id).bind(asset_project_id).bind(agent_id).bind(&payload).bind(timestamp_unix)
+     .execute(&mut *tx).await.map_err(|error|format!("ASSET_PROMOTION_COMMAND_INSERT_FAILED: {error}"))?;
+    let event_type=if was_retry {"asset.promotion.retry_requested"} else {"asset.promotion.requested"};
+    let audit_payload=serde_json::json!({
+        "asset_project_id":asset_project_id,"promotion_id":effective_id,
+        "job_id":job_id,"sha256":digest,
+        "destination_relative_path":effective_destination,
+        "agent_id":agent_id,"retry":was_retry
+    });
+    crate::postgres_integrity::append_project_audit(
+        &mut *tx,game_project_id,event_type,Some(&effective_id),
+        "asset-workspace",audit_payload.clone(),timestamp_unix
+    ).await?;
+    pg_enqueue_domain_outbox(
+        &mut tx,&uuid::Uuid::new_v4().to_string(),"asset","asset_promotion",
+        &effective_id,event_type,&audit_payload,
+        &format!("{event_type}:{effective_id}:{command_id}"),timestamp_unix
+    ).await.map_err(|error|error.to_string())?;
+    tx.commit().await.map_err(|error|error.to_string())?;
+    Ok(serde_json::json!({
+        "promotion_id":effective_id,"job_id":job_id,
+        "game_project_id":game_project_id,"status":"queued",
+        "destination_relative_path":effective_destination,"sha256":digest,
+        "retry_scheduled":was_retry,"requires_explicit_user_action":true
+    }))
+}
+
 pub async fn pg_revoke_asset_agent(
     pool: &PgPool,
     agent_id: &str,
