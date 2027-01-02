@@ -2597,52 +2597,76 @@ pub async fn delete_project(
         }
     }
 
-    if let Err(commit_error) = state
-        .user_writer
-        .execute(
-            "workspace.delete_project_conversations",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "DELETE FROM conversations WHERE project_id = ?",
-                vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
-            )],
-        )
-        .await
-    {
-        // The Agent DB project is already gone. Retry this idempotent User DB
-        // cleanup and verify the final state instead of leaving stale links.
-        match state.user_writer.execute(
-            "workspace.reconcile_project_archive_cleanup",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "DELETE FROM conversations WHERE project_id = ?",
-                vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
-            )],
-        ).await {
-            Ok(_) => cleanup_warnings.push(format!(
-                "User DB conversation cleanup returned an error; fallback cleanup was applied: {commit_error}"
-            )),
-            Err(cleanup_error) => {
-                let remaining = sqlx::query_scalar::<_, i64>(
-                    "SELECT COUNT(*) FROM conversations WHERE project_id = ?",
-                )
-                .bind(&id)
-                .fetch_one(&state.user_db)
-                .await;
+    if postgres_user_writes_enabled() {
+        let pools = state.postgres.as_ref().ok_or_else(|| {
+            api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable")
+        })?;
+        if let Err(commit_error) = sqlx::query(
+            "DELETE FROM user_domain.conversations WHERE project_id=$1",
+        ).bind(&id).execute(&pools.user).await {
+            let retry = sqlx::query(
+                "DELETE FROM user_domain.conversations WHERE project_id=$1",
+            ).bind(&id).execute(&pools.user).await;
+            if let Err(retry_error) = retry {
+                let remaining: Result<i64, sqlx::Error> = sqlx::query_scalar(
+                    "SELECT COUNT(*)::BIGINT FROM user_domain.conversations WHERE project_id=$1",
+                ).bind(&id).fetch_one(&pools.user).await;
                 match remaining {
                     Ok(0) => cleanup_warnings.push(format!(
-                        "User DB cleanup returned errors, but verification found no remaining project conversations: {commit_error}; {cleanup_error}"
+                        "PostgreSQL User cleanup returned errors, but verification found no remaining project conversations: {commit_error}; {retry_error}"
                     )),
                     Ok(count) => return Err(api_error(
                         StatusCode::INTERNAL_SERVER_ERROR,
-                        format!(
-                            "Project was deleted from Agent DB, but {count} project conversation(s) remain in User DB. Manual reconciliation is required: {commit_error}; cleanup: {cleanup_error}"
-                        ),
+                        format!("Project was deleted from Agent DB, but {count} project conversation(s) remain in PostgreSQL User domain: {commit_error}; retry: {retry_error}"),
                     )),
                     Err(verify_error) => return Err(api_error(
                         StatusCode::INTERNAL_SERVER_ERROR,
-                        format!(
-                            "Project was deleted from Agent DB, but User DB cleanup could not be verified. Manual reconciliation is required: {commit_error}; cleanup: {cleanup_error}; verification: {verify_error}"
-                        ),
+                        format!("Project was deleted from Agent DB, but PostgreSQL User cleanup could not be verified: {commit_error}; retry: {retry_error}; verification: {verify_error}"),
                     )),
+                }
+            }
+        }
+    } else {
+        if let Err(commit_error) = state
+            .user_writer
+            .execute(
+                "workspace.delete_project_conversations",
+                vec![crate::sqlite_writer::WriteStatement::new(
+                    "DELETE FROM conversations WHERE project_id = ?",
+                    vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
+                )],
+            )
+            .await
+        {
+            // The Agent DB project is already gone. Retry this idempotent User DB
+            // cleanup and verify the final state instead of leaving stale links.
+            match state.user_writer.execute(
+                "workspace.reconcile_project_archive_cleanup",
+                vec![crate::sqlite_writer::WriteStatement::new(
+                    "DELETE FROM conversations WHERE project_id = ?",
+                    vec![crate::sqlite_writer::SqliteValue::Text(id.clone())],
+                )],
+            ).await {
+                Ok(_) => cleanup_warnings.push(format!(
+                    "User DB conversation cleanup returned an error; fallback cleanup was applied: {commit_error}"
+                )),
+                Err(cleanup_error) => {
+                    let remaining = sqlx::query_scalar::<_, i64>(
+                        "SELECT COUNT(*) FROM conversations WHERE project_id = ?",
+                    ).bind(&id).fetch_one(&state.user_db).await;
+                    match remaining {
+                        Ok(0) => cleanup_warnings.push(format!(
+                            "User DB cleanup returned errors, but verification found no remaining project conversations: {commit_error}; {cleanup_error}"
+                        )),
+                        Ok(count) => return Err(api_error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("Project was deleted from Agent DB, but {count} project conversation(s) remain in User DB. Manual reconciliation is required: {commit_error}; cleanup: {cleanup_error}"),
+                        )),
+                        Err(verify_error) => return Err(api_error(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            format!("Project was deleted from Agent DB, but User DB cleanup could not be verified. Manual reconciliation is required: {commit_error}; cleanup: {cleanup_error}; verification: {verify_error}"),
+                        )),
+                    }
                 }
             }
         }
