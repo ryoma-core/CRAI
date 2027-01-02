@@ -14171,6 +14171,51 @@ async fn agent_run_patch_summaries(
         .collect())
 }
 
+async fn hydrate_approved_job_results_postgres(
+    pool:&sqlx::PgPool,project_id:String,results:&mut [Value]
+)->Result<(bool,bool),String>{
+    use sqlx::Row;
+    let mut found_jobs=false;let mut all_terminal=true;
+    for item in results.iter_mut(){
+        let item_type=item.get("type").and_then(Value::as_str).map(str::to_owned);
+        if !matches!(item_type.as_deref(),Some("request_toolchain_job"|"request_asset_job")){continue;}
+        found_jobs=true;
+        let execution_key=if item_type.as_deref()==Some("request_asset_job"){"asset_execution"}else{"toolchain_execution"};
+        let Some(job_id)=item.pointer("/result/job_id").and_then(Value::as_str).map(str::to_owned) else {
+            if let Some(details)=item.get_mut("result").and_then(Value::as_object_mut){
+                details.insert("status".into(),json!("failed"));details.insert("approval_required".into(),json!(false));
+                details.insert(execution_key.into(),json!({"status":"failed","error":"The persisted Asset/Toolchain Job reference is missing"}));
+            }continue;
+        };
+        let row=sqlx::query("SELECT j.status,j.job_type,j.result_json FROM agent.asset_jobs j JOIN agent.asset_projects p ON p.id=j.asset_project_id WHERE j.id=$1 AND p.target_project_id=$2")
+            .bind(&job_id).bind(&project_id).fetch_optional(pool).await.map_err(|e|e.to_string())?;
+        let Some(row)=row else {
+            if let Some(details)=item.get_mut("result").and_then(Value::as_object_mut){
+                details.insert("status".into(),json!("failed"));details.insert("approval_required".into(),json!(false));
+                details.insert(execution_key.into(),json!({"status":"failed","error":"The referenced Asset/Toolchain Job no longer exists or is no longer linked to this project"}));
+            }continue;
+        };
+        let status:String=row.try_get("status").map_err(|e|e.to_string())?;
+        if !matches!(status.as_str(),"succeeded"|"failed"|"cancelled"){all_terminal=false;continue;}
+        let job_type:String=row.try_get("job_type").map_err(|e|e.to_string())?;
+        let result:Option<Value>=row.try_get("result_json").map_err(|e|e.to_string())?;
+        let result=result.unwrap_or(Value::Null);
+        let execution=json!({"status":status.clone(),"job_type":job_type,"success":status=="succeeded",
+            "exit_code":result.get("exit_code"),
+            "log_tail":result.get("log_tail").and_then(Value::as_str).map(|v|truncate_text(v,6000)),
+            "error":result.get("error").and_then(Value::as_str).map(|v|truncate_text(v,2000)),
+            "output_files":result.get("output_files"),"quality_report":result.get("quality_report"),
+            "verification_report":result.get("verification_report"),"blender_version":result.get("blender_version"),
+            "bevy_version":result.get("bevy_version"),"asset_path":result.get("asset_path"),
+            "timed_out":result.get("timed_out"),"cancelled":result.get("cancelled")});
+        if let Some(details)=item.get_mut("result").and_then(Value::as_object_mut){
+            details.insert("status".into(),json!(status));details.insert("approval_required".into(),json!(false));
+            details.insert(execution_key.into(),execution);
+        }
+    }
+    Ok((found_jobs,all_terminal))
+}
+
 async fn hydrate_approved_job_results(
     pool: sqlx::SqlitePool,
     project_id: String,
@@ -15225,12 +15270,15 @@ pub(crate) async fn resume_run_impl(
         stored_results = json!([]);
     }
     let mut results = stored_results.as_array().cloned().unwrap_or_default();
-    let hydrate_future =
-        hydrate_approved_job_results(state.agent_db.clone(), project_id.clone(), &mut results);
-    assert_send_future(&hydrate_future);
-    let (has_approved_jobs, approved_jobs_terminal) = hydrate_future
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let (has_approved_jobs,approved_jobs_terminal)=if postgres_agent_writes {
+        let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?.agent;
+        hydrate_approved_job_results_postgres(pool,project_id.clone(),&mut results).await
+            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    } else {
+        let hydrate_future=hydrate_approved_job_results(state.agent_db.clone(),project_id.clone(),&mut results);
+        assert_send_future(&hydrate_future);
+        hydrate_future.await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    };
     if has_approved_jobs && !approved_jobs_terminal {
         return Err(api_error(
             StatusCode::CONFLICT,
