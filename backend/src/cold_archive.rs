@@ -699,6 +699,67 @@ async fn load_archive_bytes(
     Ok((payload, archive_hash))
 }
 
+async fn load_archive_bytes_postgres(
+    pool: &sqlx::PgPool,
+    root: PathBuf,
+    archive_id: String,
+) -> Result<(Vec<u8>, String), String> {
+    let row = sqlx::query(
+        "SELECT relative_path,archive_sha256,payload_sha256,compressed_size_bytes,uncompressed_size_bytes,record_count,format_version,codec \
+         FROM user_domain.cold_archives WHERE id=$1 AND status='ready'",
+    ).bind(&archive_id).fetch_optional(pool).await.map_err(|e| e.to_string())?
+        .ok_or_else(|| "Cold Archive not found or not ready".to_owned())?;
+    let relative: String = row.try_get("relative_path").map_err(|e| e.to_string())?;
+    let archive_hash: String = row.try_get("archive_sha256").map_err(|e| e.to_string())?;
+    let payload_hash: String = row.try_get("payload_sha256").map_err(|e| e.to_string())?;
+    let expected_size: i64 = row.try_get("compressed_size_bytes").map_err(|e| e.to_string())?;
+    let expected_payload_size: i64 = row.try_get("uncompressed_size_bytes").map_err(|e| e.to_string())?;
+    let expected_records: i64 = row.try_get("record_count").map_err(|e| e.to_string())?;
+    let format_version: i64 = row.try_get("format_version").map_err(|e| e.to_string())?;
+    let codec: String = row.try_get("codec").map_err(|e| e.to_string())?;
+    if !(1..=FORMAT_VERSION).contains(&format_version) || codec != "zstd" {
+        return Err("Cold Archive format or codec version is unsupported".into());
+    }
+    let path = safe_archive_path(&root, &relative)?;
+    let metadata = fs::symlink_metadata(&path).map_err(|e| format!("Cold Archive file unavailable: {e}"))?;
+    if metadata.file_type().is_symlink() || !metadata.is_file()
+        || metadata.len() > MAX_COMPRESSED_ARCHIVE_BYTES || metadata.len() as i64 != expected_size {
+        let _ = sqlx::query("UPDATE user_domain.cold_archives SET status='corrupt' WHERE id=$1")
+            .bind(&archive_id).execute(pool).await;
+        return Err("Cold Archive size does not match its catalog entry".into());
+    }
+    let compressed = fs::read(&path).map_err(|e| e.to_string())?;
+    let fail = |message: &str| message.to_owned();
+    if sha256(&compressed) != archive_hash {
+        let _ = sqlx::query("UPDATE user_domain.cold_archives SET status='corrupt' WHERE id=$1")
+            .bind(&archive_id).execute(pool).await;
+        return Err(fail("Cold Archive SHA-256 verification failed"));
+    }
+    let payload = match decode_archive(&compressed) {
+        Ok(payload) => payload,
+        Err(error) => {
+            let _ = sqlx::query("UPDATE user_domain.cold_archives SET status='corrupt' WHERE id=$1")
+                .bind(&archive_id).execute(pool).await;
+            return Err(error);
+        }
+    };
+    let records = match parse_records(&payload) {
+        Ok(records) => records,
+        Err(error) => {
+            let _ = sqlx::query("UPDATE user_domain.cold_archives SET status='corrupt' WHERE id=$1")
+                .bind(&archive_id).execute(pool).await;
+            return Err(error);
+        }
+    };
+    if payload.len() as i64 != expected_payload_size || sha256(&payload) != payload_hash
+        || records.len() as i64 != expected_records {
+        let _ = sqlx::query("UPDATE user_domain.cold_archives SET status='corrupt' WHERE id=$1")
+            .bind(&archive_id).execute(pool).await;
+        return Err("Cold Archive payload metadata verification failed".into());
+    }
+    Ok((payload, archive_hash))
+}
+
 async fn archive_one_conversation(
     pool: SqlitePool,
     root: PathBuf,
@@ -1732,14 +1793,14 @@ pub async fn verify(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let (payload, archive_hash) = load_archive_bytes(
-        state.user_db.clone(),
-        state.archive_root.clone(),
-        archive_id.clone(),
-        Some(&state.user_writer),
-    )
-    .await
-    .map_err(|e| api_error(StatusCode::CONFLICT, e))?;
+    let (payload, archive_hash) = if postgres_user_reads_enabled() {
+        let pool = state.postgres.as_ref().map(|p| &p.user).ok_or_else(|| {
+            api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable")
+        })?;
+        load_archive_bytes_postgres(pool, state.archive_root.clone(), archive_id.clone()).await
+    } else {
+        load_archive_bytes(state.user_db.clone(), state.archive_root.clone(), archive_id.clone(), Some(&state.user_writer)).await
+    }.map_err(|e| api_error(StatusCode::CONFLICT, e))?;
     let records = parse_records(&payload).map_err(|e| api_error(StatusCode::CONFLICT, e))?;
     Ok(Json(json!({
         "archive_id":archive_id,
