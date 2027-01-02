@@ -1382,6 +1382,51 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("CRAI PostgreSQL operator import and parity verification completed. SQLite source data was not modified; domain write routing remains unchanged.");
         return Ok(());
     }
+    // Explicit operator-only configuration of domain cutover inventories.
+    // Required tables are derived from reviewed/current-fingerprint completed mappings.
+    let configure_cutover_requirements = std::env::var("CRAI_POSTGRES_CONFIGURE_CUTOVER_REQUIREMENTS")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    if configure_cutover_requirements {
+        const CONFIRMATION: &str = "CONFIGURE_REVIEWED_DOMAIN_CUTOVER_REQUIREMENTS";
+        let confirmation = std::env::var("CRAI_POSTGRES_CUTOVER_REQUIREMENTS_CONFIRM").unwrap_or_default();
+        if confirmation != CONFIRMATION {
+            return Err(std::io::Error::other(
+                "Cutover inventory configuration refused: set CRAI_POSTGRES_CUTOVER_REQUIREMENTS_CONFIRM=CONFIGURE_REVIEWED_DOMAIN_CUTOVER_REQUIREMENTS explicitly.",
+            ).into());
+        }
+        let any_postgres_writes_enabled = [
+            "CRAI_POSTGRES_USER_WRITES",
+            "CRAI_POSTGRES_AGENT_WRITES",
+            "CRAI_POSTGRES_EVIDENCE_WRITES",
+            "CRAI_POSTGRES_KNOWLEDGE_WRITES",
+        ].iter().any(|name| std::env::var(name).is_ok_and(|value| {
+            matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+        }));
+        if any_postgres_writes_enabled {
+            return Err(std::io::Error::other(
+                "Cutover inventory configuration requires all PostgreSQL domain write-routing flags disabled.",
+            ).into());
+        }
+        let pools = postgres_pool.as_ref().ok_or_else(|| {
+            std::io::Error::other("Cutover inventory configuration requires verified PostgreSQL domain pools")
+        })?;
+        let minimum_rollback_seconds = std::env::var("CRAI_POSTGRES_MINIMUM_ROLLBACK_SECONDS")
+            .ok().and_then(|value| value.parse::<i64>().ok())
+            .filter(|value| (3600..=2_592_000).contains(value))
+            .ok_or_else(|| std::io::Error::other(
+                "CRAI_POSTGRES_MINIMUM_ROLLBACK_SECONDS must be between 3600 and 2592000",
+            ))?;
+        println!("CRAI PostgreSQL reviewed cutover inventory configuration started.");
+        postgres::inventory_sqlite_schema(pools, &databases.user, &databases.agent).await?;
+        let report = postgres::pg_configure_reviewed_domain_cutover_requirements(
+            &pools.runtime, minimum_rollback_seconds,
+        ).await.map_err(|error| {
+            std::io::Error::other(format!("Reviewed cutover inventory configuration failed: {error}"))
+        })?;
+        println!("CRAI PostgreSQL reviewed cutover inventories configured: {report}");
+        println!("No domain was frozen or cut over; write routing remains unchanged.");
+        return Ok(());
+    }
     // Explicit mapped live-content parity mode. It only reads the SQLite
     // sources and records checksums in PostgreSQL; it never freezes or cuts over.
     let mapped_parity_requested = std::env::var("CRAI_POSTGRES_VERIFY_MAPPED_PARITY")
