@@ -1425,7 +1425,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|error| {
             std::io::Error::other(format!("Cold Archive initialization failed: {error}"))
         })?;
-    asset_research::recover_interrupted_jobs(&agent_writer).await?;
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        let pools=postgres_pool.as_ref().ok_or_else(||std::io::Error::other("PostgreSQL Agent writes are enabled but PostgreSQL pools are unavailable"))?;
+        asset_research::recover_interrupted_jobs_postgres(&pools.agent).await?;
+    } else {
+        asset_research::recover_interrupted_jobs(&agent_writer).await?;
+    }
     match memory_lifecycle::reconcile_terminal_runs_queued(&user_writer).await {
         Ok(reclaimed) if reclaimed > 0 => {
             println!("Working Memory recovery: {reclaimed} terminal run(s) reclaimed.");
