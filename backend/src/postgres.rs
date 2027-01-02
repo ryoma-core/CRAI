@@ -119,8 +119,8 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    if migration_version < 69 {
-        return Err(format!("PostgreSQL migration version {migration_version} is below required version 69 (PostgreSQL Compiler Check repository)").into());
+    if migration_version < 70 {
+        return Err(format!("PostgreSQL migration version {migration_version} is below required version 70 (PostgreSQL Working Memory repository)").into());
     }
     for schema in REQUIRED_SCHEMAS {
         let exists: bool = sqlx::query_scalar(
@@ -227,6 +227,8 @@ async fn verify_postgres_foundation(
         ("agent", "acceptance_test_links"),
         ("agent", "compiler_checks"),
         ("agent", "agent_run_verification_checks"),
+        ("user_domain", "working_memory_entries"),
+        ("user_domain", "working_memory_retrieval_items"),
         ("agent", "independent_completion_judgements"),
         ("agent", "cognitive_profiles"),
         ("agent", "cognitive_experiences"),
