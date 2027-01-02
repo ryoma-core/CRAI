@@ -562,7 +562,10 @@ pub fn spawn_cleanup_worker_queued(
             // legacy SQLite writer or issue SQLite-only WAL maintenance.
             loop {
                 ticker.tick().await;
-                let now = unix_time();
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|duration| duration.as_secs().min(i64::MAX as u64) as i64)
+                    .unwrap_or_default();
                 let cleanup = sqlx::query(
                     "DELETE FROM user_domain.working_memory_entries entry
                      WHERE entry.expires_at_unix <= $1
