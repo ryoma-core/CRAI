@@ -1097,8 +1097,7 @@ async fn load_task_records_postgres(
     .bind(project_id)
     .fetch_all(pool)
     .await?;
-    rows
-        .into_iter()
+    rows.into_iter()
         .map(|row| {
             let details: Option<Value> = row.try_get("details_json")?;
             Ok(TaskRecord {
@@ -1157,13 +1156,15 @@ pub(crate) async fn build_agent_work_context_postgres(
         .into_iter()
         .flatten()
         .take(5)
-        .map(|task| json!({
-            "id": task["id"],
-            "title": task["title"],
-            "status": task["status"],
-            "priority": task["priority"],
-            "unblocks_count": task["unblocks_count"]
-        }))
+        .map(|task| {
+            json!({
+                "id": task["id"],
+                "title": task["title"],
+                "status": task["status"],
+                "priority": task["priority"],
+                "unblocks_count": task["unblocks_count"]
+            })
+        })
         .collect();
     Ok(json!({
         "schema_version": 1,
@@ -1200,7 +1201,11 @@ pub(crate) async fn build_task_work_package_postgres(
         "depends_on": task_dependencies(&task.details),
         "details": task.details
     });
-    Ok(Some(build_work_package(project_id, project_name, Some(&value))))
+    Ok(Some(build_work_package(
+        project_id,
+        project_name,
+        Some(&value),
+    )))
 }
 
 #[cfg(test)]
@@ -1816,10 +1821,12 @@ async fn claim_ready_tasks_postgres(
 
     // A single transaction-scoped advisory lock protects global single-flight
     // admission across every project and every backend instance.
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('crai-agent-dag-global-admission',0))")
-        .execute(&mut *tx)
-        .await
-        .map_err(|error| format!("DAG global admission lock failed: {error}"))?;
+    sqlx::query(
+        "SELECT pg_advisory_xact_lock(hashtextextended('crai-agent-dag-global-admission',0))",
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| format!("DAG global admission lock failed: {error}"))?;
 
     if enable_scheduler {
         sqlx::query(
@@ -1837,17 +1844,25 @@ async fn claim_ready_tasks_postgres(
         .execute(&mut *tx)
         .await
         .map_err(|error| format!("DAG scheduler activation failed: {error}"))?;
-        let event_id=Uuid::new_v4().to_string();
-        let event_payload=json!({
+        let event_id = Uuid::new_v4().to_string();
+        let event_payload = json!({
             "project_id":project_id,"enabled":true,
             "max_parallelism":requested.min(GLOBAL_MAX_PARALLEL_AGENT_TASKS),
             "worker_id":worker_id,"updated_at_unix":now
         });
         crate::postgres::pg_enqueue_domain_outbox(
-            &mut tx,&event_id,"agent","project_dag_scheduler",project_id,
-            "agent.dag_scheduler.enabled",&event_payload,
-            &format!("agent.dag_scheduler.enabled:{project_id}:{now}"),now
-        ).await.map_err(|error|format!("DAG scheduler activation Outbox insert failed: {error}"))?;
+            &mut tx,
+            &event_id,
+            "agent",
+            "project_dag_scheduler",
+            project_id,
+            "agent.dag_scheduler.enabled",
+            &event_payload,
+            &format!("agent.dag_scheduler.enabled:{project_id}:{now}"),
+            now,
+        )
+        .await
+        .map_err(|error| format!("DAG scheduler activation Outbox insert failed: {error}"))?;
     } else {
         let enabled: bool = sqlx::query_scalar(
             "SELECT enabled FROM agent.project_dag_schedulers
@@ -1888,34 +1903,54 @@ async fn claim_ready_tasks_postgres(
     .await
     .map_err(|error| format!("DAG expired lease recovery failed: {error}"))?;
     for row in expired {
-        let dispatch_id:String=row.try_get("id").map_err(|e|e.to_string())?;
+        let dispatch_id: String = row.try_get("id").map_err(|e| e.to_string())?;
         let task_id: String = row.try_get("task_id").map_err(|e| e.to_string())?;
-        let agent_run_id: Option<String> = row.try_get("agent_run_id").map_err(|e| e.to_string())?;
+        let agent_run_id: Option<String> =
+            row.try_get("agent_run_id").map_err(|e| e.to_string())?;
         let attempt: i64 = row.try_get("attempt").map_err(|e| e.to_string())?;
         let status: String = row.try_get("status").map_err(|e| e.to_string())?;
-        let event_id=Uuid::new_v4().to_string();
-        let event_type=if status=="expired" {"agent.dispatch.expired"} else {"agent.dispatch.stale_failed"};
-        let event_payload=json!({
+        let event_id = Uuid::new_v4().to_string();
+        let event_type = if status == "expired" {
+            "agent.dispatch.expired"
+        } else {
+            "agent.dispatch.stale_failed"
+        };
+        let event_payload = json!({
             "dispatch_id":dispatch_id,"task_id":task_id,
             "agent_run_id":agent_run_id.clone(),"attempt":attempt
         });
         crate::postgres::pg_enqueue_domain_outbox(
-            &mut tx,&event_id,"agent","agent_task_dispatch",&dispatch_id,
-            event_type,&event_payload,&format!("{event_type}:{dispatch_id}:{now}"),attempt
-        ).await.map_err(|e|format!("DAG expired dispatch Outbox insert failed: {e}"))?;
+            &mut tx,
+            &event_id,
+            "agent",
+            "agent_task_dispatch",
+            &dispatch_id,
+            event_type,
+            &event_payload,
+            &format!("{event_type}:{dispatch_id}:{now}"),
+            attempt,
+        )
+        .await
+        .map_err(|e| format!("DAG expired dispatch Outbox insert failed: {e}"))?;
         if status == "expired" && agent_run_id.is_none() && attempt < 3 {
             sqlx::query(
                 "UPDATE agent.project_tasks SET status='planned',updated_at=now()
                  WHERE id=$1 AND project_id=$2 AND status='in_progress'",
             )
-            .bind(&task_id).bind(project_id).execute(&mut *tx).await
+            .bind(&task_id)
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await
             .map_err(|e| format!("DAG expired task reset failed: {e}"))?;
         } else {
             sqlx::query(
                 "UPDATE agent.project_tasks SET status='failed',updated_at=now()
                  WHERE id=$1 AND project_id=$2 AND status='in_progress'",
             )
-            .bind(&task_id).bind(project_id).execute(&mut *tx).await
+            .bind(&task_id)
+            .bind(project_id)
+            .execute(&mut *tx)
+            .await
             .map_err(|e| format!("DAG exhausted task failure update failed: {e}"))?;
         }
     }
@@ -1930,11 +1965,10 @@ async fn claim_ready_tasks_postgres(
     .fetch_one(&mut *tx)
     .await
     .map_err(|error| format!("DAG global active count failed: {error}"))?;
-    let available_capacity = scheduler_available_capacity(GLOBAL_MAX_PARALLEL_AGENT_TASKS, active_count);
-    let effective_parallelism = scheduler_available_capacity(
-        requested.min(GLOBAL_MAX_PARALLEL_AGENT_TASKS),
-        active_count,
-    );
+    let available_capacity =
+        scheduler_available_capacity(GLOBAL_MAX_PARALLEL_AGENT_TASKS, active_count);
+    let effective_parallelism =
+        scheduler_available_capacity(requested.min(GLOBAL_MAX_PARALLEL_AGENT_TASKS), active_count);
 
     let rows = sqlx::query(
         "SELECT id,title,status,details_json FROM agent.project_tasks
@@ -1953,47 +1987,79 @@ async fn claim_ready_tasks_postgres(
     .fetch_all(&mut *tx)
     .await
     .map_err(|error| format!("DAG task snapshot failed: {error}"))?;
-    let tasks = rows.into_iter().map(|row| {
-        Ok(TaskRecord {
-            id: row.try_get("id").map_err(|e: sqlx::Error| e.to_string())?,
-            title: row.try_get("title").map_err(|e: sqlx::Error| e.to_string())?,
-            status: row.try_get("status").map_err(|e: sqlx::Error| e.to_string())?,
-            details: row.try_get::<Option<Value>,_>("details_json")
-                .map_err(|e: sqlx::Error| e.to_string())?
-                .unwrap_or_else(|| json!({})),
-            details_parse_error: false,
+    let tasks = rows
+        .into_iter()
+        .map(|row| {
+            Ok(TaskRecord {
+                id: row.try_get("id").map_err(|e: sqlx::Error| e.to_string())?,
+                title: row
+                    .try_get("title")
+                    .map_err(|e: sqlx::Error| e.to_string())?,
+                status: row
+                    .try_get("status")
+                    .map_err(|e: sqlx::Error| e.to_string())?,
+                details: row
+                    .try_get::<Option<Value>, _>("details_json")
+                    .map_err(|e: sqlx::Error| e.to_string())?
+                    .unwrap_or_else(|| json!({})),
+                details_parse_error: false,
+            })
         })
-    }).collect::<Result<Vec<_>,String>>()?;
+        .collect::<Result<Vec<_>, String>>()?;
 
     let dag = build_agent_task_dag(&tasks);
-    let ready = dag["immediately_runnable_parallel_group"].as_array().cloned().unwrap_or_default();
-    let task_indexes: std::collections::HashMap<&str,usize> = tasks.iter().enumerate()
-        .map(|(index,task)|(task.id.as_str(),index)).collect();
+    let ready = dag["immediately_runnable_parallel_group"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let task_indexes: std::collections::HashMap<&str, usize> = tasks
+        .iter()
+        .enumerate()
+        .map(|(index, task)| (task.id.as_str(), index))
+        .collect();
     let mut claimed = Vec::new();
     for candidate in ready {
-        if claimed.len() >= effective_parallelism { break; }
+        if claimed.len() >= effective_parallelism {
+            break;
+        }
         let task_id = candidate["task_id"].as_str().unwrap_or_default();
-        let Some(index) = task_indexes.get(task_id).copied() else { continue; };
+        let Some(index) = task_indexes.get(task_id).copied() else {
+            continue;
+        };
         let task = &tasks[index];
-        if task.status != "planned" { continue; }
+        if task.status != "planned" {
+            continue;
+        }
         let role = crate::agent_execution::AgentRole::scheduler_role(&task.details)
-            .unwrap_or("Developer").to_owned();
-        let lease_owner = format!("{worker_id}:{}",Uuid::new_v4());
+            .unwrap_or("Developer")
+            .to_owned();
+        let lease_owner = format!("{worker_id}:{}", Uuid::new_v4());
         let dispatch_id = Uuid::new_v4().to_string();
         let parent_execution_id = Uuid::new_v4().to_string();
         let prior_attempt: i64 = sqlx::query_scalar(
             "SELECT COALESCE(MAX(attempt),0) FROM agent.agent_task_dispatches
              WHERE project_id=$1 AND task_id=$2",
-        ).bind(project_id).bind(task_id).fetch_one(&mut *tx).await
-          .map_err(|e|format!("DAG attempt lookup failed: {e}"))?;
-        let next_attempt = prior_attempt.checked_add(1)
-            .ok_or_else(||format!("TASK_ATTEMPT_EXHAUSTED: Task {task_id} exhausted its dispatch attempt counter"))?;
+        )
+        .bind(project_id)
+        .bind(task_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| format!("DAG attempt lookup failed: {e}"))?;
+        let next_attempt = prior_attempt.checked_add(1).ok_or_else(|| {
+            format!("TASK_ATTEMPT_EXHAUSTED: Task {task_id} exhausted its dispatch attempt counter")
+        })?;
         let task_update = sqlx::query(
             "UPDATE agent.project_tasks SET status='in_progress',updated_at=now()
              WHERE id=$1 AND project_id=$2 AND status='planned'",
-        ).bind(task_id).bind(project_id).execute(&mut *tx).await
-          .map_err(|e|format!("DAG task claim failed: {e}"))?;
-        if task_update.rows_affected()!=1 { continue; }
+        )
+        .bind(task_id)
+        .bind(project_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("DAG task claim failed: {e}"))?;
+        if task_update.rows_affected() != 1 {
+            continue;
+        }
         sqlx::query(
             "INSERT INTO agent.agent_task_dispatches
              (id,parent_execution_id,project_id,task_id,agent_role,status,attempt,lease_epoch,
@@ -2014,12 +2080,20 @@ async fn claim_ready_tasks_postgres(
             "lease_expires_at_unix":expires
         });
         crate::postgres::pg_enqueue_domain_outbox(
-            &mut tx,&event_id,"agent","agent_task_dispatch",&dispatch_id,
-            "agent_task.dispatched",&event_payload,
-            &format!("agent_task.dispatched:{dispatch_id}"),1
-        ).await.map_err(|e|format!("DAG dispatch Outbox insert failed: {e}"))?;
+            &mut tx,
+            &event_id,
+            "agent",
+            "agent_task_dispatch",
+            &dispatch_id,
+            "agent_task.dispatched",
+            &event_payload,
+            &format!("agent_task.dispatched:{dispatch_id}"),
+            1,
+        )
+        .await
+        .map_err(|e| format!("DAG dispatch Outbox insert failed: {e}"))?;
 
-        let task_value=json!({
+        let task_value = json!({
             "id":task_id,"title":task.title,"status":"in_progress",
             "priority":task_priority(&task.details),
             "depends_on":task_dependencies(&task.details),
@@ -2034,7 +2108,9 @@ async fn claim_ready_tasks_postgres(
         }));
     }
 
-    tx.commit().await.map_err(|error|format!("DAG claim transaction commit failed: {error}"))?;
+    tx.commit()
+        .await
+        .map_err(|error| format!("DAG claim transaction commit failed: {error}"))?;
     Ok(json!({
         "project_id":project_id,"scheduler_enabled":true,
         "active_count":active_count,"available_capacity":available_capacity,
@@ -2090,15 +2166,18 @@ async fn claim_ready_tasks_impl(
         .postgres
         .as_ref()
         .map(|pools| &pools.agent)
-        .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Agent pool is unavailable"))?;
-    let project_name: String = sqlx::query_scalar(
-        "SELECT name FROM agent.projects WHERE id=$1",
-    )
-    .bind(&project_id)
-    .fetch_optional(agent_pool)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
+        .ok_or_else(|| {
+            api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Agent pool is unavailable",
+            )
+        })?;
+    let project_name: String = sqlx::query_scalar("SELECT name FROM agent.projects WHERE id=$1")
+        .bind(&project_id)
+        .fetch_optional(agent_pool)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
     let resource_parallelism = requested.min(GLOBAL_MAX_PARALLEL_AGENT_TASKS);
     let resource_decision = "postgres_global_single_flight";
     let claim_result = claim_ready_tasks_postgres(
@@ -2218,16 +2297,18 @@ async fn claim_ready_tasks_impl(
                         .as_secs() as i64;
                     let renewed_until = now.saturating_add(2 * 60 * 60);
                     let renewal = match heartbeat_state.postgres.as_ref() {
-                        Some(pools) => crate::postgres::pg_renew_agent_task_dispatch_lease(
-                            &pools.agent,
-                            &heartbeat_dispatch,
-                            &heartbeat_project,
-                            &heartbeat_owner,
-                            heartbeat_epoch,
-                            now,
-                            renewed_until,
-                        )
-                        .await,
+                        Some(pools) => {
+                            crate::postgres::pg_renew_agent_task_dispatch_lease(
+                                &pools.agent,
+                                &heartbeat_dispatch,
+                                &heartbeat_project,
+                                &heartbeat_owner,
+                                heartbeat_epoch,
+                                now,
+                                renewed_until,
+                            )
+                            .await
+                        }
                         None => Err("PostgreSQL Agent pool is unavailable".to_owned()),
                     };
                     match renewal {
@@ -2271,17 +2352,20 @@ async fn claim_ready_tasks_impl(
                         "DAG task Agent Run failed before a terminal response".to_owned()
                     });
                 let failure = match state_for_task.postgres.as_ref() {
-                    Some(pools) => crate::postgres::pg_fail_agent_task_dispatch(
-                        &pools.agent,
-                        &dispatch_id,
-                        &project_for_task,
-                        &task_id,
-                        &lease_owner,
-                        lease_epoch,
-                        now,
-                        status.as_u16(),
-                        &message,
-                    ).await,
+                    Some(pools) => {
+                        crate::postgres::pg_fail_agent_task_dispatch(
+                            &pools.agent,
+                            &dispatch_id,
+                            &project_for_task,
+                            &task_id,
+                            &lease_owner,
+                            lease_epoch,
+                            now,
+                            status.as_u16(),
+                            &message,
+                        )
+                        .await
+                    }
                     None => Err("PostgreSQL Agent pool is unavailable".to_owned()),
                 };
                 match failure {
@@ -2384,11 +2468,11 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 }
                 tx.commit().await.map_err(|e|e.to_string())
             }.await;
-            if let Err(error)=deactivation {
+            if let Err(error) = deactivation {
                 eprintln!("Persistent PostgreSQL DAG worker could not deactivate idle schedulers: {error}");
             }
 
-            let mut projects = match sqlx::query_as::<_, (String,i64)>(
+            let mut projects = match sqlx::query_as::<_, (String, i64)>(
                 "SELECT project_id,max_parallelism
                  FROM agent.project_dag_schedulers
                  WHERE enabled=TRUE AND project_id>$1
@@ -2396,7 +2480,8 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
             )
             .bind(&project_scan_cursor)
             .fetch_all(&worker_pool)
-            .await {
+            .await
+            {
                 Ok(projects) => projects,
                 Err(error) => {
                     eprintln!("Persistent PostgreSQL DAG worker project scan failed: {error}");
@@ -2405,7 +2490,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
             };
             if projects.is_empty() && !project_scan_cursor.is_empty() {
                 project_scan_cursor.clear();
-                projects = match sqlx::query_as::<_, (String,i64)>(
+                projects = match sqlx::query_as::<_, (String, i64)>(
                     "SELECT project_id,max_parallelism
                      FROM agent.project_dag_schedulers
                      WHERE enabled=TRUE AND project_id>$1
@@ -2413,7 +2498,8 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 )
                 .bind(&project_scan_cursor)
                 .fetch_all(&worker_pool)
-                .await {
+                .await
+                {
                     Ok(projects) => projects,
                     Err(error) => {
                         eprintln!("Persistent PostgreSQL DAG worker wrapped scan failed: {error}");
@@ -2421,7 +2507,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                     }
                 };
             }
-            if let Some((last_project_id,_)) = projects.last() {
+            if let Some((last_project_id, _)) = projects.last() {
                 project_scan_cursor = last_project_id.clone();
             }
 
@@ -2433,10 +2519,14 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 if let Err(error) = crate::postgres::pg_recover_stale_agent_runs(
                     &worker_pool,
                     &project_id,
-                    recovery_now.saturating_sub(crate::agent_execution::MAX_AGENT_RUN_DURATION_SECONDS + 300),
+                    recovery_now.saturating_sub(
+                        crate::agent_execution::MAX_AGENT_RUN_DURATION_SECONDS + 300,
+                    ),
                     recovery_now,
                     500,
-                ).await {
+                )
+                .await
+                {
                     eprintln!("Persistent PostgreSQL DAG worker stale Agent Run recovery failed for {project_id}: {error}");
                     continue;
                 }
@@ -2466,7 +2556,7 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
                 .as_secs() as i64;
-            let resumable = match sqlx::query_as::<_,(String,String,i64)>(
+            let resumable = match sqlx::query_as::<_, (String, String, i64)>(
                 "SELECT dispatch.id,dispatch.project_id,dispatch.attempt
                  FROM agent.agent_task_dispatches dispatch
                  JOIN agent.project_dag_schedulers scheduler
@@ -2477,86 +2567,128 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
             )
             .bind(recovery_now)
             .fetch_all(&worker_pool)
-            .await {
-                Ok(rows)=>rows,
-                Err(error)=>{
+            .await
+            {
+                Ok(rows) => rows,
+                Err(error) => {
                     eprintln!("Persistent PostgreSQL DAG recovery scan failed: {error}");
                     continue;
                 }
             };
-            for (dispatch_id,project_id,attempt) in resumable {
-                let now=SystemTime::now().duration_since(UNIX_EPOCH)
-                    .unwrap_or_default().as_secs() as i64;
-                let Some((recovery_epoch,run_id)) =
+            for (dispatch_id, project_id, attempt) in resumable {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs() as i64;
+                let Some((recovery_epoch, run_id)) =
                     (match crate::postgres::pg_claim_recovery_agent_dispatch(
-                        &worker_pool,&dispatch_id,&project_id,attempt,&worker_id,now,2*60*60
-                    ).await {
-                        Ok(claim)=>claim,
-                        Err(error)=>{
+                        &worker_pool,
+                        &dispatch_id,
+                        &project_id,
+                        attempt,
+                        &worker_id,
+                        now,
+                        2 * 60 * 60,
+                    )
+                    .await
+                    {
+                        Ok(claim) => claim,
+                        Err(error) => {
                             eprintln!("Persistent PostgreSQL DAG recovery claim failed for {dispatch_id}: {error}");
                             continue;
                         }
                     })
-                else { continue; };
+                else {
+                    continue;
+                };
                 // Read the exact owner assigned by the claim transaction. It is
                 // persisted in the dispatch row and paired with the new epoch.
                 let recovery_lease_owner: String = match sqlx::query_scalar(
                     "SELECT lease_owner FROM agent.agent_task_dispatches
                      WHERE id=$1 AND project_id=$2 AND status='claimed' AND lease_epoch=$3",
-                ).bind(&dispatch_id).bind(&project_id).bind(recovery_epoch)
-                 .fetch_optional(&worker_pool).await {
-                    Ok(Some(owner))=>owner,
-                    Ok(None)=>continue,
-                    Err(error)=>{
+                )
+                .bind(&dispatch_id)
+                .bind(&project_id)
+                .bind(recovery_epoch)
+                .fetch_optional(&worker_pool)
+                .await
+                {
+                    Ok(Some(owner)) => owner,
+                    Ok(None) => continue,
+                    Err(error) => {
                         eprintln!("Persistent PostgreSQL DAG recovery lease lookup failed for {dispatch_id}: {error}");
                         continue;
                     }
                 };
-                let heartbeat_state=state.clone();
-                let heartbeat_dispatch=dispatch_id.clone();
-                let heartbeat_project=project_id.clone();
-                let heartbeat_owner=recovery_lease_owner.clone();
-                let heartbeat_epoch=recovery_epoch;
-                let (lease_lost_tx,lease_lost_rx)=tokio::sync::oneshot::channel::<()>();
-                let heartbeat=tokio::spawn(async move {
-                    let mut lease_lost_tx=Some(lease_lost_tx);
+                let heartbeat_state = state.clone();
+                let heartbeat_dispatch = dispatch_id.clone();
+                let heartbeat_project = project_id.clone();
+                let heartbeat_owner = recovery_lease_owner.clone();
+                let heartbeat_epoch = recovery_epoch;
+                let (lease_lost_tx, lease_lost_rx) = tokio::sync::oneshot::channel::<()>();
+                let heartbeat = tokio::spawn(async move {
+                    let mut lease_lost_tx = Some(lease_lost_tx);
                     loop {
                         tokio::time::sleep(std::time::Duration::from_secs(300)).await;
-                        let now=SystemTime::now().duration_since(UNIX_EPOCH)
-                            .unwrap_or_default().as_secs() as i64;
-                        let renewed=match heartbeat_state.postgres.as_ref() {
-                            Some(pools)=>crate::postgres::pg_renew_agent_task_dispatch_lease(
-                                &pools.agent,&heartbeat_dispatch,&heartbeat_project,
-                                &heartbeat_owner,heartbeat_epoch,now,now.saturating_add(2*60*60)
-                            ).await,
-                            None=>Err("PostgreSQL Agent pool is unavailable".to_owned())
+                        let now = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs() as i64;
+                        let renewed = match heartbeat_state.postgres.as_ref() {
+                            Some(pools) => {
+                                crate::postgres::pg_renew_agent_task_dispatch_lease(
+                                    &pools.agent,
+                                    &heartbeat_dispatch,
+                                    &heartbeat_project,
+                                    &heartbeat_owner,
+                                    heartbeat_epoch,
+                                    now,
+                                    now.saturating_add(2 * 60 * 60),
+                                )
+                                .await
+                            }
+                            None => Err("PostgreSQL Agent pool is unavailable".to_owned()),
                         };
                         match renewed {
-                            Ok(true)=>{},
-                            Ok(false)=>{if let Some(sender)=lease_lost_tx.take(){let _=sender.send(());}break;},
-                            Err(error)=>{
+                            Ok(true) => {}
+                            Ok(false) => {
+                                if let Some(sender) = lease_lost_tx.take() {
+                                    let _ = sender.send(());
+                                }
+                                break;
+                            }
+                            Err(error) => {
                                 eprintln!("Persistent PostgreSQL DAG recovery heartbeat failed for {heartbeat_dispatch}: {error}");
-                                if let Some(sender)=lease_lost_tx.take(){let _=sender.send(());}
+                                if let Some(sender) = lease_lost_tx.take() {
+                                    let _ = sender.send(());
+                                }
                                 break;
                             }
                         }
                     }
                 });
-                let resume_future=crate::agent_execution::resume_run_impl(
-                    state.clone(),project_id.clone(),run_id,false,
-                    Some(recovery_lease_owner.clone())
+                let resume_future = crate::agent_execution::resume_run_impl(
+                    state.clone(),
+                    project_id.clone(),
+                    run_id,
+                    false,
+                    Some(recovery_lease_owner.clone()),
                 );
                 assert_send_future(&resume_future);
-                let resume_result=cancel_on_lease_loss(resume_future,lease_lost_rx).await;
+                let resume_result = cancel_on_lease_loss(resume_future, lease_lost_rx).await;
                 heartbeat.abort();
-                let Some(resume_result)=resume_result else {
+                let Some(resume_result) = resume_result else {
                     eprintln!("Persistent PostgreSQL DAG recovery stopped after lease loss: {dispatch_id}");
                     continue;
                 };
-                if let Err((status,Json(error)))=resume_result {
-                    let failed_at=SystemTime::now().duration_since(UNIX_EPOCH)
-                        .unwrap_or_default().as_secs() as i64;
-                    let message=error.get("error").and_then(Value::as_str)
+                if let Err((status, Json(error))) = resume_result {
+                    let failed_at = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs() as i64;
+                    let message = error
+                        .get("error")
+                        .and_then(Value::as_str)
                         .unwrap_or("Agent Run checkpoint recovery failed");
                     match crate::postgres::pg_fail_recovery_agent_dispatch(
                         &worker_pool,&dispatch_id,&project_id,&recovery_lease_owner,
@@ -2581,9 +2713,16 @@ pub async fn get_dag_scheduler_status(
     Path(project_id): Path<String>,
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let pool = state.postgres.as_ref()
+    let pool = state
+        .postgres
+        .as_ref()
         .map(|pools| &pools.agent)
-        .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?;
+        .ok_or_else(|| {
+            api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Agent pool is unavailable",
+            )
+        })?;
     let row = sqlx::query(
         "SELECT enabled,max_parallelism,worker_id,updated_at_unix
          FROM agent.project_dag_schedulers WHERE project_id=$1",
@@ -2591,24 +2730,37 @@ pub async fn get_dag_scheduler_status(
     .bind(&project_id)
     .fetch_optional(pool)
     .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    let now_unix = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let now_unix = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
     let active_dispatches: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM agent.agent_task_dispatches
          WHERE project_id=$1 AND status IN ('claimed','running')
            AND lease_expires_at_unix >= $2 AND lease_expires_at_unix < 9223372036854775807",
-    ).bind(&project_id).bind(now_unix).fetch_one(pool).await
-      .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    )
+    .bind(&project_id)
+    .bind(now_unix)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let global_active_dispatches: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM agent.agent_task_dispatches
          WHERE status IN ('claimed','running')
            AND lease_expires_at_unix >= $1 AND lease_expires_at_unix < 9223372036854775807",
-    ).bind(now_unix).fetch_one(pool).await
-      .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    )
+    .bind(now_unix)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let planned_tasks: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM agent.project_tasks WHERE project_id=$1 AND status='planned'",
-    ).bind(&project_id).fetch_one(pool).await
-      .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    )
+    .bind(&project_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(json!({
         "project_id":project_id,
         "enabled":row.as_ref().is_some_and(|row|row.get::<bool,_>("enabled")),
@@ -2627,32 +2779,61 @@ pub async fn stop_dag_scheduler(
     Path(project_id): Path<String>,
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let pool = state.postgres.as_ref()
+    let pool = state
+        .postgres
+        .as_ref()
         .map(|pools| &pools.agent)
-        .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
-    let mut tx = pool.begin().await
-        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        .ok_or_else(|| {
+            api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Agent pool is unavailable",
+            )
+        })?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let updated = sqlx::query(
         "UPDATE agent.project_dag_schedulers SET enabled=FALSE,updated_at_unix=$1
          WHERE project_id=$2 AND enabled=TRUE",
-    ).bind(now).bind(&project_id).execute(&mut *tx).await
-      .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    if updated.rows_affected()==1 {
-        let event_id=Uuid::new_v4().to_string();
-        let payload=json!({"project_id":project_id,"enabled":false,"updated_at_unix":now});
+    )
+    .bind(now)
+    .bind(&project_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if updated.rows_affected() == 1 {
+        let event_id = Uuid::new_v4().to_string();
+        let payload = json!({"project_id":project_id,"enabled":false,"updated_at_unix":now});
         crate::postgres::pg_enqueue_domain_outbox(
-            &mut tx,&event_id,"agent","project_dag_scheduler",&project_id,
-            "agent.dag_scheduler.stopped",&payload,
-            &format!("agent.dag_scheduler.stopped:{project_id}:{now}"),now
-        ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+            &mut tx,
+            &event_id,
+            "agent",
+            "project_dag_scheduler",
+            &project_id,
+            "agent.dag_scheduler.stopped",
+            &payload,
+            &format!("agent.dag_scheduler.stopped:{project_id}:{now}"),
+            now,
+        )
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     }
     let active_dispatches: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM agent.agent_task_dispatches
          WHERE project_id=$1 AND status IN ('claimed','running')",
-    ).bind(&project_id).fetch_one(&mut *tx).await
-      .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    tx.commit().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    )
+    .bind(&project_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(json!({
         "project_id":project_id,
         "enabled":false,
@@ -2670,7 +2851,12 @@ pub async fn next_step(
     let pool = &state
         .postgres
         .as_ref()
-        .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Agent repository is required"))?
+        .ok_or_else(|| {
+            api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Agent repository is required",
+            )
+        })?
         .agent;
     let project = sqlx::query("SELECT name,root_path FROM agent.projects WHERE id=$1")
         .bind(&project_id)
@@ -2678,9 +2864,11 @@ pub async fn next_step(
         .await
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
         .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
-    let name: String = project.try_get("name")
+    let name: String = project
+        .try_get("name")
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let root_path: Option<String> = project.try_get("root_path")
+    let root_path: Option<String> = project
+        .try_get("root_path")
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let tasks = load_task_records_postgres(pool, &project_id)
         .await
@@ -2691,7 +2879,9 @@ pub async fn next_step(
         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let next = recommend_next(root_path.as_deref(), scan_summary.as_ref(), &task_analysis);
     let mut response = task_analysis;
-    let object = response.as_object_mut().expect("task analysis returns an object");
+    let object = response
+        .as_object_mut()
+        .expect("task analysis returns an object");
     object.insert("project_id".to_string(), json!(project_id));
     object.insert("project_name".to_string(), json!(name));
     object.insert("profile".to_string(), json!("standard"));
@@ -2702,7 +2892,10 @@ pub async fn next_step(
     let selected_task = next.get("task").filter(|value| value.is_object()).cloned();
     let work_package = build_work_package(&project_id, &name, selected_task.as_ref());
     object.insert("next".to_string(), next);
-    object.insert("latest_scan".to_string(), scan_summary.unwrap_or(Value::Null));
+    object.insert(
+        "latest_scan".to_string(),
+        scan_summary.unwrap_or(Value::Null),
+    );
     object.insert("task_lifecycle".to_string(), task_lifecycle_catalog());
     object.insert("work_package".to_string(), work_package);
     object.insert("workflow_stages".to_string(), json!(STAGES));

@@ -634,54 +634,64 @@ pub struct SqliteDomainWriteFreeze {
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct SqliteDomainFreezeReport {
-    pub user_checkpoint: (i64,i64,i64),
-    pub agent_checkpoint: (i64,i64,i64),
+    pub user_checkpoint: (i64, i64, i64),
+    pub agent_checkpoint: (i64, i64, i64),
     pub user_accepting: bool,
     pub agent_accepting: bool,
 }
 
 impl SqliteDomainWriteFreeze {
-    pub fn new(user:SqliteWriteQueue,agent:SqliteWriteQueue)->Self {
-        Self{user,agent}
+    pub fn new(user: SqliteWriteQueue, agent: SqliteWriteQueue) -> Self {
+        Self { user, agent }
     }
 
     pub async fn freeze_and_drain(
         &self,
-        reason:&str,
-        timeout:std::time::Duration,
-    )->Result<SqliteDomainFreezeReport,String>{
-        if reason.trim().is_empty(){return Err("SQLite domain freeze requires a reason".into());}
+        reason: &str,
+        timeout: std::time::Duration,
+    ) -> Result<SqliteDomainFreezeReport, String> {
+        if reason.trim().is_empty() {
+            return Err("SQLite domain freeze requires a reason".into());
+        }
         // Close both admission gates before waiting on either queue. This avoids
         // accepting new writes in one domain while the other domain is draining.
         self.user.freeze_admission(reason).await?;
-        if let Err(error)=self.agent.freeze_admission(reason).await {
-            return Err(format!("Agent SQLite admission freeze failed; User remains frozen: {error}"));
+        if let Err(error) = self.agent.freeze_admission(reason).await {
+            return Err(format!(
+                "Agent SQLite admission freeze failed; User remains frozen: {error}"
+            ));
         }
-        let started=tokio::time::Instant::now();
-        let user_checkpoint=self.user.freeze_and_drain(reason,timeout).await?;
-        let elapsed=started.elapsed();
-        let remaining=timeout.saturating_sub(elapsed);
-        let agent_checkpoint=self.agent.freeze_and_drain(reason,remaining).await?;
-        Ok(SqliteDomainFreezeReport{
-            user_checkpoint,agent_checkpoint,
-            user_accepting:self.user.is_accepting(),
-            agent_accepting:self.agent.is_accepting(),
+        let started = tokio::time::Instant::now();
+        let user_checkpoint = self.user.freeze_and_drain(reason, timeout).await?;
+        let elapsed = started.elapsed();
+        let remaining = timeout.saturating_sub(elapsed);
+        let agent_checkpoint = self.agent.freeze_and_drain(reason, remaining).await?;
+        Ok(SqliteDomainFreezeReport {
+            user_checkpoint,
+            agent_checkpoint,
+            user_accepting: self.user.is_accepting(),
+            agent_accepting: self.agent.is_accepting(),
         })
     }
 
     /// Resume both queues for a controlled rollback. If one resume fails, both
     /// are re-frozen to avoid a split-brain admission state.
-    pub async fn resume_for_rollback(&self,reason:&str)->Result<(),String>{
+    pub async fn resume_for_rollback(&self, reason: &str) -> Result<(), String> {
         self.user.resume_admission(reason).await?;
-        if let Err(error)=self.agent.resume_admission(reason).await {
-            let _=self.user.freeze_admission("rollback resume failed; restoring fail-closed state").await;
-            return Err(format!("Agent SQLite admission resume failed; User re-frozen: {error}"));
+        if let Err(error) = self.agent.resume_admission(reason).await {
+            let _ = self
+                .user
+                .freeze_admission("rollback resume failed; restoring fail-closed state")
+                .await;
+            return Err(format!(
+                "Agent SQLite admission resume failed; User re-frozen: {error}"
+            ));
         }
         Ok(())
     }
 
-    pub fn status(&self)->(bool,bool){
-        (self.user.is_accepting(),self.agent.is_accepting())
+    pub fn status(&self) -> (bool, bool) {
+        (self.user.is_accepting(), self.agent.is_accepting())
     }
 }
 
@@ -1147,17 +1157,23 @@ impl SqliteWriteQueue {
         timeout: std::time::Duration,
     ) -> Result<(i64, i64, i64), String> {
         self.freeze_admission(reason).await?;
-        let deadline=tokio::time::Instant::now()+timeout;
+        let deadline = tokio::time::Instant::now() + timeout;
         loop {
-            let pending:i64=sqlx::query_scalar(
-                "SELECT COUNT(*) FROM crai_write_requests WHERE status='queued'"
-            ).fetch_one(&self.pool).await.map_err(|e|format!(
-                "SQLite writer drain status query failed for {}: {e}",self.database_name
-            ))?;
-            if pending==0 {
+            let pending: i64 = sqlx::query_scalar(
+                "SELECT COUNT(*) FROM crai_write_requests WHERE status='queued'",
+            )
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| {
+                format!(
+                    "SQLite writer drain status query failed for {}: {e}",
+                    self.database_name
+                )
+            })?;
+            if pending == 0 {
                 return self.checkpoint_wal_direct().await;
             }
-            if tokio::time::Instant::now()>=deadline {
+            if tokio::time::Instant::now() >= deadline {
                 return Err(format!(
                     "SQLite writer drain timed out for {} with {pending} queued requests; admission remains frozen",
                     self.database_name

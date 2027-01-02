@@ -739,7 +739,6 @@ pub(crate) async fn analyze_patch_batch_impact_postgres(
     }))
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;

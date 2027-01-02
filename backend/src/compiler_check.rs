@@ -342,19 +342,52 @@ async fn reject_with_audit(
     message: &str,
     details: Value,
 ) -> ApiError {
-    let audit_details=json!({"reason":reason,"message":message,"details":details,"command":COMMAND_DISPLAY});
-    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")){
-        let Some(pool)=state.postgres.as_ref().map(|p|&p.agent) else{return api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Compiler Check repository is unavailable")};
-        let mut tx=match pool.begin().await{
-            Ok(tx)=>tx,
-            Err(_)=>return api_error(StatusCode::INTERNAL_SERVER_ERROR,"Could not begin PostgreSQL audit transaction")
+    let audit_details =
+        json!({"reason":reason,"message":message,"details":details,"command":COMMAND_DISPLAY});
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    }) {
+        let Some(pool) = state.postgres.as_ref().map(|p| &p.agent) else {
+            return api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Compiler Check repository is unavailable",
+            );
         };
-        if crate::postgres_integrity::append_project_audit(&mut tx,project_id,"compiler_check.rejected",None,"system:compiler-check",audit_details,now_unix()).await.is_err(){
-            return api_error(StatusCode::INTERNAL_SERVER_ERROR,"Compiler check was rejected, but its audit record could not be persisted");
+        let mut tx = match pool.begin().await {
+            Ok(tx) => tx,
+            Err(_) => {
+                return api_error(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Could not begin PostgreSQL audit transaction",
+                )
+            }
+        };
+        if crate::postgres_integrity::append_project_audit(
+            &mut tx,
+            project_id,
+            "compiler_check.rejected",
+            None,
+            "system:compiler-check",
+            audit_details,
+            now_unix(),
+        )
+        .await
+        .is_err()
+        {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Compiler check was rejected, but its audit record could not be persisted",
+            );
         }
-        return match tx.commit().await{
-            Ok(())=>api_error(status,message),
-            Err(_)=>api_error(StatusCode::INTERNAL_SERVER_ERROR,"Compiler check was rejected, but its audit record could not be committed")
+        return match tx.commit().await {
+            Ok(()) => api_error(status, message),
+            Err(_) => api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Compiler check was rejected, but its audit record could not be committed",
+            ),
         };
     }
     match append_compiler_check_audit_queued(
@@ -567,60 +600,129 @@ pub(crate) async fn authorize_compiler_check_start_in_writer_transaction(
 }
 
 async fn authorize_and_record_start_postgres(
-    pool:&PgPool,project_id:String,check_id:String,command_display:String
-)->Result<PathBuf,ApiError>{
-    let mut tx=pool.begin().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let project=sqlx::query("SELECT root_path FROM agent.projects WHERE id=$1 FOR SHARE")
-        .bind(&project_id).fetch_optional(&mut *tx).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let Some(project)=project else{
-        crate::postgres_integrity::append_project_audit(&mut tx,&project_id,"compiler_check.denied",Some(&check_id),"system:compiler-check",json!({"reason":"project_not_found","command":command_display}),now_unix()).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        return Err(api_error(StatusCode::NOT_FOUND,"Project not found"));
+    pool: &PgPool,
+    project_id: String,
+    check_id: String,
+    command_display: String,
+) -> Result<PathBuf, ApiError> {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let project = sqlx::query("SELECT root_path FROM agent.projects WHERE id=$1 FOR SHARE")
+        .bind(&project_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let Some(project) = project else {
+        crate::postgres_integrity::append_project_audit(
+            &mut tx,
+            &project_id,
+            "compiler_check.denied",
+            Some(&check_id),
+            "system:compiler-check",
+            json!({"reason":"project_not_found","command":command_display}),
+            now_unix(),
+        )
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        tx.commit()
+            .await
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
     };
-    let root_path:Option<String>=project.get("root_path");
-    let Some(root_path)=root_path else{
-        crate::postgres_integrity::append_project_audit(&mut tx,&project_id,"compiler_check.denied",Some(&check_id),"system:compiler-check",json!({"reason":"project_root_missing","command":command_display}),now_unix()).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        return Err(api_error(StatusCode::CONFLICT,"Project directory is not connected"));
+    let root_path: Option<String> = project.get("root_path");
+    let Some(root_path) = root_path else {
+        crate::postgres_integrity::append_project_audit(
+            &mut tx,
+            &project_id,
+            "compiler_check.denied",
+            Some(&check_id),
+            "system:compiler-check",
+            json!({"reason":"project_root_missing","command":command_display}),
+            now_unix(),
+        )
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        tx.commit()
+            .await
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Project directory is not connected",
+        ));
     };
-    let canonical_root=tokio::fs::canonicalize(&root_path).await.map_err(|_|api_error(StatusCode::CONFLICT,"Connected project directory is unavailable"))?;
-    if !tokio::fs::metadata(&canonical_root).await.is_ok_and(|m|m.is_dir()){
-        return Err(api_error(StatusCode::CONFLICT,"Connected project root is not a directory"));
+    let canonical_root = tokio::fs::canonicalize(&root_path).await.map_err(|_| {
+        api_error(
+            StatusCode::CONFLICT,
+            "Connected project directory is unavailable",
+        )
+    })?;
+    if !tokio::fs::metadata(&canonical_root)
+        .await
+        .is_ok_and(|m| m.is_dir())
+    {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Connected project root is not a directory",
+        ));
     }
     let rows=sqlx::query("SELECT id,resource_scope,expires_at_unix,created_at_unix,one_time,consumed_at_unix,revoked_at_unix FROM agent.project_permission_grants WHERE project_id=$1 AND capability='process.execute' ORDER BY created_at_unix DESC,id DESC FOR UPDATE")
         .bind(&project_id).fetch_all(&mut *tx).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let grants:Vec<GrantCandidate>=rows.into_iter().map(|r|GrantCandidate{
-        id:r.get("id"),resource_scope:r.get("resource_scope"),expires_at_unix:r.get("expires_at_unix"),
-        created_at_unix:r.get("created_at_unix"),one_time:r.get("one_time"),
-        consumed_at_unix:r.get("consumed_at_unix"),revoked_at_unix:r.get("revoked_at_unix")
-    }).collect();
-    let grant=match evaluate_grants(&grants,now_unix()){
-        Ok(g)=>g.clone(),
-        Err(reason)=>{
+    let grants: Vec<GrantCandidate> = rows
+        .into_iter()
+        .map(|r| GrantCandidate {
+            id: r.get("id"),
+            resource_scope: r.get("resource_scope"),
+            expires_at_unix: r.get("expires_at_unix"),
+            created_at_unix: r.get("created_at_unix"),
+            one_time: r.get("one_time"),
+            consumed_at_unix: r.get("consumed_at_unix"),
+            revoked_at_unix: r.get("revoked_at_unix"),
+        })
+        .collect();
+    let grant = match evaluate_grants(&grants, now_unix()) {
+        Ok(g) => g.clone(),
+        Err(reason) => {
             crate::postgres_integrity::append_project_audit(&mut tx,&project_id,"compiler_check.denied",Some(&check_id),"system:compiler-check",
                 json!({"reason":reason.as_str(),"required_capability":"process.execute","required_scope":"project","command":command_display}),now_unix())
                 .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-            tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-            return Err(api_error(StatusCode::FORBIDDEN,format!("Compiler check denied: {}",reason.as_str())));
+            tx.commit()
+                .await
+                .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            return Err(api_error(
+                StatusCode::FORBIDDEN,
+                format!("Compiler check denied: {}", reason.as_str()),
+            ));
         }
     };
-    if grant.one_time{
+    if grant.one_time {
         let consumed=sqlx::query("UPDATE agent.project_permission_grants SET consumed_at_unix=$1 WHERE id=$2 AND project_id=$3 AND consumed_at_unix IS NULL AND revoked_at_unix IS NULL AND expires_at_unix>$1")
             .bind(now_unix()).bind(&grant.id).bind(&project_id).execute(&mut *tx).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if consumed.rows_affected()!=1{return Err(api_error(StatusCode::FORBIDDEN,"Compiler check denied: execution grant is no longer valid"));}
+        if consumed.rows_affected() != 1 {
+            return Err(api_error(
+                StatusCode::FORBIDDEN,
+                "Compiler check denied: execution grant is no longer valid",
+            ));
+        }
     }
     crate::postgres_integrity::append_project_audit(&mut tx,&project_id,
         if command_display==CARGO_TEST_DISPLAY{"cargo_test.started"}else{"compiler_check.started"},
         Some(&check_id),"system:compiler-check",
         json!({"command":command_display,"working_directory":canonical_root.to_string_lossy(),"grant_id":grant.id,"warning":CODE_EXECUTION_WARNING}),now_unix())
         .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(canonical_root)
 }
 
-async fn persist_compiler_check_result_postgres(pool:&PgPool,command:PersistCompilerCheckResultCommand)->Result<usize,String>{
-    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
-    let diagnostics=serde_json::from_str::<Value>(&command.diagnostics_json).unwrap_or(json!([]));
+async fn persist_compiler_check_result_postgres(
+    pool: &PgPool,
+    command: PersistCompilerCheckResultCommand,
+) -> Result<usize, String> {
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    let diagnostics = serde_json::from_str::<Value>(&command.diagnostics_json).unwrap_or(json!([]));
     sqlx::query("INSERT INTO agent.compiler_checks(id,project_id,command,status,exit_code,timed_out,output_limited,stdout,stderr,diagnostics_json,malformed_json_lines,error_code,started_at_unix,finished_at_unix,duration_ms) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)")
         .bind(&command.check_id).bind(&command.project_id).bind(&command.command_display).bind(&command.status)
         .bind(command.exit_code.map(i64::from)).bind(command.timed_out).bind(command.output_limited)
@@ -630,15 +732,26 @@ async fn persist_compiler_check_result_postgres(pool:&PgPool,command:PersistComp
     let links=sqlx::query("SELECT id,task_id,test_kind FROM agent.acceptance_test_links WHERE project_id=$1 AND test_ref=$2 AND (($3=TRUE AND test_kind IN ('cargo_test','integration_test')) OR ($3=FALSE AND test_kind='compiler_check')) ORDER BY task_id,criterion_id,id FOR UPDATE")
         .bind(&command.project_id).bind(&command.command_display).bind(command.is_test)
         .fetch_all(&mut *tx).await.map_err(|e|e.to_string())?;
-    let mut attached=0usize;
-    for link in links{
-        let link_id:String=link.get("id");let task_id:String=link.get("task_id");let test_kind:String=link.get("test_kind");
+    let mut attached = 0usize;
+    for link in links {
+        let link_id: String = link.get("id");
+        let task_id: String = link.get("task_id");
+        let test_kind: String = link.get("test_kind");
         let latest_patch_at:Option<i64>=sqlx::query_scalar("SELECT MAX(EXTRACT(EPOCH FROM updated_at)::bigint) FROM agent.project_patch_batches WHERE project_id=$1 AND task_id=$2 AND status='applied'")
             .bind(&command.project_id).bind(&task_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
-        let fresh=latest_patch_at.is_none_or(|patched|command.started_at_unix>patched);
-        let succeeded=command.status=="succeeded"&&command.exit_code==Some(0)&&!command.timed_out&&!command.output_limited;
-        let evidence_status=if !fresh{"stale"}else if succeeded{"passed"}else{"failed"};
-        let evidence=json!({"check_id":command.check_id,"execution_kind":test_kind,"command":command.command_display,
+        let fresh = latest_patch_at.is_none_or(|patched| command.started_at_unix > patched);
+        let succeeded = command.status == "succeeded"
+            && command.exit_code == Some(0)
+            && !command.timed_out
+            && !command.output_limited;
+        let evidence_status = if !fresh {
+            "stale"
+        } else if succeeded {
+            "passed"
+        } else {
+            "failed"
+        };
+        let evidence = json!({"check_id":command.check_id,"execution_kind":test_kind,"command":command.command_display,
             "status":command.status,"exit_code":command.exit_code,"timed_out":command.timed_out,"output_limited":command.output_limited,
             "started_at_unix":command.started_at_unix,"finished_at_unix":command.finished_at_unix,
             "latest_applied_patch_at_unix":latest_patch_at,"fresh_after_latest_patch":fresh,"automatic_attachment":true});
@@ -646,8 +759,8 @@ async fn persist_compiler_check_result_postgres(pool:&PgPool,command:PersistComp
             .bind(evidence_status).bind(&command.check_id).bind(&evidence).bind(command.finished_at_unix)
             .bind(&link_id).bind(&command.project_id).bind(&task_id).bind(&test_kind).bind(&command.command_display)
             .execute(&mut *tx).await.map_err(|e|e.to_string())?;
-        if updated.rows_affected()==1{
-            attached+=1;
+        if updated.rows_affected() == 1 {
+            attached += 1;
             crate::postgres_integrity::append_project_audit(&mut tx,&command.project_id,"acceptance.evidence_auto_attached",Some(&link_id),"system:compiler-check",
                 json!({"task_id":task_id,"check_id":command.check_id,"status":evidence_status,"fresh_after_latest_patch":fresh,"automatic":true}),command.finished_at_unix)
                 .await.map_err(|e|e.to_string())?;
@@ -660,7 +773,7 @@ async fn persist_compiler_check_result_postgres(pool:&PgPool,command:PersistComp
             "output_limited":command.output_limited,"malformed_json_lines":command.malformed_json_lines,"duration_ms":command.duration_ms,
             "error_code":command.error_code,"acceptance_evidence_auto_attached":attached}),command.finished_at_unix)
         .await.map_err(|e|e.to_string())?;
-    tx.commit().await.map_err(|e|e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
     Ok(attached)
 }
 
@@ -1709,9 +1822,19 @@ async fn create_check_inner(
     project_id: String,
     payload: Option<Json<CreateCheckRequest>>,
 ) -> ApiResult {
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let postgres_enabled = std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    });
     if !postgres_enabled {
-        ensure_schema(&state.agent_db).await.map_err(|_|api_error(StatusCode::INTERNAL_SERVER_ERROR,"Compiler check schema is unavailable"))?;
+        ensure_schema(&state.agent_db).await.map_err(|_| {
+            api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Compiler check schema is unavailable",
+            )
+        })?;
     }
 
     let requested_command = payload.as_ref().and_then(|value| value.command.as_deref());
@@ -1759,11 +1882,32 @@ async fn create_check_inner(
     };
 
     let check_id = Uuid::new_v4().to_string();
-    let project_root=if postgres_enabled {
-        let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Compiler Check repository is unavailable"))?.agent;
-        authorize_and_record_start_postgres(pool,project_id.clone(),check_id.clone(),command_display.clone()).await?
-    }else{
-        authorize_and_record_start(state.clone(),project_id.clone(),check_id.clone(),command_display.clone()).await?
+    let project_root = if postgres_enabled {
+        let pool = &state
+            .postgres
+            .as_ref()
+            .ok_or_else(|| {
+                api_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "PostgreSQL Compiler Check repository is unavailable",
+                )
+            })?
+            .agent;
+        authorize_and_record_start_postgres(
+            pool,
+            project_id.clone(),
+            check_id.clone(),
+            command_display.clone(),
+        )
+        .await?
+    } else {
+        authorize_and_record_start(
+            state.clone(),
+            project_id.clone(),
+            check_id.clone(),
+            command_display.clone(),
+        )
+        .await?
     };
     crate::cross_system_ledger::global_policy::evaluate_non_job_execution(
         "compiler_check",
@@ -1823,39 +1967,44 @@ async fn create_check_inner(
     let duration_ms = started.elapsed().as_millis().min(i64::MAX as u128) as i64;
     let finished_at_unix = now_unix();
 
-    let persist_command=PersistCompilerCheckResultCommand {
-            project_id: project_id.clone(),
-            check_id: check_id.clone(),
-            command_display: command_display.clone(),
-            is_test,
-            status: output.status.clone(),
-            exit_code: output.exit_code,
-            timed_out: output.timed_out,
-            output_limited: output.output_limited,
-            stdout: output.stdout.clone(),
-            stderr: output.stderr.clone(),
-            diagnostics_json: serde_json::to_string(&parsed.diagnostics)
-                .unwrap_or_else(|_| "[]".to_owned()),
-            malformed_json_lines: parsed.malformed_json_lines as i64,
-            error_code: output.error_code.clone(),
-            started_at_unix,
-            finished_at_unix,
-            duration_ms,
-        };
-    let persist_result=if postgres_enabled {
-        match state.postgres.as_ref(){
-            Some(pools)=>persist_compiler_check_result_postgres(&pools.agent,persist_command).await.map(|_|()),
-            None=>Err("PostgreSQL Compiler Check repository is unavailable".to_owned())
-        }
-    }else{
-        persist_check_result_queued(&state.agent_writer,persist_command).await
+    let persist_command = PersistCompilerCheckResultCommand {
+        project_id: project_id.clone(),
+        check_id: check_id.clone(),
+        command_display: command_display.clone(),
+        is_test,
+        status: output.status.clone(),
+        exit_code: output.exit_code,
+        timed_out: output.timed_out,
+        output_limited: output.output_limited,
+        stdout: output.stdout.clone(),
+        stderr: output.stderr.clone(),
+        diagnostics_json: serde_json::to_string(&parsed.diagnostics)
+            .unwrap_or_else(|_| "[]".to_owned()),
+        malformed_json_lines: parsed.malformed_json_lines as i64,
+        error_code: output.error_code.clone(),
+        started_at_unix,
+        finished_at_unix,
+        duration_ms,
     };
-    if persist_result.is_err(){
+    let persist_result = if postgres_enabled {
+        match state.postgres.as_ref() {
+            Some(pools) => persist_compiler_check_result_postgres(&pools.agent, persist_command)
+                .await
+                .map(|_| ()),
+            None => Err("PostgreSQL Compiler Check repository is unavailable".to_owned()),
+        }
+    } else {
+        persist_check_result_queued(&state.agent_writer, persist_command).await
+    };
+    if persist_result.is_err() {
         drop(permit);
-        return Err((StatusCode::INTERNAL_SERVER_ERROR,Json(json!({
-            "error":"Compiler result and completion audit could not be committed atomically",
-            "check_id":check_id,"execution_started_audit_recorded":true
-        }))));
+        return Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({
+                "error":"Compiler result and completion audit could not be committed atomically",
+                "check_id":check_id,"execution_started_audit_recorded":true
+            })),
+        ));
     }
 
     drop(permit);
@@ -1894,15 +2043,29 @@ async fn create_check_inner(
 }
 
 pub async fn list_checks(
-    State(state):State<Arc<AppState>>,
-    AxumPath(project_id):AxumPath<String>,
-    headers:HeaderMap,
-)->ApiResult{
+    State(state): State<Arc<AppState>>,
+    AxumPath(project_id): AxumPath<String>,
+    headers: HeaderMap,
+) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
-    if postgres_enabled{
-        let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Compiler Check repository is unavailable"))?.agent;
+    let postgres_enabled = std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    });
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    if postgres_enabled {
+        let pool = &state
+            .postgres
+            .as_ref()
+            .ok_or_else(|| {
+                api_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "PostgreSQL Compiler Check repository is unavailable",
+                )
+            })?
+            .agent;
         let rows=sqlx::query("SELECT id,project_id,command,status,exit_code,timed_out,output_limited,malformed_json_lines,error_code,started_at_unix,finished_at_unix,duration_ms FROM agent.compiler_checks WHERE project_id=$1 ORDER BY started_at_unix DESC,id DESC LIMIT 100")
             .bind(&project_id).fetch_all(pool).await.map_err(|_|api_error(StatusCode::INTERNAL_SERVER_ERROR,"Could not list compiler checks"))?;
         let checks:Vec<Value>=rows.iter().map(|row|json!({"id":row.get::<String,_>("id"),"project_id":row.get::<String,_>("project_id"),
@@ -1911,47 +2074,78 @@ pub async fn list_checks(
             "malformed_json_lines":row.get::<i64,_>("malformed_json_lines"),"error_code":row.get::<Option<String>,_>("error_code"),
             "started_at_unix":row.get::<i64,_>("started_at_unix"),"finished_at_unix":row.get::<i64,_>("finished_at_unix"),
             "duration_ms":row.get::<i64,_>("duration_ms")})).collect();
-        return Ok(Json(json!({"project_id":project_id,"checks":checks,"storage":"postgresql"})));
+        return Ok(Json(
+            json!({"project_id":project_id,"checks":checks,"storage":"postgresql"}),
+        ));
     }
-    ensure_schema(&state.agent_db).await.map_err(|_|api_error(StatusCode::INTERNAL_SERVER_ERROR,"Compiler check schema is unavailable"))?;
+    ensure_schema(&state.agent_db).await.map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Compiler check schema is unavailable",
+        )
+    })?;
     let rows=sqlx::query("SELECT id,project_id,command,status,exit_code,timed_out,output_limited,malformed_json_lines,error_code,started_at_unix,finished_at_unix,duration_ms FROM compiler_checks WHERE project_id=? ORDER BY started_at_unix DESC LIMIT 100")
         .bind(&project_id).fetch_all(&state.agent_db).await.map_err(|_|api_error(StatusCode::INTERNAL_SERVER_ERROR,"Could not list compiler checks"))?;
-    let checks:Vec<Value>=rows.iter().map(check_summary).collect();
-    Ok(Json(json!({"project_id":project_id,"checks":checks,"storage":"sqlite"})))
+    let checks: Vec<Value> = rows.iter().map(check_summary).collect();
+    Ok(Json(
+        json!({"project_id":project_id,"checks":checks,"storage":"sqlite"}),
+    ))
 }
 
 pub async fn get_check(
-    State(state):State<Arc<AppState>>,
-    AxumPath((project_id,check_id)):AxumPath<(String,String)>,
-    headers:HeaderMap,
-)->ApiResult{
+    State(state): State<Arc<AppState>>,
+    AxumPath((project_id, check_id)): AxumPath<(String, String)>,
+    headers: HeaderMap,
+) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
-    if postgres_enabled{
-        let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Compiler Check repository is unavailable"))?.agent;
+    let postgres_enabled = std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    });
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    if postgres_enabled {
+        let pool = &state
+            .postgres
+            .as_ref()
+            .ok_or_else(|| {
+                api_error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "PostgreSQL Compiler Check repository is unavailable",
+                )
+            })?
+            .agent;
         let row=sqlx::query("SELECT id,project_id,command,status,exit_code,timed_out,output_limited,stdout,stderr,diagnostics_json,malformed_json_lines,error_code,started_at_unix,finished_at_unix,duration_ms FROM agent.compiler_checks WHERE project_id=$1 AND id=$2")
             .bind(&project_id).bind(&check_id).fetch_optional(pool).await.map_err(|_|api_error(StatusCode::INTERNAL_SERVER_ERROR,"Could not read compiler check"))?
             .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Compiler check not found"))?;
-        return Ok(Json(json!({"id":row.get::<String,_>("id"),"project_id":row.get::<String,_>("project_id"),
+        return Ok(Json(
+            json!({"id":row.get::<String,_>("id"),"project_id":row.get::<String,_>("project_id"),
             "command":row.get::<String,_>("command"),"status":row.get::<String,_>("status"),"exit_code":row.get::<Option<i64>,_>("exit_code"),
             "timed_out":row.get::<bool,_>("timed_out"),"output_limited":row.get::<bool,_>("output_limited"),
             "stdout":row.get::<String,_>("stdout"),"stderr":row.get::<String,_>("stderr"),
             "diagnostics":row.get::<Value,_>("diagnostics_json"),"malformed_json_lines":row.get::<i64,_>("malformed_json_lines"),
             "error_code":row.get::<Option<String>,_>("error_code"),"started_at_unix":row.get::<i64,_>("started_at_unix"),
-            "finished_at_unix":row.get::<i64,_>("finished_at_unix"),"duration_ms":row.get::<i64,_>("duration_ms"),"storage":"postgresql"})));
+            "finished_at_unix":row.get::<i64,_>("finished_at_unix"),"duration_ms":row.get::<i64,_>("duration_ms"),"storage":"postgresql"}),
+        ));
     }
-    ensure_schema(&state.agent_db).await.map_err(|_|api_error(StatusCode::INTERNAL_SERVER_ERROR,"Compiler check schema is unavailable"))?;
+    ensure_schema(&state.agent_db).await.map_err(|_| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Compiler check schema is unavailable",
+        )
+    })?;
     let row=sqlx::query("SELECT id,project_id,command,status,exit_code,timed_out,output_limited,stdout,stderr,diagnostics_json,malformed_json_lines,error_code,started_at_unix,finished_at_unix,duration_ms FROM compiler_checks WHERE project_id=? AND id=?")
         .bind(&project_id).bind(&check_id).fetch_optional(&state.agent_db).await.map_err(|_|api_error(StatusCode::INTERNAL_SERVER_ERROR,"Could not read compiler check"))?
         .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Compiler check not found"))?;
-    let diagnostics=serde_json::from_str::<Value>(&row.get::<String,_>("diagnostics_json")).unwrap_or_else(|_|json!([]));
-    let mut result=check_summary(&row);
-    if let Some(object)=result.as_object_mut(){
-        object.insert("stdout".into(),json!(row.get::<String,_>("stdout")));
-        object.insert("stderr".into(),json!(row.get::<String,_>("stderr")));
-        object.insert("diagnostics".into(),diagnostics);
-        object.insert("storage".into(),json!("sqlite"));
+    let diagnostics = serde_json::from_str::<Value>(&row.get::<String, _>("diagnostics_json"))
+        .unwrap_or_else(|_| json!([]));
+    let mut result = check_summary(&row);
+    if let Some(object) = result.as_object_mut() {
+        object.insert("stdout".into(), json!(row.get::<String, _>("stdout")));
+        object.insert("stderr".into(), json!(row.get::<String, _>("stderr")));
+        object.insert("diagnostics".into(), diagnostics);
+        object.insert("storage".into(), json!("sqlite"));
     }
     Ok(Json(result))
 }

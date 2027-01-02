@@ -782,7 +782,7 @@ pub async fn list_grants(
     headers: HeaderMap,
 ) -> ApiResult {
     require_control_auth(&headers)?;
-    let grants:Vec<Value>=if let Some(pools)=state.postgres.as_ref() {
+    let grants: Vec<Value> = if let Some(pools) = state.postgres.as_ref() {
         let rows=sqlx::query(
             "SELECT id,capability,resource_scope,expires_at_unix,one_time,consumed_at_unix,revoked_at_unix,created_at_unix
              FROM agent.project_permission_grants WHERE project_id=$1 ORDER BY created_at_unix DESC LIMIT 200"
@@ -795,7 +795,10 @@ pub async fn list_grants(
             "warning":if capability=="process.execute"{Some(CODE_EXECUTION_WARNING)}else{None}
         })}).collect()
     } else {
-        return Err(err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL agent domain is required for permission grant reads"));
+        return Err(err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL agent domain is required for permission grant reads",
+        ));
     };
     Ok(Json(
         json!({"project_id":project_id,"grants":grants,"default_policy":"deny"}),
@@ -843,11 +846,21 @@ pub async fn create_grant(
     let id = Uuid::new_v4().to_string();
     let created = now();
     let expires = created + ttl;
-    if let Some(pools)=state.postgres.as_ref() {
-        let mut tx=pools.agent.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.projects WHERE id=$1)")
-            .bind(&project_id).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if !exists{return Err(err(StatusCode::NOT_FOUND,"Project not found"));}
+    if let Some(pools) = state.postgres.as_ref() {
+        let mut tx = pools
+            .agent
+            .begin()
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.projects WHERE id=$1)")
+                .bind(&project_id)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        if !exists {
+            return Err(err(StatusCode::NOT_FOUND, "Project not found"));
+        }
         sqlx::query("INSERT INTO agent.project_permission_grants(id,project_id,capability,resource_scope,expires_at_unix,one_time,created_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7)")
             .bind(&id).bind(&project_id).bind(&p.capability).bind(scope).bind(expires)
             .bind(p.one_time.unwrap_or(false)).bind(created).execute(&mut *tx).await
@@ -856,16 +869,25 @@ pub async fn create_grant(
             json!({"capability":p.capability,"resource_scope":scope,"expires_at_unix":expires,
                 "one_time":p.one_time.unwrap_or(false),"code_execution_acknowledged":p.code_execution_acknowledged.unwrap_or(false)}),created)
             .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        crate::postgres_integrity::append_cross_system_event(&mut *tx,&project_id,
+        crate::postgres_integrity::append_cross_system_event(
+            &mut *tx,
+            &project_id,
             crate::cross_system_ledger::EventIngestRequest {
-                source:"policy".into(),event_type:"policy.permission.granted".into(),
-                external_event_id:format!("permission-grant:{id}:granted"),correlation_id:Some(id.clone()),
-                actor:Some("local_user".into()),occurred_at_unix:Some(created),
-                payload:json!({"grant_id":id,"capability":p.capability,"resource_scope":scope,
+                source: "policy".into(),
+                event_type: "policy.permission.granted".into(),
+                external_event_id: format!("permission-grant:{id}:granted"),
+                correlation_id: Some(id.clone()),
+                actor: Some("local_user".into()),
+                occurred_at_unix: Some(created),
+                payload: json!({"grant_id":id,"capability":p.capability,"resource_scope":scope,
                     "expires_at_unix":expires,"one_time":p.one_time.unwrap_or(false),
                     "code_execution_acknowledged":p.code_execution_acknowledged.unwrap_or(false)}),
-                evidence_refs:vec![format!("permission-grant:{id}")],
-            },created).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                evidence_refs: vec![format!("permission-grant:{id}")],
+            },
+            created,
+        )
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         crate::postgres::pg_enqueue_domain_outbox(
             &mut tx,
             &Uuid::new_v4().to_string(),
@@ -878,9 +900,14 @@ pub async fn create_grant(
             &format!("permission-grant:{id}:granted"),
             created,
         ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        tx.commit()
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     } else {
-        return Err(err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL agent domain is required for permission grant creation"));
+        return Err(err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL agent domain is required for permission grant creation",
+        ));
     }
     Ok(Json(
         json!({"grant_id":id,"capability":p.capability,"resource_scope":scope,"expires_at_unix":expires,"one_time":p.one_time.unwrap_or(false),"warning":if p.capability == "process.execute" { Some(CODE_EXECUTION_WARNING) } else { None }}),
@@ -897,23 +924,49 @@ pub async fn revoke_grant(
         grant_id: grant_id.clone(),
         revoked_at_unix: now(),
     };
-    if let Some(pools)=state.postgres.as_ref() {
-        let mut tx=pools.agent.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if let Some(pools) = state.postgres.as_ref() {
+        let mut tx = pools
+            .agent
+            .begin()
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         let changed=sqlx::query("UPDATE agent.project_permission_grants SET revoked_at_unix=$1 WHERE id=$2 AND project_id=$3 AND revoked_at_unix IS NULL")
             .bind(command.revoked_at_unix).bind(&grant_id).bind(&project_id).execute(&mut *tx).await
             .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if changed.rows_affected()!=1{return Err(err(StatusCode::NOT_FOUND,"Active permission grant not found"));}
-        crate::postgres_integrity::append_project_audit(&mut *tx,&project_id,"permission.revoked",Some(&grant_id),"local_user",
-            json!({"revoked_at_unix":command.revoked_at_unix}),command.revoked_at_unix)
-            .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        crate::postgres_integrity::append_cross_system_event(&mut *tx,&project_id,
+        if changed.rows_affected() != 1 {
+            return Err(err(
+                StatusCode::NOT_FOUND,
+                "Active permission grant not found",
+            ));
+        }
+        crate::postgres_integrity::append_project_audit(
+            &mut *tx,
+            &project_id,
+            "permission.revoked",
+            Some(&grant_id),
+            "local_user",
+            json!({"revoked_at_unix":command.revoked_at_unix}),
+            command.revoked_at_unix,
+        )
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        crate::postgres_integrity::append_cross_system_event(
+            &mut *tx,
+            &project_id,
             crate::cross_system_ledger::EventIngestRequest {
-                source:"policy".into(),event_type:"policy.permission.revoked".into(),
-                external_event_id:format!("permission-grant:{grant_id}:revoked"),correlation_id:Some(grant_id.clone()),
-                actor:Some("local_user".into()),occurred_at_unix:Some(command.revoked_at_unix),
-                payload:json!({"grant_id":grant_id,"revoked_at_unix":command.revoked_at_unix}),
-                evidence_refs:vec![format!("permission-grant:{grant_id}")],
-            },command.revoked_at_unix).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                source: "policy".into(),
+                event_type: "policy.permission.revoked".into(),
+                external_event_id: format!("permission-grant:{grant_id}:revoked"),
+                correlation_id: Some(grant_id.clone()),
+                actor: Some("local_user".into()),
+                occurred_at_unix: Some(command.revoked_at_unix),
+                payload: json!({"grant_id":grant_id,"revoked_at_unix":command.revoked_at_unix}),
+                evidence_refs: vec![format!("permission-grant:{grant_id}")],
+            },
+            command.revoked_at_unix,
+        )
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         crate::postgres::pg_enqueue_domain_outbox(
             &mut tx,
             &Uuid::new_v4().to_string(),
@@ -925,9 +978,14 @@ pub async fn revoke_grant(
             &format!("permission-grant:{grant_id}:revoked"),
             command.revoked_at_unix,
         ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        tx.commit()
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     } else {
-        return Err(err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL agent domain is required for permission grant revocation"));
+        return Err(err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL agent domain is required for permission grant revocation",
+        ));
     }
     Ok(Json(json!({"grant_id":grant_id,"revoked":true})))
 }
@@ -1097,28 +1155,37 @@ pub async fn list_audit(
             "SELECT id,event_type,resource_id,actor,details_json::text AS details_json,
                     previous_hash,event_hash,created_at_unix
              FROM runtime.project_execution_audit
-             WHERE project_id=$1 ORDER BY ledger_sequence DESC LIMIT 500"
-        ).bind(&project_id).fetch_all(&pools.runtime).await
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let events: Vec<Value> = rows.into_iter().map(|row| {
-            let details: String = row.get("details_json");
-            json!({
-                "id":row.get::<String,_>("id"),
-                "event_type":row.get::<String,_>("event_type"),
-                "resource_id":row.get::<Option<String>,_>("resource_id"),
-                "actor":row.get::<String,_>("actor"),
-                "details":serde_json::from_str::<Value>(&details).unwrap_or(json!({})),
-                "previous_hash":row.get::<Option<String>,_>("previous_hash"),
-                "event_hash":row.get::<String,_>("event_hash"),
-                "created_at_unix":row.get::<i64,_>("created_at_unix")
+             WHERE project_id=$1 ORDER BY ledger_sequence DESC LIMIT 500",
+        )
+        .bind(&project_id)
+        .fetch_all(&pools.runtime)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let events: Vec<Value> = rows
+            .into_iter()
+            .map(|row| {
+                let details: String = row.get("details_json");
+                json!({
+                    "id":row.get::<String,_>("id"),
+                    "event_type":row.get::<String,_>("event_type"),
+                    "resource_id":row.get::<Option<String>,_>("resource_id"),
+                    "actor":row.get::<String,_>("actor"),
+                    "details":serde_json::from_str::<Value>(&details).unwrap_or(json!({})),
+                    "previous_hash":row.get::<Option<String>,_>("previous_hash"),
+                    "event_hash":row.get::<String,_>("event_hash"),
+                    "created_at_unix":row.get::<i64,_>("created_at_unix")
+                })
             })
-        }).collect();
+            .collect();
         return Ok(Json(json!({
             "project_id":project_id,"events":events,"append_only":true,
             "hash_chain":"per-project SHA-256","storage":"postgresql"
         })));
     }
-    Err(err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL runtime domain is required for audit reads"))
+    Err(err(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "PostgreSQL runtime domain is required for audit reads",
+    ))
 }
 
 /// Enforces default-deny workspace write permission and appends its audit event
@@ -1136,33 +1203,56 @@ pub fn require_permission(
         resource: resource.to_owned(),
     };
     async move {
-        if let Some(pool)=postgres {
-            let consumed_at=now();
-            let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-            let row=sqlx::query(
+        if let Some(pool) = postgres {
+            let consumed_at = now();
+            let mut tx = pool
+                .begin()
+                .await
+                .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            let row = sqlx::query(
                 "SELECT id,resource_scope,one_time FROM agent.project_permission_grants
                  WHERE project_id=$1 AND capability=$2 AND revoked_at_unix IS NULL
                    AND (expires_at_unix IS NULL OR expires_at_unix>$3)
                    AND (NOT one_time OR consumed_at_unix IS NULL)
-                 ORDER BY created_at_unix DESC,id FOR UPDATE"
-            ).bind(&command.project_id).bind(&command.capability).bind(consumed_at)
-             .fetch_all(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-            let selected=row.into_iter().find(|r|scope_matches(
-                r.get::<String,_>("resource_scope").as_str(),&command.resource));
-            let Some(row)=selected else {
-                return Err(err(StatusCode::FORBIDDEN,format!("Permission denied: {} grant required",command.capability)));
+                 ORDER BY created_at_unix DESC,id FOR UPDATE",
+            )
+            .bind(&command.project_id)
+            .bind(&command.capability)
+            .bind(consumed_at)
+            .fetch_all(&mut *tx)
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            let selected = row.into_iter().find(|r| {
+                scope_matches(
+                    r.get::<String, _>("resource_scope").as_str(),
+                    &command.resource,
+                )
+            });
+            let Some(row) = selected else {
+                return Err(err(
+                    StatusCode::FORBIDDEN,
+                    format!("Permission denied: {} grant required", command.capability),
+                ));
             };
-            let grant_id:String=row.get("id");
-            let scope:String=row.get("resource_scope");
-            let one_time:bool=row.get("one_time");
-            if !scope_matches(&scope,&command.resource) {
-                return Err(err(StatusCode::FORBIDDEN,"Permission grant does not cover this resource"));
+            let grant_id: String = row.get("id");
+            let scope: String = row.get("resource_scope");
+            let one_time: bool = row.get("one_time");
+            if !scope_matches(&scope, &command.resource) {
+                return Err(err(
+                    StatusCode::FORBIDDEN,
+                    "Permission grant does not cover this resource",
+                ));
             }
             if one_time {
                 let updated=sqlx::query("UPDATE agent.project_permission_grants SET consumed_at_unix=$1 WHERE id=$2 AND consumed_at_unix IS NULL AND revoked_at_unix IS NULL")
                     .bind(consumed_at).bind(&grant_id).execute(&mut *tx).await
                     .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-                if updated.rows_affected()!=1{return Err(err(StatusCode::CONFLICT,"One-time permission grant was already consumed"));}
+                if updated.rows_affected() != 1 {
+                    return Err(err(
+                        StatusCode::CONFLICT,
+                        "One-time permission grant was already consumed",
+                    ));
+                }
             }
             crate::postgres_integrity::append_project_audit(&mut *tx,&command.project_id,"permission.consumed",Some(&grant_id),"local_user",
                 json!({"capability":command.capability,"resource":command.resource,"one_time":one_time,"consumed_at_unix":consumed_at}),consumed_at)
@@ -1178,27 +1268,32 @@ pub fn require_permission(
                         evidence_refs:vec![format!("permission-grant:{grant_id}")],
                     },consumed_at).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
             }
-                if one_time {
-                    crate::postgres::pg_enqueue_domain_outbox(
-                        &mut tx,
-                        &Uuid::new_v4().to_string(),
-                        "agent",
-                        "project_permission_grant",
-                        &grant_id,
-                        "agent.project_permission.consumed",
-                        &json!({"grant_id":grant_id,"project_id":command.project_id,
+            if one_time {
+                crate::postgres::pg_enqueue_domain_outbox(
+                    &mut tx,
+                    &Uuid::new_v4().to_string(),
+                    "agent",
+                    "project_permission_grant",
+                    &grant_id,
+                    "agent.project_permission.consumed",
+                    &json!({"grant_id":grant_id,"project_id":command.project_id,
                             "capability":command.capability,"resource":command.resource,
                             "consumed_at_unix":consumed_at}),
-                        &format!("permission-grant:{grant_id}:consumed"),
-                        consumed_at,
-                    )
-                    .await
-                    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-                }
-            tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                    &format!("permission-grant:{grant_id}:consumed"),
+                    consumed_at,
+                )
+                .await
+                .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            }
+            tx.commit()
+                .await
+                .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
             return Ok(());
         }
-        Err(err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL agent domain is required for permission checks"))
+        Err(err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL agent domain is required for permission checks",
+        ))
     }
 }
 
@@ -1792,7 +1887,10 @@ pub fn require_system_permission(
     let capability = capability.to_owned();
     async move {
         if capability != "knowledge.acquire" {
-            return Err(err(StatusCode::BAD_REQUEST, "Unsupported system capability"));
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "Unsupported system capability",
+            ));
         }
         let Some(pool) = postgres else {
             return Err(err(
@@ -1879,7 +1977,9 @@ pub async fn list_system_grants(
             })
         })
         .collect();
-    Ok(Json(json!({"grants":grants,"default_policy":"deny","storage":"postgresql"})))
+    Ok(Json(
+        json!({"grants":grants,"default_policy":"deny","storage":"postgresql"}),
+    ))
 }
 
 pub async fn list_system_permission_audit(
@@ -1918,7 +2018,9 @@ pub async fn list_system_permission_audit(
             })
         })
         .collect();
-    Ok(Json(json!({"events":events,"limit":500,"storage":"postgresql"})))
+    Ok(Json(
+        json!({"events":events,"limit":500,"storage":"postgresql"}),
+    ))
 }
 
 pub async fn create_system_grant(
@@ -2022,7 +2124,10 @@ pub async fn revoke_system_grant(
     .await
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if changed.rows_affected() != 1 {
-        return Err(err(StatusCode::NOT_FOUND, "Active system permission grant not found"));
+        return Err(err(
+            StatusCode::NOT_FOUND,
+            "Active system permission grant not found",
+        ));
     }
     append_system_permission_audit_postgres(
         &mut tx,

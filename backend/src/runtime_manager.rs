@@ -1216,10 +1216,9 @@ impl RuntimeManager {
         vision_model_id: String,
         postgres_admission_store: PgPool,
     ) -> Self {
-        let mut manager=Self::new_inner(
-            client,base_url,text_model_id,vision_model_id,None,None
-        );
-        manager.postgres_admission_store=Some(postgres_admission_store);
+        let mut manager =
+            Self::new_inner(client, base_url, text_model_id, vision_model_id, None, None);
+        manager.postgres_admission_store = Some(postgres_admission_store);
         manager
     }
 
@@ -1590,20 +1589,24 @@ impl RuntimeManager {
                 if postgres_distributed_admission.is_none() {
                     if let Some(pool) = self.admission_store.as_ref() {
                         let writer = self.admission_writer.as_ref().ok_or_else(|| {
-                            "Shared runtime admission requires the Agent DB SQLite writer".to_string()
+                            "Shared runtime admission requires the Agent DB SQLite writer"
+                                .to_string()
                         })?;
                         let local_limit = self.effective_in_flight_limit();
-                        let shared_limit = shared_resource_admission_limit(pool, self.max_in_flight).await;
+                        let shared_limit =
+                            shared_resource_admission_limit(pool, self.max_in_flight).await;
                         Some(
                             acquire_distributed_admission_inner(
                                 pool,
                                 &self.admission_key,
                                 local_limit.min(shared_limit),
-                                queue_deadline.saturating_duration_since(tokio::time::Instant::now()),
+                                queue_deadline
+                                    .saturating_duration_since(tokio::time::Instant::now()),
                                 priority,
                                 &self.admission_schema,
                                 Some(writer.clone()),
-                            ).await?,
+                            )
+                            .await?,
                         )
                     } else {
                         None

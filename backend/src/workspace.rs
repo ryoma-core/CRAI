@@ -247,28 +247,49 @@ fn workspace_writer_result(
 }
 
 pub async fn create_patch_proposal(
-    State(state):State<Arc<AppState>>,
-    Path(project_id):Path<String>,
-    Json(payload):Json<CreatePatchProposal>,
-)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    agent_control::require_permission(&state,&project_id,"workspace.write",&payload.path).await?;
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent repository is unavailable"))?;
-    let root:Option<String>=sqlx::query_scalar("SELECT root_path FROM agent.projects WHERE id=$1")
-        .bind(&project_id).fetch_optional(&pools.agent).await
-        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
-        .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Project not found"))?;
-    let root=root.ok_or_else(||api_error(StatusCode::CONFLICT,"Project directory is not connected"))?;
-    let file=project_patch_file(&root,&payload.path).await?;
-    let current=tokio::fs::read(&file).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    let proposal=patch_engine::create_proposal(&payload.path,&current,payload.proposed_content.as_bytes())
-        .map_err(|error|api_error(StatusCode::BAD_REQUEST,error))?;
-    let command=PatchProposalCreateCommand{
-        id:Uuid::new_v4().to_string(),project_id,path:proposal.path,
-        expected_sha256:proposal.expected_sha256,proposed_sha256:proposal.proposed_sha256,
-        original_content:proposal.original_content,proposed_content:proposal.proposed_content,
-        unified_diff:proposal.unified_diff
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Json(payload): Json<CreatePatchProposal>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.write", &payload.path)
+        .await?;
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Agent repository is unavailable",
+        )
+    })?;
+    let root: Option<String> =
+        sqlx::query_scalar("SELECT root_path FROM agent.projects WHERE id=$1")
+            .bind(&project_id)
+            .fetch_optional(&pools.agent)
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
+    let root =
+        root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
+    let file = project_patch_file(&root, &payload.path).await?;
+    let current = tokio::fs::read(&file)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let proposal =
+        patch_engine::create_proposal(&payload.path, &current, payload.proposed_content.as_bytes())
+            .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
+    let command = PatchProposalCreateCommand {
+        id: Uuid::new_v4().to_string(),
+        project_id,
+        path: proposal.path,
+        expected_sha256: proposal.expected_sha256,
+        proposed_sha256: proposal.proposed_sha256,
+        original_content: proposal.original_content,
+        proposed_content: proposal.proposed_content,
+        unified_diff: proposal.unified_diff,
     };
-    let mut tx=pools.agent.begin().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let mut tx = pools
+        .agent
+        .begin()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     sqlx::query(
         "INSERT INTO agent.project_patch_proposals
          (id,project_id,path,expected_sha256,proposed_sha256,original_content,proposed_content,unified_diff,status)
@@ -282,14 +303,35 @@ pub async fn create_patch_proposal(
          VALUES($1,$2,$3,'created',NULL,'proposed','api_client')"
     ).bind(Uuid::new_v4().to_string()).bind(&command.id).bind(&command.project_id)
      .execute(&mut *tx).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    let payload=json!({"path":command.path,"expected_sha256":command.expected_sha256,"proposed_sha256":command.proposed_sha256});
-    crate::postgres_integrity::append_project_audit(&mut *tx,&command.project_id,"patch.proposed",Some(&command.id),"local_user",payload.clone(),chrono::Utc::now().timestamp())
-        .await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    let event_id=Uuid::new_v4().to_string();
-    crate::postgres::pg_enqueue_domain_outbox(&mut tx,&event_id,"agent","patch_proposal",&command.id,
-        "agent.patch_proposal.created",&payload,&event_id,chrono::Utc::now().timestamp())
-        .await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    tx.commit().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let payload = json!({"path":command.path,"expected_sha256":command.expected_sha256,"proposed_sha256":command.proposed_sha256});
+    crate::postgres_integrity::append_project_audit(
+        &mut *tx,
+        &command.project_id,
+        "patch.proposed",
+        Some(&command.id),
+        "local_user",
+        payload.clone(),
+        chrono::Utc::now().timestamp(),
+    )
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let event_id = Uuid::new_v4().to_string();
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "agent",
+        "patch_proposal",
+        &command.id,
+        "agent.patch_proposal.created",
+        &payload,
+        &event_id,
+        chrono::Utc::now().timestamp(),
+    )
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(json!({
         "id":command.id,"project_id":command.project_id,"path":command.path,"status":"proposed",
         "expected_sha256":command.expected_sha256,"proposed_sha256":command.proposed_sha256,
@@ -297,37 +339,83 @@ pub async fn create_patch_proposal(
     })))
 }
 pub async fn approve_patch_proposal(
-    State(state):State<Arc<AppState>>,
-    Path((project_id,patch_id)):Path<(String,String)>,
-)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent repository is unavailable"))?;
+    State(state): State<Arc<AppState>>,
+    Path((project_id, patch_id)): Path<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Agent repository is unavailable",
+        )
+    })?;
     let path:Option<String>=sqlx::query_scalar(
         "SELECT path FROM agent.project_patch_proposals WHERE id=$1 AND project_id=$2 AND status='proposed'"
     ).bind(&patch_id).bind(&project_id).fetch_optional(&pools.agent).await
      .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    let path=path.ok_or_else(||api_error(StatusCode::CONFLICT,"Patch proposal not found or not in proposed state"))?;
-    agent_control::require_permission(&state,&project_id,"workspace.write",&path).await?;
-    let mut tx=pools.agent.begin().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    let updated=sqlx::query(
+    let path = path.ok_or_else(|| {
+        api_error(
+            StatusCode::CONFLICT,
+            "Patch proposal not found or not in proposed state",
+        )
+    })?;
+    agent_control::require_permission(&state, &project_id, "workspace.write", &path).await?;
+    let mut tx = pools
+        .agent
+        .begin()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let updated = sqlx::query(
         "UPDATE agent.project_patch_proposals SET status='approved',updated_at=now()
-         WHERE id=$1 AND project_id=$2 AND status='proposed'"
-    ).bind(&patch_id).bind(&project_id).execute(&mut *tx).await
-     .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    if updated.rows_affected()!=1{return Err(api_error(StatusCode::CONFLICT,"Patch proposal not found or not in proposed state"));}
+         WHERE id=$1 AND project_id=$2 AND status='proposed'",
+    )
+    .bind(&patch_id)
+    .bind(&project_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if updated.rows_affected() != 1 {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Patch proposal not found or not in proposed state",
+        ));
+    }
     sqlx::query(
         "INSERT INTO agent.project_patch_events(id,proposal_id,project_id,event_type,from_status,to_status,actor)
          VALUES($1,$2,$3,'approved','proposed','approved','local_user')"
     ).bind(Uuid::new_v4().to_string()).bind(&patch_id).bind(&project_id)
      .execute(&mut *tx).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    let payload=json!({"proposal_id":patch_id,"status":"approved"});
-    crate::postgres_integrity::append_project_audit(&mut *tx,&project_id,"patch.approved",Some(&patch_id),"local_user",payload.clone(),chrono::Utc::now().timestamp())
-        .await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    let event_id=Uuid::new_v4().to_string();
-    crate::postgres::pg_enqueue_domain_outbox(&mut tx,&event_id,"agent","patch_proposal",&patch_id,
-        "agent.patch_proposal.approved",&payload,&event_id,chrono::Utc::now().timestamp())
-        .await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    tx.commit().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    Ok(Json(json!({"id":patch_id,"status":"approved","applied":false,"audit_recorded":true,"storage":"postgresql"})))
+    let payload = json!({"proposal_id":patch_id,"status":"approved"});
+    crate::postgres_integrity::append_project_audit(
+        &mut *tx,
+        &project_id,
+        "patch.approved",
+        Some(&patch_id),
+        "local_user",
+        payload.clone(),
+        chrono::Utc::now().timestamp(),
+    )
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let event_id = Uuid::new_v4().to_string();
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "agent",
+        "patch_proposal",
+        &patch_id,
+        "agent.patch_proposal.approved",
+        &payload,
+        &event_id,
+        chrono::Utc::now().timestamp(),
+    )
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(
+        json!({"id":patch_id,"status":"approved","applied":false,"audit_recorded":true,"storage":"postgresql"}),
+    ))
 }
 pub async fn reject_patch_proposal_in_transaction(
     connection: &mut sqlx::SqliteConnection,
@@ -458,61 +546,113 @@ pub async fn reject_patch_proposal_in_transaction(
 }
 
 pub async fn reject_patch_proposal(
-    State(state):State<Arc<AppState>>,
-    Path((project_id,patch_id)):Path<(String,String)>,
-)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent repository is unavailable"))?;
-    let path:Option<String>=sqlx::query_scalar(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, patch_id)): Path<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Agent repository is unavailable",
+        )
+    })?;
+    let path: Option<String> = sqlx::query_scalar(
         "SELECT path FROM agent.project_patch_proposals
-         WHERE id=$1 AND project_id=$2 AND status IN ('proposed','approved')"
-    ).bind(&patch_id).bind(&project_id).fetch_optional(&pools.agent).await
-     .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    let path=path.ok_or_else(||api_error(StatusCode::CONFLICT,"Patch proposal not found or cannot be rejected"))?;
-    agent_control::require_permission(&state,&project_id,"workspace.write",&path).await?;
-    let now=chrono::Utc::now().timestamp();
-    let mut tx=pools.agent.begin().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    let previous_status:Option<String>=sqlx::query_scalar(
+         WHERE id=$1 AND project_id=$2 AND status IN ('proposed','approved')",
+    )
+    .bind(&patch_id)
+    .bind(&project_id)
+    .fetch_optional(&pools.agent)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let path = path.ok_or_else(|| {
+        api_error(
+            StatusCode::CONFLICT,
+            "Patch proposal not found or cannot be rejected",
+        )
+    })?;
+    agent_control::require_permission(&state, &project_id, "workspace.write", &path).await?;
+    let now = chrono::Utc::now().timestamp();
+    let mut tx = pools
+        .agent
+        .begin()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let previous_status: Option<String> = sqlx::query_scalar(
         "SELECT status FROM agent.project_patch_proposals
-         WHERE id=$1 AND project_id=$2 AND status IN ('proposed','approved') FOR UPDATE"
-    ).bind(&patch_id).bind(&project_id).fetch_optional(&mut *tx).await
-     .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    let previous_status=previous_status.ok_or_else(||api_error(StatusCode::CONFLICT,"Patch proposal changed before rejection"))?;
-    let updated=sqlx::query(
+         WHERE id=$1 AND project_id=$2 AND status IN ('proposed','approved') FOR UPDATE",
+    )
+    .bind(&patch_id)
+    .bind(&project_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let previous_status = previous_status.ok_or_else(|| {
+        api_error(
+            StatusCode::CONFLICT,
+            "Patch proposal changed before rejection",
+        )
+    })?;
+    let updated = sqlx::query(
         "UPDATE agent.project_patch_proposals SET status='rejected',updated_at=now()
-         WHERE id=$1 AND project_id=$2 AND status=$3"
-    ).bind(&patch_id).bind(&project_id).bind(&previous_status).execute(&mut *tx).await
-     .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    if updated.rows_affected()!=1{return Err(api_error(StatusCode::CONFLICT,"Patch proposal changed before rejection"));}
+         WHERE id=$1 AND project_id=$2 AND status=$3",
+    )
+    .bind(&patch_id)
+    .bind(&project_id)
+    .bind(&previous_status)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if updated.rows_affected() != 1 {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Patch proposal changed before rejection",
+        ));
+    }
 
-    let batch_rows=sqlx::query(
+    let batch_rows = sqlx::query(
         "SELECT b.id,b.title FROM agent.project_patch_batches b
          JOIN agent.project_patch_batch_items i ON i.batch_id=b.id
          WHERE b.project_id=$1 AND i.proposal_id=$2 AND b.status IN ('proposed','approved')
-         ORDER BY b.id FOR UPDATE OF b"
-    ).bind(&project_id).bind(&patch_id).fetch_all(&mut *tx).await
-     .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    let mut rejected_batches=Vec::new();
-    for row in batch_rows{
-        let batch_id:String=row.get("id");
-        let batch_title:String=row.get("title");
+         ORDER BY b.id FOR UPDATE OF b",
+    )
+    .bind(&project_id)
+    .bind(&patch_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let mut rejected_batches = Vec::new();
+    for row in batch_rows {
+        let batch_id: String = row.get("id");
+        let batch_title: String = row.get("title");
         sqlx::query(
             "UPDATE agent.project_patch_batches SET status='rejected',updated_at=now()
-             WHERE id=$1 AND project_id=$2 AND status IN ('proposed','approved')"
-        ).bind(&batch_id).bind(&project_id).execute(&mut *tx).await
-         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        let paths=sqlx::query_scalar::<_,String>(
+             WHERE id=$1 AND project_id=$2 AND status IN ('proposed','approved')",
+        )
+        .bind(&batch_id)
+        .bind(&project_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let paths = sqlx::query_scalar::<_, String>(
             "SELECT p.path FROM agent.project_patch_batch_items i
              JOIN agent.project_patch_proposals p ON p.id=i.proposal_id
-             WHERE i.batch_id=$1 ORDER BY i.ordinal"
-        ).bind(&batch_id).fetch_all(&mut *tx).await
-         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        let linked_runs=sqlx::query(
+             WHERE i.batch_id=$1 ORDER BY i.ordinal",
+        )
+        .bind(&batch_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let linked_runs = sqlx::query(
             "SELECT l.run_id FROM agent.agent_run_patch_batches l
-             WHERE l.project_id=$1 AND l.batch_id=$2 ORDER BY l.run_id"
-        ).bind(&project_id).bind(&batch_id).fetch_all(&mut *tx).await
-         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        for linked in linked_runs{
-            let run_id:String=linked.get("run_id");
+             WHERE l.project_id=$1 AND l.batch_id=$2 ORDER BY l.run_id",
+        )
+        .bind(&project_id)
+        .bind(&batch_id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        for linked in linked_runs {
+            let run_id: String = linked.get("run_id");
             sqlx::query(
                 "UPDATE agent.agent_runs r SET
                     status=CASE
@@ -534,8 +674,13 @@ pub async fn reject_patch_proposal(
                    AND r.status IN ('awaiting_approval','failed','completed')"
             ).bind(&project_id).bind(&run_id).bind(now).execute(&mut *tx).await
              .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-            let experience_id=format!("{run_id}:patch-rejected:{batch_id}");
-            let path_summary=paths.iter().take(20).map(|value|value.chars().take(160).collect::<String>()).collect::<Vec<_>>().join(", ");
+            let experience_id = format!("{run_id}:patch-rejected:{batch_id}");
+            let path_summary = paths
+                .iter()
+                .take(20)
+                .map(|value| value.chars().take(160).collect::<String>())
+                .collect::<Vec<_>>()
+                .join(", ");
             let summary=format!(
                 "Patch Batch '{batch_title}' was rejected by the user for files [{path_summary}]. Do not repeat identical file changes; inspect the rejection context and propose materially different content."
             );
@@ -547,35 +692,80 @@ pub async fn reject_patch_proposal(
                     summary=EXCLUDED.summary,confidence=EXCLUDED.confidence,
                     created_at_unix=EXCLUDED.created_at_unix
                  WHERE agent.agent_experiences.project_id=EXCLUDED.project_id
-                   AND agent.agent_experiences.run_id=EXCLUDED.run_id"
-            ).bind(&experience_id).bind(&project_id).bind(&run_id).bind(summary).bind(now)
-             .execute(&mut *tx).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+                   AND agent.agent_experiences.run_id=EXCLUDED.run_id",
+            )
+            .bind(&experience_id)
+            .bind(&project_id)
+            .bind(&run_id)
+            .bind(summary)
+            .bind(now)
+            .execute(&mut *tx)
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         }
         rejected_batches.push(json!({"batch_id":batch_id,"title":batch_title}));
     }
     sqlx::query(
         "INSERT INTO agent.project_patch_events
          (id,proposal_id,project_id,event_type,from_status,to_status,actor)
-         VALUES($1,$2,$3,'rejected',$4,'rejected','local_user')"
-    ).bind(Uuid::new_v4().to_string()).bind(&patch_id).bind(&project_id).bind(&previous_status)
-     .execute(&mut *tx).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    let payload=json!({"proposal_id":patch_id,"previous_status":previous_status,"status":"rejected","affected_batches":rejected_batches});
-    crate::postgres_integrity::append_project_audit(&mut *tx,&project_id,"patch.rejected",Some(&patch_id),"local_user",payload.clone(),now)
-        .await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    let event_id=Uuid::new_v4().to_string();
-    crate::postgres::pg_enqueue_domain_outbox(&mut tx,&event_id,"agent","patch_proposal",&patch_id,
-        "agent.patch_proposal.rejected",&payload,&event_id,now)
-        .await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    crate::postgres_integrity::append_cross_system_event(&mut tx,&project_id,
-        crate::cross_system_ledger::EventIngestRequest{
-            source:"agent".into(),event_type:"agent.patch_proposal.rejected".into(),
-            external_event_id:format!("patch-proposal:{patch_id}:rejected:{now}"),
-            correlation_id:Some(patch_id.clone()),actor:Some("local_user".into()),
-            occurred_at_unix:Some(now),payload:payload.clone(),
-            evidence_refs:vec![format!("patch-proposal:{patch_id}")]
-        },now).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    tx.commit().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    Ok(Json(json!({"id":patch_id,"status":"rejected","affected_batches":rejected_batches,"audit_recorded":true,"storage":"postgresql"})))
+         VALUES($1,$2,$3,'rejected',$4,'rejected','local_user')",
+    )
+    .bind(Uuid::new_v4().to_string())
+    .bind(&patch_id)
+    .bind(&project_id)
+    .bind(&previous_status)
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let payload = json!({"proposal_id":patch_id,"previous_status":previous_status,"status":"rejected","affected_batches":rejected_batches});
+    crate::postgres_integrity::append_project_audit(
+        &mut *tx,
+        &project_id,
+        "patch.rejected",
+        Some(&patch_id),
+        "local_user",
+        payload.clone(),
+        now,
+    )
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let event_id = Uuid::new_v4().to_string();
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "agent",
+        "patch_proposal",
+        &patch_id,
+        "agent.patch_proposal.rejected",
+        &payload,
+        &event_id,
+        now,
+    )
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    crate::postgres_integrity::append_cross_system_event(
+        &mut tx,
+        &project_id,
+        crate::cross_system_ledger::EventIngestRequest {
+            source: "agent".into(),
+            event_type: "agent.patch_proposal.rejected".into(),
+            external_event_id: format!("patch-proposal:{patch_id}:rejected:{now}"),
+            correlation_id: Some(patch_id.clone()),
+            actor: Some("local_user".into()),
+            occurred_at_unix: Some(now),
+            payload: payload.clone(),
+            evidence_refs: vec![format!("patch-proposal:{patch_id}")],
+        },
+        now,
+    )
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    tx.commit()
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    Ok(Json(
+        json!({"id":patch_id,"status":"rejected","affected_batches":rejected_batches,"audit_recorded":true,"storage":"postgresql"}),
+    ))
 }
 
 async fn atomic_replace(path: &std::path::Path, bytes: &[u8]) -> Result<(), std::io::Error> {
@@ -636,24 +826,39 @@ async fn acquire_patch_lock(
     operation: &str,
     expected_status: &str,
 ) -> Result<bool, (StatusCode, Json<Value>)> {
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Patch repository is unavailable"))?;
-    let result=sqlx::query(
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Patch repository is unavailable",
+        )
+    })?;
+    let result = sqlx::query(
         "INSERT INTO agent.project_patch_locks(proposal_id,project_id,operation)
          SELECT id,project_id,$1 FROM agent.project_patch_proposals
          WHERE id=$2 AND project_id=$3 AND status=$4
-         ON CONFLICT(proposal_id) DO NOTHING"
-    ).bind(operation).bind(patch_id).bind(project_id).bind(expected_status)
-     .execute(&pools.agent).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(result.rows_affected()==1)
+         ON CONFLICT(proposal_id) DO NOTHING",
+    )
+    .bind(operation)
+    .bind(patch_id)
+    .bind(project_id)
+    .bind(expected_status)
+    .execute(&pools.agent)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(result.rows_affected() == 1)
 }
 
-async fn release_patch_lock(state:&AppState,patch_id:&str){
-    if let Some(pools)=state.postgres.as_ref(){
-        if let Err(error)=sqlx::query("DELETE FROM agent.project_patch_locks WHERE proposal_id=$1")
-            .bind(patch_id).execute(&pools.agent).await{
+async fn release_patch_lock(state: &AppState, patch_id: &str) {
+    if let Some(pools) = state.postgres.as_ref() {
+        if let Err(error) =
+            sqlx::query("DELETE FROM agent.project_patch_locks WHERE proposal_id=$1")
+                .bind(patch_id)
+                .execute(&pools.agent)
+                .await
+        {
             eprintln!("PostgreSQL Patch lock release deferred for {patch_id}: {error}");
         }
-    }else{
+    } else {
         eprintln!("PostgreSQL Patch lock release skipped for {patch_id}: repository unavailable");
     }
 }
@@ -1070,15 +1275,24 @@ pub async fn apply_patch_proposal(
     State(state): State<Arc<AppState>>,
     Path((project_id, patch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Patch repository is unavailable"))?;
-    let row=sqlx::query(
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Patch repository is unavailable",
+        )
+    })?;
+    let row = sqlx::query(
         "SELECT p.path,p.expected_sha256,p.proposed_sha256,p.original_content,p.proposed_content,
                 p.status,pr.root_path
          FROM agent.project_patch_proposals p JOIN agent.projects pr ON pr.id=p.project_id
-         WHERE p.id=$1 AND p.project_id=$2"
-    ).bind(&patch_id).bind(&project_id).fetch_optional(&pools.agent).await
-     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-     .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Patch proposal not found"))?;
+         WHERE p.id=$1 AND p.project_id=$2",
+    )
+    .bind(&patch_id)
+    .bind(&project_id)
+    .fetch_optional(&pools.agent)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch proposal not found"))?;
 
     let status: String = row.get("status");
     if status != "approved" {
@@ -1179,93 +1393,155 @@ pub async fn apply_patch_proposal(
 }
 
 pub async fn rollback_patch_proposal(
-    State(state):State<Arc<AppState>>,
-    Path((project_id,patch_id)):Path<(String,String)>,
-)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Patch repository is unavailable"))?;
-    let row=sqlx::query(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, patch_id)): Path<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Patch repository is unavailable",
+        )
+    })?;
+    let row = sqlx::query(
         "SELECT p.path,p.expected_sha256,p.proposed_sha256,p.applied_sha256,
                 p.original_content,p.proposed_content,p.status,pr.root_path
          FROM agent.project_patch_proposals p
          JOIN agent.projects pr ON pr.id=p.project_id
-         WHERE p.id=$1 AND p.project_id=$2"
-    ).bind(&patch_id).bind(&project_id).fetch_optional(&pools.agent).await
-     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-     .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Patch proposal not found"))?;
-    let status:String=row.get("status");
-    if status!="applied"{return Err(api_error(StatusCode::CONFLICT,"Only applied patches can be rolled back"));}
-    let root:Option<String>=row.get("root_path");
-    let root=root.ok_or_else(||api_error(StatusCode::CONFLICT,"Project directory is not connected"))?;
-    let path:String=row.get("path");
-    agent_control::require_permission(&state,&project_id,"workspace.write",&path).await?;
-    let file=project_patch_file(&root,&path).await?;
-    if !acquire_patch_lock(&state,&project_id,&patch_id,"rollback","applied").await?{
-        return Err(api_error(StatusCode::CONFLICT,"Patch is already being processed or is no longer applied"));
+         WHERE p.id=$1 AND p.project_id=$2",
+    )
+    .bind(&patch_id)
+    .bind(&project_id)
+    .fetch_optional(&pools.agent)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch proposal not found"))?;
+    let status: String = row.get("status");
+    if status != "applied" {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Only applied patches can be rolled back",
+        ));
     }
-    let current=match tokio::fs::read(&file).await{
-        Ok(current)=>current,
-        Err(error)=>{release_patch_lock(&state,&patch_id).await;return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,error));}
+    let root: Option<String> = row.get("root_path");
+    let root =
+        root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
+    let path: String = row.get("path");
+    agent_control::require_permission(&state, &project_id, "workspace.write", &path).await?;
+    let file = project_patch_file(&root, &path).await?;
+    if !acquire_patch_lock(&state, &project_id, &patch_id, "rollback", "applied").await? {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Patch is already being processed or is no longer applied",
+        ));
+    }
+    let current = match tokio::fs::read(&file).await {
+        Ok(current) => current,
+        Err(error) => {
+            release_patch_lock(&state, &patch_id).await;
+            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
+        }
     };
-    let applied_hash:Option<String>=row.get("applied_sha256");
-    if applied_hash.as_deref()!=Some(patch_engine::sha256_hex(&current).as_str()){
-        release_patch_lock(&state,&patch_id).await;
-        return Err(api_error(StatusCode::CONFLICT,"File changed after patch apply; rollback refused"));
+    let applied_hash: Option<String> = row.get("applied_sha256");
+    if applied_hash.as_deref() != Some(patch_engine::sha256_hex(&current).as_str()) {
+        release_patch_lock(&state, &patch_id).await;
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "File changed after patch apply; rollback refused",
+        ));
     }
-    let original:String=row.get("original_content");
-    let proposed:String=row.get("proposed_content");
-    let expected_hash:String=row.get("expected_sha256");
-    let proposed_hash:String=row.get("proposed_sha256");
-    if patch_engine::sha256_hex(original.as_bytes())!=expected_hash
-        ||patch_engine::sha256_hex(proposed.as_bytes())!=proposed_hash
-        ||applied_hash.as_deref()!=Some(proposed_hash.as_str()){
-        release_patch_lock(&state,&patch_id).await;
-        return Err(api_error(StatusCode::CONFLICT,"Stored patch content hash mismatch; rollback refused"));
+    let original: String = row.get("original_content");
+    let proposed: String = row.get("proposed_content");
+    let expected_hash: String = row.get("expected_sha256");
+    let proposed_hash: String = row.get("proposed_sha256");
+    if patch_engine::sha256_hex(original.as_bytes()) != expected_hash
+        || patch_engine::sha256_hex(proposed.as_bytes()) != proposed_hash
+        || applied_hash.as_deref() != Some(proposed_hash.as_str())
+    {
+        release_patch_lock(&state, &patch_id).await;
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Stored patch content hash mismatch; rollback refused",
+        ));
     }
-    let restored_hash=patch_engine::sha256_hex(original.as_bytes());
-    if let Err(error)=atomic_replace(&file,original.as_bytes()).await{
-        release_patch_lock(&state,&patch_id).await;
-        return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,error));
+    let restored_hash = patch_engine::sha256_hex(original.as_bytes());
+    if let Err(error) = atomic_replace(&file, original.as_bytes()).await {
+        release_patch_lock(&state, &patch_id).await;
+        return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
     }
-    let transaction_result:Result<(),String>=async{
-        let mut tx=pools.agent.begin().await.map_err(|e|e.to_string())?;
-        let updated=sqlx::query(
+    let transaction_result: Result<(), String> = async {
+        let mut tx = pools.agent.begin().await.map_err(|e| e.to_string())?;
+        let updated = sqlx::query(
             "UPDATE agent.project_patch_proposals SET status='rolled_back',updated_at=now()
-             WHERE id=$1 AND project_id=$2 AND status='applied' AND applied_sha256=$3"
-        ).bind(&patch_id).bind(&project_id).bind(&proposed_hash)
-         .execute(&mut *tx).await.map_err(|e|e.to_string())?;
-        if updated.rows_affected()!=1{return Err("PATCH_ROLLBACK_CONFLICT: Patch state changed during rollback".into());}
+             WHERE id=$1 AND project_id=$2 AND status='applied' AND applied_sha256=$3",
+        )
+        .bind(&patch_id)
+        .bind(&project_id)
+        .bind(&proposed_hash)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        if updated.rows_affected() != 1 {
+            return Err("PATCH_ROLLBACK_CONFLICT: Patch state changed during rollback".into());
+        }
         sqlx::query(
             "INSERT INTO agent.project_patch_events
              (id,proposal_id,project_id,event_type,from_status,to_status,actor)
-             VALUES($1,$2,$3,'rolled_back','applied','rolled_back','local_user')"
-        ).bind(Uuid::new_v4().to_string()).bind(&patch_id).bind(&project_id)
-         .execute(&mut *tx).await.map_err(|e|e.to_string())?;
-        let payload=json!({"patch_id":patch_id,"restored_sha256":restored_hash,"status":"rolled_back"});
+             VALUES($1,$2,$3,'rolled_back','applied','rolled_back','local_user')",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(&patch_id)
+        .bind(&project_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        let payload =
+            json!({"patch_id":patch_id,"restored_sha256":restored_hash,"status":"rolled_back"});
         crate::postgres_integrity::append_project_audit(
-            &mut *tx,&project_id,"patch.rolled_back",Some(&patch_id),"local_user",
-            payload.clone(),chrono::Utc::now().timestamp()
-        ).await.map_err(|e|e.to_string())?;
-        let event_id=Uuid::new_v4().to_string();
+            &mut *tx,
+            &project_id,
+            "patch.rolled_back",
+            Some(&patch_id),
+            "local_user",
+            payload.clone(),
+            chrono::Utc::now().timestamp(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        let event_id = Uuid::new_v4().to_string();
         crate::postgres::pg_enqueue_domain_outbox(
-            &mut tx,&event_id,"agent","patch_proposal",&patch_id,
-            "agent.patch_proposal.rolled_back",&payload,&event_id,chrono::Utc::now().timestamp()
-        ).await.map_err(|e|e.to_string())?;
-        tx.commit().await.map_err(|e|e.to_string())?;
+            &mut tx,
+            &event_id,
+            "agent",
+            "patch_proposal",
+            &patch_id,
+            "agent.patch_proposal.rolled_back",
+            &payload,
+            &event_id,
+            chrono::Utc::now().timestamp(),
+        )
+        .await
+        .map_err(|e| e.to_string())?;
+        tx.commit().await.map_err(|e| e.to_string())?;
         Ok(())
-    }.await;
-    if let Err(error)=transaction_result{
-        let restored=restore_file_if_hash_matches(&file,&restored_hash,proposed.as_bytes()).await.unwrap_or(false);
-        let message=if restored{
+    }
+    .await;
+    if let Err(error) = transaction_result {
+        let restored = restore_file_if_hash_matches(&file, &restored_hash, proposed.as_bytes())
+            .await
+            .unwrap_or(false);
+        let message = if restored {
             format!("Patch state or audit commit failed; proposed content was restored: {error}")
-        }else{
+        } else {
             format!("Patch state or audit commit failed and automatic restore was refused: {error}")
         };
-        release_patch_lock(&state,&patch_id).await;
-        return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,message));
+        release_patch_lock(&state, &patch_id).await;
+        return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, message));
     }
-    release_patch_lock(&state,&patch_id).await;
-    Ok(Json(json!({"id":patch_id,"status":"rolled_back","restored_sha256":restored_hash,
-        "audit_recorded":true,"storage":"postgresql"})))
+    release_patch_lock(&state, &patch_id).await;
+    Ok(Json(
+        json!({"id":patch_id,"status":"rolled_back","restored_sha256":restored_hash,
+        "audit_recorded":true,"storage":"postgresql"}),
+    ))
 }
 pub async fn read_project_file(
     State(state): State<Arc<AppState>>,
@@ -1280,11 +1556,18 @@ pub async fn read_project_file(
         ));
     }
 
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Project repository is unavailable"))?;
-    let row=sqlx::query("SELECT root_path FROM agent.projects WHERE id=$1")
-        .bind(&project_id).fetch_optional(&pools.agent).await
-        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
-        .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Project not found"))?;
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Project repository is unavailable",
+        )
+    })?;
+    let row = sqlx::query("SELECT root_path FROM agent.projects WHERE id=$1")
+        .bind(&project_id)
+        .fetch_optional(&pools.agent)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
 
     let root_path: Option<String> = row.get("root_path");
     let Some(root_path) = root_path else {
@@ -1508,116 +1791,254 @@ fn valid_verification_evidence(evidence: &str) -> bool {
 }
 
 pub async fn list_project_tasks(
-    State(state):State<Arc<AppState>>,
-    Path(project_id):Path<String>,
-)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Project Task repository is unavailable"))?;
-    let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.projects WHERE id=$1)")
-        .bind(&project_id).fetch_one(&pools.agent).await
-        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if !exists{return Err(api_error(StatusCode::NOT_FOUND,"Project not found"));}
-    let rows=sqlx::query(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Project Task repository is unavailable",
+        )
+    })?;
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.projects WHERE id=$1)")
+            .bind(&project_id)
+            .fetch_one(&pools.agent)
+            .await
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if !exists {
+        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+    }
+    let rows = sqlx::query(
         "SELECT id,title,status,details_json,created_at,updated_at
-         FROM agent.project_tasks WHERE project_id=$1 ORDER BY updated_at DESC,id"
-    ).bind(&project_id).fetch_all(&pools.agent).await
-     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let items:Vec<Value>=rows.into_iter().map(|row|{
-        let status:String=row.get("status");
-        json!({"id":row.get::<String,_>("id"),"title":row.get::<String,_>("title"),
+         FROM agent.project_tasks WHERE project_id=$1 ORDER BY updated_at DESC,id",
+    )
+    .bind(&project_id)
+    .fetch_all(&pools.agent)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|row| {
+            let status: String = row.get("status");
+            json!({"id":row.get::<String,_>("id"),"title":row.get::<String,_>("title"),
             "status":status,"allowed_transitions":allowed_task_transitions(&status),
             "details":row.get::<Option<Value>,_>("details_json"),
             "created_at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at").to_rfc3339(),
             "updated_at":row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at").to_rfc3339()})
-    }).collect();
-    Ok(Json(json!({"project_id":project_id,"items":items,"storage":"postgresql"})))
+        })
+        .collect();
+    Ok(Json(
+        json!({"project_id":project_id,"items":items,"storage":"postgresql"}),
+    ))
 }
 pub async fn create_project_task(
-    State(state):State<Arc<AppState>>,
-    Path(project_id):Path<String>,
-    Json(payload):Json<CreateProjectTask>,
-)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
-    let title=payload.title.trim();
-    if !valid_task_title(title){return Err(api_error(StatusCode::BAD_REQUEST,"Task title must contain 1 to 200 characters"));}
-    if payload.details.as_ref().is_some_and(|details|details.to_string().len()>64*1024){
-        return Err(api_error(StatusCode::BAD_REQUEST,"Task details must be 64 KiB or smaller"));
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Json(payload): Json<CreateProjectTask>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    let title = payload.title.trim();
+    if !valid_task_title(title) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Task title must contain 1 to 200 characters",
+        ));
     }
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Project Task repository is unavailable"))?;
-    let id=Uuid::new_v4().to_string();
-    let mut tx=pools.agent.begin().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.projects WHERE id=$1)")
-        .bind(&project_id).fetch_one(&mut *tx).await
-        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if !exists{return Err(api_error(StatusCode::NOT_FOUND,"Project not found"));}
+    if payload
+        .details
+        .as_ref()
+        .is_some_and(|details| details.to_string().len() > 64 * 1024)
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Task details must be 64 KiB or smaller",
+        ));
+    }
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Project Task repository is unavailable",
+        )
+    })?;
+    let id = Uuid::new_v4().to_string();
+    let mut tx = pools
+        .agent
+        .begin()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.projects WHERE id=$1)")
+            .bind(&project_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if !exists {
+        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+    }
     sqlx::query(
         "INSERT INTO agent.project_tasks(id,project_id,title,status,details_json)
-         VALUES($1,$2,$3,'planned',$4)"
-    ).bind(&id).bind(&project_id).bind(title).bind(payload.details.clone())
-     .execute(&mut *tx).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let event_id=Uuid::new_v4().to_string();
-    let event_payload=json!({"task_id":id,"project_id":project_id,"title":title,"status":"planned","details":payload.details});
-    crate::postgres_integrity::append_project_audit(&mut *tx,&project_id,"project_task.created",Some(&id),"local_user",event_payload.clone(),chrono::Utc::now().timestamp())
-        .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    crate::postgres::pg_enqueue_domain_outbox(&mut tx,&event_id,"agent","project_task",&id,
-        "agent.project_task.created",&event_payload,&event_id,chrono::Utc::now().timestamp())
-        .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+         VALUES($1,$2,$3,'planned',$4)",
+    )
+    .bind(&id)
+    .bind(&project_id)
+    .bind(title)
+    .bind(payload.details.clone())
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let event_id = Uuid::new_v4().to_string();
+    let event_payload = json!({"task_id":id,"project_id":project_id,"title":title,"status":"planned","details":payload.details});
+    crate::postgres_integrity::append_project_audit(
+        &mut *tx,
+        &project_id,
+        "project_task.created",
+        Some(&id),
+        "local_user",
+        event_payload.clone(),
+        chrono::Utc::now().timestamp(),
+    )
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "agent",
+        "project_task",
+        &id,
+        "agent.project_task.created",
+        &event_payload,
+        &event_id,
+        chrono::Utc::now().timestamp(),
+    )
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tx.commit()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({"id":id,"project_id":project_id,"title":title,
         "status":"planned","details":payload.details,"storage":"postgresql"})))
 }
 pub async fn create_project(
-    State(state):State<Arc<AppState>>,
-    headers:HeaderMap,
-    Json(payload):Json<CreateProject>,
-)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(payload): Json<CreateProject>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_control_auth(&headers)?;
-    let name=payload.name.trim();
-    if name.is_empty()||name.chars().count()>200{
-        return Err(api_error(StatusCode::BAD_REQUEST,"Project name must contain 1 to 200 characters"));
+    let name = payload.name.trim();
+    if name.is_empty() || name.chars().count() > 200 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Project name must contain 1 to 200 characters",
+        ));
     }
-    if payload.description.as_deref().is_some_and(|description|description.len()>4096){
-        return Err(api_error(StatusCode::BAD_REQUEST,"Project description must be 4 KiB or smaller"));
+    if payload
+        .description
+        .as_deref()
+        .is_some_and(|description| description.len() > 4096)
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Project description must be 4 KiB or smaller",
+        ));
     }
-    let requested_root=payload.root_path.trim();
-    if requested_root.is_empty()||requested_root.len()>4096{
-        return Err(api_error(StatusCode::BAD_REQUEST,"Project root path must be a non-empty path of at most 4096 bytes"));
+    let requested_root = payload.root_path.trim();
+    if requested_root.is_empty() || requested_root.len() > 4096 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Project root path must be a non-empty path of at most 4096 bytes",
+        ));
     }
-    let canonical_root=tokio::fs::canonicalize(requested_root).await
-        .map_err(|error|api_error(StatusCode::BAD_REQUEST,format!("Project root path is unavailable: {error}")))?;
-    if !canonical_root.is_dir(){return Err(api_error(StatusCode::BAD_REQUEST,"Project root path must identify an existing directory"));}
-    let root_path=canonical_root.to_string_lossy().into_owned();
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL domain repositories are unavailable"))?;
-    let id=Uuid::new_v4().to_string();
-    let conversation_id=Uuid::new_v4().to_string();
-    let mut tx=pools.agent.begin().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let duplicate:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.projects WHERE root_path=$1)")
-        .bind(&root_path).fetch_one(&mut *tx).await
-        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if duplicate{return Err(api_error(StatusCode::CONFLICT,"This directory is already registered to a project"));}
-    let row=sqlx::query(
+    let canonical_root = tokio::fs::canonicalize(requested_root)
+        .await
+        .map_err(|error| {
+            api_error(
+                StatusCode::BAD_REQUEST,
+                format!("Project root path is unavailable: {error}"),
+            )
+        })?;
+    if !canonical_root.is_dir() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Project root path must identify an existing directory",
+        ));
+    }
+    let root_path = canonical_root.to_string_lossy().into_owned();
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL domain repositories are unavailable",
+        )
+    })?;
+    let id = Uuid::new_v4().to_string();
+    let conversation_id = Uuid::new_v4().to_string();
+    let mut tx = pools
+        .agent
+        .begin()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let duplicate: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.projects WHERE root_path=$1)")
+            .bind(&root_path)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if duplicate {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "This directory is already registered to a project",
+        ));
+    }
+    let row = sqlx::query(
         "INSERT INTO agent.projects(id,name,description,root_path)
          VALUES($1,$2,$3,$4)
-         RETURNING created_at::text AS created_at,updated_at::text AS updated_at"
-    ).bind(&id).bind(name).bind(payload.description.as_deref()).bind(&root_path)
-     .fetch_one(&mut *tx).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let created_at:String=row.get("created_at");
-    let updated_at:String=row.get("updated_at");
-    let archive_title=format!("{name} 프로젝트");
-    let project_payload=json!({"project_id":id,"conversation_id":conversation_id,"title":archive_title});
-    let project_event_id=Uuid::new_v4().to_string();
+         RETURNING created_at::text AS created_at,updated_at::text AS updated_at",
+    )
+    .bind(&id)
+    .bind(name)
+    .bind(payload.description.as_deref())
+    .bind(&root_path)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let created_at: String = row.get("created_at");
+    let updated_at: String = row.get("updated_at");
+    let archive_title = format!("{name} 프로젝트");
+    let project_payload =
+        json!({"project_id":id,"conversation_id":conversation_id,"title":archive_title});
+    let project_event_id = Uuid::new_v4().to_string();
     crate::postgres::pg_enqueue_domain_outbox(
-        &mut tx,&project_event_id,"agent","project",&id,"workspace.project.archive_upsert",
-        &project_payload,&format!("workspace.project.created:{id}"),1
-    ).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        &mut tx,
+        &project_event_id,
+        "agent",
+        "project",
+        &id,
+        "workspace.project.archive_upsert",
+        &project_payload,
+        &format!("workspace.project.created:{id}"),
+        1,
+    )
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tx.commit()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
-    let archive_conversation=crate::postgres::PgConversation{
-        id:conversation_id.clone(),project_id:Some(id.clone()),title:archive_title,is_archived:true
+    let archive_conversation = crate::postgres::PgConversation {
+        id: conversation_id.clone(),
+        project_id: Some(id.clone()),
+        title: archive_title,
+        is_archived: true,
     };
-    if let Err(error)=crate::postgres::pg_save_conversation_with_evidence(
-        &pools.user,&archive_conversation,&[],&[]
-    ).await{
+    if let Err(error) = crate::postgres::pg_save_conversation_with_evidence(
+        &pools.user,
+        &archive_conversation,
+        &[],
+        &[],
+    )
+    .await
+    {
         // Agent project creation is already committed. The transactional Agent
         // Outbox event remains the durable retry path for archive projection.
         return Ok(Json(json!({
@@ -1633,51 +2054,110 @@ pub async fn create_project(
     })))
 }
 pub async fn connect_project(
-    State(state):State<Arc<AppState>>,
-    Path(id):Path<String>,
-    Json(payload):Json<ConnectProject>,
-)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    let _compiler_guard=crate::compiler_check::try_acquire_project_lifecycle_permit(&id)
-        .map_err(|_|api_error(StatusCode::CONFLICT,"Project connection cannot change while Compiler Check is running"))?;
-    agent_control::require_permission(&state,&id,"workspace.write","project").await?;
-    let input=payload.root_path.trim();
-    if input.is_empty(){return Err(api_error(StatusCode::BAD_REQUEST,"Project directory path cannot be empty"));}
-    let canonical_path=tokio::fs::canonicalize(input).await
-        .map_err(|_|api_error(StatusCode::BAD_REQUEST,"Project directory does not exist or is inaccessible"))?;
-    let metadata=tokio::fs::metadata(&canonical_path).await.map_err(|e|api_error(StatusCode::BAD_REQUEST,e))?;
-    if !metadata.is_dir(){return Err(api_error(StatusCode::BAD_REQUEST,"Project path must be a directory"));}
-    let root_path=canonical_path.to_string_lossy().to_string();
-    let _lifecycle_guard=state.project_lifecycle_lock.lock().await;
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Project repository is unavailable"))?;
-    let mut tx=pools.agent.begin().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let project=sqlx::query("SELECT name FROM agent.projects WHERE id=$1 FOR UPDATE")
-        .bind(&id).fetch_optional(&mut *tx).await
-        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-        .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Project not found"))?;
-    let duplicate:bool=sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM agent.projects WHERE root_path=$1 AND id<>$2)"
-    ).bind(&root_path).bind(&id).fetch_one(&mut *tx).await
-     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if duplicate{return Err(api_error(StatusCode::CONFLICT,"This directory is already registered to another project"));}
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<ConnectProject>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let _compiler_guard = crate::compiler_check::try_acquire_project_lifecycle_permit(&id)
+        .map_err(|_| {
+            api_error(
+                StatusCode::CONFLICT,
+                "Project connection cannot change while Compiler Check is running",
+            )
+        })?;
+    agent_control::require_permission(&state, &id, "workspace.write", "project").await?;
+    let input = payload.root_path.trim();
+    if input.is_empty() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Project directory path cannot be empty",
+        ));
+    }
+    let canonical_path = tokio::fs::canonicalize(input).await.map_err(|_| {
+        api_error(
+            StatusCode::BAD_REQUEST,
+            "Project directory does not exist or is inaccessible",
+        )
+    })?;
+    let metadata = tokio::fs::metadata(&canonical_path)
+        .await
+        .map_err(|e| api_error(StatusCode::BAD_REQUEST, e))?;
+    if !metadata.is_dir() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Project path must be a directory",
+        ));
+    }
+    let root_path = canonical_path.to_string_lossy().to_string();
+    let _lifecycle_guard = state.project_lifecycle_lock.lock().await;
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Project repository is unavailable",
+        )
+    })?;
+    let mut tx = pools
+        .agent
+        .begin()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let project = sqlx::query("SELECT name FROM agent.projects WHERE id=$1 FOR UPDATE")
+        .bind(&id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
+    let duplicate: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent.projects WHERE root_path=$1 AND id<>$2)",
+    )
+    .bind(&root_path)
+    .bind(&id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if duplicate {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "This directory is already registered to another project",
+        ));
+    }
     sqlx::query("UPDATE agent.projects SET root_path=$1,updated_at=now() WHERE id=$2")
-        .bind(&root_path).bind(&id).execute(&mut *tx).await
-        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let project_name:String=project.get("name");
-    let event_id=Uuid::new_v4().to_string();
-    let payload=json!({"project_id":id,"root_path":root_path,"title":format!("{project_name} 프로젝트")});
-    crate::postgres::pg_enqueue_domain_outbox(&mut tx,&event_id,"agent","project",&id,
-        "workspace.project.connected",&payload,&event_id,chrono::Utc::now().timestamp())
-        .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        .bind(&root_path)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let project_name: String = project.get("name");
+    let event_id = Uuid::new_v4().to_string();
+    let payload =
+        json!({"project_id":id,"root_path":root_path,"title":format!("{project_name} 프로젝트")});
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "agent",
+        "project",
+        &id,
+        "workspace.project.connected",
+        &payload,
+        &event_id,
+        chrono::Utc::now().timestamp(),
+    )
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tx.commit()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     let existing:Option<String>=sqlx::query_scalar(
         "SELECT id FROM user_domain.conversations WHERE project_id=$1 ORDER BY created_at ASC,id ASC LIMIT 1"
     ).bind(&id).fetch_optional(&pools.user).await
      .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let conversation_id=existing.unwrap_or_else(||format!("project-archive-{id}"));
-    let conversation=crate::postgres::PgConversation{
-        id:conversation_id.clone(),project_id:Some(id.clone()),
-        title:format!("{project_name} 프로젝트"),is_archived:true
+    let conversation_id = existing.unwrap_or_else(|| format!("project-archive-{id}"));
+    let conversation = crate::postgres::PgConversation {
+        id: conversation_id.clone(),
+        project_id: Some(id.clone()),
+        title: format!("{project_name} 프로젝트"),
+        is_archived: true,
     };
     crate::postgres::pg_save_conversation_with_evidence(&pools.user,&conversation,&[],&[])
         .await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,
@@ -1686,20 +2166,46 @@ pub async fn connect_project(
         "conversation_id":conversation_id,"storage":"postgresql"})))
 }
 pub async fn update_project(
-    State(state):State<Arc<AppState>>,
-    Path(id):Path<String>,
-    Json(payload):Json<UpdateProject>,
-)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    agent_control::require_permission(&state,&id,"workspace.write","project").await?;
-    let name=payload.name.trim();
-    if name.is_empty(){return Err(api_error(StatusCode::BAD_REQUEST,"Project name cannot be empty"));}
-    if name.chars().count()>200{return Err(api_error(StatusCode::BAD_REQUEST,"Project name must be 200 characters or fewer"));}
-    if payload.description.as_deref().is_some_and(|value|value.len()>4096){
-        return Err(api_error(StatusCode::BAD_REQUEST,"Project description must be 4 KiB or smaller"));
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(payload): Json<UpdateProject>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &id, "workspace.write", "project").await?;
+    let name = payload.name.trim();
+    if name.is_empty() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Project name cannot be empty",
+        ));
     }
-    let _lifecycle_guard=state.project_lifecycle_lock.lock().await;
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Project repository is unavailable"))?;
-    let mut tx=pools.agent.begin().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if name.chars().count() > 200 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Project name must be 200 characters or fewer",
+        ));
+    }
+    if payload
+        .description
+        .as_deref()
+        .is_some_and(|value| value.len() > 4096)
+    {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Project description must be 4 KiB or smaller",
+        ));
+    }
+    let _lifecycle_guard = state.project_lifecycle_lock.lock().await;
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Project repository is unavailable",
+        )
+    })?;
+    let mut tx = pools
+        .agent
+        .begin()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let row=sqlx::query(
         "UPDATE agent.projects SET name=$1,description=$2,updated_at=now()
          WHERE id=$3
@@ -1707,14 +2213,35 @@ pub async fn update_project(
     ).bind(name).bind(payload.description.as_deref()).bind(&id)
      .fetch_optional(&mut *tx).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
      .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Project not found"))?;
-    let event_id=Uuid::new_v4().to_string();
-    let event_payload=json!({"project_id":id,"name":name,"description":payload.description});
-    crate::postgres_integrity::append_project_audit(&mut *tx,&id,"project.updated",Some(&id),"local_user",event_payload.clone(),chrono::Utc::now().timestamp())
-        .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    crate::postgres::pg_enqueue_domain_outbox(&mut tx,&event_id,"agent","project",&id,
-        "agent.project.updated",&event_payload,&event_id,chrono::Utc::now().timestamp())
-        .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let event_id = Uuid::new_v4().to_string();
+    let event_payload = json!({"project_id":id,"name":name,"description":payload.description});
+    crate::postgres_integrity::append_project_audit(
+        &mut *tx,
+        &id,
+        "project.updated",
+        Some(&id),
+        "local_user",
+        event_payload.clone(),
+        chrono::Utc::now().timestamp(),
+    )
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "agent",
+        "project",
+        &id,
+        "agent.project.updated",
+        &event_payload,
+        &event_id,
+        chrono::Utc::now().timestamp(),
+    )
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tx.commit()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({
         "id":row.get::<String,_>("id"),"name":row.get::<String,_>("name"),
         "description":row.get::<Option<String>,_>("description"),"root_path":row.get::<Option<String>,_>("root_path"),
@@ -1753,57 +2280,108 @@ pub(crate) async fn delete_project_in_writer_transaction(
 }
 
 pub async fn delete_project(
-    State(state):State<Arc<AppState>>,
-    Path(id):Path<String>,
-)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    let _compiler_guard=crate::compiler_check::try_acquire_project_lifecycle_permit(&id)
-        .map_err(|_|api_error(StatusCode::CONFLICT,"Project deletion is blocked while Compiler Check is running"))?;
-    let _lifecycle_guard=state.project_lifecycle_lock.lock().await;
-    let _storage_guard=state.snapshot_storage_lock.lock().await;
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL domain repositories are unavailable"))?;
-    let mut cleanup_warnings=Vec::new();
-    let mut tx=pools.agent.begin().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let _compiler_guard = crate::compiler_check::try_acquire_project_lifecycle_permit(&id)
+        .map_err(|_| {
+            api_error(
+                StatusCode::CONFLICT,
+                "Project deletion is blocked while Compiler Check is running",
+            )
+        })?;
+    let _lifecycle_guard = state.project_lifecycle_lock.lock().await;
+    let _storage_guard = state.snapshot_storage_lock.lock().await;
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL domain repositories are unavailable",
+        )
+    })?;
+    let mut cleanup_warnings = Vec::new();
+    let mut tx = pools
+        .agent
+        .begin()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))")
-        .bind(format!("crai:project-lifecycle:{id}")).execute(&mut *tx).await
-        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let active_patch_locks:i64=sqlx::query_scalar(
-        "SELECT COUNT(*) FROM agent.project_patch_locks WHERE project_id=$1"
-    ).bind(&id).fetch_one(&mut *tx).await
-     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if active_patch_locks>0{
+        .bind(format!("crai:project-lifecycle:{id}"))
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let active_patch_locks: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM agent.project_patch_locks WHERE project_id=$1")
+            .bind(&id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if active_patch_locks > 0 {
         return Err(api_error(StatusCode::CONFLICT,format!(
             "Project has {active_patch_locks} active patch operation(s). Wait for them to finish before deleting the project."
         )));
     }
-    let deleted=sqlx::query("DELETE FROM agent.projects WHERE id=$1")
-        .bind(&id).execute(&mut *tx).await
-        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if deleted.rows_affected()==0{return Err(api_error(StatusCode::NOT_FOUND,"Project not found"));}
-    let project_event_id=Uuid::new_v4().to_string();
-    let project_payload=json!({"project_id":id});
+    let deleted = sqlx::query("DELETE FROM agent.projects WHERE id=$1")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if deleted.rows_affected() == 0 {
+        return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+    }
+    let project_event_id = Uuid::new_v4().to_string();
+    let project_payload = json!({"project_id":id});
     crate::postgres::pg_enqueue_domain_outbox(
-        &mut tx,&project_event_id,"agent","project",&id,"workspace.project.archive_delete",
-        &project_payload,&format!("workspace.project.deleted:{id}"),chrono::Utc::now().timestamp()
-    ).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        &mut tx,
+        &project_event_id,
+        "agent",
+        "project",
+        &id,
+        "workspace.project.archive_delete",
+        &project_payload,
+        &format!("workspace.project.deleted:{id}"),
+        chrono::Utc::now().timestamp(),
+    )
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tx.commit()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     // Agent and User are separate PostgreSQL domains. The Agent Outbox event
     // above is the durable cross-domain recovery path; this direct idempotent
     // cleanup reduces latency when the User pool is healthy.
-    let mut user_tx=pools.user.begin().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let user_deleted=sqlx::query("DELETE FROM user_domain.conversations WHERE project_id=$1")
-        .bind(&id).execute(&mut *user_tx).await;
-    match user_deleted{
-        Ok(result)=>{
-            let event_id=Uuid::new_v4().to_string();
-            let payload=json!({"project_id":id,"deleted_conversations":result.rows_affected()});
+    let mut user_tx = pools
+        .user
+        .begin()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let user_deleted = sqlx::query("DELETE FROM user_domain.conversations WHERE project_id=$1")
+        .bind(&id)
+        .execute(&mut *user_tx)
+        .await;
+    match user_deleted {
+        Ok(result) => {
+            let event_id = Uuid::new_v4().to_string();
+            let payload = json!({"project_id":id,"deleted_conversations":result.rows_affected()});
             crate::postgres::pg_enqueue_domain_outbox(
-                &mut user_tx,&event_id,"user","project_conversations",&id,
-                "user.project_conversations.deleted",&payload,&event_id,chrono::Utc::now().timestamp()
-            ).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-            user_tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                &mut user_tx,
+                &event_id,
+                "user",
+                "project_conversations",
+                &id,
+                "user.project_conversations.deleted",
+                &payload,
+                &event_id,
+                chrono::Utc::now().timestamp(),
+            )
+            .await
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            user_tx
+                .commit()
+                .await
+                .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         }
-        Err(commit_error)=>{
+        Err(commit_error) => {
             user_tx.rollback().await.ok();
             let retry_result=async{
                 let mut retry_tx=pools.user.begin().await.map_err(|e|e.to_string())?;
@@ -1817,10 +2395,13 @@ pub async fn delete_project(
                 ).await.map_err(|e|e.to_string())?;
                 retry_tx.commit().await.map_err(|e|e.to_string())
             }.await;
-            if let Err(retry_error)=retry_result{
-                let remaining:Result<i64,sqlx::Error>=sqlx::query_scalar(
-                    "SELECT COUNT(*)::BIGINT FROM user_domain.conversations WHERE project_id=$1"
-                ).bind(&id).fetch_one(&pools.user).await;
+            if let Err(retry_error) = retry_result {
+                let remaining: Result<i64, sqlx::Error> = sqlx::query_scalar(
+                    "SELECT COUNT(*)::BIGINT FROM user_domain.conversations WHERE project_id=$1",
+                )
+                .bind(&id)
+                .fetch_one(&pools.user)
+                .await;
                 match remaining{
                     Ok(0)=>cleanup_warnings.push(format!(
                         "User conversation cleanup reported errors but verification found no remaining rows: {commit_error}; retry: {retry_error}"
@@ -1836,16 +2417,30 @@ pub async fn delete_project(
         }
     }
     drop(_storage_guard);
-    let snapshot_pool=pools.agent.clone();
-    let reclaimed_blobs=match crate::snapshot::collect_orphaned_blobs_postgres(
-        &snapshot_pool,&state.snapshot_storage_lock
-    ).await{
-        Ok(count)=>count,
-        Err(error)=>{cleanup_warnings.push(format!("PostgreSQL Snapshot Blob cleanup deferred: {error}"));0}
+    let snapshot_pool = pools.agent.clone();
+    let reclaimed_blobs = match crate::snapshot::collect_orphaned_blobs_postgres(
+        &snapshot_pool,
+        &state.snapshot_storage_lock,
+    )
+    .await
+    {
+        Ok(count) => count,
+        Err(error) => {
+            cleanup_warnings.push(format!(
+                "PostgreSQL Snapshot Blob cleanup deferred: {error}"
+            ));
+            0
+        }
     };
-    let cleanup_warning=if cleanup_warnings.is_empty(){None}else{Some(cleanup_warnings.join("; "))};
-    Ok(Json(json!({"deleted":true,"id":id,"orphaned_blobs_reclaimed":reclaimed_blobs,
-        "cleanup_warning":cleanup_warning,"storage":"postgresql"})))
+    let cleanup_warning = if cleanup_warnings.is_empty() {
+        None
+    } else {
+        Some(cleanup_warnings.join("; "))
+    };
+    Ok(Json(
+        json!({"deleted":true,"id":id,"orphaned_blobs_reclaimed":reclaimed_blobs,
+        "cleanup_warning":cleanup_warning,"storage":"postgresql"}),
+    ))
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SaveConversationCommand {
@@ -1860,14 +2455,22 @@ pub struct SaveConversationCommand {
 // retained under cfg(test) until the remaining Workspace/Project test adapters
 // have been moved to the PostgreSQL repositories.
 #[cfg(not(test))]
-fn postgres_user_reads_enabled()->bool{true}
+fn postgres_user_reads_enabled() -> bool {
+    true
+}
 #[cfg(test)]
-fn postgres_user_reads_enabled()->bool{false}
+fn postgres_user_reads_enabled() -> bool {
+    false
+}
 
 #[cfg(not(test))]
-fn postgres_user_writes_enabled()->bool{true}
+fn postgres_user_writes_enabled() -> bool {
+    true
+}
 #[cfg(test)]
-fn postgres_user_writes_enabled()->bool{false}
+fn postgres_user_writes_enabled() -> bool {
+    false
+}
 
 pub async fn save_conversation_in_transaction(
     connection: &mut sqlx::SqliteConnection,
@@ -1986,48 +2589,81 @@ pub async fn save_conversation_in_transaction(
 }
 
 pub async fn save_conversation(
-    State(state):State<Arc<AppState>>,
-    Json(payload):Json<SaveConversation>,
-)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    let title=payload.title.trim();
-    if title.is_empty()||payload.messages.is_empty(){
-        return Err(api_error(StatusCode::BAD_REQUEST,"Title and at least one message are required"));
+    State(state): State<Arc<AppState>>,
+    Json(payload): Json<SaveConversation>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let title = payload.title.trim();
+    if title.is_empty() || payload.messages.is_empty() {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Title and at least one message are required",
+        ));
     }
-    if payload.messages.iter().any(|message|!matches!(message.role.as_str(),"user"|"assistant"|"system")){
-        return Err(api_error(StatusCode::BAD_REQUEST,"Invalid message role"));
+    if payload
+        .messages
+        .iter()
+        .any(|message| !matches!(message.role.as_str(), "user" | "assistant" | "system"))
+    {
+        return Err(api_error(StatusCode::BAD_REQUEST, "Invalid message role"));
     }
-    let mut message_ids=HashSet::with_capacity(payload.messages.len());
-    for message in &payload.messages{
-        if let Some(message_id)=message.id.as_deref(){
-            if message_id.trim().is_empty()||message_id.len()>128||!message_ids.insert(message_id){
-                return Err(api_error(StatusCode::BAD_REQUEST,"Message IDs must be non-empty, unique, and at most 128 bytes"));
+    let mut message_ids = HashSet::with_capacity(payload.messages.len());
+    for message in &payload.messages {
+        if let Some(message_id) = message.id.as_deref() {
+            if message_id.trim().is_empty()
+                || message_id.len() > 128
+                || !message_ids.insert(message_id)
+            {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "Message IDs must be non-empty, unique, and at most 128 bytes",
+                ));
             }
         }
-        if let Some(envelope)=message.evidence_envelope.as_ref(){
-            if message.role!="assistant"{
-                return Err(api_error(StatusCode::BAD_REQUEST,"Evidence Envelope metadata is only valid on assistant messages"));
+        if let Some(envelope) = message.evidence_envelope.as_ref() {
+            if message.role != "assistant" {
+                return Err(api_error(
+                    StatusCode::BAD_REQUEST,
+                    "Evidence Envelope metadata is only valid on assistant messages",
+                ));
             }
             crate::evidence_envelope::validate_envelope(envelope)
-                .map_err(|error|api_error(StatusCode::BAD_REQUEST,error))?;
+                .map_err(|error| api_error(StatusCode::BAD_REQUEST, error))?;
         }
     }
-    let id=payload.id.clone().unwrap_or_else(||Uuid::new_v4().to_string());
-    let _lifecycle_guard=state.project_lifecycle_lock.lock().await;
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL User repository is unavailable"))?;
-    if let Some(project_id)=payload.project_id.as_deref(){
-        let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.projects WHERE id=$1)")
-            .bind(project_id).fetch_one(&pools.agent).await
-            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        if !exists{return Err(api_error(StatusCode::NOT_FOUND,"Project not found"));}
+    let id = payload
+        .id
+        .clone()
+        .unwrap_or_else(|| Uuid::new_v4().to_string());
+    let _lifecycle_guard = state.project_lifecycle_lock.lock().await;
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL User repository is unavailable",
+        )
+    })?;
+    if let Some(project_id) = payload.project_id.as_deref() {
+        let exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.projects WHERE id=$1)")
+                .bind(project_id)
+                .fetch_one(&pools.agent)
+                .await
+                .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if !exists {
+            return Err(api_error(StatusCode::NOT_FOUND, "Project not found"));
+        }
     }
-    let is_archived=project_conversation_is_archived(payload.project_id.as_deref(),payload.is_archived);
-    let mut evidence_links=Vec::new();
-    let mut messages=Vec::with_capacity(payload.messages.len());
-    for message in &payload.messages{
-        let message_id=message.id.clone().unwrap_or_else(||Uuid::new_v4().to_string());
-        if let Some(envelope)=message.evidence_envelope.as_ref(){
-            let query_id=envelope.get("query_execution_id").and_then(Value::as_str);
-            let retrieval_id=envelope.get("retrieval_run_id").and_then(Value::as_str);
+    let is_archived =
+        project_conversation_is_archived(payload.project_id.as_deref(), payload.is_archived);
+    let mut evidence_links = Vec::new();
+    let mut messages = Vec::with_capacity(payload.messages.len());
+    for message in &payload.messages {
+        let message_id = message
+            .id
+            .clone()
+            .unwrap_or_else(|| Uuid::new_v4().to_string());
+        if let Some(envelope) = message.evidence_envelope.as_ref() {
+            let query_id = envelope.get("query_execution_id").and_then(Value::as_str);
+            let retrieval_id = envelope.get("retrieval_run_id").and_then(Value::as_str);
             match(query_id,retrieval_id){
                 (Some(query_id),Some(retrieval_id)) if message.role=="assistant"=>
                     evidence_links.push((message_id.clone(),query_id.to_owned(),retrieval_id.to_owned())),
@@ -2035,20 +2671,35 @@ pub async fn save_conversation(
                 _=>return Err(api_error(StatusCode::CONFLICT,"EVIDENCE_LINK_CONFLICT: Evidence Envelope must link both execution IDs on an assistant message"))
             }
         }
-        messages.push(crate::postgres::PgSaveMessage{
-            id:message_id,role:message.role.clone(),content:message.content.clone(),
-            evidence_envelope_json:message.evidence_envelope.clone()
+        messages.push(crate::postgres::PgSaveMessage {
+            id: message_id,
+            role: message.role.clone(),
+            content: message.content.clone(),
+            evidence_envelope_json: message.evidence_envelope.clone(),
         });
     }
-    let conversation=crate::postgres::PgConversation{
-        id:id.clone(),project_id:payload.project_id.clone(),title:title.to_owned(),is_archived
+    let conversation = crate::postgres::PgConversation {
+        id: id.clone(),
+        project_id: payload.project_id.clone(),
+        title: title.to_owned(),
+        is_archived,
     };
     crate::postgres::pg_save_conversation_with_evidence(
-        &pools.user,&conversation,&messages,&evidence_links
-    ).await.map_err(|error|{
-        if error.contains("CONVERSATION_PROJECT_CONFLICT")||error.contains("MESSAGE_OWNER_CONFLICT")||error.contains("EVIDENCE_LINK_CONFLICT"){
-            api_error(StatusCode::CONFLICT,error)
-        }else{api_error(StatusCode::INTERNAL_SERVER_ERROR,error)}
+        &pools.user,
+        &conversation,
+        &messages,
+        &evidence_links,
+    )
+    .await
+    .map_err(|error| {
+        if error.contains("CONVERSATION_PROJECT_CONFLICT")
+            || error.contains("MESSAGE_OWNER_CONFLICT")
+            || error.contains("EVIDENCE_LINK_CONFLICT")
+        {
+            api_error(StatusCode::CONFLICT, error)
+        } else {
+            api_error(StatusCode::INTERNAL_SERVER_ERROR, error)
+        }
     })?;
     Ok(Json(json!({
         "success":true,"id":id,"project_id":payload.project_id,"title":title,
@@ -2056,14 +2707,22 @@ pub async fn save_conversation(
     })))
 }
 pub async fn list_conversations(
-    State(state):State<Arc<AppState>>,
-)->Result<Json<Vec<Value>>,(StatusCode,Json<Value>)>{
-    let postgres=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL User repository is unavailable"))?;
-    let rows=sqlx::query(
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<Value>>, (StatusCode, Json<Value>)> {
+    let postgres = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL User repository is unavailable",
+        )
+    })?;
+    let rows = sqlx::query(
         "SELECT id,project_id,title,is_archived,created_at,updated_at
          FROM user_domain.conversations WHERE is_archived=FALSE
-         ORDER BY updated_at DESC,id LIMIT 500"
-    ).fetch_all(&postgres.user).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+         ORDER BY updated_at DESC,id LIMIT 500",
+    )
+    .fetch_all(&postgres.user)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let items=rows.into_iter().map(|row|json!({
         "id":row.get::<String,_>("id"),"project_id":row.get::<Option<String>,_>("project_id"),
         "title":row.get::<String,_>("title"),"is_archived":row.get::<bool,_>("is_archived"),
@@ -2073,56 +2732,97 @@ pub async fn list_conversations(
     Ok(Json(items))
 }
 pub async fn get_conversation(
-    State(state):State<Arc<AppState>>,
-    Path(id):Path<String>,
-)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    let postgres=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL User repository is unavailable"))?;
-    let row=sqlx::query(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let postgres = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL User repository is unavailable",
+        )
+    })?;
+    let row = sqlx::query(
         "SELECT id,project_id,title,is_archived,created_at,updated_at
-         FROM user_domain.conversations WHERE id=$1"
-    ).bind(&id).fetch_optional(&postgres.user).await
-     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-     .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Conversation not found"))?;
-    let conversation=json!({
+         FROM user_domain.conversations WHERE id=$1",
+    )
+    .bind(&id)
+    .fetch_optional(&postgres.user)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Conversation not found"))?;
+    let conversation = json!({
         "id":row.get::<String,_>("id"),"project_id":row.get::<Option<String>,_>("project_id"),
         "title":row.get::<String,_>("title"),"is_archived":row.get::<bool,_>("is_archived"),
         "created_at":row.get::<chrono::DateTime<chrono::Utc>,_>("created_at").to_rfc3339(),
         "updated_at":row.get::<chrono::DateTime<chrono::Utc>,_>("updated_at").to_rfc3339()
     });
-    let messages=crate::postgres::pg_list_messages(&postgres.user,&id,2000).await
-        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let items:Vec<Value>=messages.into_iter().map(|m|json!({
-        "id":m.id,"role":m.role,"content":m.content,
-        "evidence_envelope":m.evidence_envelope_json,"created_at":m.created_at.to_rfc3339()
-    })).collect();
+    let messages = crate::postgres::pg_list_messages(&postgres.user, &id, 2000)
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let items: Vec<Value> = messages
+        .into_iter()
+        .map(|m| {
+            json!({
+                "id":m.id,"role":m.role,"content":m.content,
+                "evidence_envelope":m.evidence_envelope_json,"created_at":m.created_at.to_rfc3339()
+            })
+        })
+        .collect();
     Ok(Json(json!({"conversation":conversation,"messages":items})))
 }
 pub async fn delete_conversation(
-    State(state):State<Arc<AppState>>,
-    Path(id):Path<String>,
-)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    let postgres=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL User repository is unavailable"))?;
-    let changed=crate::postgres::pg_delete_personal_conversation(&postgres.user,&id).await
-        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if !changed{return Err(api_error(StatusCode::NOT_FOUND,"Conversation not found"));}
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let postgres = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL User repository is unavailable",
+        )
+    })?;
+    let changed = crate::postgres::pg_delete_personal_conversation(&postgres.user, &id)
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if !changed {
+        return Err(api_error(StatusCode::NOT_FOUND, "Conversation not found"));
+    }
     Ok(Json(json!({"deleted":true,"id":id,"storage":"postgresql"})))
 }
 pub async fn archive_conversation(
-    State(state):State<Arc<AppState>>,
-    Path(id):Path<String>,
-)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    let postgres=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL User repository is unavailable"))?;
-    let changed=crate::postgres::pg_set_conversation_archived(&postgres.user,&id,true).await
-        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if !changed{return Err(api_error(StatusCode::NOT_FOUND,"Conversation not found or already archived"));}
-    Ok(Json(json!({"archived":true,"id":id,"storage":"postgresql"})))
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let postgres = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL User repository is unavailable",
+        )
+    })?;
+    let changed = crate::postgres::pg_set_conversation_archived(&postgres.user, &id, true)
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if !changed {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "Conversation not found or already archived",
+        ));
+    }
+    Ok(Json(
+        json!({"archived":true,"id":id,"storage":"postgresql"}),
+    ))
 }
 pub async fn list_archives(
-    State(state):State<Arc<AppState>>,
-)->Result<Json<Vec<Value>>,(StatusCode,Json<Value>)>{
-    let postgres=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL User repository is unavailable"))?;
-    let rows=crate::postgres::pg_list_archives(&postgres.user,500).await
-        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    State(state): State<Arc<AppState>>,
+) -> Result<Json<Vec<Value>>, (StatusCode, Json<Value>)> {
+    let postgres = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL User repository is unavailable",
+        )
+    })?;
+    let rows = crate::postgres::pg_list_archives(&postgres.user, 500)
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let items=rows.into_iter().map(|(conversation,count)|json!({
         "id":conversation.id,"project_id":conversation.project_id,"title":conversation.title,
         "is_archived":conversation.is_archived,"message_count":count
@@ -2130,23 +2830,47 @@ pub async fn list_archives(
     Ok(Json(items))
 }
 pub async fn restore_archive(
-    State(state):State<Arc<AppState>>,
-    Path(id):Path<String>,
-)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    let postgres=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL User repository is unavailable"))?;
-    let changed=crate::postgres::pg_restore_conversation(&postgres.user,&id).await
-        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if !changed{return Err(api_error(StatusCode::NOT_FOUND,"Archived conversation not found"));}
-    Ok(Json(json!({"restored":true,"id":id,"storage":"postgresql"})))
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let postgres = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL User repository is unavailable",
+        )
+    })?;
+    let changed = crate::postgres::pg_restore_conversation(&postgres.user, &id)
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if !changed {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "Archived conversation not found",
+        ));
+    }
+    Ok(Json(
+        json!({"restored":true,"id":id,"storage":"postgresql"}),
+    ))
 }
 pub async fn delete_archive(
-    State(state):State<Arc<AppState>>,
-    Path(id):Path<String>,
-)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    let postgres=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL User repository is unavailable"))?;
-    let changed=crate::postgres::pg_delete_personal_archive(&postgres.user,&id).await
-        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if !changed{return Err(api_error(StatusCode::NOT_FOUND,"Archived conversation not found"));}
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let postgres = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL User repository is unavailable",
+        )
+    })?;
+    let changed = crate::postgres::pg_delete_personal_archive(&postgres.user, &id)
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if !changed {
+        return Err(api_error(
+            StatusCode::NOT_FOUND,
+            "Archived conversation not found",
+        ));
+    }
     Ok(Json(json!({"deleted":true,"id":id,"storage":"postgresql"})))
 }
 pub async fn schedule_project_task_in_transaction(
@@ -2369,17 +3093,28 @@ pub async fn list_ready_project_tasks(
     Path(project_id): Path<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Project Task repository is unavailable"))?;
-    let mut states=std::collections::BTreeMap::<String,String>::new();
-    let mut tasks=Vec::new();
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Project Task repository is unavailable",
+        )
+    })?;
+    let mut states = std::collections::BTreeMap::<String, String>::new();
+    let mut tasks = Vec::new();
     let rows=sqlx::query(
         "SELECT id,title,status,details_json FROM agent.project_tasks WHERE project_id=$1 ORDER BY id"
     ).bind(&project_id).fetch_all(&pools.agent).await
      .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    for row in rows{
-        let id:String=row.get("id");let title:String=row.get("title");let status:String=row.get("status");
-        let details=row.get::<Option<Value>,_>("details_json").filter(Value::is_object).unwrap_or_else(||json!({}));
-        states.insert(id.clone(),status.clone());tasks.push((id,title,status,details));
+    for row in rows {
+        let id: String = row.get("id");
+        let title: String = row.get("title");
+        let status: String = row.get("status");
+        let details = row
+            .get::<Option<Value>, _>("details_json")
+            .filter(Value::is_object)
+            .unwrap_or_else(|| json!({}));
+        states.insert(id.clone(), status.clone());
+        tasks.push((id, title, status, details));
     }
 
     let mut ready = Vec::new();
@@ -2443,17 +3178,23 @@ pub async fn list_ready_project_tasks(
 
     let cycle_detected = dependency_graph_has_cycle(&dependency_graph);
     let missing_dependency_count = dependency_graph_missing_reference_count(&dependency_graph);
-    let active_dispatch_count:i64=sqlx::query_scalar(
+    let active_dispatch_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::BIGINT FROM agent.agent_task_dispatches
-         WHERE project_id=$1 AND status IN ('claimed','running')"
-    ).bind(&project_id).fetch_one(&pools.agent).await
-     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let expired_lease_count:i64=sqlx::query_scalar(
+         WHERE project_id=$1 AND status IN ('claimed','running')",
+    )
+    .bind(&project_id)
+    .fetch_one(&pools.agent)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let expired_lease_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::BIGINT FROM agent.agent_task_dispatches
          WHERE project_id=$1 AND status IN ('claimed','running')
-           AND lease_expires_at_unix<EXTRACT(EPOCH FROM now())::BIGINT"
-    ).bind(&project_id).fetch_one(&pools.agent).await
-     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+           AND lease_expires_at_unix<EXTRACT(EPOCH FROM now())::BIGINT",
+    )
+    .bind(&project_id)
+    .fetch_one(&pools.agent)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     let stalled = pending_count > 0 && ready.is_empty() && active_dispatch_count == 0;
     let health = if cycle_detected {
@@ -2497,47 +3238,67 @@ pub struct RecoverPatchLockRequest {
 }
 
 pub async fn inspect_patch_recovery(
-    State(state):State<Arc<AppState>>,
-    Path(project_id):Path<String>,
-)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Patch repository is unavailable"))?;
-    let rows=sqlx::query(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Patch repository is unavailable",
+        )
+    })?;
+    let rows = sqlx::query(
         "SELECT l.proposal_id,l.operation,l.created_at,p.path,p.status,
                 p.expected_sha256,p.proposed_sha256,pr.root_path
          FROM agent.project_patch_locks l
          JOIN agent.project_patch_proposals p ON p.id=l.proposal_id AND p.project_id=l.project_id
          JOIN agent.projects pr ON pr.id=l.project_id
-         WHERE l.project_id=$1 ORDER BY l.created_at,l.proposal_id"
-    ).bind(&project_id).fetch_all(&pools.agent).await
-     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let mut items=Vec::new();
-    for row in rows{
-        let patch_id:String=row.get("proposal_id");
-        let path:String=row.get("path");
-        let root:Option<String>=row.get("root_path");
-        let expected:String=row.get("expected_sha256");
-        let proposed:String=row.get("proposed_sha256");
-        let status:String=row.get("status");
-        let created_at:chrono::DateTime<chrono::Utc>=row.get("created_at");
-        let operation:String=row.get("operation");
-        let file_state=if let Some(root)=root{
-            match project_patch_file(&root,&path).await{
-                Ok(file)=>match tokio::fs::read(file).await{
-                    Ok(bytes)=>{
-                        let hash=patch_engine::sha256_hex(&bytes);
-                        if hash==expected{"original"}else if hash==proposed{"proposed"}else{"diverged"}
-                    },
-                    Err(_)=>"unreadable"
+         WHERE l.project_id=$1 ORDER BY l.created_at,l.proposal_id",
+    )
+    .bind(&project_id)
+    .fetch_all(&pools.agent)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let mut items = Vec::new();
+    for row in rows {
+        let patch_id: String = row.get("proposal_id");
+        let path: String = row.get("path");
+        let root: Option<String> = row.get("root_path");
+        let expected: String = row.get("expected_sha256");
+        let proposed: String = row.get("proposed_sha256");
+        let status: String = row.get("status");
+        let created_at: chrono::DateTime<chrono::Utc> = row.get("created_at");
+        let operation: String = row.get("operation");
+        let file_state = if let Some(root) = root {
+            match project_patch_file(&root, &path).await {
+                Ok(file) => match tokio::fs::read(file).await {
+                    Ok(bytes) => {
+                        let hash = patch_engine::sha256_hex(&bytes);
+                        if hash == expected {
+                            "original"
+                        } else if hash == proposed {
+                            "proposed"
+                        } else {
+                            "diverged"
+                        }
+                    }
+                    Err(_) => "unreadable",
                 },
-                Err(_)=>"unavailable"
+                Err(_) => "unavailable",
             }
-        }else{"project_disconnected"};
-        items.push(json!({"patch_id":patch_id,"operation":operation,"created_at":created_at.to_rfc3339(),
-            "proposal_status":status,"file_state":file_state,"recovery_action_required":true}));
+        } else {
+            "project_disconnected"
+        };
+        items.push(
+            json!({"patch_id":patch_id,"operation":operation,"created_at":created_at.to_rfc3339(),
+            "proposal_status":status,"file_state":file_state,"recovery_action_required":true}),
+        );
     }
-    Ok(Json(json!({"project_id":project_id,"active_or_stale_locks":items,
-        "note":"Inspection is read-only. A lock is never cleared automatically.","storage":"postgresql"})))
+    Ok(Json(
+        json!({"project_id":project_id,"active_or_stale_locks":items,
+        "note":"Inspection is read-only. A lock is never cleared automatically.","storage":"postgresql"}),
+    ))
 }
 pub async fn recover_patch_lock_in_transaction(
     connection: &mut sqlx::SqliteConnection,
@@ -2590,69 +3351,131 @@ pub async fn recover_patch_lock_in_transaction(
 }
 
 pub async fn recover_patch_lock(
-    State(state):State<Arc<AppState>>,
-    Path((project_id,patch_id)):Path<(String,String)>,
-    Json(payload):Json<RecoverPatchLockRequest>,
-)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    if !payload.confirm_process_stopped{
-        return Err(api_error(StatusCode::BAD_REQUEST,"Explicit confirmation that the lock owner has stopped is required"));
+    State(state): State<Arc<AppState>>,
+    Path((project_id, patch_id)): Path<(String, String)>,
+    Json(payload): Json<RecoverPatchLockRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if !payload.confirm_process_stopped {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Explicit confirmation that the lock owner has stopped is required",
+        ));
     }
-    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Patch repository is unavailable"))?;
-    let row=sqlx::query(
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Patch repository is unavailable",
+        )
+    })?;
+    let row = sqlx::query(
         "SELECT l.created_at,p.path,p.status,p.expected_sha256,p.proposed_sha256,
                 p.original_content,p.proposed_content,pr.root_path,
                 (l.created_at<now()-interval '5 minutes') AS stale
          FROM agent.project_patch_locks l
          JOIN agent.project_patch_proposals p ON p.id=l.proposal_id AND p.project_id=l.project_id
          JOIN agent.projects pr ON pr.id=l.project_id
-         WHERE l.proposal_id=$1 AND l.project_id=$2"
-    ).bind(&patch_id).bind(&project_id).fetch_optional(&pools.agent).await
-     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-     .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Patch lock not found"))?;
-    let stale:bool=row.get("stale");
-    if !stale{return Err(api_error(StatusCode::CONFLICT,"Patch lock is newer than five minutes; recovery is refused"));}
-    let root:Option<String>=row.get("root_path");
-    let root=root.ok_or_else(||api_error(StatusCode::CONFLICT,"Project directory is disconnected"))?;
-    let path:String=row.get("path");
-    let file=project_patch_file(&root,&path).await?;
-    let bytes=tokio::fs::read(&file).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let actual_hash=patch_engine::sha256_hex(&bytes);
-    let proposed:String=row.get("proposed_sha256");
-    let status:String=row.get("status");
-    let outcome=if status=="approved"&&actual_hash==row.get::<String,_>("expected_sha256"){
+         WHERE l.proposal_id=$1 AND l.project_id=$2",
+    )
+    .bind(&patch_id)
+    .bind(&project_id)
+    .fetch_optional(&pools.agent)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch lock not found"))?;
+    let stale: bool = row.get("stale");
+    if !stale {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Patch lock is newer than five minutes; recovery is refused",
+        ));
+    }
+    let root: Option<String> = row.get("root_path");
+    let root =
+        root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is disconnected"))?;
+    let path: String = row.get("path");
+    let file = project_patch_file(&root, &path).await?;
+    let bytes = tokio::fs::read(&file)
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let actual_hash = patch_engine::sha256_hex(&bytes);
+    let proposed: String = row.get("proposed_sha256");
+    let status: String = row.get("status");
+    let outcome = if status == "approved" && actual_hash == row.get::<String, _>("expected_sha256")
+    {
         "released_without_file_change"
-    }else if status=="approved"&&actual_hash==proposed{
+    } else if status == "approved" && actual_hash == proposed {
         "reconciled_applied"
-    }else if status!="approved"{
+    } else if status != "approved" {
         "released_terminal_proposal"
-    }else{
+    } else {
         return Err(api_error(StatusCode::CONFLICT,"File content diverged from both stored original and proposed hashes; manual recovery required"));
     };
-    let now=chrono::Utc::now().timestamp();
-    let mut tx=pools.agent.begin().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if outcome=="reconciled_applied"{
+    let now = chrono::Utc::now().timestamp();
+    let mut tx = pools
+        .agent
+        .begin()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if outcome == "reconciled_applied" {
         let updated=sqlx::query(
             "UPDATE agent.project_patch_proposals SET status='applied',applied_sha256=$1,updated_at=now()
              WHERE id=$2 AND project_id=$3 AND status='approved' AND proposed_sha256=$4"
         ).bind(&actual_hash).bind(&patch_id).bind(&project_id).bind(&proposed)
          .execute(&mut *tx).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if updated.rows_affected()!=1{return Err(api_error(StatusCode::CONFLICT,"Proposal state changed during recovery"));}
+        if updated.rows_affected() != 1 {
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "Proposal state changed during recovery",
+            ));
+        }
     }
-    let deleted=sqlx::query("DELETE FROM agent.project_patch_locks WHERE proposal_id=$1 AND project_id=$2")
-        .bind(&patch_id).bind(&project_id).execute(&mut *tx).await
-        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if deleted.rows_affected()!=1{return Err(api_error(StatusCode::CONFLICT,"Patch lock changed during recovery"));}
-    let event_payload=json!({"recovery":outcome,"file_sha256":actual_hash,"path":path});
-    crate::postgres_integrity::append_project_audit(&mut *tx,&project_id,"patch_lock.recovered",Some(&patch_id),"local_user",event_payload.clone(),now)
-        .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let event_id=Uuid::new_v4().to_string();
-    crate::postgres::pg_enqueue_domain_outbox(&mut tx,&event_id,"agent","patch_proposal",&patch_id,
-        "agent.patch_lock.recovered",&event_payload,&event_id,now)
-        .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"project_id":project_id,"patch_id":patch_id,"recovery":outcome,
-        "file_sha256":actual_hash,"status":"recovered","audit_recorded":true,"storage":"postgresql"})))
+    let deleted =
+        sqlx::query("DELETE FROM agent.project_patch_locks WHERE proposal_id=$1 AND project_id=$2")
+            .bind(&patch_id)
+            .bind(&project_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if deleted.rows_affected() != 1 {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Patch lock changed during recovery",
+        ));
+    }
+    let event_payload = json!({"recovery":outcome,"file_sha256":actual_hash,"path":path});
+    crate::postgres_integrity::append_project_audit(
+        &mut *tx,
+        &project_id,
+        "patch_lock.recovered",
+        Some(&patch_id),
+        "local_user",
+        event_payload.clone(),
+        now,
+    )
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let event_id = Uuid::new_v4().to_string();
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "agent",
+        "patch_proposal",
+        &patch_id,
+        "agent.patch_lock.recovered",
+        &event_payload,
+        &event_id,
+        now,
+    )
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tx.commit()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(
+        json!({"project_id":project_id,"patch_id":patch_id,"recovery":outcome,
+        "file_sha256":actual_hash,"status":"recovered","audit_recorded":true,"storage":"postgresql"}),
+    ))
 }
 pub async fn create_patch_batch_postgres_in_transaction(
     connection: &mut sqlx::PgConnection,
@@ -2669,39 +3492,65 @@ pub async fn create_patch_batch_postgres_in_transaction(
      .bind(&command.impact_analysis)
      .execute(&mut *connection).await
      .map_err(|error| format!("PostgreSQL Patch Batch insert failed: {error}"))?;
-    if inserted.rows_affected()==0 {
-        if let (Some(key),Some(expected_hash))=(command.agent_action_key.as_deref(),command.idempotency_hash.as_deref()) {
+    if inserted.rows_affected() == 0 {
+        if let (Some(key), Some(expected_hash)) = (
+            command.agent_action_key.as_deref(),
+            command.idempotency_hash.as_deref(),
+        ) {
             let existing_hash: Option<String> = sqlx::query_scalar(
                 "SELECT agent_action_hash FROM agent.project_patch_batches WHERE project_id=$1 AND agent_action_key=$2"
             ).bind(&command.project_id).bind(key).fetch_optional(&mut *connection).await
              .map_err(|error| format!("Patch Batch idempotency lookup failed: {error}"))?;
-            if existing_hash.as_deref()==Some(expected_hash) {
-                return Err("PATCH_BATCH_IDEMPOTENCY_REPLAY: matching action already committed".into());
+            if existing_hash.as_deref() == Some(expected_hash) {
+                return Err(
+                    "PATCH_BATCH_IDEMPOTENCY_REPLAY: matching action already committed".into(),
+                );
             }
         }
         return Err("PATCH_BATCH_CONFLICT: Patch Batch insert conflicted".into());
     }
-    if let Some(action_key)=command.agent_action_key.as_deref() {
-        if let Some((run_id,_))=action_key.split_once(':') {
-            let rows=sqlx::query(
+    if let Some(action_key) = command.agent_action_key.as_deref() {
+        if let Some((run_id, _)) = action_key.split_once(':') {
+            let rows = sqlx::query(
                 "SELECT p.path,p.expected_sha256,p.proposed_sha256
                  FROM agent.agent_run_patch_batches l
                  JOIN agent.project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
                  JOIN agent.project_patch_batch_items i ON i.batch_id=b.id
                  JOIN agent.project_patch_proposals p ON p.id=i.proposal_id
-                 WHERE l.run_id=$1 AND l.project_id=$2 AND b.status='rejected'"
-            ).bind(run_id).bind(&command.project_id).fetch_all(&mut *connection).await
-             .map_err(|error|format!("Rejected patch fingerprint lookup failed: {error}"))?;
-            let rejected:std::collections::BTreeSet<(String,String,String)>=rows.into_iter()
-                .map(|r|(r.get("path"),r.get("expected_sha256"),r.get("proposed_sha256"))).collect();
-            let current:Vec<(String,String,String)>=command.proposals.iter()
-                .map(|p|(p.path.clone(),p.expected_sha256.clone(),p.proposed_sha256.clone())).collect();
-            if rejected_patch_fingerprint_matches(&current,&rejected) {
+                 WHERE l.run_id=$1 AND l.project_id=$2 AND b.status='rejected'",
+            )
+            .bind(run_id)
+            .bind(&command.project_id)
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(|error| format!("Rejected patch fingerprint lookup failed: {error}"))?;
+            let rejected: std::collections::BTreeSet<(String, String, String)> = rows
+                .into_iter()
+                .map(|r| {
+                    (
+                        r.get("path"),
+                        r.get("expected_sha256"),
+                        r.get("proposed_sha256"),
+                    )
+                })
+                .collect();
+            let current: Vec<(String, String, String)> = command
+                .proposals
+                .iter()
+                .map(|p| {
+                    (
+                        p.path.clone(),
+                        p.expected_sha256.clone(),
+                        p.proposed_sha256.clone(),
+                    )
+                })
+                .collect();
+            if rejected_patch_fingerprint_matches(&current, &rejected) {
                 return Err("PATCH_BATCH_REJECTED_FINGERPRINT: identical rejected file changes cannot be proposed again".into());
             }
         }
     }
-    let mut previews=Vec::with_capacity(command.proposals.len());
+    let mut previews = Vec::with_capacity(command.proposals.len());
     for proposal in &command.proposals {
         sqlx::query(
             "INSERT INTO agent.project_patch_proposals
@@ -2720,10 +3569,14 @@ pub async fn create_patch_batch_postgres_in_transaction(
         sqlx::query(
             "INSERT INTO agent.project_patch_events
              (id,proposal_id,project_id,event_type,from_status,to_status,actor)
-             VALUES($1,$2,$3,'created',NULL,'proposed','agent')"
-        ).bind(Uuid::new_v4().to_string()).bind(&proposal.id).bind(&command.project_id)
-         .execute(&mut *connection).await
-         .map_err(|error| format!("Patch proposal event insert failed: {error}"))?;
+             VALUES($1,$2,$3,'created',NULL,'proposed','agent')",
+        )
+        .bind(Uuid::new_v4().to_string())
+        .bind(&proposal.id)
+        .bind(&command.project_id)
+        .execute(&mut *connection)
+        .await
+        .map_err(|error| format!("Patch proposal event insert failed: {error}"))?;
         previews.push(json!({
             "patch_id":proposal.id,"path":proposal.path,
             "expected_sha256":proposal.expected_sha256,
@@ -2734,38 +3587,64 @@ pub async fn create_patch_batch_postgres_in_transaction(
     // Persist the Agent Run link in the same transaction as the Batch and
     // proposal rows. The action key is emitted by Agent execution as
     // "{run_id}:{action_round}:{action_index}".
-    if let Some(action_key)=command.agent_action_key.as_deref() {
-        let parts:Vec<&str>=action_key.split(':').collect();
-        if parts.len()==3 {
-            if let (Ok(action_round),Ok(action_index))=(parts[1].parse::<i32>(),parts[2].parse::<i32>()) {
-                if (1..=2).contains(&action_round) && action_index>=0 {
+    if let Some(action_key) = command.agent_action_key.as_deref() {
+        let parts: Vec<&str> = action_key.split(':').collect();
+        if parts.len() == 3 {
+            if let (Ok(action_round), Ok(action_index)) =
+                (parts[1].parse::<i32>(), parts[2].parse::<i32>())
+            {
+                if (1..=2).contains(&action_round) && action_index >= 0 {
                     sqlx::query(
                         "INSERT INTO agent.agent_run_patch_batches
                          (run_id,project_id,batch_id,action_round,action_index,created_at_unix)
-                         VALUES($1,$2,$3,$4,$5,$6)"
-                    ).bind(parts[0]).bind(&command.project_id).bind(&command.batch_id)
-                     .bind(action_round).bind(action_index).bind(chrono::Utc::now().timestamp())
-                     .execute(&mut *connection).await
-                     .map_err(|error|format!("Agent Run Patch Batch link insert failed: {error}"))?;
+                         VALUES($1,$2,$3,$4,$5,$6)",
+                    )
+                    .bind(parts[0])
+                    .bind(&command.project_id)
+                    .bind(&command.batch_id)
+                    .bind(action_round)
+                    .bind(action_index)
+                    .bind(chrono::Utc::now().timestamp())
+                    .execute(&mut *connection)
+                    .await
+                    .map_err(|error| {
+                        format!("Agent Run Patch Batch link insert failed: {error}")
+                    })?;
                 }
             }
         }
     }
-    let event_payload=json!({
+    let event_payload = json!({
         "batch_id":command.batch_id,"project_id":command.project_id,"task_id":command.task_id,
         "title":command.title,"file_count":previews.len(),"total_bytes":command.total_bytes,
         "agent_action_key":command.agent_action_key
     });
-    let now=chrono::Utc::now().timestamp();
+    let now = chrono::Utc::now().timestamp();
     crate::postgres_integrity::append_project_audit(
-        connection,&command.project_id,"patch_batch.proposed",Some(&command.batch_id),"local_user",
-        event_payload.clone(),now
-    ).await.map_err(|error|format!("Patch Batch audit append failed: {error}"))?;
-    let event_id=Uuid::new_v4().to_string();
+        connection,
+        &command.project_id,
+        "patch_batch.proposed",
+        Some(&command.batch_id),
+        "local_user",
+        event_payload.clone(),
+        now,
+    )
+    .await
+    .map_err(|error| format!("Patch Batch audit append failed: {error}"))?;
+    let event_id = Uuid::new_v4().to_string();
     crate::postgres::pg_enqueue_domain_outbox(
-        connection,&event_id,"agent","patch_batch",&command.batch_id,
-        "agent.patch_batch.proposed",&event_payload,&event_id,now
-    ).await.map_err(|error|format!("Patch Batch Outbox enqueue failed: {error}"))?;
+        connection,
+        &event_id,
+        "agent",
+        "patch_batch",
+        &command.batch_id,
+        "agent.patch_batch.proposed",
+        &event_payload,
+        &event_id,
+        now,
+    )
+    .await
+    .map_err(|error| format!("Patch Batch Outbox enqueue failed: {error}"))?;
     Ok(json!({
         "batch_id":command.batch_id,"project_id":command.project_id,"task_id":command.task_id,
         "title":command.title,"status":"proposed","file_count":previews.len(),
@@ -3013,29 +3892,56 @@ pub async fn create_patch_batch(
         }
     }
 
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Patch Batch repository is unavailable"))?;
-    let root:Option<String>=sqlx::query_scalar("SELECT root_path FROM agent.projects WHERE id=$1")
-        .bind(&project_id).fetch_optional(&pools.agent).await
-        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
-        .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Project not found"))?;
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Patch Batch repository is unavailable",
+        )
+    })?;
+    let root: Option<String> =
+        sqlx::query_scalar("SELECT root_path FROM agent.projects WHERE id=$1")
+            .bind(&project_id)
+            .fetch_optional(&pools.agent)
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
 
     let root =
         root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
 
-    if let Some(task_id)=payload.task_id.as_deref(){
-        let exists:bool=sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM agent.project_tasks WHERE id=$1 AND project_id=$2)"
-        ).bind(task_id).bind(&project_id).fetch_one(&pools.agent).await
-         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if !exists{return Err(api_error(StatusCode::BAD_REQUEST,"task_id must reference a task in this project"));}
+    if let Some(task_id) = payload.task_id.as_deref() {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent.project_tasks WHERE id=$1 AND project_id=$2)",
+        )
+        .bind(task_id)
+        .bind(&project_id)
+        .fetch_one(&pools.agent)
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        if !exists {
+            return Err(api_error(
+                StatusCode::BAD_REQUEST,
+                "task_id must reference a task in this project",
+            ));
+        }
     }
-    let changed_paths=payload.files.iter().map(|item|item.path.clone()).collect::<Vec<_>>();
-    let impact_analysis=crate::workspace_intelligence::analyze_patch_batch_impact_postgres(
-        &pools.agent,&project_id,&changed_paths
-    ).await.unwrap_or_else(|error|json!({
-        "status":"unavailable","reason":format!("PostgreSQL impact analysis failed: {error}"),
-        "requires_manual_review":true,"changed_paths":changed_paths
-    }));
+    let changed_paths = payload
+        .files
+        .iter()
+        .map(|item| item.path.clone())
+        .collect::<Vec<_>>();
+    let impact_analysis = crate::workspace_intelligence::analyze_patch_batch_impact_postgres(
+        &pools.agent,
+        &project_id,
+        &changed_paths,
+    )
+    .await
+    .unwrap_or_else(|error| {
+        json!({
+            "status":"unavailable","reason":format!("PostgreSQL impact analysis failed: {error}"),
+            "requires_manual_review":true,"changed_paths":changed_paths
+        })
+    });
 
     let mut total_bytes = 0usize;
     let batch_id = Uuid::new_v4().to_string();
@@ -3109,32 +4015,51 @@ pub async fn create_patch_batch(
         impact_analysis,
         proposals,
     };
-    let mut tx=pools.agent.begin().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let value=create_patch_batch_postgres_in_transaction(&mut *tx,&command).await
-        .map_err(|error|{
-            if error.contains("PATCH_BATCH_CONFLICT:")||error.contains("PATCH_BATCH_REJECTED_FINGERPRINT:"){
-                api_error(StatusCode::CONFLICT,error)
-            }else{api_error(StatusCode::INTERNAL_SERVER_ERROR,error)}
+    let mut tx = pools
+        .agent
+        .begin()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let value = create_patch_batch_postgres_in_transaction(&mut *tx, &command)
+        .await
+        .map_err(|error| {
+            if error.contains("PATCH_BATCH_CONFLICT:")
+                || error.contains("PATCH_BATCH_REJECTED_FINGERPRINT:")
+            {
+                api_error(StatusCode::CONFLICT, error)
+            } else {
+                api_error(StatusCode::INTERNAL_SERVER_ERROR, error)
+            }
         })?;
-    tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(value))
 }
 
 pub async fn list_patch_batches(
-    State(state):State<Arc<AppState>>,
-    Path(project_id):Path<String>,
-)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Patch Batch repository is unavailable"))?;
-    let rows=sqlx::query(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Patch Batch repository is unavailable",
+        )
+    })?;
+    let rows = sqlx::query(
         "SELECT b.id,b.task_id,b.title,b.status,b.file_count::BIGINT AS file_count,b.total_bytes,
                 b.created_at::text AS created_at,b.updated_at::text AS updated_at,
                 b.impact_analysis_json,r.status AS rollback_status
          FROM agent.project_patch_batches b
          LEFT JOIN agent.project_patch_batch_rollbacks r ON r.batch_id=b.id
-         WHERE b.project_id=$1 ORDER BY b.created_at DESC,b.id DESC LIMIT 100"
-    ).bind(&project_id).fetch_all(&pools.agent).await
-     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+         WHERE b.project_id=$1 ORDER BY b.created_at DESC,b.id DESC LIMIT 100",
+    )
+    .bind(&project_id)
+    .fetch_all(&pools.agent)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let batches:Vec<Value>=rows.into_iter().map(|row|json!({
         "batch_id":row.get::<String,_>("id"),"task_id":row.get::<Option<String>,_>("task_id"),
         "title":row.get::<String,_>("title"),"status":row.get::<String,_>("status"),
@@ -3143,31 +4068,45 @@ pub async fn list_patch_batches(
         "rollback_status":row.get::<Option<String>,_>("rollback_status"),
         "impact_analysis":row.try_get::<Value,_>("impact_analysis_json").unwrap_or_else(|_|json!({}))
     })).collect();
-    Ok(Json(json!({"project_id":project_id,"batches":batches,"count":batches.len(),"storage":"postgresql"})))
+    Ok(Json(
+        json!({"project_id":project_id,"batches":batches,"count":batches.len(),"storage":"postgresql"}),
+    ))
 }
 pub async fn get_patch_batch(
-    State(state):State<Arc<AppState>>,
-    Path((project_id,batch_id)):Path<(String,String)>,
-)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Patch Batch repository is unavailable"))?;
-    let row=sqlx::query(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, batch_id)): Path<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Patch Batch repository is unavailable",
+        )
+    })?;
+    let row = sqlx::query(
         "SELECT b.id,b.task_id,b.title,b.status,b.file_count,b.total_bytes,
                 b.created_at::text AS created_at,b.updated_at::text AS updated_at,
                 b.impact_analysis_json,r.status AS rollback_status
          FROM agent.project_patch_batches b
          LEFT JOIN agent.project_patch_batch_rollbacks r ON r.batch_id=b.id
-         WHERE b.id=$1 AND b.project_id=$2"
-    ).bind(&batch_id).bind(&project_id).fetch_optional(&pools.agent).await
-     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-     .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Patch batch not found"))?;
-    let rows=sqlx::query(
+         WHERE b.id=$1 AND b.project_id=$2",
+    )
+    .bind(&batch_id)
+    .bind(&project_id)
+    .fetch_optional(&pools.agent)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch batch not found"))?;
+    let rows = sqlx::query(
         "SELECT p.id,p.path,p.expected_sha256,p.proposed_sha256,p.status,p.unified_diff,i.ordinal
          FROM agent.project_patch_batch_items i
          JOIN agent.project_patch_proposals p ON p.id=i.proposal_id
-         WHERE i.batch_id=$1 ORDER BY i.ordinal"
-    ).bind(&batch_id).fetch_all(&pools.agent).await
-     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+         WHERE i.batch_id=$1 ORDER BY i.ordinal",
+    )
+    .bind(&batch_id)
+    .fetch_all(&pools.agent)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let files:Vec<Value>=rows.into_iter().map(|item|json!({
         "patch_id":item.get::<String,_>("id"),"path":item.get::<String,_>("path"),
         "expected_sha256":item.get::<String,_>("expected_sha256"),
@@ -3189,15 +4128,24 @@ pub async fn rollback_patch_batch(
     Path((project_id, batch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Patch Batch repository is unavailable"))?;
-    let batch=sqlx::query(
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Patch Batch repository is unavailable",
+        )
+    })?;
+    let batch = sqlx::query(
         "SELECT b.status,p.root_path,r.status AS rollback_status
          FROM agent.project_patch_batches b JOIN agent.projects p ON p.id=b.project_id
          LEFT JOIN agent.project_patch_batch_rollbacks r ON r.batch_id=b.id
-         WHERE b.id=$1 AND b.project_id=$2"
-    ).bind(&batch_id).bind(&project_id).fetch_optional(&pools.agent).await
-     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-     .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Patch batch not found"))?;
+         WHERE b.id=$1 AND b.project_id=$2",
+    )
+    .bind(&batch_id)
+    .bind(&project_id)
+    .fetch_optional(&pools.agent)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch batch not found"))?;
 
     let status: String = batch.get("status");
     let rollback_status: Option<String> = batch.get("rollback_status");
@@ -3217,14 +4165,17 @@ pub async fn rollback_patch_batch(
     let root: Option<String> = batch.get("root_path");
     let root =
         root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
-    let rows=sqlx::query(
+    let rows = sqlx::query(
         "SELECT p.id,p.path,p.expected_sha256,p.proposed_sha256,p.applied_sha256,
                 p.original_content,p.proposed_content,p.status
          FROM agent.project_patch_batch_items i
          JOIN agent.project_patch_proposals p ON p.id=i.proposal_id
-         WHERE i.batch_id=$1 ORDER BY i.ordinal"
-    ).bind(&batch_id).fetch_all(&pools.agent).await
-     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+         WHERE i.batch_id=$1 ORDER BY i.ordinal",
+    )
+    .bind(&batch_id)
+    .fetch_all(&pools.agent)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     if rows.is_empty() || rows.len() > 20 {
         return Err(api_error(
@@ -3456,25 +4407,44 @@ pub async fn rollback_patch_batch(
     }
 
     {
-        let mut tx=pools.agent.begin().await
-            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let mut failure:Option<String>=None;
+        let mut tx = pools
+            .agent
+            .begin()
+            .await
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let mut failure: Option<String> = None;
         for item in &files {
-            let updated=sqlx::query(
+            let updated = sqlx::query(
                 "UPDATE agent.project_patch_proposals SET status='rolled_back',updated_at=now()
-                 WHERE id=$1 AND project_id=$2 AND status='applied' AND applied_sha256=$3"
-            ).bind(&item.id).bind(&project_id).bind(&item.applied_hash)
-             .execute(&mut *tx).await;
+                 WHERE id=$1 AND project_id=$2 AND status='applied' AND applied_sha256=$3",
+            )
+            .bind(&item.id)
+            .bind(&project_id)
+            .bind(&item.applied_hash)
+            .execute(&mut *tx)
+            .await;
             match updated {
-                Ok(done) if done.rows_affected()==1=>{},
-                Ok(_)=>{failure=Some(format!("PATCH_BATCH_CONFLICT: proposal state changed: {}",item.path));break;}
-                Err(e)=>{failure=Some(e.to_string());break;}
+                Ok(done) if done.rows_affected() == 1 => {}
+                Ok(_) => {
+                    failure = Some(format!(
+                        "PATCH_BATCH_CONFLICT: proposal state changed: {}",
+                        item.path
+                    ));
+                    break;
+                }
+                Err(e) => {
+                    failure = Some(e.to_string());
+                    break;
+                }
             }
         }
         if failure.is_none() {
-            let manifest=json!(files.iter().map(|item|json!({
-                "path":item.path,"restored_sha256":item.original_hash
-            })).collect::<Vec<_>>());
+            let manifest = json!(files
+                .iter()
+                .map(|item| json!({
+                    "path":item.path,"restored_sha256":item.original_hash
+                }))
+                .collect::<Vec<_>>());
             if let Err(e)=sqlx::query(
                 "INSERT INTO agent.project_patch_batch_rollbacks(batch_id,project_id,status,files_json)
                  VALUES($1,$2,'rolled_back',$3)"
@@ -3482,40 +4452,76 @@ pub async fn rollback_patch_batch(
              .execute(&mut *tx).await { failure=Some(e.to_string()); }
         }
         if failure.is_none() {
-            let paths:Vec<&str>=files.iter().map(|item|item.path.as_str()).collect();
-            let payload=json!({"batch_id":batch_id,"file_count":files.len(),"paths":paths,"status":"rolled_back"});
-            if let Err(e)=crate::postgres_integrity::append_project_audit(
-                &mut *tx,&project_id,"patch_batch.rolled_back",Some(&batch_id),"local_user",
-                payload.clone(),chrono::Utc::now().timestamp()
-            ).await { failure=Some(e.to_string()); }
-            if failure.is_none(){
-                let event_id=Uuid::new_v4().to_string();
-                if let Err(e)=crate::postgres::pg_enqueue_domain_outbox(
-                    &mut tx,&event_id,"agent","patch_batch",&batch_id,
-                    "agent.patch_batch.rolled_back",&payload,&event_id,chrono::Utc::now().timestamp()
-                ).await {failure=Some(e);}
+            let paths: Vec<&str> = files.iter().map(|item| item.path.as_str()).collect();
+            let payload = json!({"batch_id":batch_id,"file_count":files.len(),"paths":paths,"status":"rolled_back"});
+            if let Err(e) = crate::postgres_integrity::append_project_audit(
+                &mut *tx,
+                &project_id,
+                "patch_batch.rolled_back",
+                Some(&batch_id),
+                "local_user",
+                payload.clone(),
+                chrono::Utc::now().timestamp(),
+            )
+            .await
+            {
+                failure = Some(e.to_string());
             }
-        }
-        if let Some(error)=failure {
-            let _=tx.rollback().await;
-            let mut compensation_errors=Vec::new();
-            for item in restored.iter().rev().map(|i|&files[*i]) {
-                match tokio::fs::read(&item.file).await {
-                    Ok(current) if patch_engine::sha256_hex(&current)==item.original_hash => {
-                        if let Err(e)=atomic_replace(&item.file,item.proposed.as_bytes()).await {
-                            compensation_errors.push(format!("{}: {e}",item.path));
-                        }
-                    }
-                    Ok(current) if patch_engine::sha256_hex(&current)==item.applied_hash=>{},
-                    _=>compensation_errors.push(format!("{}: content changed; compensation refused",item.path))
+            if failure.is_none() {
+                let event_id = Uuid::new_v4().to_string();
+                if let Err(e) = crate::postgres::pg_enqueue_domain_outbox(
+                    &mut tx,
+                    &event_id,
+                    "agent",
+                    "patch_batch",
+                    &batch_id,
+                    "agent.patch_batch.rolled_back",
+                    &payload,
+                    &event_id,
+                    chrono::Utc::now().timestamp(),
+                )
+                .await
+                {
+                    failure = Some(e);
                 }
             }
-            for held in &locked { release_patch_lock(&state,held).await; }
-            let suffix=if compensation_errors.is_empty(){String::new()}else{format!("; compensation issues: {}",compensation_errors.join(", "))};
-            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Rollback state commit failed: {error}{suffix}")));
         }
-        tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        for held in &locked { release_patch_lock(&state,held).await; }
+        if let Some(error) = failure {
+            let _ = tx.rollback().await;
+            let mut compensation_errors = Vec::new();
+            for item in restored.iter().rev().map(|i| &files[*i]) {
+                match tokio::fs::read(&item.file).await {
+                    Ok(current) if patch_engine::sha256_hex(&current) == item.original_hash => {
+                        if let Err(e) = atomic_replace(&item.file, item.proposed.as_bytes()).await {
+                            compensation_errors.push(format!("{}: {e}", item.path));
+                        }
+                    }
+                    Ok(current) if patch_engine::sha256_hex(&current) == item.applied_hash => {}
+                    _ => compensation_errors.push(format!(
+                        "{}: content changed; compensation refused",
+                        item.path
+                    )),
+                }
+            }
+            for held in &locked {
+                release_patch_lock(&state, held).await;
+            }
+            let suffix = if compensation_errors.is_empty() {
+                String::new()
+            } else {
+                format!("; compensation issues: {}", compensation_errors.join(", "))
+            };
+            return Err(api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("Rollback state commit failed: {error}{suffix}"),
+            ));
+        }
+        tx.commit()
+            .await
+            .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        for held in &locked {
+            release_patch_lock(&state, held).await;
+        }
         return Ok(Json(json!({
             "batch_id":batch_id,"status":"rolled_back","file_count":files.len(),
             "audit_recorded":true,"idempotent_replay":false
@@ -3523,57 +4529,116 @@ pub async fn rollback_patch_batch(
     }
 }
 pub async fn approve_patch_batch(
-    State(state):State<Arc<AppState>>,
-    Path((project_id,batch_id)):Path<(String,String)>,
-)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Patch Batch repository is unavailable"))?;
-    let mut tx=pools.agent.begin().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let row=sqlx::query(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, batch_id)): Path<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Patch Batch repository is unavailable",
+        )
+    })?;
+    let mut tx = pools
+        .agent
+        .begin()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let row = sqlx::query(
         "SELECT status,file_count FROM agent.project_patch_batches
-         WHERE id=$1 AND project_id=$2 FOR UPDATE"
-    ).bind(&batch_id).bind(&project_id).fetch_optional(&mut *tx).await
-     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-     .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Patch batch not found"))?;
-    let status:String=row.get("status");
-    let expected:i32=row.get("file_count");
-    if status!="proposed"{return Err(api_error(StatusCode::CONFLICT,"Only proposed batches can be approved"));}
-    let changed=sqlx::query(
+         WHERE id=$1 AND project_id=$2 FOR UPDATE",
+    )
+    .bind(&batch_id)
+    .bind(&project_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch batch not found"))?;
+    let status: String = row.get("status");
+    let expected: i32 = row.get("file_count");
+    if status != "proposed" {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Only proposed batches can be approved",
+        ));
+    }
+    let changed = sqlx::query(
         "UPDATE agent.project_patch_proposals SET status='approved',updated_at=now()
          WHERE id IN (SELECT proposal_id FROM agent.project_patch_batch_items WHERE batch_id=$1)
-           AND project_id=$2 AND status='proposed'"
-    ).bind(&batch_id).bind(&project_id).execute(&mut *tx).await
-     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if changed.rows_affected()!=expected as u64{
-        return Err(api_error(StatusCode::CONFLICT,"Batch contains a missing or non-proposed file patch"));
+           AND project_id=$2 AND status='proposed'",
+    )
+    .bind(&batch_id)
+    .bind(&project_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if changed.rows_affected() != expected as u64 {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Batch contains a missing or non-proposed file patch",
+        ));
     }
-    let updated=sqlx::query(
+    let updated = sqlx::query(
         "UPDATE agent.project_patch_batches SET status='approved',updated_at=now()
-         WHERE id=$1 AND project_id=$2 AND status='proposed'"
-    ).bind(&batch_id).bind(&project_id).execute(&mut *tx).await
-     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if updated.rows_affected()!=1{return Err(api_error(StatusCode::CONFLICT,"Patch batch changed before approval"));}
+         WHERE id=$1 AND project_id=$2 AND status='proposed'",
+    )
+    .bind(&batch_id)
+    .bind(&project_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if updated.rows_affected() != 1 {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Patch batch changed before approval",
+        ));
+    }
     sqlx::query(
         "INSERT INTO agent.project_patch_events
          (id,proposal_id,project_id,event_type,from_status,to_status,actor)
          SELECT gen_random_uuid()::text,p.id,$2,'approved','proposed','approved','local_user'
          FROM agent.project_patch_batch_items i
          JOIN agent.project_patch_proposals p ON p.id=i.proposal_id
-         WHERE i.batch_id=$1"
-    ).bind(&batch_id).bind(&project_id).execute(&mut *tx).await
-     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let payload=json!({"batch_id":batch_id,"project_id":project_id,"file_count":expected,"status":"approved"});
+         WHERE i.batch_id=$1",
+    )
+    .bind(&batch_id)
+    .bind(&project_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let payload = json!({"batch_id":batch_id,"project_id":project_id,"file_count":expected,"status":"approved"});
     crate::postgres_integrity::append_project_audit(
-        &mut *tx,&project_id,"patch_batch.approved",Some(&batch_id),"local_user",
-        payload.clone(),chrono::Utc::now().timestamp()
-    ).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let event_id=Uuid::new_v4().to_string();
-    crate::postgres::pg_enqueue_domain_outbox(&mut tx,&event_id,"agent","patch_batch",&batch_id,
-        "agent.patch_batch.approved",&payload,&event_id,chrono::Utc::now().timestamp())
-        .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"batch_id":batch_id,"status":"approved","file_count":expected,
-        "audit_recorded":true,"approval_required":false,"awaiting_apply":true,"storage":"postgresql"})))
+        &mut *tx,
+        &project_id,
+        "patch_batch.approved",
+        Some(&batch_id),
+        "local_user",
+        payload.clone(),
+        chrono::Utc::now().timestamp(),
+    )
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let event_id = Uuid::new_v4().to_string();
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "agent",
+        "patch_batch",
+        &batch_id,
+        "agent.patch_batch.approved",
+        &payload,
+        &event_id,
+        chrono::Utc::now().timestamp(),
+    )
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tx.commit()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(
+        json!({"batch_id":batch_id,"status":"approved","file_count":expected,
+        "audit_recorded":true,"approval_required":false,"awaiting_apply":true,"storage":"postgresql"}),
+    ))
 }
 
 /// Applies every approved file in a batch as one supervised operation.
@@ -3585,13 +4650,22 @@ pub async fn apply_patch_batch(
     Path((project_id, batch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Patch Batch repository is unavailable"))?;
-    let batch=sqlx::query(
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Patch Batch repository is unavailable",
+        )
+    })?;
+    let batch = sqlx::query(
         "SELECT b.status,p.root_path FROM agent.project_patch_batches b
-         JOIN agent.projects p ON p.id=b.project_id WHERE b.id=$1 AND b.project_id=$2"
-    ).bind(&batch_id).bind(&project_id).fetch_optional(&pools.agent).await
-     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-     .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Patch batch not found"))?;
+         JOIN agent.projects p ON p.id=b.project_id WHERE b.id=$1 AND b.project_id=$2",
+    )
+    .bind(&batch_id)
+    .bind(&project_id)
+    .fetch_optional(&pools.agent)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Patch batch not found"))?;
 
     let status: String = batch.get("status");
     if status != "approved" {
@@ -3803,9 +4877,12 @@ pub async fn apply_patch_batch(
     }
 
     {
-        let mut tx=pools.agent.begin().await
-            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        let mut commit_error=None;
+        let mut tx = pools
+            .agent
+            .begin()
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let mut commit_error = None;
         for patch in &prepared {
             let result=sqlx::query(
                 "UPDATE agent.project_patch_proposals SET status='applied',applied_sha256=$1,updated_at=now()
@@ -3813,56 +4890,107 @@ pub async fn apply_patch_batch(
             ).bind(&patch.proposed_hash).bind(&patch.id).bind(&project_id).bind(&patch.expected)
              .execute(&mut *tx).await;
             match result {
-                Ok(done) if done.rows_affected()==1 => {},
-                Ok(_) => {commit_error=Some(format!("PATCH_BATCH_CONFLICT: patch state changed: {}",patch.path));break;}
-                Err(error)=>{commit_error=Some(format!("Patch state update failed: {error}"));break;}
-            }
-        }
-        if commit_error.is_none() {
-            let updated=sqlx::query(
-                "UPDATE agent.project_patch_batches SET status='applied',updated_at=now()
-                 WHERE id=$1 AND project_id=$2 AND status='approved'"
-            ).bind(&batch_id).bind(&project_id).execute(&mut *tx).await;
-            match updated {
-                Ok(done) if done.rows_affected()==1 => {},
-                Ok(_)=>commit_error=Some("PATCH_BATCH_CONFLICT: batch state changed during apply".into()),
-                Err(error)=>commit_error=Some(error.to_string())
-            }
-        }
-        if commit_error.is_none() {
-            let paths:Vec<&str>=prepared.iter().map(|p|p.path.as_str()).collect();
-            let payload=json!({"batch_id":batch_id,"file_count":prepared.len(),"paths":paths,"status":"applied"});
-            if let Err(error)=crate::postgres_integrity::append_project_audit(
-                &mut *tx,&project_id,"patch_batch.applied",Some(&batch_id),"local_user",
-                payload.clone(),chrono::Utc::now().timestamp()
-            ).await { commit_error=Some(error.to_string()); }
-            if commit_error.is_none(){
-                let event_id=Uuid::new_v4().to_string();
-                if let Err(error)=crate::postgres::pg_enqueue_domain_outbox(
-                    &mut tx,&event_id,"agent","patch_batch",&batch_id,
-                    "agent.patch_batch.applied",&payload,&event_id,chrono::Utc::now().timestamp()
-                ).await {commit_error=Some(error);}
-            }
-        }
-        if let Some(error)=commit_error {
-            let _=tx.rollback().await;
-            let mut rollback_errors=Vec::new();
-            for patch in prepared.iter().rev() {
-                match tokio::fs::read(&patch.file).await {
-                    Ok(current) if patch_engine::sha256_hex(&current)==patch.proposed_hash => {
-                        if let Err(e)=atomic_replace(&patch.file,patch.original.as_bytes()).await {
-                            rollback_errors.push(format!("{}: {e}",patch.path));
-                        }
-                    }
-                    _=>rollback_errors.push(format!("{}: content changed; restore refused",patch.path))
+                Ok(done) if done.rows_affected() == 1 => {}
+                Ok(_) => {
+                    commit_error = Some(format!(
+                        "PATCH_BATCH_CONFLICT: patch state changed: {}",
+                        patch.path
+                    ));
+                    break;
+                }
+                Err(error) => {
+                    commit_error = Some(format!("Patch state update failed: {error}"));
+                    break;
                 }
             }
-            for held in &locked { release_patch_lock(&state,held).await; }
-            let suffix=if rollback_errors.is_empty(){String::new()}else{format!("; compensation issues: {}",rollback_errors.join(", "))};
-            return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("{error}{suffix}")));
         }
-        tx.commit().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        for held in &locked { release_patch_lock(&state,held).await; }
+        if commit_error.is_none() {
+            let updated = sqlx::query(
+                "UPDATE agent.project_patch_batches SET status='applied',updated_at=now()
+                 WHERE id=$1 AND project_id=$2 AND status='approved'",
+            )
+            .bind(&batch_id)
+            .bind(&project_id)
+            .execute(&mut *tx)
+            .await;
+            match updated {
+                Ok(done) if done.rows_affected() == 1 => {}
+                Ok(_) => {
+                    commit_error =
+                        Some("PATCH_BATCH_CONFLICT: batch state changed during apply".into())
+                }
+                Err(error) => commit_error = Some(error.to_string()),
+            }
+        }
+        if commit_error.is_none() {
+            let paths: Vec<&str> = prepared.iter().map(|p| p.path.as_str()).collect();
+            let payload = json!({"batch_id":batch_id,"file_count":prepared.len(),"paths":paths,"status":"applied"});
+            if let Err(error) = crate::postgres_integrity::append_project_audit(
+                &mut *tx,
+                &project_id,
+                "patch_batch.applied",
+                Some(&batch_id),
+                "local_user",
+                payload.clone(),
+                chrono::Utc::now().timestamp(),
+            )
+            .await
+            {
+                commit_error = Some(error.to_string());
+            }
+            if commit_error.is_none() {
+                let event_id = Uuid::new_v4().to_string();
+                if let Err(error) = crate::postgres::pg_enqueue_domain_outbox(
+                    &mut tx,
+                    &event_id,
+                    "agent",
+                    "patch_batch",
+                    &batch_id,
+                    "agent.patch_batch.applied",
+                    &payload,
+                    &event_id,
+                    chrono::Utc::now().timestamp(),
+                )
+                .await
+                {
+                    commit_error = Some(error);
+                }
+            }
+        }
+        if let Some(error) = commit_error {
+            let _ = tx.rollback().await;
+            let mut rollback_errors = Vec::new();
+            for patch in prepared.iter().rev() {
+                match tokio::fs::read(&patch.file).await {
+                    Ok(current) if patch_engine::sha256_hex(&current) == patch.proposed_hash => {
+                        if let Err(e) = atomic_replace(&patch.file, patch.original.as_bytes()).await
+                        {
+                            rollback_errors.push(format!("{}: {e}", patch.path));
+                        }
+                    }
+                    _ => rollback_errors
+                        .push(format!("{}: content changed; restore refused", patch.path)),
+                }
+            }
+            for held in &locked {
+                release_patch_lock(&state, held).await;
+            }
+            let suffix = if rollback_errors.is_empty() {
+                String::new()
+            } else {
+                format!("; compensation issues: {}", rollback_errors.join(", "))
+            };
+            return Err(api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("{error}{suffix}"),
+            ));
+        }
+        tx.commit()
+            .await
+            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        for held in &locked {
+            release_patch_lock(&state, held).await;
+        }
         return Ok(Json(json!({
             "batch_id":batch_id,"status":"applied","file_count":prepared.len(),
             "audit_recorded":true,
@@ -3870,7 +4998,6 @@ pub async fn apply_patch_batch(
             "note":"All file hashes were checked before writes; failed persistence triggers hash-guarded compensation."
         })));
     }
-
 }
 #[cfg(test)]
 mod scheduler_diagnostics_tests {

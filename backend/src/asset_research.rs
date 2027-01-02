@@ -227,9 +227,9 @@ pub async fn initialize(pool: &sqlx::SqlitePool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-pub async fn recover_interrupted_jobs_postgres(pool:&PgPool)->Result<(),sqlx::Error>{
-    let timestamp=now();
-    let mut tx=pool.begin().await?;
+pub async fn recover_interrupted_jobs_postgres(pool: &PgPool) -> Result<(), sqlx::Error> {
+    let timestamp = now();
+    let mut tx = pool.begin().await?;
     sqlx::query("DELETE FROM agent.asset_design_briefs WHERE research_job_id IN (SELECT id FROM agent.asset_research_jobs WHERE status IN ('queued','running','cancel_requested'))")
         .execute(&mut *tx).await?;
     sqlx::query("DELETE FROM agent.asset_research_claim_relations WHERE research_job_id IN (SELECT id FROM agent.asset_research_jobs WHERE status IN ('queued','running','cancel_requested'))")
@@ -344,21 +344,29 @@ async fn authorize_project(
     let pool = &state
         .postgres
         .as_ref()
-        .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset Project repository is unavailable"))?
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Asset Project repository is unavailable",
+            )
+        })?
         .agent;
-    let target_project_id: Option<String> = sqlx::query_scalar(
-        "SELECT target_project_id FROM agent.asset_projects WHERE id=$1",
-    )
-    .bind(asset_project_id)
-    .fetch_optional(pool)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Asset Project was not found"))?;
+    let target_project_id: Option<String> =
+        sqlx::query_scalar("SELECT target_project_id FROM agent.asset_projects WHERE id=$1")
+            .bind(asset_project_id)
+            .fetch_optional(pool)
+            .await
+            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
+            .ok_or_else(|| err(StatusCode::NOT_FOUND, "Asset Project was not found"))?;
     if let Some(project_id) = target_project_id {
         crate::agent_control::require_permission(
             state,
             &project_id,
-            if write { "workspace.write" } else { "workspace.read" },
+            if write {
+                "workspace.write"
+            } else {
+                "workspace.read"
+            },
             "project",
         )
         .await?;
@@ -383,10 +391,18 @@ pub async fn create_job(
     let pool = state
         .postgres
         .as_ref()
-        .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset Research repository is unavailable"))?
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Asset Research repository is unavailable",
+            )
+        })?
         .agent
         .clone();
-    let mut tx = pool.begin().await.map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
         .bind(&asset_project_id)
         .execute(&mut *tx)
@@ -447,8 +463,11 @@ pub async fn create_job(
     let worker_id = id.clone();
     let worker_query = query.to_owned();
     tokio::spawn(async move {
-        if let Err(error) = run_research_job_postgres(&worker_pool, &worker_id, &worker_query).await {
-            if let Err(write_error) = finish_failed_job_postgres(&worker_pool, &worker_id, &error).await {
+        if let Err(error) = run_research_job_postgres(&worker_pool, &worker_id, &worker_query).await
+        {
+            if let Err(write_error) =
+                finish_failed_job_postgres(&worker_pool, &worker_id, &error).await
+            {
                 eprintln!("PostgreSQL Research Job failure state could not be persisted for {worker_id}: {write_error}");
             }
         }
@@ -470,7 +489,12 @@ pub async fn list_jobs(
     let pool = &state
         .postgres
         .as_ref()
-        .ok_or_else(|| err(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Asset Research repository is unavailable"))?
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Asset Research repository is unavailable",
+            )
+        })?
         .agent;
     let rows = sqlx::query(
         "SELECT j.id,j.query,j.status,j.error,j.parent_job_id,j.created_at_unix,j.updated_at_unix,
@@ -487,31 +511,42 @@ pub async fn list_jobs(
     .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let items: Vec<Value> = rows
         .into_iter()
-        .map(|row| json!({
-            "id": row.get::<String,_>("id"),
-            "query": row.get::<String,_>("query"),
-            "status": row.get::<String,_>("status"),
-            "error": row.get::<Option<String>,_>("error"),
-            "parent_job_id": row.get::<Option<String>,_>("parent_job_id"),
-            "created_at_unix": row.get::<i64,_>("created_at_unix"),
-            "updated_at_unix": row.get::<i64,_>("updated_at_unix"),
-            "source_count": row.get::<i64,_>("source_count"),
-            "brief_id": row.get::<Option<String>,_>("brief_id"),
-            "brief_status": row.get::<Option<String>,_>("brief_status")
-        }))
+        .map(|row| {
+            json!({
+                "id": row.get::<String,_>("id"),
+                "query": row.get::<String,_>("query"),
+                "status": row.get::<String,_>("status"),
+                "error": row.get::<Option<String>,_>("error"),
+                "parent_job_id": row.get::<Option<String>,_>("parent_job_id"),
+                "created_at_unix": row.get::<i64,_>("created_at_unix"),
+                "updated_at_unix": row.get::<i64,_>("updated_at_unix"),
+                "source_count": row.get::<i64,_>("source_count"),
+                "brief_id": row.get::<Option<String>,_>("brief_id"),
+                "brief_status": row.get::<Option<String>,_>("brief_status")
+            })
+        })
         .collect();
     Ok(Json(json!({"items": items, "storage": "postgresql"})))
 }
 
 pub async fn get_job(
     State(state): State<Arc<AppState>>,
-    Path((asset_project_id,research_job_id)): Path<(String,String)>,
+    Path((asset_project_id, research_job_id)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> ApiResult {
-    authorize_project(&state,&headers,&asset_project_id,false).await?;
+    authorize_project(&state, &headers, &asset_project_id, false).await?;
 
-    let (job,sources,relations,claims,reviews,brief)={
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
+    let (job, sources, relations, claims, reviews, brief) = {
+        let pool = &state
+            .postgres
+            .as_ref()
+            .ok_or_else(|| {
+                err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "PostgreSQL Asset Research repository is unavailable",
+                )
+            })?
+            .agent;
         let job=sqlx::query("SELECT id,query,status,error,created_at_unix,started_at_unix,completed_at_unix,updated_at_unix FROM agent.asset_research_jobs WHERE id=$1 AND asset_project_id=$2")
             .bind(&research_job_id).bind(&asset_project_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
             .ok_or_else(||err(StatusCode::NOT_FOUND,"Research Job was not found"))?;
@@ -525,15 +560,17 @@ pub async fn get_job(
             .bind(&research_job_id).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         let brief=sqlx::query("SELECT id,content,status,content_sha256,created_at_unix,updated_at_unix,approved_at_unix FROM agent.asset_design_briefs WHERE research_job_id=$1")
             .bind(&research_job_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let job=json!({"id":job.get::<String,_>("id"),"query":job.get::<String,_>("query"),"status":job.get::<String,_>("status"),"error":job.get::<Option<String>,_>("error"),"created_at_unix":job.get::<i64,_>("created_at_unix"),"started_at_unix":job.get::<Option<i64>,_>("started_at_unix"),"completed_at_unix":job.get::<Option<i64>,_>("completed_at_unix"),"updated_at_unix":job.get::<i64,_>("updated_at_unix")});
+        let job = json!({"id":job.get::<String,_>("id"),"query":job.get::<String,_>("query"),"status":job.get::<String,_>("status"),"error":job.get::<Option<String>,_>("error"),"created_at_unix":job.get::<i64,_>("created_at_unix"),"started_at_unix":job.get::<Option<i64>,_>("started_at_unix"),"completed_at_unix":job.get::<Option<i64>,_>("completed_at_unix"),"updated_at_unix":job.get::<i64,_>("updated_at_unix")});
         let sources:Vec<Value>=sources.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"provider":r.get::<String,_>("provider"),"title":r.get::<String,_>("title"),"url":r.get::<String,_>("source_url"),"excerpt":r.get::<String,_>("excerpt"),"license":r.get::<String,_>("license"),"sha256":r.get::<String,_>("sha256"),"retrieved_at_unix":r.get::<i64,_>("retrieved_at_unix")})).collect();
         let relations:Vec<Value>=relations.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"left_claim_id":r.get::<String,_>("left_claim_id"),"right_claim_id":r.get::<String,_>("right_claim_id"),"relation_type":r.get::<String,_>("relation_type"),"relation_direction":r.get::<String,_>("relation_direction"),"confidence":r.get::<f64,_>("confidence"),"analysis_method":r.get::<String,_>("analysis_method"),"rationale":r.get::<String,_>("rationale"),"created_at_unix":r.get::<i64,_>("created_at_unix")})).collect();
         let claims:Vec<Value>=claims.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"source_id":r.get::<String,_>("source_id"),"source_sha256":r.get::<String,_>("source_sha256"),"claim_text":r.get::<String,_>("claim_text"),"evidence_quote":r.get::<String,_>("evidence_quote"),"normalized_text":r.get::<String,_>("normalized_text"),"subject":r.get::<Option<String>,_>("subject"),"predicate":r.get::<Option<String>,_>("predicate"),"object":r.get::<Option<String>,_>("object"),"structure_status":r.get::<String,_>("structure_status"),"polarity":r.get::<i64,_>("polarity"),"extraction_method":r.get::<String,_>("extraction_method"),"validation_status":r.get::<String,_>("validation_status"),"created_at_unix":r.get::<i64,_>("created_at_unix"),"source":{"provider":r.get::<String,_>("provider"),"title":r.get::<String,_>("title"),"url":r.get::<String,_>("source_url")}})).collect();
         let reviews:Vec<Value>=reviews.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"claim_id":r.get::<String,_>("claim_id"),"reviewer":r.get::<String,_>("reviewer"),"disposition":r.get::<String,_>("disposition"),"rationale":r.get::<String,_>("rationale"),"evidence_sha256":r.get::<String,_>("evidence_sha256"),"created_at_unix":r.get::<i64,_>("created_at_unix")})).collect();
         let brief=brief.map(|r|json!({"id":r.get::<String,_>("id"),"content":r.get::<String,_>("content"),"status":r.get::<String,_>("status"),"sha256":r.get::<String,_>("content_sha256"),"created_at_unix":r.get::<i64,_>("created_at_unix"),"updated_at_unix":r.get::<i64,_>("updated_at_unix"),"approved_at_unix":r.get::<Option<i64>,_>("approved_at_unix")}));
-        (job,sources,relations,claims,reviews,brief)
+        (job, sources, relations, claims, reviews, brief)
     };
-    Ok(Json(json!({"job":job,"sources":sources,"claims":claims,"claim_relations":relations,"claim_reviews":reviews,"brief":brief})))
+    Ok(Json(
+        json!({"job":job,"sources":sources,"claims":claims,"claim_relations":relations,"claim_reviews":reviews,"brief":brief}),
+    ))
 }
 
 pub async fn resolve_claim(
@@ -560,15 +597,35 @@ pub async fn resolve_claim(
     }
 
     {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
-        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let pool = &state
+            .postgres
+            .as_ref()
+            .ok_or_else(|| {
+                err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "PostgreSQL Asset Research repository is unavailable",
+                )
+            })?
+            .agent;
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         let evidence_sha256:Option<String>=sqlx::query_scalar("SELECT c.source_sha256 FROM agent.asset_research_claims c JOIN agent.asset_research_jobs j ON j.id=c.research_job_id WHERE c.id=$1 AND c.research_job_id=$2 AND j.asset_project_id=$3 AND c.validation_status IN ('unverified','potential_conflict') FOR UPDATE OF c")
             .bind(&claim_id).bind(&research_job_id).bind(&asset_project_id).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let evidence_sha256=evidence_sha256.ok_or_else(||err(StatusCode::CONFLICT,"Claim was not found in this Research Job or has already been reviewed"))?;
-        let review_id=Uuid::new_v4().to_string(); let timestamp=now();
+        let evidence_sha256 = evidence_sha256.ok_or_else(|| {
+            err(
+                StatusCode::CONFLICT,
+                "Claim was not found in this Research Job or has already been reviewed",
+            )
+        })?;
+        let review_id = Uuid::new_v4().to_string();
+        let timestamp = now();
         let updated=sqlx::query("UPDATE agent.asset_research_claims SET validation_status=$1 WHERE id=$2 AND research_job_id=$3 AND validation_status IN ('unverified','potential_conflict')")
             .bind(disposition).bind(&claim_id).bind(&research_job_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if updated.rows_affected()!=1{return Err(err(StatusCode::CONFLICT,"Claim was reviewed concurrently"));}
+        if updated.rows_affected() != 1 {
+            return Err(err(StatusCode::CONFLICT, "Claim was reviewed concurrently"));
+        }
         sqlx::query("INSERT INTO agent.asset_research_claim_reviews(id,claim_id,reviewer,disposition,rationale,evidence_sha256,created_at_unix) VALUES($1,$2,'operator',$3,$4,$5,$6)")
             .bind(&review_id).bind(&claim_id).bind(disposition).bind(rationale).bind(&evidence_sha256).bind(timestamp)
             .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
@@ -583,11 +640,24 @@ pub async fn resolve_claim(
             "status": "claim_reviewed"
         });
         crate::postgres::pg_enqueue_domain_outbox(
-            &mut tx,&event_id,"asset","asset_research_claim",&claim_id,
-            "asset.research.claim_reviewed",&event_payload,&event_id,timestamp,
-        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        return Ok(Json(json!({"claim_id":claim_id,"validation_status":disposition,"evidence_sha256":evidence_sha256,"review_id":review_id,"storage":"postgresql","note":"A human disposition is recorded with rationale. It does not modify the immutable source evidence."})));
+            &mut tx,
+            &event_id,
+            "asset",
+            "asset_research_claim",
+            &claim_id,
+            "asset.research.claim_reviewed",
+            &event_payload,
+            &event_id,
+            timestamp,
+        )
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        tx.commit()
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        return Ok(Json(
+            json!({"claim_id":claim_id,"validation_status":disposition,"evidence_sha256":evidence_sha256,"review_id":review_id,"storage":"postgresql","note":"A human disposition is recorded with rationale. It does not modify the immutable source evidence."}),
+        ));
     }
 }
 
@@ -599,18 +669,50 @@ pub async fn retry_job(
     authorize_project(&state, &headers, &asset_project_id, true).await?;
 
     {
-        let pool=state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent.clone();
-        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))").bind(&asset_project_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let pool = state
+            .postgres
+            .as_ref()
+            .ok_or_else(|| {
+                err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "PostgreSQL Asset Research repository is unavailable",
+                )
+            })?
+            .agent
+            .clone();
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+            .bind(&asset_project_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         let original=sqlx::query("SELECT query,status FROM agent.asset_research_jobs WHERE id=$1 AND asset_project_id=$2 FOR UPDATE")
             .bind(&research_job_id).bind(&asset_project_id).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
             .ok_or_else(||err(StatusCode::NOT_FOUND,"Research Job was not found"))?;
-        let original_status:String=original.get("status");
-        if !matches!(original_status.as_str(),"failed"|"interrupted"|"cancelled"){return Err(err(StatusCode::CONFLICT,"Only failed, interrupted, or cancelled Research Jobs can be retried"));}
+        let original_status: String = original.get("status");
+        if !matches!(
+            original_status.as_str(),
+            "failed" | "interrupted" | "cancelled"
+        ) {
+            return Err(err(
+                StatusCode::CONFLICT,
+                "Only failed, interrupted, or cancelled Research Jobs can be retried",
+            ));
+        }
         let active:i64=sqlx::query_scalar("SELECT COUNT(*) FROM agent.asset_research_jobs WHERE asset_project_id=$1 AND status IN ('queued','running','cancel_requested')")
             .bind(&asset_project_id).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if active>=2{return Err(err(StatusCode::TOO_MANY_REQUESTS,"At most two active Asset Research Jobs are allowed per Asset Project"));}
-        let query:String=original.get("query");let id=Uuid::new_v4().to_string();let timestamp=now();
+        if active >= 2 {
+            return Err(err(
+                StatusCode::TOO_MANY_REQUESTS,
+                "At most two active Asset Research Jobs are allowed per Asset Project",
+            ));
+        }
+        let query: String = original.get("query");
+        let id = Uuid::new_v4().to_string();
+        let timestamp = now();
         sqlx::query("INSERT INTO agent.asset_research_jobs(id,asset_project_id,query,parent_job_id,status,created_at_unix,updated_at_unix) VALUES($1,$2,$3,$4,'queued',$5,$5)")
             .bind(&id).bind(&asset_project_id).bind(&query).bind(&research_job_id).bind(timestamp).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         let event_id = format!("{id}:research-retried");
@@ -621,15 +723,38 @@ pub async fn retry_job(
             "status": "queued"
         });
         crate::postgres::pg_enqueue_domain_outbox(
-            &mut tx, &event_id, "asset", "asset_research_job", &id,
-            "asset.research.retried", &event_payload, &event_id, timestamp,
-        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let worker_pool=pool.clone();let worker_id=id.clone();let worker_query=query.clone();
-        tokio::spawn(async move{if let Err(error)=run_research_job_postgres(&worker_pool,&worker_id,&worker_query).await{
-            if let Err(write_error)=finish_failed_job_postgres(&worker_pool,&worker_id,&error).await{eprintln!("PostgreSQL Retried Research Job failure could not be persisted for {worker_id}: {write_error}");}
-        }});
-        return Ok(Json(json!({"id":id,"parent_job_id":research_job_id,"status":"queued","storage":"postgresql"})));
+            &mut tx,
+            &event_id,
+            "asset",
+            "asset_research_job",
+            &id,
+            "asset.research.retried",
+            &event_payload,
+            &event_id,
+            timestamp,
+        )
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        tx.commit()
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let worker_pool = pool.clone();
+        let worker_id = id.clone();
+        let worker_query = query.clone();
+        tokio::spawn(async move {
+            if let Err(error) =
+                run_research_job_postgres(&worker_pool, &worker_id, &worker_query).await
+            {
+                if let Err(write_error) =
+                    finish_failed_job_postgres(&worker_pool, &worker_id, &error).await
+                {
+                    eprintln!("PostgreSQL Retried Research Job failure could not be persisted for {worker_id}: {write_error}");
+                }
+            }
+        });
+        return Ok(Json(
+            json!({"id":id,"parent_job_id":research_job_id,"status":"queued","storage":"postgresql"}),
+        ));
     }
 }
 
@@ -640,15 +765,27 @@ pub async fn cancel_job(
 ) -> ApiResult {
     authorize_project(&state, &headers, &asset_project_id, true).await?;
 
-    let timestamp=now();
+    let timestamp = now();
 
     {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
-        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let pool = &state
+            .postgres
+            .as_ref()
+            .ok_or_else(|| {
+                err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "PostgreSQL Asset Research repository is unavailable",
+                )
+            })?
+            .agent;
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         let row=sqlx::query("UPDATE agent.asset_research_jobs SET status=CASE WHEN status='queued' THEN 'cancelled' ELSE 'cancel_requested' END,completed_at_unix=CASE WHEN status='queued' THEN $1 ELSE completed_at_unix END,updated_at_unix=$1 WHERE id=$2 AND asset_project_id=$3 AND status IN ('queued','running') RETURNING status")
             .bind(timestamp).bind(&research_job_id).bind(&asset_project_id).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
             .ok_or_else(||err(StatusCode::CONFLICT,"Research Job is not cancellable"))?;
-        let status:String=row.get("status");
+        let status: String = row.get("status");
         let event_id = format!("{research_job_id}:research-{status}:{timestamp}");
         let event_payload = json!({
             "asset_project_id": asset_project_id,
@@ -657,12 +794,28 @@ pub async fn cancel_job(
             "updated_at_unix": timestamp
         });
         crate::postgres::pg_enqueue_domain_outbox(
-            &mut tx, &event_id, "asset", "asset_research_job", &research_job_id,
-            if status == "cancelled" { "asset.research.cancelled" } else { "asset.research.cancel_requested" },
-            &event_payload, &event_id, timestamp,
-        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        return Ok(Json(json!({"id":research_job_id,"status":status,"storage":"postgresql"})));
+            &mut tx,
+            &event_id,
+            "asset",
+            "asset_research_job",
+            &research_job_id,
+            if status == "cancelled" {
+                "asset.research.cancelled"
+            } else {
+                "asset.research.cancel_requested"
+            },
+            &event_payload,
+            &event_id,
+            timestamp,
+        )
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        tx.commit()
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        return Ok(Json(
+            json!({"id":research_job_id,"status":status,"storage":"postgresql"}),
+        ));
     }
 }
 
@@ -681,24 +834,54 @@ pub async fn update_brief(
         ));
     }
 
-    let digest=hex::encode(Sha256::digest(input.content.as_bytes()));
-    let timestamp=now();
+    let digest = hex::encode(Sha256::digest(input.content.as_bytes()));
+    let timestamp = now();
 
     {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
-        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let pool = &state
+            .postgres
+            .as_ref()
+            .ok_or_else(|| {
+                err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "PostgreSQL Asset Research repository is unavailable",
+                )
+            })?
+            .agent;
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         let updated=sqlx::query("UPDATE agent.asset_design_briefs b SET content=$1,content_sha256=$2,updated_at_unix=$3 FROM agent.asset_research_jobs j WHERE b.research_job_id=$4 AND b.asset_project_id=$5 AND b.status='draft' AND j.id=b.research_job_id AND j.status='succeeded'")
             .bind(&input.content).bind(&digest).bind(timestamp).bind(&research_job_id).bind(&asset_project_id)
             .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if updated.rows_affected()==0{return Err(err(StatusCode::CONFLICT,"Only a completed Research Job with a draft brief can be edited"));}
-        let event_id=format!("{research_job_id}:brief-updated:{digest}");
-        let event_payload=json!({"asset_project_id":asset_project_id,"research_job_id":research_job_id,"content_sha256":digest,"status":"draft"});
+        if updated.rows_affected() == 0 {
+            return Err(err(
+                StatusCode::CONFLICT,
+                "Only a completed Research Job with a draft brief can be edited",
+            ));
+        }
+        let event_id = format!("{research_job_id}:brief-updated:{digest}");
+        let event_payload = json!({"asset_project_id":asset_project_id,"research_job_id":research_job_id,"content_sha256":digest,"status":"draft"});
         crate::postgres::pg_enqueue_domain_outbox(
-            &mut tx,&event_id,"asset","asset_research_brief",&research_job_id,
-            "asset.research.brief.updated",&event_payload,&event_id,timestamp,
-        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        return Ok(Json(json!({"status":"draft_updated","updated_at_unix":timestamp,"storage":"postgresql"})));
+            &mut tx,
+            &event_id,
+            "asset",
+            "asset_research_brief",
+            &research_job_id,
+            "asset.research.brief.updated",
+            &event_payload,
+            &event_id,
+            timestamp,
+        )
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        tx.commit()
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        return Ok(Json(
+            json!({"status":"draft_updated","updated_at_unix":timestamp,"storage":"postgresql"}),
+        ));
     }
 }
 
@@ -709,22 +892,52 @@ pub async fn approve_brief(
 ) -> ApiResult {
     authorize_project(&state, &headers, &asset_project_id, true).await?;
 
-    let timestamp=now();
+    let timestamp = now();
 
     {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
-        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let pool = &state
+            .postgres
+            .as_ref()
+            .ok_or_else(|| {
+                err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "PostgreSQL Asset Research repository is unavailable",
+                )
+            })?
+            .agent;
+        let mut tx = pool
+            .begin()
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         let updated=sqlx::query("UPDATE agent.asset_design_briefs b SET status='approved',approved_at_unix=$1,updated_at_unix=$1 FROM agent.asset_research_jobs j WHERE b.research_job_id=$2 AND b.asset_project_id=$3 AND b.status='draft' AND j.id=b.research_job_id AND j.status='succeeded'")
             .bind(timestamp).bind(&research_job_id).bind(&asset_project_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if updated.rows_affected()==0{return Err(err(StatusCode::CONFLICT,"A completed draft Design Brief is required for approval"));}
-        let event_id=format!("{research_job_id}:brief-approved");
-        let event_payload=json!({"asset_project_id":asset_project_id,"research_job_id":research_job_id,"status":"approved","approved_at_unix":timestamp});
+        if updated.rows_affected() == 0 {
+            return Err(err(
+                StatusCode::CONFLICT,
+                "A completed draft Design Brief is required for approval",
+            ));
+        }
+        let event_id = format!("{research_job_id}:brief-approved");
+        let event_payload = json!({"asset_project_id":asset_project_id,"research_job_id":research_job_id,"status":"approved","approved_at_unix":timestamp});
         crate::postgres::pg_enqueue_domain_outbox(
-            &mut tx,&event_id,"asset","asset_research_brief",&research_job_id,
-            "asset.research.brief.approved",&event_payload,&event_id,timestamp,
-        ).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        return Ok(Json(json!({"status":"approved","approved_at_unix":timestamp,"storage":"postgresql"})));
+            &mut tx,
+            &event_id,
+            "asset",
+            "asset_research_brief",
+            &research_job_id,
+            "asset.research.brief.approved",
+            &event_payload,
+            &event_id,
+            timestamp,
+        )
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        tx.commit()
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        return Ok(Json(
+            json!({"status":"approved","approved_at_unix":timestamp,"storage":"postgresql"}),
+        ));
     }
 }
 
@@ -736,12 +949,26 @@ pub async fn production_handoff(
 ) -> ApiResult {
     authorize_project(&state, &headers, &asset_project_id, false).await?;
 
-    let (brief_id,brief_content,brief_sha256,query):(String,String,String,String)={
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
+    let (brief_id, brief_content, brief_sha256, query): (String, String, String, String) = {
+        let pool = &state
+            .postgres
+            .as_ref()
+            .ok_or_else(|| {
+                err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "PostgreSQL Asset Research repository is unavailable",
+                )
+            })?
+            .agent;
         let row=sqlx::query("SELECT b.id,b.content,b.content_sha256,j.query FROM agent.asset_design_briefs b JOIN agent.asset_research_jobs j ON j.id=b.research_job_id WHERE b.research_job_id=$1 AND b.asset_project_id=$2 AND b.status='approved' AND j.status='succeeded'")
             .bind(&research_job_id).bind(&asset_project_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
             .ok_or_else(||err(StatusCode::CONFLICT,"Approve a completed Design Brief before production handoff"))?;
-        (row.get("id"),row.get("content"),row.get("content_sha256"),row.get("query"))
+        (
+            row.get("id"),
+            row.get("content"),
+            row.get("content_sha256"),
+            row.get("query"),
+        )
     };
 
     let job_type = input.job_type.unwrap_or_else(|| "static_prop".to_string());
@@ -763,10 +990,24 @@ pub async fn production_handoff(
         ));
     }
 
-    let source_ids:Vec<String>={
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
-        sqlx::query_scalar("SELECT id FROM agent.asset_research_sources WHERE research_job_id=$1 ORDER BY id")
-            .bind(&research_job_id).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    let source_ids: Vec<String> = {
+        let pool = &state
+            .postgres
+            .as_ref()
+            .ok_or_else(|| {
+                err(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "PostgreSQL Asset Research repository is unavailable",
+                )
+            })?
+            .agent;
+        sqlx::query_scalar(
+            "SELECT id FROM agent.asset_research_sources WHERE research_job_id=$1 ORDER BY id",
+        )
+        .bind(&research_job_id)
+        .fetch_all(pool)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
     };
 
     let title = input
@@ -938,23 +1179,51 @@ async fn run_research_job(
     Ok(())
 }
 
-async fn wait_for_cancel_postgres(pool:&PgPool,job_id:&str)->Result<(),String>{
-    loop{
-        let status:String=sqlx::query_scalar("SELECT status FROM agent.asset_research_jobs WHERE id=$1")
-            .bind(job_id).fetch_one(pool).await.map_err(|e|e.to_string())?;
-        if status=="cancel_requested"||status=="cancelled"{return Ok(());}
-        if status!="running"{return Err(format!("Research Job left running state: {status}"));}
+async fn wait_for_cancel_postgres(pool: &PgPool, job_id: &str) -> Result<(), String> {
+    loop {
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM agent.asset_research_jobs WHERE id=$1")
+                .bind(job_id)
+                .fetch_one(pool)
+                .await
+                .map_err(|e| e.to_string())?;
+        if status == "cancel_requested" || status == "cancelled" {
+            return Ok(());
+        }
+        if status != "running" {
+            return Err(format!("Research Job left running state: {status}"));
+        }
         sleep(Duration::from_millis(400)).await;
     }
 }
 
-async fn finish_failed_job_postgres(pool:&PgPool,job_id:&str,error:&str)->Result<(),String>{
-    let now=now();
-    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
-    sqlx::query("DELETE FROM agent.asset_design_briefs WHERE research_job_id=$1").bind(job_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
-    sqlx::query("DELETE FROM agent.asset_research_claim_relations WHERE research_job_id=$1").bind(job_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
-    sqlx::query("DELETE FROM agent.asset_research_claims WHERE research_job_id=$1").bind(job_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
-    sqlx::query("DELETE FROM agent.asset_research_sources WHERE research_job_id=$1").bind(job_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+async fn finish_failed_job_postgres(
+    pool: &PgPool,
+    job_id: &str,
+    error: &str,
+) -> Result<(), String> {
+    let now = now();
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    sqlx::query("DELETE FROM agent.asset_design_briefs WHERE research_job_id=$1")
+        .bind(job_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    sqlx::query("DELETE FROM agent.asset_research_claim_relations WHERE research_job_id=$1")
+        .bind(job_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    sqlx::query("DELETE FROM agent.asset_research_claims WHERE research_job_id=$1")
+        .bind(job_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    sqlx::query("DELETE FROM agent.asset_research_sources WHERE research_job_id=$1")
+        .bind(job_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
     let failed = sqlx::query("UPDATE agent.asset_research_jobs SET status=CASE WHEN status='cancel_requested' THEN 'cancelled' ELSE 'failed' END,error=$1,completed_at_unix=$2,updated_at_unix=$2 WHERE id=$3 AND status IN ('queued','running','cancel_requested') RETURNING asset_project_id,status")
         .bind(error.chars().take(1200).collect::<String>()).bind(now).bind(job_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
     if let Some(row) = failed {
@@ -974,13 +1243,19 @@ async fn finish_failed_job_postgres(pool:&PgPool,job_id:&str,error:&str)->Result
             "asset",
             "asset_research_job",
             job_id,
-            if status == "cancelled" { "asset.research.cancelled" } else { "asset.research.failed" },
+            if status == "cancelled" {
+                "asset.research.cancelled"
+            } else {
+                "asset.research.failed"
+            },
             &payload,
             &event_id,
             now,
-        ).await.map_err(|e|e.to_string())?;
+        )
+        .await
+        .map_err(|e| e.to_string())?;
     }
-    tx.commit().await.map_err(|e|e.to_string())
+    tx.commit().await.map_err(|e| e.to_string())
 }
 
 async fn finish_cancelled_job_postgres(
@@ -1026,14 +1301,16 @@ async fn finish_cancelled_job_postgres(
     tx.commit().await.map_err(|error| error.to_string())
 }
 
-async fn run_research_job_postgres(pool:&PgPool,job_id:&str,query:&str)->Result<(),String>{
-    let timestamp=now();
-    let mut start_tx=pool.begin().await.map_err(|e|e.to_string())?;
+async fn run_research_job_postgres(pool: &PgPool, job_id: &str, query: &str) -> Result<(), String> {
+    let timestamp = now();
+    let mut start_tx = pool.begin().await.map_err(|e| e.to_string())?;
     let started=sqlx::query("UPDATE agent.asset_research_jobs SET status='running',started_at_unix=$1,updated_at_unix=$1 WHERE id=$2 AND status='queued' RETURNING asset_project_id,query")
         .bind(timestamp).bind(job_id).fetch_optional(&mut *start_tx).await.map_err(|e|e.to_string())?;
-    let Some(started)=started else{return Ok(());};
-    let asset_project_id:String=started.get("asset_project_id");
-    let job_query:String=started.get("query");
+    let Some(started) = started else {
+        return Ok(());
+    };
+    let asset_project_id: String = started.get("asset_project_id");
+    let job_query: String = started.get("query");
     let start_event_id = format!("{job_id}:research-started");
     let start_payload = json!({
         "asset_project_id": asset_project_id,
@@ -1042,32 +1319,46 @@ async fn run_research_job_postgres(pool:&PgPool,job_id:&str,query:&str)->Result<
         "started_at_unix": timestamp
     });
     crate::postgres::pg_enqueue_domain_outbox(
-        &mut start_tx,&start_event_id,"asset","asset_research_job",job_id,
-        "asset.research.started",&start_payload,&start_event_id,timestamp,
-    ).await.map_err(|e|e.to_string())?;
-    start_tx.commit().await.map_err(|e|e.to_string())?;
-    let result=tokio::select!{
+        &mut start_tx,
+        &start_event_id,
+        "asset",
+        "asset_research_job",
+        job_id,
+        "asset.research.started",
+        &start_payload,
+        &start_event_id,
+        timestamp,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    start_tx.commit().await.map_err(|e| e.to_string())?;
+    let result = tokio::select! {
         response=search_approved_sources(query)=>Some(response),
         cancelled=wait_for_cancel_postgres(pool,job_id)=>match cancelled{Ok(())=>None,Err(e)=>Some(Err(e))}
     };
-    let Some(result)=result else{
+    let Some(result) = result else {
         finish_cancelled_job_postgres(pool, job_id, now()).await?;
         return Ok(());
     };
-    let sources=result?;
-    let status:String=sqlx::query_scalar("SELECT status FROM agent.asset_research_jobs WHERE id=$1").bind(job_id).fetch_one(pool).await.map_err(|e|e.to_string())?;
-    if status=="cancel_requested"{
+    let sources = result?;
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM agent.asset_research_jobs WHERE id=$1")
+            .bind(job_id)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    if status == "cancel_requested" {
         finish_cancelled_job_postgres(pool, job_id, now()).await?;
         return Ok(());
     }
-    let timestamp=now();
-    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
-    for source in &sources{
-        let source_id=Uuid::new_v4().to_string();
+    let timestamp = now();
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
+    for source in &sources {
+        let source_id = Uuid::new_v4().to_string();
         sqlx::query("INSERT INTO agent.asset_research_sources(id,research_job_id,provider,title,source_url,excerpt,license,sha256,retrieved_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)")
             .bind(&source_id).bind(job_id).bind(&source.provider).bind(&source.title).bind(&source.url).bind(&source.excerpt).bind(&source.license).bind(&source.sha256).bind(timestamp)
             .execute(&mut *tx).await.map_err(|e|e.to_string())?;
-        for candidate in extract_candidate_claims(&source.excerpt){
+        for candidate in extract_candidate_claims(&source.excerpt) {
             sqlx::query("INSERT INTO agent.asset_research_claims(id,research_job_id,source_id,source_sha256,claim_text,evidence_quote,normalized_text,subject,predicate,object,structure_status,polarity,extraction_method,validation_status,created_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,'unverified',$14)")
                 .bind(Uuid::new_v4().to_string()).bind(job_id).bind(&source_id).bind(&source.sha256).bind(&candidate.text).bind(&candidate.evidence_quote).bind(&candidate.normalized_text)
                 .bind(&candidate.subject).bind(&candidate.predicate).bind(&candidate.object).bind(candidate.structure_status).bind(candidate.polarity as i64).bind("sentence_candidate_v1").bind(timestamp)
@@ -1078,30 +1369,44 @@ async fn run_research_job_postgres(pool:&PgPool,job_id:&str,query:&str)->Result<
         .bind(job_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     let claim_rows=sqlx::query("SELECT id,source_id,subject,predicate,object,polarity FROM agent.asset_research_claims WHERE research_job_id=$1 AND structure_status='heuristic_svo_v1' ORDER BY source_id,id")
         .bind(job_id).fetch_all(&mut *tx).await.map_err(|e|e.to_string())?;
-    for left_index in 0..claim_rows.len(){
-        for right_index in (left_index+1)..claim_rows.len(){
-            let left=&claim_rows[left_index];let right=&claim_rows[right_index];
-            let left_source:String=left.get("source_id");let right_source:String=right.get("source_id");
-            if left_source==right_source{continue;}
-            let Some((relation_type,confidence,rationale))=classify_claim_relation(ClaimRelationInput{
-                left_subject:left.get::<Option<String>,_>("subject").as_deref(),left_predicate:left.get::<Option<String>,_>("predicate").as_deref(),
-                left_object:left.get::<Option<String>,_>("object").as_deref(),left_polarity:left.get::<i64,_>("polarity"),
-                right_subject:right.get::<Option<String>,_>("subject").as_deref(),right_predicate:right.get::<Option<String>,_>("predicate").as_deref(),
-                right_object:right.get::<Option<String>,_>("object").as_deref(),right_polarity:right.get::<i64,_>("polarity")
-            })else{continue;};
+    for left_index in 0..claim_rows.len() {
+        for right_index in (left_index + 1)..claim_rows.len() {
+            let left = &claim_rows[left_index];
+            let right = &claim_rows[right_index];
+            let left_source: String = left.get("source_id");
+            let right_source: String = right.get("source_id");
+            if left_source == right_source {
+                continue;
+            }
+            let Some((relation_type, confidence, rationale)) =
+                classify_claim_relation(ClaimRelationInput {
+                    left_subject: left.get::<Option<String>, _>("subject").as_deref(),
+                    left_predicate: left.get::<Option<String>, _>("predicate").as_deref(),
+                    left_object: left.get::<Option<String>, _>("object").as_deref(),
+                    left_polarity: left.get::<i64, _>("polarity"),
+                    right_subject: right.get::<Option<String>, _>("subject").as_deref(),
+                    right_predicate: right.get::<Option<String>, _>("predicate").as_deref(),
+                    right_object: right.get::<Option<String>, _>("object").as_deref(),
+                    right_polarity: right.get::<i64, _>("polarity"),
+                })
+            else {
+                continue;
+            };
             sqlx::query("INSERT INTO agent.asset_research_claim_relations(id,research_job_id,left_claim_id,right_claim_id,relation_type,confidence,analysis_method,rationale,created_at_unix) VALUES($1,$2,$3,$4,$5,$6,'lexical_spo_overlap_v1',$7,$8) ON CONFLICT(left_claim_id,right_claim_id,analysis_method) DO NOTHING")
                 .bind(Uuid::new_v4().to_string()).bind(job_id).bind(left.get::<String,_>("id")).bind(right.get::<String,_>("id")).bind(relation_type).bind(confidence).bind(rationale).bind(timestamp)
                 .execute(&mut *tx).await.map_err(|e|e.to_string())?;
         }
     }
-    let brief=build_design_brief(&job_query,&sources);
-    let digest=hex::encode(Sha256::digest(brief.as_bytes()));
+    let brief = build_design_brief(&job_query, &sources);
+    let digest = hex::encode(Sha256::digest(brief.as_bytes()));
     sqlx::query("INSERT INTO agent.asset_design_briefs(id,research_job_id,asset_project_id,content,status,content_sha256,created_at_unix,updated_at_unix) VALUES($1,$2,$3,$4,'draft',$5,$6,$6)")
         .bind(Uuid::new_v4().to_string()).bind(job_id).bind(&asset_project_id).bind(brief).bind(digest).bind(timestamp)
         .execute(&mut *tx).await.map_err(|e|e.to_string())?;
     let completed=sqlx::query("UPDATE agent.asset_research_jobs SET status='succeeded',completed_at_unix=$1,updated_at_unix=$1,error=NULL WHERE id=$2 AND status='running'")
         .bind(timestamp).bind(job_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
-    if completed.rows_affected()!=1{return Err("Research Job was cancelled or transitioned before completion".into());}
+    if completed.rows_affected() != 1 {
+        return Err("Research Job was cancelled or transitioned before completion".into());
+    }
     let event_id = format!("{job_id}:research-succeeded");
     let payload = json!({
         "asset_project_id": asset_project_id,
@@ -1112,10 +1417,19 @@ async fn run_research_job_postgres(pool:&PgPool,job_id:&str,query:&str)->Result<
         "completed_at_unix": timestamp
     });
     crate::postgres::pg_enqueue_domain_outbox(
-        &mut tx,&event_id,"asset","asset_research_job",job_id,
-        "asset.research.succeeded",&payload,&event_id,timestamp,
-    ).await.map_err(|e|e.to_string())?;
-    tx.commit().await.map_err(|e|e.to_string())?;
+        &mut tx,
+        &event_id,
+        "asset",
+        "asset_research_job",
+        job_id,
+        "asset.research.succeeded",
+        &payload,
+        &event_id,
+        timestamp,
+    )
+    .await
+    .map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
     // Semantic relation evaluation remains disabled here because its current
     // implementation persists through the SQLite writer. Lexical relations
     // are persisted atomically in PostgreSQL above.

@@ -40,8 +40,8 @@ pub struct AnnArtifactExpectation<'a> {
     pub source_embedding_sha256: &'a str,
 }
 
-fn is_sha256_hex(value:&str)->bool{
-    value.len()==64&&value.bytes().all(|byte|byte.is_ascii_hexdigit())
+fn is_sha256_hex(value: &str) -> bool {
+    value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 impl AnnArtifactManifest {
@@ -82,7 +82,10 @@ impl AnnArtifactManifest {
         if !is_sha256_hex(expected.source_embedding_sha256) {
             return Err("Expected source embedding fingerprint is missing or malformed".into());
         }
-        if !self.source_embedding_sha256.eq_ignore_ascii_case(expected.source_embedding_sha256) {
+        if !self
+            .source_embedding_sha256
+            .eq_ignore_ascii_case(expected.source_embedding_sha256)
+        {
             return Err("ANN artifact source embedding fingerprint mismatch".into());
         }
         if self.parameters.is_empty() {

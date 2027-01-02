@@ -258,41 +258,68 @@ pub async fn record(
     Json(input): Json<NativeTelemetryInput>,
 ) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
-    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     if !validate(&input) {
-        return Err(err(StatusCode::BAD_REQUEST,"Invalid native runtime telemetry payload"));
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Invalid native runtime telemetry payload",
+        ));
     }
-    let postgres=state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Telemetry pool is unavailable"))?;
-    let telemetry_id=Uuid::new_v4().to_string();
-    let snapshot=crate::postgres::PgNativeRuntimeTelemetry {
-        id:telemetry_id.clone(),project_id:project_id.clone(),
-        runtime_instance_id:input.runtime_instance_id.clone(),
-        model_fingerprint:input.model_fingerprint.clone(),process_id:input.process_id,
-        observed_at_unix_ms:input.observed_at_unix_ms,
-        kv_capacity_bytes:input.kv_capacity_bytes,kv_used_bytes:input.kv_used_bytes,
-        kv_occupied_cells:input.kv_occupied_cells,kv_total_cells:input.kv_total_cells,
-        kv_type_k:input.kv_type_k.clone(),kv_type_v:input.kv_type_v.clone(),
-        moe_cache_capacity_bytes:input.moe_cache_capacity_bytes,
-        moe_cache_resident_bytes:input.moe_cache_resident_bytes,
-        moe_cache_hits:input.moe_cache_hits,moe_cache_misses:input.moe_cache_misses,
-        moe_cache_evictions:input.moe_cache_evictions,moe_cpu_fallbacks:input.moe_cpu_fallbacks,
-        moe_transfer_bytes:input.moe_transfer_bytes,
-        moe_transfer_duration_us:input.moe_transfer_duration_us,
-        moe_prefetch_hits:input.moe_prefetch_hits,moe_prefetch_misses:input.moe_prefetch_misses,
-        created_at_unix:chrono_unix(),
+    let postgres = state.postgres.as_ref().ok_or_else(|| {
+        err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Telemetry pool is unavailable",
+        )
+    })?;
+    let telemetry_id = Uuid::new_v4().to_string();
+    let snapshot = crate::postgres::PgNativeRuntimeTelemetry {
+        id: telemetry_id.clone(),
+        project_id: project_id.clone(),
+        runtime_instance_id: input.runtime_instance_id.clone(),
+        model_fingerprint: input.model_fingerprint.clone(),
+        process_id: input.process_id,
+        observed_at_unix_ms: input.observed_at_unix_ms,
+        kv_capacity_bytes: input.kv_capacity_bytes,
+        kv_used_bytes: input.kv_used_bytes,
+        kv_occupied_cells: input.kv_occupied_cells,
+        kv_total_cells: input.kv_total_cells,
+        kv_type_k: input.kv_type_k.clone(),
+        kv_type_v: input.kv_type_v.clone(),
+        moe_cache_capacity_bytes: input.moe_cache_capacity_bytes,
+        moe_cache_resident_bytes: input.moe_cache_resident_bytes,
+        moe_cache_hits: input.moe_cache_hits,
+        moe_cache_misses: input.moe_cache_misses,
+        moe_cache_evictions: input.moe_cache_evictions,
+        moe_cpu_fallbacks: input.moe_cpu_fallbacks,
+        moe_transfer_bytes: input.moe_transfer_bytes,
+        moe_transfer_duration_us: input.moe_transfer_duration_us,
+        moe_prefetch_hits: input.moe_prefetch_hits,
+        moe_prefetch_misses: input.moe_prefetch_misses,
+        created_at_unix: chrono_unix(),
     };
-    let layers=input.layers.iter().map(|layer|crate::postgres::PgNativeMoeLayerTelemetry {
-        layer_index:layer.layer_index,expert_count:layer.expert_count,
-        resident_expert_count:layer.resident_expert_count,
-        invocation_count:layer.invocation_count,cache_hit_count:layer.cache_hit_count,
-        cache_miss_count:layer.cache_miss_count,eviction_count:layer.eviction_count,
-        transfer_bytes:layer.transfer_bytes,transfer_duration_us:layer.transfer_duration_us,
-        cpu_fallback_count:layer.cpu_fallback_count,
-    }).collect::<Vec<_>>();
-    let inserted=crate::postgres::pg_record_native_runtime_telemetry(
-        &postgres.telemetry,&snapshot,&layers
-    ).await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let layers = input
+        .layers
+        .iter()
+        .map(|layer| crate::postgres::PgNativeMoeLayerTelemetry {
+            layer_index: layer.layer_index,
+            expert_count: layer.expert_count,
+            resident_expert_count: layer.resident_expert_count,
+            invocation_count: layer.invocation_count,
+            cache_hit_count: layer.cache_hit_count,
+            cache_miss_count: layer.cache_miss_count,
+            eviction_count: layer.eviction_count,
+            transfer_bytes: layer.transfer_bytes,
+            transfer_duration_us: layer.transfer_duration_us,
+            cpu_fallback_count: layer.cpu_fallback_count,
+        })
+        .collect::<Vec<_>>();
+    let inserted = crate::postgres::pg_record_native_runtime_telemetry(
+        &postgres.telemetry,
+        &snapshot,
+        &layers,
+    )
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(if inserted {
         json!({"success":true,"duplicate":false,"telemetry_id":telemetry_id,
             "layer_count":input.layers.len(),"storage":"postgresql"})
@@ -307,11 +334,16 @@ pub async fn history(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> ApiResult {
-    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
-    let postgres=state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Telemetry pool is unavailable"))?;
-    let result=postgres_history(&postgres.telemetry,&project_id).await
-        .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    let postgres = state.postgres.as_ref().ok_or_else(|| {
+        err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Telemetry pool is unavailable",
+        )
+    })?;
+    let result = postgres_history(&postgres.telemetry, &project_id)
+        .await
+        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     Ok(Json(result))
 }
 

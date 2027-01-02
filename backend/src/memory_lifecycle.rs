@@ -189,40 +189,74 @@ async fn store_context_queued_with_budget(
 
 /// Persist the ephemeral QueryExecution context in the User PostgreSQL domain.
 pub async fn store_context_postgres(
-    pool:&sqlx::PgPool,
-    run_id:&str,
-    session_id:Option<&str>,
-    context:&Value,
-)->Result<(),String>{
-    let encoded=serde_json::to_string(context).map_err(|e|e.to_string())?;
-    let bytes=i64::try_from(encoded.len()).map_err(|_|"Working Memory context size exceeds PostgreSQL integer range".to_owned())?;
-    let now=unix_time();
-    let budget=WorkingMemoryBudget::from_environment();
-    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    pool: &sqlx::PgPool,
+    run_id: &str,
+    session_id: Option<&str>,
+    context: &Value,
+) -> Result<(), String> {
+    let encoded = serde_json::to_string(context).map_err(|e| e.to_string())?;
+    let bytes = i64::try_from(encoded.len())
+        .map_err(|_| "Working Memory context size exceeds PostgreSQL integer range".to_owned())?;
+    let now = unix_time();
+    let budget = WorkingMemoryBudget::from_environment();
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext('crai-working-memory-global-budget'))")
-        .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
     let retrieval_bytes:i64=sqlx::query_scalar("SELECT COALESCE(SUM(content_bytes),0) FROM user_domain.working_memory_retrieval_items WHERE run_id=$1")
         .bind(run_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
-    let old_context:i64=sqlx::query_scalar("SELECT COALESCE(context_bytes,0) FROM user_domain.working_memory_entries WHERE run_id=$1")
-        .bind(run_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?.unwrap_or(0);
-    if bytes.saturating_add(retrieval_bytes)>budget.per_run_bytes{
-        return Err(format!("Working Memory per-run budget exceeded (limit={} bytes)",budget.per_run_bytes));
+    let old_context: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(context_bytes,0) FROM user_domain.working_memory_entries WHERE run_id=$1",
+    )
+    .bind(run_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?
+    .unwrap_or(0);
+    if bytes.saturating_add(retrieval_bytes) > budget.per_run_bytes {
+        return Err(format!(
+            "Working Memory per-run budget exceeded (limit={} bytes)",
+            budget.per_run_bytes
+        ));
     }
-    let global_context:i64=sqlx::query_scalar("SELECT COALESCE(SUM(context_bytes),0) FROM user_domain.working_memory_entries")
-        .fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
-    let global_retrieval:i64=sqlx::query_scalar("SELECT COALESCE(SUM(content_bytes),0) FROM user_domain.working_memory_retrieval_items")
-        .fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
-    if global_context.saturating_add(global_retrieval).saturating_sub(old_context).saturating_add(bytes)>budget.global_bytes{
-        return Err(format!("Working Memory global budget exceeded (limit={} bytes)",budget.global_bytes));
+    let global_context: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(context_bytes),0) FROM user_domain.working_memory_entries",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    let global_retrieval: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(content_bytes),0) FROM user_domain.working_memory_retrieval_items",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    if global_context
+        .saturating_add(global_retrieval)
+        .saturating_sub(old_context)
+        .saturating_add(bytes)
+        > budget.global_bytes
+    {
+        return Err(format!(
+            "Working Memory global budget exceeded (limit={} bytes)",
+            budget.global_bytes
+        ));
     }
-    let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM evidence.query_executions WHERE id=$1)")
-        .bind(run_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
-    if !exists{return Err("Working Memory QueryExecution does not exist".into());}
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM evidence.query_executions WHERE id=$1)")
+            .bind(run_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    if !exists {
+        return Err("Working Memory QueryExecution does not exist".into());
+    }
     sqlx::query("INSERT INTO user_domain.working_memory_entries(run_id,session_id,context_json,context_bytes,created_at_unix,expires_at_unix) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(run_id) DO UPDATE SET session_id=EXCLUDED.session_id,context_json=EXCLUDED.context_json,context_bytes=EXCLUDED.context_bytes,expires_at_unix=EXCLUDED.expires_at_unix")
         .bind(run_id).bind(session_id).bind(serde_json::from_str::<Value>(&encoded).map_err(|e|e.to_string())?)
         .bind(bytes).bind(now).bind(now.saturating_add(working_memory_ttl_seconds()))
         .execute(&mut *tx).await.map_err(|e|e.to_string())?;
-    tx.commit().await.map_err(|e|e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -296,72 +330,103 @@ pub async fn store_retrieval_items(
 /// every batch remains idempotent on (run_id, source_kind, source_id).
 #[cfg(not(test))]
 pub async fn store_retrieval_items_queued(
-    _writer:&crate::sqlite_writer::SqliteWriteQueue,
-    postgres:Option<&sqlx::PgPool>,
-    run_id:String,
-    items:Vec<RetrievalMemoryItem>,
-)->Result<usize,String>{
-    let pool=postgres.ok_or_else(||"PostgreSQL Working Memory repository is unavailable".to_owned())?;
-    store_retrieval_items_postgres(pool,&run_id,items).await
+    _writer: &crate::sqlite_writer::SqliteWriteQueue,
+    postgres: Option<&sqlx::PgPool>,
+    run_id: String,
+    items: Vec<RetrievalMemoryItem>,
+) -> Result<usize, String> {
+    let pool =
+        postgres.ok_or_else(|| "PostgreSQL Working Memory repository is unavailable".to_owned())?;
+    store_retrieval_items_postgres(pool, &run_id, items).await
 }
 
 #[cfg(test)]
 pub async fn store_retrieval_items_queued(
-    writer:&crate::sqlite_writer::SqliteWriteQueue,
-    run_id:String,
-    items:Vec<RetrievalMemoryItem>,
-)->Result<usize,String>{
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    run_id: String,
+    items: Vec<RetrievalMemoryItem>,
+) -> Result<usize, String> {
     store_retrieval_items_queued_with_budget(
-        writer,run_id,items,WorkingMemoryBudget::from_environment()
-    ).await
+        writer,
+        run_id,
+        items,
+        WorkingMemoryBudget::from_environment(),
+    )
+    .await
 }
 
 /// Persist retrieved evidence with the same per-run/global byte budgets as SQLite.
 pub async fn store_retrieval_items_postgres(
-    pool:&sqlx::PgPool,
-    run_id:&str,
-    items:Vec<RetrievalMemoryItem>,
-)->Result<usize,String>{
-    if items.is_empty(){return Ok(0);}
-    let budget=WorkingMemoryBudget::from_environment();
-    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    pool: &sqlx::PgPool,
+    run_id: &str,
+    items: Vec<RetrievalMemoryItem>,
+) -> Result<usize, String> {
+    if items.is_empty() {
+        return Ok(0);
+    }
+    let budget = WorkingMemoryBudget::from_environment();
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtext('crai-working-memory-global-budget'))")
-        .execute(&mut *tx).await.map_err(|e|e.to_string())?;
-    let context_bytes:Option<i64>=sqlx::query_scalar("SELECT context_bytes FROM user_domain.working_memory_entries WHERE run_id=$1 FOR UPDATE")
-        .bind(run_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
-    let context_bytes=context_bytes.ok_or_else(||"Working Memory QueryExecution context has not been created".to_owned())?;
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    let context_bytes: Option<i64> = sqlx::query_scalar(
+        "SELECT context_bytes FROM user_domain.working_memory_entries WHERE run_id=$1 FOR UPDATE",
+    )
+    .bind(run_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    let context_bytes = context_bytes
+        .ok_or_else(|| "Working Memory QueryExecution context has not been created".to_owned())?;
     let existing_run_bytes:i64=sqlx::query_scalar("SELECT COALESCE(SUM(content_bytes),0) FROM user_domain.working_memory_retrieval_items WHERE run_id=$1")
         .bind(run_id).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
-    let global_context:i64=sqlx::query_scalar("SELECT COALESCE(SUM(context_bytes),0) FROM user_domain.working_memory_entries")
-        .fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
-    let global_retrieval:i64=sqlx::query_scalar("SELECT COALESCE(SUM(content_bytes),0) FROM user_domain.working_memory_retrieval_items")
-        .fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
-    let mut run_bytes=context_bytes.saturating_add(existing_run_bytes);
-    let mut global_bytes=global_context.saturating_add(global_retrieval);
-    let mut stored=0usize;
-    for item in items{
-        if item.source_kind.trim().is_empty()||item.source_id.trim().is_empty(){
+    let global_context: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(context_bytes),0) FROM user_domain.working_memory_entries",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    let global_retrieval: i64 = sqlx::query_scalar(
+        "SELECT COALESCE(SUM(content_bytes),0) FROM user_domain.working_memory_retrieval_items",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    let mut run_bytes = context_bytes.saturating_add(existing_run_bytes);
+    let mut global_bytes = global_context.saturating_add(global_retrieval);
+    let mut stored = 0usize;
+    for item in items {
+        if item.source_kind.trim().is_empty() || item.source_id.trim().is_empty() {
             return Err("Working Memory retrieval items require source_kind and source_id".into());
         }
-        let metadata=serde_json::to_value(&item.metadata).map_err(|e|e.to_string())?;
-        let bytes=i64::try_from(item.content.len()).map_err(|_|"Working Memory retrieval content exceeds PostgreSQL integer range".to_owned())?;
+        let metadata = serde_json::to_value(&item.metadata).map_err(|e| e.to_string())?;
+        let bytes = i64::try_from(item.content.len()).map_err(|_| {
+            "Working Memory retrieval content exceeds PostgreSQL integer range".to_owned()
+        })?;
         let old:Option<i64>=sqlx::query_scalar("SELECT content_bytes FROM user_domain.working_memory_retrieval_items WHERE run_id=$1 AND source_kind=$2 AND source_id=$3")
             .bind(run_id).bind(&item.source_kind).bind(&item.source_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
-        let delta=bytes-old.unwrap_or(0);
-        if run_bytes.saturating_add(delta)>budget.per_run_bytes{
-            return Err(format!("Working Memory per-run budget exceeded (limit={} bytes)",budget.per_run_bytes));
+        let delta = bytes - old.unwrap_or(0);
+        if run_bytes.saturating_add(delta) > budget.per_run_bytes {
+            return Err(format!(
+                "Working Memory per-run budget exceeded (limit={} bytes)",
+                budget.per_run_bytes
+            ));
         }
-        if global_bytes.saturating_add(delta)>budget.global_bytes{
-            return Err(format!("Working Memory global budget exceeded (limit={} bytes)",budget.global_bytes));
+        if global_bytes.saturating_add(delta) > budget.global_bytes {
+            return Err(format!(
+                "Working Memory global budget exceeded (limit={} bytes)",
+                budget.global_bytes
+            ));
         }
         sqlx::query("INSERT INTO user_domain.working_memory_retrieval_items(run_id,source_kind,source_id,content,metadata_json,content_bytes) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(run_id,source_kind,source_id) DO UPDATE SET content=EXCLUDED.content,metadata_json=EXCLUDED.metadata_json,content_bytes=EXCLUDED.content_bytes,created_at=now()")
             .bind(run_id).bind(&item.source_kind).bind(&item.source_id).bind(&item.content).bind(metadata).bind(bytes)
             .execute(&mut *tx).await.map_err(|e|e.to_string())?;
-        run_bytes=run_bytes.saturating_add(delta);
-        global_bytes=global_bytes.saturating_add(delta);
-        stored+=1;
+        run_bytes = run_bytes.saturating_add(delta);
+        global_bytes = global_bytes.saturating_add(delta);
+        stored += 1;
     }
-    tx.commit().await.map_err(|e|e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
     Ok(stored)
 }
 
@@ -500,51 +565,64 @@ pub async fn load_retrieval_items(
 
 /// Queue the terminal cleanup mutation through the User DB single-writer.
 pub async fn release_run_queued(
-    _writer:&crate::sqlite_writer::SqliteWriteQueue,
-    run_id:String,
-    postgres:Option<&sqlx::PgPool>,
-)->Result<u64,String>{
-    let pool=postgres.ok_or_else(||"PostgreSQL Working Memory repository is unavailable".to_owned())?;
-    let result=sqlx::query("DELETE FROM user_domain.working_memory_entries WHERE run_id=$1")
-        .bind(run_id).execute(pool).await.map_err(|e|e.to_string())?;
+    _writer: &crate::sqlite_writer::SqliteWriteQueue,
+    run_id: String,
+    postgres: Option<&sqlx::PgPool>,
+) -> Result<u64, String> {
+    let pool =
+        postgres.ok_or_else(|| "PostgreSQL Working Memory repository is unavailable".to_owned())?;
+    let result = sqlx::query("DELETE FROM user_domain.working_memory_entries WHERE run_id=$1")
+        .bind(run_id)
+        .execute(pool)
+        .await
+        .map_err(|e| e.to_string())?;
     Ok(result.rows_affected())
 }
 
 /// Reconcile terminal QueryExecutions through the User DB single-writer.
 #[cfg(not(test))]
 pub async fn reconcile_terminal_runs_queued(
-    _writer:&crate::sqlite_writer::SqliteWriteQueue,
-    postgres:Option<&sqlx::PgPool>,
-)->Result<u64,String>{
-    let pool=postgres.ok_or_else(||"PostgreSQL Working Memory repository is unavailable".to_owned())?;
-    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-        .map(|d|d.as_secs().min(i64::MAX as u64) as i64).unwrap_or_default();
-    let result=sqlx::query(
+    _writer: &crate::sqlite_writer::SqliteWriteQueue,
+    postgres: Option<&sqlx::PgPool>,
+) -> Result<u64, String> {
+    let pool =
+        postgres.ok_or_else(|| "PostgreSQL Working Memory repository is unavailable".to_owned())?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs().min(i64::MAX as u64) as i64)
+        .unwrap_or_default();
+    let result = sqlx::query(
         "DELETE FROM user_domain.working_memory_entries entry
          WHERE entry.expires_at_unix<=$1
             OR EXISTS(SELECT 1 FROM evidence.query_executions execution
                       WHERE execution.id=entry.run_id
-                        AND execution.status IN ('answered','interrupted','failed'))"
-    ).bind(now).execute(pool).await.map_err(|e|e.to_string())?;
+                        AND execution.status IN ('answered','interrupted','failed'))",
+    )
+    .bind(now)
+    .execute(pool)
+    .await
+    .map_err(|e| e.to_string())?;
     Ok(result.rows_affected())
 }
 
 #[cfg(test)]
 pub async fn reconcile_terminal_runs_queued(
-    writer:&crate::sqlite_writer::SqliteWriteQueue,
-    _postgres:Option<&sqlx::PgPool>,
-)->Result<u64,String>{
-    let result=writer.execute(
-        "working-memory-reconcile",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "DELETE FROM working_memory_entries
+    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    _postgres: Option<&sqlx::PgPool>,
+) -> Result<u64, String> {
+    let result = writer
+        .execute(
+            "working-memory-reconcile",
+            vec![crate::sqlite_writer::WriteStatement::new(
+                "DELETE FROM working_memory_entries
              WHERE expires_at_unix <= unixepoch()
                 OR EXISTS (SELECT 1 FROM query_executions execution
                            WHERE execution.id=working_memory_entries.run_id
                              AND execution.status IN ('answered','interrupted','failed'))",
-            vec![]
-        )]
-    ).await?;
+                vec![],
+            )],
+        )
+        .await?;
     Ok(result.rows_affected)
 }
 
@@ -584,15 +662,15 @@ pub fn spawn_cleanup_worker_postgres(pool: sqlx::PgPool) {
 
 #[cfg(test)]
 pub fn spawn_cleanup_worker_queued(
-    writer:crate::sqlite_writer::SqliteWriteQueue,
-    pool:SqlitePool,
-    postgres:Option<sqlx::PgPool>,
-){
+    writer: crate::sqlite_writer::SqliteWriteQueue,
+    pool: SqlitePool,
+    postgres: Option<sqlx::PgPool>,
+) {
     tokio::spawn(async move {
         let mut ticker = interval(Duration::from_secs(60));
         ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        let postgres_user_writes_enabled = std::env::var("CRAI_POSTGRES_USER_WRITES")
-            .is_ok_and(|value| {
+        let postgres_user_writes_enabled =
+            std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|value| {
                 matches!(
                     value.trim().to_ascii_lowercase().as_str(),
                     "1" | "true" | "yes" | "on"
@@ -630,13 +708,15 @@ pub fn spawn_cleanup_worker_queued(
                     }
                 }
             } else {
-                eprintln!("Working Memory PostgreSQL cleanup unavailable while User writes are enabled.");
+                eprintln!(
+                    "Working Memory PostgreSQL cleanup unavailable while User writes are enabled."
+                );
                 return;
             }
         }
         loop {
             ticker.tick().await;
-            match reconcile_terminal_runs_queued(&writer,None).await {
+            match reconcile_terminal_runs_queued(&writer, None).await {
                 Ok(reclaimed) if reclaimed > 0 => {
                     eprintln!("Working Memory recovery reclaimed {reclaimed} terminal run(s).");
                 }
@@ -957,7 +1037,7 @@ mod tests {
         .await
         .unwrap();
 
-        let reclaimed = reconcile_terminal_runs_queued(&writer,None).await.unwrap();
+        let reclaimed = reconcile_terminal_runs_queued(&writer, None).await.unwrap();
         assert_eq!(reclaimed, 1);
 
         let remaining: Vec<String> =

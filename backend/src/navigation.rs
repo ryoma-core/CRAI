@@ -1616,7 +1616,8 @@ pub async fn load_knowledge_chunk_batch_bounded_postgres(
     refs: &[crate::retriever::RankedChunkRef],
     max_source_bytes: usize,
 ) -> Result<Vec<crate::retriever::RetrievedChunk>, String> {
-    let mut document_ids = refs.iter()
+    let mut document_ids = refs
+        .iter()
         .filter_map(|reference| parse_knowledge_chunk_reference(&reference.chunk_id))
         .map(|(document_id, _)| document_id)
         .collect::<Vec<_>>();
@@ -1631,67 +1632,130 @@ pub async fn load_knowledge_chunk_batch_bounded_postgres(
              WHERE source_kind='knowledge_item' AND native_id=ANY($1)",
         )
         .bind(&document_ids)
-        .fetch_all(pool).await
+        .fetch_all(pool)
+        .await
         .map_err(|error| format!("PostgreSQL Knowledge Item locator lookup failed: {error}"))?;
-        let mut catalog = std::collections::HashMap::<String,(String,Value)>::new();
+        let mut catalog = std::collections::HashMap::<String, (String, Value)>::new();
         for row in rows {
-            let document_id: String = row.try_get("native_id").map_err(|e|e.to_string())?;
-            let generation_id: String = row.try_get("namespace").map_err(|e|e.to_string())?;
-            let metadata: Value = row.try_get("metadata_json").map_err(|e|e.to_string())?;
-            catalog.insert(document_id,(generation_id,metadata));
+            let document_id: String = row.try_get("native_id").map_err(|e| e.to_string())?;
+            let generation_id: String = row.try_get("namespace").map_err(|e| e.to_string())?;
+            let metadata: Value = row.try_get("metadata_json").map_err(|e| e.to_string())?;
+            catalog.insert(document_id, (generation_id, metadata));
         }
         for reference in refs {
-            let Some((document_id,chunk_index))=parse_knowledge_chunk_reference(&reference.chunk_id) else { continue; };
-            let Some((generation_id,metadata))=catalog.get(&document_id) else { continue; };
-            let expected_artifact=format!("documents/{document_id}.jsonl");
-            if metadata.get("artifact").and_then(Value::as_str)!=Some(expected_artifact.as_str()) { continue; }
-            let chunk_count=metadata.get("chunk_count").and_then(Value::as_u64).unwrap_or(0) as usize;
-            if chunk_index>=chunk_count { continue; }
-            selected.push((reference.clone(),document_id,generation_id.clone(),chunk_index,chunk_count));
+            let Some((document_id, chunk_index)) =
+                parse_knowledge_chunk_reference(&reference.chunk_id)
+            else {
+                continue;
+            };
+            let Some((generation_id, metadata)) = catalog.get(&document_id) else {
+                continue;
+            };
+            let expected_artifact = format!("documents/{document_id}.jsonl");
+            if metadata.get("artifact").and_then(Value::as_str) != Some(expected_artifact.as_str())
+            {
+                continue;
+            }
+            let chunk_count = metadata
+                .get("chunk_count")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize;
+            if chunk_index >= chunk_count {
+                continue;
+            }
+            selected.push((
+                reference.clone(),
+                document_id,
+                generation_id.clone(),
+                chunk_index,
+                chunk_count,
+            ));
         }
     }
 
-    let root=knowledge_root.to_path_buf();
-    let reference_count=refs.len();
+    let root = knowledge_root.to_path_buf();
+    let reference_count = refs.len();
     tokio::task::spawn_blocking(move || {
-        let mut groups=std::collections::BTreeMap::<
-            (String,String),
-            Vec<(usize,usize,crate::retriever::RankedChunkRef)>
+        let mut groups = std::collections::BTreeMap::<
+            (String, String),
+            Vec<(usize, usize, crate::retriever::RankedChunkRef)>,
         >::new();
-        for (reference,document_id,generation_id,chunk_index,chunk_count) in selected {
-            groups.entry((generation_id,document_id)).or_default()
-                .push((chunk_index,chunk_count,reference));
+        for (reference, document_id, generation_id, chunk_index, chunk_count) in selected {
+            groups
+                .entry((generation_id, document_id))
+                .or_default()
+                .push((chunk_index, chunk_count, reference));
         }
-        let mut chunks=Vec::with_capacity(reference_count);
-        for ((generation_id,document_id),mut references) in groups {
-            references.sort_by_key(|(chunk_index,_,_)|*chunk_index);
-            let indices=references.iter().map(|(chunk_index,_,_)|*chunk_index)
+        let mut chunks = Vec::with_capacity(reference_count);
+        for ((generation_id, document_id), mut references) in groups {
+            references.sort_by_key(|(chunk_index, _, _)| *chunk_index);
+            let indices = references
+                .iter()
+                .map(|(chunk_index, _, _)| *chunk_index)
                 .collect::<std::collections::BTreeSet<_>>();
-            let expected_chunk_count=references.first().map(|(_,count,_)|*count).unwrap_or(0);
-            let values=load_generation_chunks_by_indices(
-                &root,&generation_id,&document_id,&indices,expected_chunk_count,max_source_bytes
+            let expected_chunk_count = references.first().map(|(_, count, _)| *count).unwrap_or(0);
+            let values = load_generation_chunks_by_indices(
+                &root,
+                &generation_id,
+                &document_id,
+                &indices,
+                expected_chunk_count,
+                max_source_bytes,
             )?;
-            for (chunk_index,_,reference) in references {
-                let Some(value)=values.get(&chunk_index) else { continue; };
-                let content=value.get("content").and_then(Value::as_str).unwrap_or_default().to_string();
+            for (chunk_index, _, reference) in references {
+                let Some(value) = values.get(&chunk_index) else {
+                    continue;
+                };
+                let content = value
+                    .get("content")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
                 chunks.push(crate::retriever::RetrievedChunk {
-                    chunk_id:reference.chunk_id,
-                    document_id:document_id.clone(),
-                    source_path:value.get("source_path").and_then(Value::as_str).unwrap_or_default().to_string(),
-                    extension:value.get("extension").and_then(Value::as_str).unwrap_or_default().to_string(),
-                    category:value.get("category").and_then(Value::as_str).unwrap_or("General").to_string(),
-                    subcategory:value.get("subcategory").and_then(Value::as_str).unwrap_or("Unclassified").to_string(),
-                    source_size_bytes:value.get("source_size_bytes").and_then(Value::as_u64).unwrap_or(content.len() as u64),
-                    chunk_index:value.get("chunk_index").and_then(Value::as_u64).unwrap_or(0) as usize,
+                    chunk_id: reference.chunk_id,
+                    document_id: document_id.clone(),
+                    source_path: value
+                        .get("source_path")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    extension: value
+                        .get("extension")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string(),
+                    category: value
+                        .get("category")
+                        .and_then(Value::as_str)
+                        .unwrap_or("General")
+                        .to_string(),
+                    subcategory: value
+                        .get("subcategory")
+                        .and_then(Value::as_str)
+                        .unwrap_or("Unclassified")
+                        .to_string(),
+                    source_size_bytes: value
+                        .get("source_size_bytes")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(content.len() as u64),
+                    chunk_index: value
+                        .get("chunk_index")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0) as usize,
                     content,
-                    score:reference.score,
-                    generation_id:Some(generation_id.clone()),
-                    source_sha256:value.get("source_sha256").and_then(Value::as_str).map(str::to_owned),
+                    score: reference.score,
+                    generation_id: Some(generation_id.clone()),
+                    source_sha256: value
+                        .get("source_sha256")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
                 });
             }
         }
-        Ok::<_,String>(chunks)
-    }).await.map_err(|error|format!("PostgreSQL Chunk batch reader task failed: {error}"))?
+        Ok::<_, String>(chunks)
+    })
+    .await
+    .map_err(|error| format!("PostgreSQL Chunk batch reader task failed: {error}"))?
 }
 
 pub async fn search_knowledge_chunk_refs_for_state(
@@ -1718,13 +1782,8 @@ pub async fn load_knowledge_chunk_batch_for_state(
         .as_ref()
         .ok_or_else(|| "PostgreSQL Navigation storage is required".to_string())?
         .agent;
-    load_knowledge_chunk_batch_bounded_postgres(
-        pool,
-        &state.knowledge_root,
-        refs,
-        max_source_bytes,
-    )
-    .await
+    load_knowledge_chunk_batch_bounded_postgres(pool, &state.knowledge_root, refs, max_source_bytes)
+        .await
 }
 
 pub async fn search_for_agent(
@@ -1771,19 +1830,30 @@ pub async fn search(
             .await?;
     }
     if let Some(query_execution_id) = request.query_execution_id.as_deref() {
-        let (execution_project,execution_parent):(Option<String>,Option<String>)={
-            let pool=&state.postgres.as_ref().ok_or_else(||error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "PostgreSQL Evidence storage is enabled but unavailable"
-            ))?.evidence;
-            let row=sqlx::query(
+        let (execution_project, execution_parent): (Option<String>, Option<String>) =
+            {
+                let pool = &state
+                    .postgres
+                    .as_ref()
+                    .ok_or_else(|| {
+                        error(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "PostgreSQL Evidence storage is enabled but unavailable",
+                        )
+                    })?
+                    .evidence;
+                let row=sqlx::query(
                 "SELECT project_id,parent_execution_id FROM evidence.query_executions WHERE id=$1"
             ).bind(query_execution_id).fetch_optional(pool).await
                 .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
                 .ok_or_else(||error(StatusCode::BAD_REQUEST,"query_execution_id does not exist"))?;
-            (row.try_get("project_id").map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?,
-             row.try_get("parent_execution_id").map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?)
-        };
+                (
+                    row.try_get("project_id")
+                        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?,
+                    row.try_get("parent_execution_id")
+                        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?,
+                )
+            };
         if !execution_scope_matches(
             execution_project.as_deref(),
             execution_parent.as_deref(),
@@ -1804,10 +1874,16 @@ pub async fn search(
     // User history remains owned by User DB. Project scoping is enforced in SQL.
     if source_enabled(&request, "conversation") {
         {
-            let pool = &state.postgres.as_ref().ok_or_else(|| error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "PostgreSQL User storage is enabled but unavailable",
-            ))?.user;
+            let pool = &state
+                .postgres
+                .as_ref()
+                .ok_or_else(|| {
+                    error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "PostgreSQL User storage is enabled but unavailable",
+                    )
+                })?
+                .user;
             let rows = sqlx::query(
                 "SELECT m.id AS message_id,m.conversation_id,m.role,m.content,
                         to_char(m.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at,
@@ -1844,73 +1920,130 @@ pub async fn search(
     }
 
     if request.project_id.is_some() && source_enabled(&request, "agent_run") {
-        let rows={
-            let pool=&state.postgres.as_ref().ok_or_else(||error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent storage is unavailable"))?.agent;
+        let rows = {
+            let pool = &state
+                .postgres
+                .as_ref()
+                .ok_or_else(|| {
+                    error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "PostgreSQL Agent storage is unavailable",
+                    )
+                })?
+                .agent;
             sqlx::query("SELECT id,project_id,status,request_text,final_answer,started_at_unix FROM agent.agent_runs WHERE (lower(request_text) LIKE $1 OR lower(final_answer) LIKE $1) AND project_id=$2 ORDER BY updated_at_unix DESC LIMIT $3")
                 .bind(&pattern).bind(request.project_id.as_deref().unwrap_or_default()).bind(limit as i64)
                 .fetch_all(pool).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
         };
         searched.push("agent_run".into());
         for row in rows {
-            let request_text:String=row.try_get("request_text").unwrap_or_default();
-            let answer:String=row.try_get("final_answer").unwrap_or_default();
-            let snippet=if request_text.to_lowercase().contains(&query.to_lowercase()){request_text}else{answer};
+            let request_text: String = row.try_get("request_text").unwrap_or_default();
+            let answer: String = row.try_get("final_answer").unwrap_or_default();
+            let snippet = if request_text.to_lowercase().contains(&query.to_lowercase()) {
+                request_text
+            } else {
+                answer
+            };
             hits.push(json!({"source_kind":"agent_run","source_id":row.try_get::<String,_>("id").unwrap_or_default(),"project_id":row.try_get::<String,_>("project_id").unwrap_or_default(),"title":"","status":row.try_get::<String,_>("status").unwrap_or_default(),"created_at_unix":row.try_get::<i64,_>("started_at_unix").unwrap_or_default(),"snippet":snippet.chars().take(1200).collect::<String>()}));
         }
     }
 
     if source_enabled(&request, "cognitive_memory") {
         let rows = {
-            let pool=&state.postgres.as_ref().ok_or_else(||error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Memory storage is unavailable"))?.agent;
+            let pool = &state
+                .postgres
+                .as_ref()
+                .ok_or_else(|| {
+                    error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "PostgreSQL Cognitive Memory storage is unavailable",
+                    )
+                })?
+                .agent;
             sqlx::query("SELECT id,tier,category,confidence,content_json,updated_at_unix FROM agent.cognitive_memory_nodes WHERE lower(content_json::text) LIKE $1 ORDER BY confidence DESC,updated_at_unix DESC LIMIT $2")
                 .bind(&pattern).bind(limit as i64).fetch_all(pool).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
         };
         searched.push("cognitive_memory".into());
         for row in rows {
-            let content={ row.try_get::<Value,_>("content_json").map(|v|v.to_string()).unwrap_or_default() };
+            let content = {
+                row.try_get::<Value, _>("content_json")
+                    .map(|v| v.to_string())
+                    .unwrap_or_default()
+            };
             hits.push(json!({"source_kind":"cognitive_memory","source_id":row.try_get::<String,_>("id").unwrap_or_default(),"tier":row.try_get::<String,_>("tier").unwrap_or_default(),"category":row.try_get::<String,_>("category").unwrap_or_default(),"confidence":row.try_get::<f64,_>("confidence").unwrap_or(0.0),"updated_at_unix":row.try_get::<i64,_>("updated_at_unix").unwrap_or_default(),"snippet":content.chars().take(1200).collect::<String>()}));
         }
     }
 
     if source_enabled(&request, "project") {
-        let rows={
-            let pool=&state.postgres.as_ref().ok_or_else(||error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Project catalog is unavailable"))?.agent;
+        let rows = {
+            let pool = &state
+                .postgres
+                .as_ref()
+                .ok_or_else(|| {
+                    error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "PostgreSQL Project catalog is unavailable",
+                    )
+                })?
+                .agent;
             sqlx::query("SELECT id,name,description,root_path FROM agent.projects WHERE ($1::TEXT IS NULL OR id=$1) AND (lower(name) LIKE $2 OR lower(COALESCE(description,'')) LIKE $2) ORDER BY updated_at DESC LIMIT $3")
                 .bind(request.project_id.as_deref()).bind(&pattern).bind(limit as i64)
                 .fetch_all(pool).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
         };
         searched.push("project".into());
         for row in rows {
-            let id:String=row.try_get("id").unwrap_or_default();
-            let name:String=row.try_get("name").unwrap_or_default();
-            let description:Option<String>=row.try_get("description").unwrap_or(None);
+            let id: String = row.try_get("id").unwrap_or_default();
+            let name: String = row.try_get("name").unwrap_or_default();
+            let description: Option<String> = row.try_get("description").unwrap_or(None);
             hits.push(json!({"source_kind":"project","source_id":id,"namespace":"","project_id":id,"title":name,"snippet":description.unwrap_or_default(),"root_path":row.try_get::<Option<String>,_>("root_path").unwrap_or(None)}));
         }
     }
 
     if source_enabled(&request, "knowledge_item") {
-        let rows={
-            let pool=&state.postgres.as_ref().ok_or_else(||error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Navigation catalog is unavailable"))?.agent;
+        let rows = {
+            let pool = &state
+                .postgres
+                .as_ref()
+                .ok_or_else(|| {
+                    error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "PostgreSQL Navigation catalog is unavailable",
+                    )
+                })?
+                .agent;
             sqlx::query("SELECT namespace,native_id,display_label,metadata_json FROM agent.navigation_source_catalog WHERE source_kind='knowledge_item' AND (lower(display_label) LIKE $1 OR lower(metadata_json->>'source_path') LIKE $1) ORDER BY updated_at DESC LIMIT $2")
                 .bind(&pattern).bind(limit as i64).fetch_all(pool).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
         };
         searched.push("knowledge_item".into());
         for row in rows {
-            let metadata = row.try_get::<Value, _>("metadata_json").unwrap_or(Value::Null);
-            let namespace:String=row.try_get("namespace").unwrap_or_default();
+            let metadata = row
+                .try_get::<Value, _>("metadata_json")
+                .unwrap_or(Value::Null);
+            let namespace: String = row.try_get("namespace").unwrap_or_default();
             hits.push(json!({"source_kind":"knowledge_item","source_id":row.try_get::<String,_>("native_id").unwrap_or_default(),"namespace":namespace,"generation_id":namespace,"title":row.try_get::<String,_>("display_label").unwrap_or_default(),"source_path":metadata.get("source_path"),"snippet":metadata.get("source_path")}));
         }
     }
 
     if source_enabled(&request, "knowledge") {
         let ranked = {
-            let pool = &state.postgres.as_ref().ok_or_else(||error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "PostgreSQL Navigation storage is unavailable",
-            ))?.agent;
+            let pool = &state
+                .postgres
+                .as_ref()
+                .ok_or_else(|| {
+                    error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "PostgreSQL Navigation storage is unavailable",
+                    )
+                })?
+                .agent;
             crate::postgres::pg_search_knowledge_chunk_refs(
-                pool, vec![query.to_string()], request.category.clone(), limit,
-            ).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+                pool,
+                vec![query.to_string()],
+                request.category.clone(),
+                limit,
+            )
+            .await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?
         };
         searched.push("knowledge".into());
         for reference in ranked {
@@ -1920,19 +2053,33 @@ pub async fn search(
                 continue;
             };
             let (generation_id, source_path) = {
-                let pool = &state.postgres.as_ref().ok_or_else(||error(
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "PostgreSQL Navigation storage is unavailable",
-                ))?.agent;
+                let pool = &state
+                    .postgres
+                    .as_ref()
+                    .ok_or_else(|| {
+                        error(
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            "PostgreSQL Navigation storage is unavailable",
+                        )
+                    })?
+                    .agent;
                 let row = sqlx::query(
                     "SELECT namespace,display_label FROM agent.navigation_source_catalog
                      WHERE source_kind='knowledge_item' AND native_id=$1
                      ORDER BY updated_at DESC LIMIT 1",
-                ).bind(&document_id).fetch_optional(pool).await
-                 .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-                let Some(row)=row else { continue; };
-                (row.try_get::<String,_>("namespace").unwrap_or_default(),
-                 row.try_get::<String,_>("display_label").unwrap_or_default())
+                )
+                .bind(&document_id)
+                .fetch_optional(pool)
+                .await
+                .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+                let Some(row) = row else {
+                    continue;
+                };
+                (
+                    row.try_get::<String, _>("namespace").unwrap_or_default(),
+                    row.try_get::<String, _>("display_label")
+                        .unwrap_or_default(),
+                )
             };
             hits.push(json!({
                 "source_kind":"knowledge_chunk",
@@ -1955,25 +2102,37 @@ pub async fn search(
 
     if request.project_id.is_some() && source_enabled(&request, "workspace") {
         {
-            let pool = &state.postgres.as_ref().ok_or_else(|| error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "PostgreSQL Workspace storage is unavailable",
-            ))?.agent;
+            let pool = &state
+                .postgres
+                .as_ref()
+                .ok_or_else(|| {
+                    error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "PostgreSQL Workspace storage is unavailable",
+                    )
+                })?
+                .agent;
             let latest_scan: Option<String> = sqlx::query_scalar(
                 "SELECT id FROM agent.workspace_scan_runs
                  WHERE project_id=$1 AND persistence_status='complete'
                  ORDER BY scanned_at_unix DESC,id DESC LIMIT 1",
             )
             .bind(request.project_id.as_deref().unwrap_or(""))
-            .fetch_optional(pool).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            .fetch_optional(pool)
+            .await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
             if let Some(scan_id) = latest_scan {
                 let rows = sqlx::query(
                     "SELECT path,language,analysis_json FROM agent.workspace_semantic_files
                      WHERE scan_id=$1 AND lower(COALESCE(analysis_json::text,'')) LIKE $2
                      ORDER BY path LIMIT $3",
                 )
-                .bind(&scan_id).bind(&pattern).bind(limit as i64)
-                .fetch_all(pool).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                .bind(&scan_id)
+                .bind(&pattern)
+                .bind(limit as i64)
+                .fetch_all(pool)
+                .await
+                .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
                 searched.push("workspace".into());
                 for row in rows {
                     let analysis: Value = row.try_get("analysis_json").unwrap_or(Value::Null);
@@ -2042,10 +2201,16 @@ pub async fn search(
         && (search_assets || search_asset_artifacts || search_asset_research)
     {
         {
-            let pool = &state.postgres.as_ref().ok_or_else(||error(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "PostgreSQL Asset storage is unavailable",
-            ))?.agent;
+            let pool = &state
+                .postgres
+                .as_ref()
+                .ok_or_else(|| {
+                    error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "PostgreSQL Asset storage is unavailable",
+                    )
+                })?
+                .agent;
             if search_assets {
                 let rows = sqlx::query(
                     "SELECT j.id,j.asset_project_id,j.job_type,j.title,j.brief,j.status,j.result_json,
@@ -2058,10 +2223,14 @@ pub async fn search(
                  .fetch_all(pool).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
                 searched.push("asset".into());
                 for row in rows {
-                    let brief:String=row.try_get("brief").unwrap_or_default();
-                    let result:Option<Value>=row.try_get("result_json").unwrap_or(None);
-                    let result_text=result.map(|value|value.to_string()).unwrap_or_default();
-                    let snippet=if brief.to_lowercase().contains(&query.to_lowercase()){brief}else{result_text};
+                    let brief: String = row.try_get("brief").unwrap_or_default();
+                    let result: Option<Value> = row.try_get("result_json").unwrap_or(None);
+                    let result_text = result.map(|value| value.to_string()).unwrap_or_default();
+                    let snippet = if brief.to_lowercase().contains(&query.to_lowercase()) {
+                        brief
+                    } else {
+                        result_text
+                    };
                     hits.push(json!({
                         "source_kind":"asset_job",
                         "source_id":row.try_get::<String,_>("id").unwrap_or_default(),
@@ -2128,7 +2297,12 @@ pub async fn search(
         let archive_pool = &state
             .postgres
             .as_ref()
-            .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Cold Archive storage is required"))?
+            .ok_or_else(|| {
+                error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "PostgreSQL Cold Archive storage is required",
+                )
+            })?
             .user;
         let archive_hits = crate::cold_archive::search_archives_postgres(
             archive_pool,
@@ -2199,7 +2373,9 @@ pub async fn search(
         "parent_execution_id":request.parent_execution_id
     });
     record_trace_queued(
-        &state.postgres.as_ref()
+        &state
+            .postgres
+            .as_ref()
             .ok_or_else(|| "PostgreSQL Navigation storage is required".to_string())?
             .agent,
         &trace_id,
@@ -2216,7 +2392,12 @@ pub async fn search(
         let user_pool = &state
             .postgres
             .as_ref()
-            .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Working Memory storage is required"))?
+            .ok_or_else(|| {
+                error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "PostgreSQL Working Memory storage is required",
+                )
+            })?
             .user;
         let active: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM user_domain.working_memory_entries WHERE run_id=$1)",
@@ -2497,10 +2678,16 @@ pub async fn resolve(
     // reads or writes have moved, even while other Navigation domains remain
     // on their existing routing configuration.
     if request.source_kind == "conversation" {
-        let pool = &state.postgres.as_ref().ok_or_else(|| error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "PostgreSQL User storage is enabled but unavailable",
-        ))?.user;
+        let pool = &state
+            .postgres
+            .as_ref()
+            .ok_or_else(|| {
+                error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "PostgreSQL User storage is enabled but unavailable",
+                )
+            })?
+            .user;
         let row = sqlx::query(
             "SELECT m.id,m.conversation_id,m.role,m.content,
                     to_char(m.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at,
@@ -2523,16 +2710,22 @@ pub async fn resolve(
         }))).ok_or_else(|| error(StatusCode::NOT_FOUND,"source reference not found in requested scope"));
     }
 
-    let pools=state.postgres.as_ref().ok_or_else(||error(
-        StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Navigation storage is unavailable"
-    ))?;
-    let resolved=match request.source_kind.as_str() {
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Navigation storage is unavailable",
+        )
+    })?;
+    let resolved = match request.source_kind.as_str() {
         "project" => {
-            let row=sqlx::query(
+            let row = sqlx::query(
                 "SELECT id,name,description,root_path,created_at,updated_at
-                 FROM agent.projects WHERE id=$1"
-            ).bind(&request.source_id).fetch_optional(&pools.agent).await
-             .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                 FROM agent.projects WHERE id=$1",
+            )
+            .bind(&request.source_id)
+            .fetch_optional(&pools.agent)
+            .await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
             row.map(|r|json!({
                 "source_kind":"project","source_id":r.get::<String,_>("id"),
                 "name":r.get::<String,_>("name"),"description":r.get::<Option<String>,_>("description"),
@@ -2541,11 +2734,15 @@ pub async fn resolve(
             }))
         }
         "asset_project" => {
-            let row=sqlx::query(
+            let row = sqlx::query(
                 "SELECT id,name,description,target_project_id FROM agent.asset_projects
-                 WHERE id=$1 AND ($2::TEXT IS NULL OR target_project_id=$2)"
-            ).bind(&request.source_id).bind(request.project_id.as_deref())
-             .fetch_optional(&pools.agent).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                 WHERE id=$1 AND ($2::TEXT IS NULL OR target_project_id=$2)",
+            )
+            .bind(&request.source_id)
+            .bind(request.project_id.as_deref())
+            .fetch_optional(&pools.agent)
+            .await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
             row.map(|r|json!({
                 "source_kind":"asset_project","source_id":r.get::<String,_>("id"),
                 "name":r.get::<String,_>("name"),"description":r.get::<Option<String>,_>("description"),
@@ -2553,14 +2750,18 @@ pub async fn resolve(
             }))
         }
         "asset_job" => {
-            let row=sqlx::query(
+            let row = sqlx::query(
                 "SELECT j.id,j.asset_project_id,j.agent_id,j.job_type,j.title,j.brief,
                         j.parameters_json,j.status,j.priority,j.parent_job_id,j.revision_number,
                         j.result_json,j.created_at_unix,j.updated_at_unix,p.target_project_id
                  FROM agent.asset_jobs j JOIN agent.asset_projects p ON p.id=j.asset_project_id
-                 WHERE j.id=$1 AND ($2::TEXT IS NULL OR p.target_project_id=$2)"
-            ).bind(&request.source_id).bind(request.project_id.as_deref())
-             .fetch_optional(&pools.agent).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                 WHERE j.id=$1 AND ($2::TEXT IS NULL OR p.target_project_id=$2)",
+            )
+            .bind(&request.source_id)
+            .bind(request.project_id.as_deref())
+            .fetch_optional(&pools.agent)
+            .await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
             row.map(|r|json!({
                 "source_kind":"asset_job","source_id":r.get::<String,_>("id"),
                 "asset_project_id":r.get::<String,_>("asset_project_id"),
@@ -2574,13 +2775,17 @@ pub async fn resolve(
             }))
         }
         "asset_artifact" => {
-            let row=sqlx::query(
+            let row = sqlx::query(
                 "SELECT a.id,a.asset_project_id,a.job_id,a.filename,a.content_type,a.size_bytes,
                         a.sha256,a.storage_path,a.created_at_unix,p.target_project_id
                  FROM agent.asset_artifacts a JOIN agent.asset_projects p ON p.id=a.asset_project_id
-                 WHERE a.id=$1 AND ($2::TEXT IS NULL OR p.target_project_id=$2)"
-            ).bind(&request.source_id).bind(request.project_id.as_deref())
-             .fetch_optional(&pools.agent).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                 WHERE a.id=$1 AND ($2::TEXT IS NULL OR p.target_project_id=$2)",
+            )
+            .bind(&request.source_id)
+            .bind(request.project_id.as_deref())
+            .fetch_optional(&pools.agent)
+            .await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
             row.map(|r|json!({
                 "source_kind":"asset_artifact","source_id":r.get::<String,_>("id"),
                 "asset_project_id":r.get::<String,_>("asset_project_id"),
@@ -2599,24 +2804,29 @@ pub async fn resolve(
                  WHERE r.id=$1 AND ($2::TEXT IS NULL OR p.target_project_id=$2)"
             ).bind(&request.source_id).bind(request.project_id.as_deref())
              .fetch_optional(&pools.agent).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-            row.map(|r|json!({
-                "source_kind":"asset_research_job","source_id":r.get::<String,_>("id"),
-                "asset_project_id":r.get::<String,_>("asset_project_id"),
-                "project_id":r.get::<Option<String>,_>("target_project_id"),
-                "query":r.get::<String,_>("query"),"status":r.get::<String,_>("status"),
-                "error":r.get::<Option<String>,_>("error"),
-                "created_at_unix":r.get::<i64,_>("created_at_unix"),
-                "started_at_unix":r.get::<Option<i64>,_>("started_at_unix"),
-                "completed_at_unix":r.get::<Option<i64>,_>("completed_at_unix"),
-                "updated_at_unix":r.get::<i64,_>("updated_at_unix")
-            }))
+            row.map(|r| {
+                json!({
+                    "source_kind":"asset_research_job","source_id":r.get::<String,_>("id"),
+                    "asset_project_id":r.get::<String,_>("asset_project_id"),
+                    "project_id":r.get::<Option<String>,_>("target_project_id"),
+                    "query":r.get::<String,_>("query"),"status":r.get::<String,_>("status"),
+                    "error":r.get::<Option<String>,_>("error"),
+                    "created_at_unix":r.get::<i64,_>("created_at_unix"),
+                    "started_at_unix":r.get::<Option<i64>,_>("started_at_unix"),
+                    "completed_at_unix":r.get::<Option<i64>,_>("completed_at_unix"),
+                    "updated_at_unix":r.get::<i64,_>("updated_at_unix")
+                })
+            })
         }
         "cognitive_memory" => {
-            let row=sqlx::query(
+            let row = sqlx::query(
                 "SELECT id,tier,category,confidence,content_json,updated_at_unix
-                 FROM agent.cognitive_memory_nodes WHERE id=$1"
-            ).bind(&request.source_id).fetch_optional(&pools.agent).await
-             .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                 FROM agent.cognitive_memory_nodes WHERE id=$1",
+            )
+            .bind(&request.source_id)
+            .fetch_optional(&pools.agent)
+            .await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
             row.map(|r|json!({
                 "source_kind":"cognitive_memory","source_id":r.get::<String,_>("id"),
                 "tier":r.get::<String,_>("tier"),"category":r.get::<String,_>("category"),
@@ -2643,21 +2853,46 @@ pub async fn resolve(
             }))
         }
         "workspace_symbol" => {
-            let Some((scan_id,path))=request.namespace.as_deref().and_then(|value|value.split_once('|'))
-            else { return Err(error(StatusCode::BAD_REQUEST,"workspace_symbol resolution requires namespace=scan_id|path")); };
-            let row=sqlx::query(
+            let Some((scan_id, path)) = request
+                .namespace
+                .as_deref()
+                .and_then(|value| value.split_once('|'))
+            else {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "workspace_symbol resolution requires namespace=scan_id|path",
+                ));
+            };
+            let row = sqlx::query(
                 "SELECT f.analysis_json,s.project_id
                  FROM agent.workspace_semantic_files f
                  JOIN agent.workspace_scan_runs s ON s.id=f.scan_id
                  WHERE f.scan_id=$1 AND f.path=$2 AND s.persistence_status='complete'
-                   AND ($3::TEXT IS NULL OR s.project_id=$3)"
-            ).bind(scan_id).bind(path).bind(request.project_id.as_deref())
-             .fetch_optional(&pools.agent).await.map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-            row.and_then(|r|{
-                let analysis=r.try_get::<Option<Value>,_>("analysis_json").ok().flatten()?;
-                let symbol=analysis.get("symbols")?.as_array()?.iter().find(|symbol|
-                    symbol.get("qualified_name").or_else(||symbol.get("name")).and_then(Value::as_str)==Some(request.source_id.as_str())
-                )?.clone();
+                   AND ($3::TEXT IS NULL OR s.project_id=$3)",
+            )
+            .bind(scan_id)
+            .bind(path)
+            .bind(request.project_id.as_deref())
+            .fetch_optional(&pools.agent)
+            .await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            row.and_then(|r| {
+                let analysis = r
+                    .try_get::<Option<Value>, _>("analysis_json")
+                    .ok()
+                    .flatten()?;
+                let symbol = analysis
+                    .get("symbols")?
+                    .as_array()?
+                    .iter()
+                    .find(|symbol| {
+                        symbol
+                            .get("qualified_name")
+                            .or_else(|| symbol.get("name"))
+                            .and_then(Value::as_str)
+                            == Some(request.source_id.as_str())
+                    })?
+                    .clone();
                 Some(json!({
                     "source_kind":"workspace_symbol","source_id":request.source_id,
                     "namespace":request.namespace,"project_id":r.get::<String,_>("project_id"),
@@ -2685,13 +2920,16 @@ pub async fn resolve(
             }))
         }
         "agent_run" => {
-            let row=sqlx::query(
+            let row = sqlx::query(
                 "SELECT id,project_id,status,request_text,final_answer,actions_json,result_json
                  FROM agent.agent_runs
-                 WHERE id=$1 AND ($2::TEXT IS NULL OR project_id=$2)"
-            ).bind(&request.source_id).bind(request.project_id.as_deref())
-             .fetch_optional(&pools.agent).await
-             .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                 WHERE id=$1 AND ($2::TEXT IS NULL OR project_id=$2)",
+            )
+            .bind(&request.source_id)
+            .bind(request.project_id.as_deref())
+            .fetch_optional(&pools.agent)
+            .await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
             row.map(|r|json!({
                 "source_kind":"agent_run","source_id":r.get::<String,_>("id"),
                 "project_id":r.get::<String,_>("project_id"),"status":r.get::<String,_>("status"),
@@ -2700,50 +2938,117 @@ pub async fn resolve(
             }))
         }
         "knowledge_item" => {
-            let generation_id=request.namespace.as_deref().or(request.generation_id.as_deref())
-                .ok_or_else(||error(StatusCode::BAD_REQUEST,"knowledge_item resolution requires namespace=generation_id"))?;
-            let row=sqlx::query(
+            let generation_id = request
+                .namespace
+                .as_deref()
+                .or(request.generation_id.as_deref())
+                .ok_or_else(|| {
+                    error(
+                        StatusCode::BAD_REQUEST,
+                        "knowledge_item resolution requires namespace=generation_id",
+                    )
+                })?;
+            let row = sqlx::query(
                 "SELECT metadata_json FROM agent.navigation_source_catalog
-                 WHERE source_kind='knowledge_item' AND native_id=$1 AND namespace=$2"
-            ).bind(&request.source_id).bind(generation_id)
-             .fetch_optional(&pools.agent).await
-             .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-            let Some(row)=row else { return Err(error(StatusCode::NOT_FOUND,"Knowledge Item is not in the PostgreSQL Navigation catalog")); };
-            let metadata:Value=row.get("metadata_json");
-            let manifest_path=state.knowledge_root.join("Generations").join(generation_id).join("manifest.json");
-            let manifest:Value=serde_json::from_slice(&fs::read(&manifest_path)
-                .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?)
-                .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-            let document=manifest.get("documents").and_then(|v|v.get(&request.source_id))
-                .ok_or_else(||error(StatusCode::NOT_FOUND,"Knowledge Item is absent from the active generation manifest"))?;
-            let expected=format!("documents/{}.jsonl",request.source_id);
-            if metadata.get("artifact").and_then(Value::as_str)!=Some(expected.as_str()) {
-                return Err(error(StatusCode::CONFLICT,"Knowledge Item artifact locator mismatch"));
+                 WHERE source_kind='knowledge_item' AND native_id=$1 AND namespace=$2",
+            )
+            .bind(&request.source_id)
+            .bind(generation_id)
+            .fetch_optional(&pools.agent)
+            .await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            let Some(row) = row else {
+                return Err(error(
+                    StatusCode::NOT_FOUND,
+                    "Knowledge Item is not in the PostgreSQL Navigation catalog",
+                ));
+            };
+            let metadata: Value = row.get("metadata_json");
+            let manifest_path = state
+                .knowledge_root
+                .join("Generations")
+                .join(generation_id)
+                .join("manifest.json");
+            let manifest: Value = serde_json::from_slice(
+                &fs::read(&manifest_path)
+                    .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?,
+            )
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            let document = manifest
+                .get("documents")
+                .and_then(|v| v.get(&request.source_id))
+                .ok_or_else(|| {
+                    error(
+                        StatusCode::NOT_FOUND,
+                        "Knowledge Item is absent from the active generation manifest",
+                    )
+                })?;
+            let expected = format!("documents/{}.jsonl", request.source_id);
+            if metadata.get("artifact").and_then(Value::as_str) != Some(expected.as_str()) {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "Knowledge Item artifact locator mismatch",
+                ));
             }
-            Some(json!({"source_kind":"knowledge_item","source_id":request.source_id,
-                "namespace":generation_id,"generation_id":generation_id,"document":document}))
+            Some(
+                json!({"source_kind":"knowledge_item","source_id":request.source_id,
+                "namespace":generation_id,"generation_id":generation_id,"document":document}),
+            )
         }
         "knowledge_chunk" => {
-            let (Some(document_id),Some(generation_id))=(request.namespace.as_deref(),request.generation_id.as_deref())
-            else { return Err(error(StatusCode::BAD_REQUEST,"knowledge_chunk resolution requires namespace=document_id and generation_id")); };
-            let Some((resolved_document_id,chunk_index))=parse_knowledge_chunk_reference(&request.source_id)
-            else { return Err(error(StatusCode::BAD_REQUEST,"invalid Knowledge Chunk ID")); };
-            if resolved_document_id!=document_id {
-                return Err(error(StatusCode::CONFLICT,"Knowledge Chunk ID does not belong to the requested Item"));
+            let (Some(document_id), Some(generation_id)) = (
+                request.namespace.as_deref(),
+                request.generation_id.as_deref(),
+            ) else {
+                return Err(error(
+                    StatusCode::BAD_REQUEST,
+                    "knowledge_chunk resolution requires namespace=document_id and generation_id",
+                ));
+            };
+            let Some((resolved_document_id, chunk_index)) =
+                parse_knowledge_chunk_reference(&request.source_id)
+            else {
+                return Err(error(StatusCode::BAD_REQUEST, "invalid Knowledge Chunk ID"));
+            };
+            if resolved_document_id != document_id {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "Knowledge Chunk ID does not belong to the requested Item",
+                ));
             }
-            let row=sqlx::query(
+            let row = sqlx::query(
                 "SELECT metadata_json FROM agent.navigation_source_catalog
-                 WHERE source_kind='knowledge_item' AND native_id=$1 AND namespace=$2"
-            ).bind(document_id).bind(generation_id).fetch_optional(&pools.agent).await
-             .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-             .ok_or_else(||error(StatusCode::NOT_FOUND,"Knowledge Item is not in the PostgreSQL Navigation catalog"))?;
-            let metadata:Value=row.get("metadata_json");
-            let expected=format!("documents/{document_id}.jsonl");
-            if metadata.get("artifact").and_then(Value::as_str)!=Some(expected.as_str()) {
-                return Err(error(StatusCode::CONFLICT,"Knowledge Item artifact locator mismatch"));
+                 WHERE source_kind='knowledge_item' AND native_id=$1 AND namespace=$2",
+            )
+            .bind(document_id)
+            .bind(generation_id)
+            .fetch_optional(&pools.agent)
+            .await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?
+            .ok_or_else(|| {
+                error(
+                    StatusCode::NOT_FOUND,
+                    "Knowledge Item is not in the PostgreSQL Navigation catalog",
+                )
+            })?;
+            let metadata: Value = row.get("metadata_json");
+            let expected = format!("documents/{document_id}.jsonl");
+            if metadata.get("artifact").and_then(Value::as_str) != Some(expected.as_str()) {
+                return Err(error(
+                    StatusCode::CONFLICT,
+                    "Knowledge Item artifact locator mismatch",
+                ));
             }
-            let chunk_count=metadata.get("chunk_count").and_then(Value::as_u64).unwrap_or(0) as usize;
-            if chunk_index>=chunk_count { return Err(error(StatusCode::NOT_FOUND,"Knowledge Chunk index is outside the Item")); }
+            let chunk_count = metadata
+                .get("chunk_count")
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as usize;
+            if chunk_index >= chunk_count {
+                return Err(error(
+                    StatusCode::NOT_FOUND,
+                    "Knowledge Chunk index is outside the Item",
+                ));
+            }
             load_generation_chunk_by_index(&state.knowledge_root,generation_id,document_id,chunk_index,MAX_CHUNK_LOCATOR_BYTES as usize)
                 .map_err(|e|error(StatusCode::INTERNAL_SERVER_ERROR,e))?
                 .map(|chunk|json!({"source_kind":"knowledge_chunk","source_id":request.source_id,
@@ -2751,10 +3056,22 @@ pub async fn resolve(
                     "extension":chunk.get("extension"),"chunk_index":chunk.get("chunk_index"),
                     "content":chunk.get("content"),"chunk":chunk}))
         }
-        _ => return Err(error(StatusCode::SERVICE_UNAVAILABLE,
-            format!("PostgreSQL Navigation resolver is not implemented for source_kind={}",request.source_kind))),
+        _ => {
+            return Err(error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!(
+                    "PostgreSQL Navigation resolver is not implemented for source_kind={}",
+                    request.source_kind
+                ),
+            ))
+        }
     };
-    return resolved.map(Json).ok_or_else(||error(StatusCode::NOT_FOUND,"source reference not found in requested scope"));
+    return resolved.map(Json).ok_or_else(|| {
+        error(
+            StatusCode::NOT_FOUND,
+            "source reference not found in requested scope",
+        )
+    });
 }
 
 /// Project-scoped workspace lookup used by every Agent role through the
@@ -2798,10 +3115,12 @@ pub async fn search_workspace(
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "query_execution_id does not exist".to_string())?;
-        let execution_project: Option<String> =
-            row.try_get("project_id").map_err(|error| error.to_string())?;
-        let execution_parent: Option<String> =
-            row.try_get("parent_execution_id").map_err(|error| error.to_string())?;
+        let execution_project: Option<String> = row
+            .try_get("project_id")
+            .map_err(|error| error.to_string())?;
+        let execution_parent: Option<String> = row
+            .try_get("parent_execution_id")
+            .map_err(|error| error.to_string())?;
         if !execution_scope_matches(
             execution_project.as_deref(),
             execution_parent.as_deref(),
@@ -2854,7 +3173,9 @@ pub async fn search_workspace(
         "scan_id":scan_id
     });
     record_trace_queued(
-        &state.postgres.as_ref()
+        &state
+            .postgres
+            .as_ref()
             .ok_or_else(|| "PostgreSQL Navigation storage is required".to_string())?
             .agent,
         &trace_id,
@@ -2943,7 +3264,12 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
     let pool = &state
         .postgres
         .as_ref()
-        .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Navigation storage is required"))?
+        .ok_or_else(|| {
+            error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Navigation storage is required",
+            )
+        })?
         .agent;
     let row = sqlx::query(
         "SELECT
@@ -2955,9 +3281,15 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
     .fetch_one(pool)
     .await
     .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let traces: i64 = row.try_get("traces").map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let catalog: i64 = row.try_get("catalog").map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let knowledge_items: i64 = row.try_get("knowledge_items").map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let traces: i64 = row
+        .try_get("traces")
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let catalog: i64 = row
+        .try_get("catalog")
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let knowledge_items: i64 = row
+        .try_get("knowledge_items")
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     let pointer_path = state
         .knowledge_root
@@ -3071,9 +3403,10 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
         };
 
     let active_generation_key = generation_id.as_deref().unwrap_or("");
-    let (indexed_items, indexed_chunks) = crate::postgres::pg_knowledge_navigation_index_status(pool)
-        .await
-        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let (indexed_items, indexed_chunks) =
+        crate::postgres::pg_knowledge_navigation_index_status(pool)
+            .await
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let indexed_term_documents: i64 = sqlx::query_scalar(
         "SELECT COUNT(DISTINCT document_id)::BIGINT
          FROM agent.navigation_knowledge_chunk_terms WHERE generation_id=$1",

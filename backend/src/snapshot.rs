@@ -280,37 +280,73 @@ fn build_snapshot(
 }
 
 pub async fn create_snapshot(
-    State(state):State<Arc<AppState>>,
-    Path(project_id):Path<String>,
-    Json(request):Json<CreateSnapshotRequest>,
-)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
-    let _storage_guard=state.snapshot_storage_lock.lock().await;
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Snapshot repository is unavailable"))?;
-    let project=sqlx::query("SELECT root_path,name FROM agent.projects WHERE id=$1")
-        .bind(&project_id).fetch_optional(&pools.agent).await
-        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-        .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Project not found"))?;
-    let root_path:Option<String>=project.get("root_path");
-    let root_path=root_path.ok_or_else(||api_error(StatusCode::CONFLICT,"Project directory is not connected"))?;
-    let project_name:String=project.get("name");
-    let name=request.name.as_deref().map(str::trim).filter(|v|!v.is_empty())
-        .map(str::to_owned).unwrap_or_else(||format!("{project_name} Snapshot"));
-    if name.len()>200{return Err(api_error(StatusCode::BAD_REQUEST,"Snapshot name must be 200 characters or fewer"));}
-    let description=request.description.filter(|v|!v.trim().is_empty());
-    if description.as_ref().is_some_and(|v|v.len()>2000){
-        return Err(api_error(StatusCode::BAD_REQUEST,"Snapshot description must be 2000 characters or fewer"));
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Json(request): Json<CreateSnapshotRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    let _storage_guard = state.snapshot_storage_lock.lock().await;
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Snapshot repository is unavailable",
+        )
+    })?;
+    let project = sqlx::query("SELECT root_path,name FROM agent.projects WHERE id=$1")
+        .bind(&project_id)
+        .fetch_optional(&pools.agent)
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
+    let root_path: Option<String> = project.get("root_path");
+    let root_path = root_path
+        .ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
+    let project_name: String = project.get("name");
+    let name = request
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{project_name} Snapshot"));
+    if name.len() > 200 {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Snapshot name must be 200 characters or fewer",
+        ));
     }
-    let snapshot_id=Uuid::new_v4().to_string();
-    let storage=storage_root();
-    let build_id=snapshot_id.clone();let build_project=project_id.clone();let build_root=root_path.clone();
-    let (manifest,manifest_hash,total_bytes)=tokio::task::spawn_blocking(move||{
-        fs::create_dir_all(&storage).map_err(|e|format!("Storage directory creation failed: {e}"))?;
-        build_snapshot(&build_project,&build_id,&build_root,&storage)
-    }).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Snapshot task failed: {e}")))?
-      .map_err(|e|api_error(StatusCode::BAD_REQUEST,e))?;
-    let manifest_json=serde_json::to_value(&manifest).map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let mut tx=pools.agent.begin().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let description = request.description.filter(|v| !v.trim().is_empty());
+    if description.as_ref().is_some_and(|v| v.len() > 2000) {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Snapshot description must be 2000 characters or fewer",
+        ));
+    }
+    let snapshot_id = Uuid::new_v4().to_string();
+    let storage = storage_root();
+    let build_id = snapshot_id.clone();
+    let build_project = project_id.clone();
+    let build_root = root_path.clone();
+    let (manifest, manifest_hash, total_bytes) = tokio::task::spawn_blocking(move || {
+        fs::create_dir_all(&storage)
+            .map_err(|e| format!("Storage directory creation failed: {e}"))?;
+        build_snapshot(&build_project, &build_id, &build_root, &storage)
+    })
+    .await
+    .map_err(|e| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Snapshot task failed: {e}"),
+        )
+    })?
+    .map_err(|e| api_error(StatusCode::BAD_REQUEST, e))?;
+    let manifest_json = serde_json::to_value(&manifest)
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let mut tx = pools
+        .agent
+        .begin()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     sqlx::query(
         "INSERT INTO agent.snapshots(id,project_id,name,description,root_path,created_at_unix,file_count,total_bytes,manifest_sha256,manifest_json,status)
          VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'complete')"
@@ -318,7 +354,7 @@ pub async fn create_snapshot(
      .bind(manifest.created_at_unix as i64).bind(manifest.files.len() as i64).bind(total_bytes as i64)
      .bind(&manifest_hash).bind(&manifest_json).execute(&mut *tx).await
      .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    for file in &manifest.files{
+    for file in &manifest.files {
         sqlx::query("INSERT INTO agent.snapshot_blobs(sha256,size_bytes) VALUES($1,$2) ON CONFLICT(sha256) DO NOTHING")
             .bind(&file.sha256).bind(file.size_bytes as i64).execute(&mut *tx).await
             .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
@@ -327,24 +363,52 @@ pub async fn create_snapshot(
             .bind(file.modified_unix.map(|v|v as i64)).bind(&file.sha256).execute(&mut *tx).await
             .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     }
-    let payload=json!({"name":name,"file_count":manifest.files.len(),"total_bytes":total_bytes,"manifest_sha256":manifest_hash});
-    crate::postgres_integrity::append_project_audit(&mut *tx,&project_id,"snapshot.created",Some(&snapshot_id),"local_user",payload.clone(),manifest.created_at_unix as i64)
-        .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let event_id=Uuid::new_v4().to_string();
-    crate::postgres::pg_enqueue_domain_outbox(&mut tx,&event_id,"agent","snapshot",&snapshot_id,
-        "agent.snapshot.created",&payload,&event_id,manifest.created_at_unix as i64)
-        .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"id":snapshot_id,"project_id":project_id,"name":name,
+    let payload = json!({"name":name,"file_count":manifest.files.len(),"total_bytes":total_bytes,"manifest_sha256":manifest_hash});
+    crate::postgres_integrity::append_project_audit(
+        &mut *tx,
+        &project_id,
+        "snapshot.created",
+        Some(&snapshot_id),
+        "local_user",
+        payload.clone(),
+        manifest.created_at_unix as i64,
+    )
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let event_id = Uuid::new_v4().to_string();
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,
+        &event_id,
+        "agent",
+        "snapshot",
+        &snapshot_id,
+        "agent.snapshot.created",
+        &payload,
+        &event_id,
+        manifest.created_at_unix as i64,
+    )
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tx.commit()
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(
+        json!({"id":snapshot_id,"project_id":project_id,"name":name,
         "file_count":manifest.files.len(),"total_bytes":total_bytes,"manifest_sha256":manifest_hash,
-        "status":"complete","audit_recorded":true,"storage":"postgresql"})))
+        "status":"complete","audit_recorded":true,"storage":"postgresql"}),
+    ))
 }
 pub async fn list_snapshots(
-    State(state):State<Arc<AppState>>,
-    Path(project_id):Path<String>,
-)->Result<Json<Vec<Value>>,(StatusCode,Json<Value>)>{
-    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Snapshot repository is unavailable"))?;
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> Result<Json<Vec<Value>>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Snapshot repository is unavailable",
+        )
+    })?;
     let rows=sqlx::query(
         "SELECT id,project_id,name,description,root_path,created_at_unix,file_count,total_bytes,manifest_sha256,status
          FROM agent.snapshots WHERE project_id=$1 ORDER BY created_at_unix DESC,id"
@@ -359,22 +423,30 @@ pub async fn list_snapshots(
     })).collect()))
 }
 pub async fn get_snapshot(
-    State(state):State<Arc<AppState>>,
-    Path((project_id,snapshot_id)):Path<(String,String)>,
-)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Snapshot repository is unavailable"))?;
+    State(state): State<Arc<AppState>>,
+    Path((project_id, snapshot_id)): Path<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Snapshot repository is unavailable",
+        )
+    })?;
     let snapshot=sqlx::query(
         "SELECT id,project_id,name,description,root_path,created_at_unix,file_count,total_bytes,manifest_sha256,status
          FROM agent.snapshots WHERE id=$1 AND project_id=$2"
     ).bind(&snapshot_id).bind(&project_id).fetch_optional(&pools.agent).await
      .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
      .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Snapshot not found"))?;
-    let rows=sqlx::query(
+    let rows = sqlx::query(
         "SELECT path,size_bytes,modified_unix,blob_sha256 FROM agent.snapshot_files
-         WHERE snapshot_id=$1 ORDER BY path"
-    ).bind(&snapshot_id).fetch_all(&pools.agent).await
-     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+         WHERE snapshot_id=$1 ORDER BY path",
+    )
+    .bind(&snapshot_id)
+    .fetch_all(&pools.agent)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let files:Vec<Value>=rows.into_iter().map(|row|json!({
         "path":row.get::<String,_>("path"),"size_bytes":row.get::<i64,_>("size_bytes"),
         "modified_unix":row.get::<Option<i64>,_>("modified_unix"),"sha256":row.get::<String,_>("blob_sha256")
@@ -388,66 +460,149 @@ pub async fn get_snapshot(
     },"files":files,"storage":"postgresql"})))
 }
 pub async fn restore_snapshot(
-    State(state):State<Arc<AppState>>,
-    Path((project_id,snapshot_id)):Path<(String,String)>,
-    Json(request):Json<RestoreSnapshotRequest>,
-)->Result<Json<Value>,(StatusCode,Json<Value>)>{
-    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
-    let _storage_guard=state.snapshot_storage_lock.lock().await;
-    if !request.confirm{return Err(api_error(StatusCode::BAD_REQUEST,"Restore requires confirm=true"));}
-    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Snapshot repository is unavailable"))?;
-    let project=sqlx::query("SELECT root_path FROM agent.projects WHERE id=$1")
-        .bind(&project_id).fetch_optional(&pools.agent).await
-        .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-        .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Project not found"))?;
-    let root_path:Option<String>=project.get("root_path");
-    let root_path=root_path.ok_or_else(||api_error(StatusCode::CONFLICT,"Project directory is not connected"))?;
-    let snapshot=sqlx::query(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, snapshot_id)): Path<(String, String)>,
+    Json(request): Json<RestoreSnapshotRequest>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    let _storage_guard = state.snapshot_storage_lock.lock().await;
+    if !request.confirm {
+        return Err(api_error(
+            StatusCode::BAD_REQUEST,
+            "Restore requires confirm=true",
+        ));
+    }
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Snapshot repository is unavailable",
+        )
+    })?;
+    let project = sqlx::query("SELECT root_path FROM agent.projects WHERE id=$1")
+        .bind(&project_id)
+        .fetch_optional(&pools.agent)
+        .await
+        .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?
+        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
+    let root_path: Option<String> = project.get("root_path");
+    let root_path = root_path
+        .ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
+    let snapshot = sqlx::query(
         "SELECT root_path,manifest_json FROM agent.snapshots
-         WHERE id=$1 AND project_id=$2 AND status='complete'"
-    ).bind(&snapshot_id).bind(&project_id).fetch_optional(&pools.agent).await
-     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-     .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Complete Snapshot not found"))?;
-    let snapshot_root:String=snapshot.get("root_path");
-    let manifest_value:Value=snapshot.get("manifest_json");
-    let manifest:SnapshotManifest=serde_json::from_value(manifest_value)
-        .map_err(|e|api_error(StatusCode::CONFLICT,format!("Invalid Snapshot manifest: {e}")))?;
-    let canonical_root=fs::canonicalize(&root_path)
-        .map_err(|e|api_error(StatusCode::CONFLICT,format!("Project directory unavailable: {e}")))?;
-    let manifest_root=fs::canonicalize(&snapshot_root)
-        .map_err(|e|api_error(StatusCode::CONFLICT,format!("Snapshot root unavailable: {e}")))?;
-    if canonical_root!=manifest_root||manifest.project_id!=project_id
-        ||manifest.snapshot_id!=snapshot_id||manifest.root_path!=manifest_root.to_string_lossy(){
-        return Err(api_error(StatusCode::CONFLICT,"Snapshot identity or project root does not match"));
+         WHERE id=$1 AND project_id=$2 AND status='complete'",
+    )
+    .bind(&snapshot_id)
+    .bind(&project_id)
+    .fetch_optional(&pools.agent)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Complete Snapshot not found"))?;
+    let snapshot_root: String = snapshot.get("root_path");
+    let manifest_value: Value = snapshot.get("manifest_json");
+    let manifest: SnapshotManifest = serde_json::from_value(manifest_value).map_err(|e| {
+        api_error(
+            StatusCode::CONFLICT,
+            format!("Invalid Snapshot manifest: {e}"),
+        )
+    })?;
+    let canonical_root = fs::canonicalize(&root_path).map_err(|e| {
+        api_error(
+            StatusCode::CONFLICT,
+            format!("Project directory unavailable: {e}"),
+        )
+    })?;
+    let manifest_root = fs::canonicalize(&snapshot_root).map_err(|e| {
+        api_error(
+            StatusCode::CONFLICT,
+            format!("Snapshot root unavailable: {e}"),
+        )
+    })?;
+    if canonical_root != manifest_root
+        || manifest.project_id != project_id
+        || manifest.snapshot_id != snapshot_id
+        || manifest.root_path != manifest_root.to_string_lossy()
+    {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Snapshot identity or project root does not match",
+        ));
     }
-    let rows=sqlx::query(
+    let rows = sqlx::query(
         "SELECT path,size_bytes,modified_unix,blob_sha256 FROM agent.snapshot_files
-         WHERE snapshot_id=$1 ORDER BY path"
-    ).bind(&snapshot_id).fetch_all(&pools.agent).await
-     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let db_files:Vec<SnapshotFile>=rows.into_iter().map(|row|SnapshotFile{
-        path:row.get("path"),size_bytes:row.get::<i64,_>("size_bytes").max(0) as u64,
-        modified_unix:row.get::<Option<i64>,_>("modified_unix").map(|v|v.max(0) as u64),
-        sha256:row.get("blob_sha256")
-    }).collect();
-    if manifest.version!=1{return Err(api_error(StatusCode::CONFLICT,format!("Unsupported Snapshot manifest version: {}",manifest.version)));}
-    if manifest.files.len()>MAX_FILES{return Err(api_error(StatusCode::CONFLICT,"Snapshot manifest exceeds the restore file-count limit"));}
-    let mut manifest_files=manifest.files.clone();
-    manifest_files.sort_by(|left,right|left.path.cmp(&right.path));
-    if manifest_files.windows(2).any(|pair|pair[0].path==pair[1].path){
-        return Err(api_error(StatusCode::CONFLICT,"Snapshot manifest contains duplicate paths"));
+         WHERE snapshot_id=$1 ORDER BY path",
+    )
+    .bind(&snapshot_id)
+    .fetch_all(&pools.agent)
+    .await
+    .map_err(|e| api_error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let db_files: Vec<SnapshotFile> = rows
+        .into_iter()
+        .map(|row| SnapshotFile {
+            path: row.get("path"),
+            size_bytes: row.get::<i64, _>("size_bytes").max(0) as u64,
+            modified_unix: row
+                .get::<Option<i64>, _>("modified_unix")
+                .map(|v| v.max(0) as u64),
+            sha256: row.get("blob_sha256"),
+        })
+        .collect();
+    if manifest.version != 1 {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            format!(
+                "Unsupported Snapshot manifest version: {}",
+                manifest.version
+            ),
+        ));
     }
-    for file in &manifest_files{safe_relative_path(&file.path).map_err(|e|api_error(StatusCode::CONFLICT,e))?;}
-    if manifest_files!=db_files{return Err(api_error(StatusCode::CONFLICT,"Snapshot manifest does not match database metadata"));}
-    let storage=storage_root();
-    let restore_root=root_path.clone();
-    let (restored_files,backup_path)=tokio::task::spawn_blocking(move||restore_snapshot_files(&restore_root,&storage,&db_files))
-        .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,format!("Restore task failed: {e}")))?
-        .map_err(|e|api_error(StatusCode::CONFLICT,e))?;
-    let audit_recorded=agent_control::record_event(
-        &state,&project_id,"snapshot.restored",Some(&snapshot_id),
-        json!({"restored_files":restored_files,"mode":"overlay","preserved_untracked_files":true})
-    ).await.is_ok();
+    if manifest.files.len() > MAX_FILES {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Snapshot manifest exceeds the restore file-count limit",
+        ));
+    }
+    let mut manifest_files = manifest.files.clone();
+    manifest_files.sort_by(|left, right| left.path.cmp(&right.path));
+    if manifest_files
+        .windows(2)
+        .any(|pair| pair[0].path == pair[1].path)
+    {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Snapshot manifest contains duplicate paths",
+        ));
+    }
+    for file in &manifest_files {
+        safe_relative_path(&file.path).map_err(|e| api_error(StatusCode::CONFLICT, e))?;
+    }
+    if manifest_files != db_files {
+        return Err(api_error(
+            StatusCode::CONFLICT,
+            "Snapshot manifest does not match database metadata",
+        ));
+    }
+    let storage = storage_root();
+    let restore_root = root_path.clone();
+    let (restored_files, backup_path) = tokio::task::spawn_blocking(move || {
+        restore_snapshot_files(&restore_root, &storage, &db_files)
+    })
+    .await
+    .map_err(|e| {
+        api_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Restore task failed: {e}"),
+        )
+    })?
+    .map_err(|e| api_error(StatusCode::CONFLICT, e))?;
+    let audit_recorded = agent_control::record_event(
+        &state,
+        &project_id,
+        "snapshot.restored",
+        Some(&snapshot_id),
+        json!({"restored_files":restored_files,"mode":"overlay","preserved_untracked_files":true}),
+    )
+    .await
+    .is_ok();
     Ok(Json(json!({
         "success":true,"snapshot_id":snapshot_id,"restored_files":restored_files,
         "audit_recorded":audit_recorded,"mode":"overlay","preserved_untracked_files":true,
@@ -551,62 +706,89 @@ pub async fn collect_orphaned_blobs(
 /// publication/cleanup lock. Metadata deletion rechecks references after the
 /// file operation, making interrupted cleanup safely retryable.
 pub async fn collect_orphaned_blobs_postgres(
-    pool:&sqlx::PgPool,
-    storage_lock:&crate::lock_order::TrackedMutex<()>,
-)->Result<u64,String>{
-    let _guard=storage_lock.lock().await;
-    let rows=sqlx::query(
+    pool: &sqlx::PgPool,
+    storage_lock: &crate::lock_order::TrackedMutex<()>,
+) -> Result<u64, String> {
+    let _guard = storage_lock.lock().await;
+    let rows = sqlx::query(
         "SELECT sha256 FROM agent.snapshot_blobs
          WHERE NOT EXISTS(
              SELECT 1 FROM agent.snapshot_files
              WHERE agent.snapshot_files.blob_sha256=agent.snapshot_blobs.sha256
-         ) ORDER BY sha256"
-    ).fetch_all(pool).await.map_err(|e|format!("List PostgreSQL orphaned Snapshot blobs: {e}"))?;
-    let storage=storage_root();
-    let mut reclaimed=0u64;
-    for row in rows{
-        let hash:String=row.get("sha256");
-        let path=blob_path(&storage,&hash)?;
-        match fs::remove_file(&path){
-            Ok(())=>{},
-            Err(error) if error.kind()==std::io::ErrorKind::NotFound=>{},
-            Err(error)=>return Err(format!("Failed to remove orphaned Snapshot blob {hash}: {error}")),
+         ) ORDER BY sha256",
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|e| format!("List PostgreSQL orphaned Snapshot blobs: {e}"))?;
+    let storage = storage_root();
+    let mut reclaimed = 0u64;
+    for row in rows {
+        let hash: String = row.get("sha256");
+        let path = blob_path(&storage, &hash)?;
+        match fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(format!(
+                    "Failed to remove orphaned Snapshot blob {hash}: {error}"
+                ))
+            }
         }
-        let result=sqlx::query(
+        let result = sqlx::query(
             "DELETE FROM agent.snapshot_blobs b
              WHERE b.sha256=$1 AND NOT EXISTS(
                  SELECT 1 FROM agent.snapshot_files f WHERE f.blob_sha256=b.sha256
-             )"
-        ).bind(&hash).execute(pool).await
-            .map_err(|e|format!("Delete PostgreSQL orphaned Snapshot metadata {hash}: {e}"))?;
-        reclaimed=reclaimed.saturating_add(result.rows_affected());
+             )",
+        )
+        .bind(&hash)
+        .execute(pool)
+        .await
+        .map_err(|e| format!("Delete PostgreSQL orphaned Snapshot metadata {hash}: {e}"))?;
+        reclaimed = reclaimed.saturating_add(result.rows_affected());
     }
     Ok(reclaimed)
 }
 
 /// Remove finalized content-addressed files that have no PostgreSQL metadata row.
-pub async fn collect_unregistered_blob_files_postgres(pool:&sqlx::PgPool)->Result<u64,String>{
-    let root=storage_root().join("Blobs");
-    if !root.exists(){return Ok(0);}
-    let mut pending=vec![root];
-    let mut removed=0u64;
-    while let Some(directory)=pending.pop(){
-        for entry in fs::read_dir(&directory).map_err(|e|format!("Blob directory read failed: {e}"))?{
-            let entry=entry.map_err(|e|e.to_string())?;
-            let file_type=entry.file_type().map_err(|e|e.to_string())?;
-            if file_type.is_dir(){pending.push(entry.path());continue;}
-            if !file_type.is_file(){continue;}
-            let Some(hash)=entry.file_name().to_str().map(str::to_owned) else {continue;};
-            if hash.len()!=64||!hash.bytes().all(|b|b.is_ascii_hexdigit()){continue;}
-            let registered:bool=sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM agent.snapshot_blobs WHERE sha256=$1)"
-            ).bind(&hash).fetch_one(pool).await.map_err(|e|e.to_string())?;
-            if !registered{
-                fs::remove_file(entry.path()).map_err(|e|format!("Unregistered blob removal failed: {e}"))?;
-                removed=removed.saturating_add(1);
+pub async fn collect_unregistered_blob_files_postgres(pool: &sqlx::PgPool) -> Result<u64, String> {
+    let root = storage_root().join("Blobs");
+    if !root.exists() {
+        return Ok(0);
+    }
+    let mut pending = vec![root];
+    let mut removed = 0u64;
+    while let Some(directory) = pending.pop() {
+        for entry in
+            fs::read_dir(&directory).map_err(|e| format!("Blob directory read failed: {e}"))?
+        {
+            let entry = entry.map_err(|e| e.to_string())?;
+            let file_type = entry.file_type().map_err(|e| e.to_string())?;
+            if file_type.is_dir() {
+                pending.push(entry.path());
+                continue;
+            }
+            if !file_type.is_file() {
+                continue;
+            }
+            let Some(hash) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            let registered: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM agent.snapshot_blobs WHERE sha256=$1)",
+            )
+            .bind(&hash)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+            if !registered {
+                fs::remove_file(entry.path())
+                    .map_err(|e| format!("Unregistered blob removal failed: {e}"))?;
+                removed = removed.saturating_add(1);
             }
         }
     }
     Ok(removed)
 }
-

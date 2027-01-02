@@ -2207,54 +2207,92 @@ pub async fn sqlite_live_table_content_checksum(
     table: &str,
     primary_key_columns: &[String],
 ) -> Result<(i64, String), String> {
-    if !matches!(target_schema,"user_domain"|"agent"|"runtime"|"evidence"|"knowledge"|"telemetry")
-        || table.trim().is_empty() || table.len()>256 || primary_key_columns.is_empty()
-        || primary_key_columns.len()>16
-        || primary_key_columns.iter().any(|key|key.trim().is_empty()||key.len()>256) {
+    if !matches!(
+        target_schema,
+        "user_domain" | "agent" | "runtime" | "evidence" | "knowledge" | "telemetry"
+    ) || table.trim().is_empty()
+        || table.len() > 256
+        || primary_key_columns.is_empty()
+        || primary_key_columns.len() > 16
+        || primary_key_columns
+            .iter()
+            .any(|key| key.trim().is_empty() || key.len() > 256)
+    {
         return Err("Invalid SQLite live table checksum identity".into());
     }
-    let columns:Vec<String>=sqlx::query_scalar(
-        "SELECT name FROM pragma_table_info(?) ORDER BY cid"
-    ).bind(table).fetch_all(pool).await.map_err(|e|e.to_string())?;
-    if columns.is_empty(){return Err(format!("CHECKSUM_SOURCE_TABLE_MISSING: {table}"));}
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info(?) ORDER BY cid")
+            .bind(table)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    if columns.is_empty() {
+        return Err(format!("CHECKSUM_SOURCE_TABLE_MISSING: {table}"));
+    }
     for key in primary_key_columns {
-        if !columns.iter().any(|column|column==key) {
-            return Err(format!("CHECKSUM_PRIMARY_KEY_COLUMN_MISSING: {table}.{key}"));
+        if !columns.iter().any(|column| column == key) {
+            return Err(format!(
+                "CHECKSUM_PRIMARY_KEY_COLUMN_MISSING: {table}.{key}"
+            ));
         }
     }
-    let actual_primary_key:Vec<String>=sqlx::query_scalar(
-        "SELECT name FROM pragma_table_info(?) WHERE pk>0 ORDER BY pk"
-    ).bind(table).fetch_all(pool).await.map_err(|e|e.to_string())?;
-    if actual_primary_key!=primary_key_columns {
+    let actual_primary_key: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info(?) WHERE pk>0 ORDER BY pk")
+            .bind(table)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    if actual_primary_key != primary_key_columns {
         return Err(format!("CHECKSUM_PRIMARY_KEY_ORDER_MISMATCH: {table} requested={primary_key_columns:?} actual={actual_primary_key:?}"));
     }
-    let mut query=sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT json_object(");
-    for (index,column) in columns.iter().enumerate(){
-        if index>0{query.push(",");}
-        query.push_bind(column).push(",CASE WHEN typeof(").push_identifier(column)
-            .push(")='blob' THEN char(92)||'x'||hex(").push_identifier(column)
-            .push(") ELSE ").push_identifier(column).push(" END");
+    let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT json_object(");
+    for (index, column) in columns.iter().enumerate() {
+        if index > 0 {
+            query.push(",");
+        }
+        query
+            .push_bind(column)
+            .push(",CASE WHEN typeof(")
+            .push_identifier(column)
+            .push(")='blob' THEN char(92)||'x'||hex(")
+            .push_identifier(column)
+            .push(") ELSE ")
+            .push_identifier(column)
+            .push(" END");
     }
-    query.push(") FROM ").push_identifier(table).push(" ORDER BY ");
-    for (index,key) in primary_key_columns.iter().enumerate(){
-        if index>0{query.push(",");}
+    query
+        .push(") FROM ")
+        .push_identifier(table)
+        .push(" ORDER BY ");
+    for (index, key) in primary_key_columns.iter().enumerate() {
+        if index > 0 {
+            query.push(",");
+        }
         query.push_identifier(key);
     }
-    let rows:Vec<String>=query.build_query_scalar().fetch_all(pool).await.map_err(|e|e.to_string())?;
-    let mut hasher=sha2::Sha256::new();
+    let rows: Vec<String> = query
+        .build_query_scalar()
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut hasher = sha2::Sha256::new();
     hasher.update(b"CRAI-POSTGRES-LIVE-TABLE-CHECKSUM-V1");
     hasher.update(target_schema.as_bytes());
     hasher.update([0]);
     hasher.update(table.as_bytes());
     hasher.update([0]);
-    for key in primary_key_columns{hasher.update(key.as_bytes());hasher.update([0]);}
+    for key in primary_key_columns {
+        hasher.update(key.as_bytes());
+        hasher.update([0]);
+    }
     for row in &rows {
-        let value:serde_json::Value=serde_json::from_str(row).map_err(|e|format!("CHECKSUM_JSON_PARSE_FAILED: {e}"))?;
-        let canonical=serde_json::to_vec(&value).map_err(|e|e.to_string())?;
+        let value: serde_json::Value =
+            serde_json::from_str(row).map_err(|e| format!("CHECKSUM_JSON_PARSE_FAILED: {e}"))?;
+        let canonical = serde_json::to_vec(&value).map_err(|e| e.to_string())?;
         hasher.update((canonical.len() as u64).to_be_bytes());
         hasher.update(canonical);
     }
-    Ok((rows.len() as i64,hex::encode(hasher.finalize())))
+    Ok((rows.len() as i64, hex::encode(hasher.finalize())))
 }
 
 /// Compute a SQLite source checksum using the PostgreSQL target identity.
@@ -2267,55 +2305,94 @@ pub async fn sqlite_live_mapped_table_content_checksum(
     target_table: &str,
     primary_key_columns: &[String],
 ) -> Result<(i64, String), String> {
-    if !matches!(target_schema,"user_domain"|"agent"|"runtime"|"evidence"|"knowledge"|"telemetry")
-        || source_table.trim().is_empty() || source_table.len()>256
-        || target_table.trim().is_empty() || target_table.len()>256
-        || primary_key_columns.is_empty() || primary_key_columns.len()>16
-        || primary_key_columns.iter().any(|key|key.trim().is_empty()||key.len()>256) {
+    if !matches!(
+        target_schema,
+        "user_domain" | "agent" | "runtime" | "evidence" | "knowledge" | "telemetry"
+    ) || source_table.trim().is_empty()
+        || source_table.len() > 256
+        || target_table.trim().is_empty()
+        || target_table.len() > 256
+        || primary_key_columns.is_empty()
+        || primary_key_columns.len() > 16
+        || primary_key_columns
+            .iter()
+            .any(|key| key.trim().is_empty() || key.len() > 256)
+    {
         return Err("Invalid SQLite mapped live table checksum identity".into());
     }
-    let columns:Vec<String>=sqlx::query_scalar(
-        "SELECT name FROM pragma_table_info(?) ORDER BY cid"
-    ).bind(source_table).fetch_all(pool).await.map_err(|e|e.to_string())?;
-    if columns.is_empty(){return Err(format!("CHECKSUM_SOURCE_TABLE_MISSING: {source_table}"));}
+    let columns: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info(?) ORDER BY cid")
+            .bind(source_table)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    if columns.is_empty() {
+        return Err(format!("CHECKSUM_SOURCE_TABLE_MISSING: {source_table}"));
+    }
     for key in primary_key_columns {
-        if !columns.iter().any(|column|column==key) {
-            return Err(format!("CHECKSUM_PRIMARY_KEY_COLUMN_MISSING: {source_table}.{key}"));
+        if !columns.iter().any(|column| column == key) {
+            return Err(format!(
+                "CHECKSUM_PRIMARY_KEY_COLUMN_MISSING: {source_table}.{key}"
+            ));
         }
     }
-    let actual_primary_key:Vec<String>=sqlx::query_scalar(
-        "SELECT name FROM pragma_table_info(?) WHERE pk>0 ORDER BY pk"
-    ).bind(source_table).fetch_all(pool).await.map_err(|e|e.to_string())?;
-    if actual_primary_key!=primary_key_columns {
+    let actual_primary_key: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM pragma_table_info(?) WHERE pk>0 ORDER BY pk")
+            .bind(source_table)
+            .fetch_all(pool)
+            .await
+            .map_err(|e| e.to_string())?;
+    if actual_primary_key != primary_key_columns {
         return Err(format!("CHECKSUM_PRIMARY_KEY_ORDER_MISMATCH: {source_table} requested={primary_key_columns:?} actual={actual_primary_key:?}"));
     }
-    let mut query=sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT json_object(");
-    for (index,column) in columns.iter().enumerate(){
-        if index>0{query.push(",");}
-        query.push_bind(column).push(",CASE WHEN typeof(").push_identifier(column)
-            .push(")='blob' THEN char(92)||'x'||hex(").push_identifier(column)
-            .push(") ELSE ").push_identifier(column).push(" END");
+    let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new("SELECT json_object(");
+    for (index, column) in columns.iter().enumerate() {
+        if index > 0 {
+            query.push(",");
+        }
+        query
+            .push_bind(column)
+            .push(",CASE WHEN typeof(")
+            .push_identifier(column)
+            .push(")='blob' THEN char(92)||'x'||hex(")
+            .push_identifier(column)
+            .push(") ELSE ")
+            .push_identifier(column)
+            .push(" END");
     }
-    query.push(") FROM ").push_identifier(source_table).push(" ORDER BY ");
-    for (index,key) in primary_key_columns.iter().enumerate(){
-        if index>0{query.push(",");}
+    query
+        .push(") FROM ")
+        .push_identifier(source_table)
+        .push(" ORDER BY ");
+    for (index, key) in primary_key_columns.iter().enumerate() {
+        if index > 0 {
+            query.push(",");
+        }
         query.push_identifier(key);
     }
-    let rows:Vec<String>=query.build_query_scalar().fetch_all(pool).await.map_err(|e|e.to_string())?;
-    let mut hasher=sha2::Sha256::new();
+    let rows: Vec<String> = query
+        .build_query_scalar()
+        .fetch_all(pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut hasher = sha2::Sha256::new();
     hasher.update(b"CRAI-POSTGRES-LIVE-TABLE-CHECKSUM-V1");
     hasher.update(target_schema.as_bytes());
     hasher.update([0]);
     hasher.update(target_table.as_bytes());
     hasher.update([0]);
-    for key in primary_key_columns{hasher.update(key.as_bytes());hasher.update([0]);}
+    for key in primary_key_columns {
+        hasher.update(key.as_bytes());
+        hasher.update([0]);
+    }
     for row in &rows {
-        let value:serde_json::Value=serde_json::from_str(row).map_err(|e|format!("CHECKSUM_JSON_PARSE_FAILED: {e}"))?;
-        let canonical=serde_json::to_vec(&value).map_err(|e|e.to_string())?;
+        let value: serde_json::Value =
+            serde_json::from_str(row).map_err(|e| format!("CHECKSUM_JSON_PARSE_FAILED: {e}"))?;
+        let canonical = serde_json::to_vec(&value).map_err(|e| e.to_string())?;
         hasher.update((canonical.len() as u64).to_be_bytes());
         hasher.update(canonical);
     }
-    Ok((rows.len() as i64,hex::encode(hasher.finalize())))
+    Ok((rows.len() as i64, hex::encode(hasher.finalize())))
 }
 
 pub struct DatabasePools {
@@ -2832,21 +2909,22 @@ impl QueryExecutionGuard {
         owner_instance_id: impl Into<String>,
         fencing_token: i64,
     ) -> Self {
-        let id=id.into();
-        let backend_instance_id=backend_instance_id.into();
-        let owner_instance_id=owner_instance_id.into();
-        let heartbeat_writer=writer.clone();
-        let heartbeat_id=id.clone();
-        let heartbeat_backend=backend_instance_id.clone();
-        let heartbeat_owner=owner_instance_id.clone();
-        let heartbeat=tokio::spawn(async move {
-            let mut interval=tokio::time::interval(Duration::from_secs(15));
+        let id = id.into();
+        let backend_instance_id = backend_instance_id.into();
+        let owner_instance_id = owner_instance_id.into();
+        let heartbeat_writer = writer.clone();
+        let heartbeat_id = id.clone();
+        let heartbeat_backend = backend_instance_id.clone();
+        let heartbeat_owner = owner_instance_id.clone();
+        let heartbeat = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(15));
             interval.tick().await;
             loop {
                 interval.tick().await;
-                let result=heartbeat_writer.execute(
-                    "query-execution-heartbeat",
-                    vec![crate::sqlite_writer::WriteStatement::new(
+                let result = heartbeat_writer
+                    .execute(
+                        "query-execution-heartbeat",
+                        vec![crate::sqlite_writer::WriteStatement::new(
                         "UPDATE query_executions SET lease_expires_at=datetime('now','+300 seconds')
                          WHERE id=? AND backend_instance_id=? AND owner_instance_id=?
                            AND owner_fencing_token=? AND status IN ('planned','retrieved')
@@ -2858,87 +2936,134 @@ impl QueryExecutionGuard {
                             crate::sqlite_writer::SqliteValue::Integer(fencing_token),
                         ],
                     ).expect_rows_affected(1)],
-                ).await;
+                    )
+                    .await;
                 match result {
-                    Ok(_)=>{},
-                    Err(error) if error.contains("expected 1 affected row")=>{
-                        eprintln!("QueryExecution lease lost for {heartbeat_id}; owner fencing stopped heartbeat");break;
-                    },
-                    Err(error)=>eprintln!("QueryExecution heartbeat failed for {heartbeat_id}: {error}"),
+                    Ok(_) => {}
+                    Err(error) if error.contains("expected 1 affected row") => {
+                        eprintln!("QueryExecution lease lost for {heartbeat_id}; owner fencing stopped heartbeat");
+                        break;
+                    }
+                    Err(error) => {
+                        eprintln!("QueryExecution heartbeat failed for {heartbeat_id}: {error}")
+                    }
                 }
             }
         });
-        Self {writer:Some(writer.clone()),postgres_pool:None,id,backend_instance_id,owner_instance_id,
-            fencing_token,armed:true,heartbeat:Some(heartbeat)}
+        Self {
+            writer: Some(writer.clone()),
+            postgres_pool: None,
+            id,
+            backend_instance_id,
+            owner_instance_id,
+            fencing_token,
+            armed: true,
+            heartbeat: Some(heartbeat),
+        }
     }
 
     pub fn new_postgres(
-        pool:&sqlx::PgPool,
-        id:impl Into<String>,
-        backend_instance_id:impl Into<String>,
-        owner_instance_id:impl Into<String>,
-        fencing_token:i64,
-    )->Self{
-        let id=id.into();
-        let backend_instance_id=backend_instance_id.into();
-        let owner_instance_id=owner_instance_id.into();
-        let heartbeat_pool=pool.clone();
-        let heartbeat_id=id.clone();
-        let heartbeat_backend=backend_instance_id.clone();
-        let heartbeat_owner=owner_instance_id.clone();
-        let heartbeat=tokio::spawn(async move{
-            let mut interval=tokio::time::interval(Duration::from_secs(15));
+        pool: &sqlx::PgPool,
+        id: impl Into<String>,
+        backend_instance_id: impl Into<String>,
+        owner_instance_id: impl Into<String>,
+        fencing_token: i64,
+    ) -> Self {
+        let id = id.into();
+        let backend_instance_id = backend_instance_id.into();
+        let owner_instance_id = owner_instance_id.into();
+        let heartbeat_pool = pool.clone();
+        let heartbeat_id = id.clone();
+        let heartbeat_backend = backend_instance_id.clone();
+        let heartbeat_owner = owner_instance_id.clone();
+        let heartbeat = tokio::spawn(async move {
+            let mut interval = tokio::time::interval(Duration::from_secs(15));
             interval.tick().await;
-            loop{
+            loop {
                 interval.tick().await;
                 match crate::postgres::pg_heartbeat_query_execution(
-                    &heartbeat_pool,&heartbeat_id,&heartbeat_backend,&heartbeat_owner,fencing_token
-                ).await{
-                    Ok(true)=>{},
-                    Ok(false)=>{eprintln!("PostgreSQL QueryExecution lease lost for {heartbeat_id}");break;},
-                    Err(error)=>eprintln!("PostgreSQL QueryExecution heartbeat failed for {heartbeat_id}: {error}"),
+                    &heartbeat_pool,
+                    &heartbeat_id,
+                    &heartbeat_backend,
+                    &heartbeat_owner,
+                    fencing_token,
+                )
+                .await
+                {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        eprintln!("PostgreSQL QueryExecution lease lost for {heartbeat_id}");
+                        break;
+                    }
+                    Err(error) => eprintln!(
+                        "PostgreSQL QueryExecution heartbeat failed for {heartbeat_id}: {error}"
+                    ),
                 }
             }
         });
-        Self{writer:None,postgres_pool:Some(pool.clone()),id,backend_instance_id,owner_instance_id,
-            fencing_token,armed:true,heartbeat:Some(heartbeat)}
+        Self {
+            writer: None,
+            postgres_pool: Some(pool.clone()),
+            id,
+            backend_instance_id,
+            owner_instance_id,
+            fencing_token,
+            armed: true,
+            heartbeat: Some(heartbeat),
+        }
     }
 
-    pub fn owner_instance_id(&self)->&str{&self.owner_instance_id}
-    pub fn fencing_token(&self)->i64{self.fencing_token}
-    pub fn disarm(&mut self){
-        self.armed=false;
-        if let Some(task)=self.heartbeat.take(){task.abort();}
+    pub fn owner_instance_id(&self) -> &str {
+        &self.owner_instance_id
+    }
+    pub fn fencing_token(&self) -> i64 {
+        self.fencing_token
+    }
+    pub fn disarm(&mut self) {
+        self.armed = false;
+        if let Some(task) = self.heartbeat.take() {
+            task.abort();
+        }
     }
 }
 
-impl Drop for QueryExecutionGuard{
-    fn drop(&mut self){
-        if let Some(task)=self.heartbeat.take(){task.abort();}
-        if !self.armed{return;}
-        let id=self.id.clone();
-        let backend=self.backend_instance_id.clone();
-        let owner=self.owner_instance_id.clone();
-        let token=self.fencing_token;
-        if let Some(pool)=self.postgres_pool.clone(){
-            if let Ok(runtime)=tokio::runtime::Handle::try_current(){
-                runtime.spawn(async move{
-                    let outcome=serde_json::json!({
+impl Drop for QueryExecutionGuard {
+    fn drop(&mut self) {
+        if let Some(task) = self.heartbeat.take() {
+            task.abort();
+        }
+        if !self.armed {
+            return;
+        }
+        let id = self.id.clone();
+        let backend = self.backend_instance_id.clone();
+        let owner = self.owner_instance_id.clone();
+        let token = self.fencing_token;
+        if let Some(pool) = self.postgres_pool.clone() {
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                runtime.spawn(async move {
+                    let outcome = serde_json::json!({
                         "failure_stage":"chat_request",
                         "failure_reason":"request exited before QueryExecution was finalized",
                         "retryable":true
                     });
-                    if let Err(error)=crate::postgres::pg_fail_query_execution(
-                        &pool,&id,&outcome,&backend,&owner,token
-                    ).await{
-                        eprintln!("Failed to persist PostgreSQL QueryExecution failure for {id}: {error}");
+                    if let Err(error) = crate::postgres::pg_fail_query_execution(
+                        &pool, &id, &outcome, &backend, &owner, token,
+                    )
+                    .await
+                    {
+                        eprintln!(
+                            "Failed to persist PostgreSQL QueryExecution failure for {id}: {error}"
+                        );
                     }
                 });
             }
             return;
         }
-        let Some(writer)=self.writer.clone() else{return;};
-        if let Ok(runtime)=tokio::runtime::Handle::try_current(){
+        let Some(writer) = self.writer.clone() else {
+            return;
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move{
                 let outcome=serde_json::json!({
                     "failure_stage":"chat_request",

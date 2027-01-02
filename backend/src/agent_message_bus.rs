@@ -452,67 +452,140 @@ pub async fn send_message(
         || input.lease_owner.len() > 256
         || input.lease_epoch < 1
     {
-        return Err(err(StatusCode::BAD_REQUEST,"Invalid task or dispatch lease identity"));
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Invalid task or dispatch lease identity",
+        ));
     }
-    if !valid_role(&input.sender_role)||!valid_role(&input.recipient_role) {
-        return Err(err(StatusCode::BAD_REQUEST,"Unsupported sender or recipient role"));
+    if !valid_role(&input.sender_role) || !valid_role(&input.recipient_role) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Unsupported sender or recipient role",
+        ));
     }
-    if !matches!(input.message_type.as_str(),"task"|"result"|"evidence"|"status"|"delegation") {
-        return Err(err(StatusCode::BAD_REQUEST,"Unsupported Agent message type"));
+    if !matches!(
+        input.message_type.as_str(),
+        "task" | "result" | "evidence" | "status" | "delegation"
+    ) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Unsupported Agent message type",
+        ));
     }
-    if input.body.len()>64*1024 {
-        return Err(err(StatusCode::PAYLOAD_TOO_LARGE,"Agent message body exceeds 64 KiB"));
+    if input.body.len() > 64 * 1024 {
+        return Err(err(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "Agent message body exceeds 64 KiB",
+        ));
     }
-    let postgres=state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent repository is unavailable"))?;
-    let mut normalized_refs=normalize_evidence_refs(input.evidence_refs.clone())
-        .map_err(|error|err(StatusCode::BAD_REQUEST,error))?;
+    let postgres = state.postgres.as_ref().ok_or_else(|| {
+        err(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Agent repository is unavailable",
+        )
+    })?;
+    let mut normalized_refs = normalize_evidence_refs(input.evidence_refs.clone())
+        .map_err(|error| err(StatusCode::BAD_REQUEST, error))?;
     deduplicate_evidence_refs(&mut normalized_refs)
-        .map_err(|error|err(StatusCode::BAD_REQUEST,error))?;
-    let producer_evidence_refs=attest_producer_evidence_refs(
-        &postgres.agent,&project_id,&run_id,&input.task_id,&input.sender_role,normalized_refs
-    ).await;
-    let evidence_attested_count=producer_evidence_refs.as_array().map_or(0,|items|{
-        items.iter().filter(|item|{
-            item.pointer("/producer_attestation/status").and_then(Value::as_str)==Some("verified")
-        }).count()
+        .map_err(|error| err(StatusCode::BAD_REQUEST, error))?;
+    let producer_evidence_refs = attest_producer_evidence_refs(
+        &postgres.agent,
+        &project_id,
+        &run_id,
+        &input.task_id,
+        &input.sender_role,
+        normalized_refs,
+    )
+    .await;
+    let evidence_attested_count = producer_evidence_refs.as_array().map_or(0, |items| {
+        items
+            .iter()
+            .filter(|item| {
+                item.pointer("/producer_attestation/status")
+                    .and_then(Value::as_str)
+                    == Some("verified")
+            })
+            .count()
     });
-    let message_id=Uuid::new_v4().to_string();
-    let created=now_unix();
-    let mapped_type=match input.message_type.as_str() {
-        "task"=>"request","result"=>"response","evidence"=>"finding",
-        "status"=>"status","delegation"=>"handoff",_=>"status"
+    let message_id = Uuid::new_v4().to_string();
+    let created = now_unix();
+    let mapped_type = match input.message_type.as_str() {
+        "task" => "request",
+        "result" => "response",
+        "evidence" => "finding",
+        "status" => "status",
+        "delegation" => "handoff",
+        _ => "status",
     };
-    let refs=producer_evidence_refs;
-    let message=crate::postgres::PgAgentInterMessage {
-        id:message_id.clone(),project_id:project_id.clone(),run_id:run_id.clone(),
-        task_id:input.task_id.clone(),dispatch_id:input.dispatch_id.clone(),
-        lease_epoch:input.lease_epoch,sequence:0,sender_role:input.sender_role.clone(),
-        recipient_role:input.recipient_role.clone(),message_type:mapped_type.into(),
-        body:input.body.clone(),evidence_refs_json:refs.clone(),created_at_unix:created
+    let refs = producer_evidence_refs;
+    let message = crate::postgres::PgAgentInterMessage {
+        id: message_id.clone(),
+        project_id: project_id.clone(),
+        run_id: run_id.clone(),
+        task_id: input.task_id.clone(),
+        dispatch_id: input.dispatch_id.clone(),
+        lease_epoch: input.lease_epoch,
+        sequence: 0,
+        sender_role: input.sender_role.clone(),
+        recipient_role: input.recipient_role.clone(),
+        message_type: mapped_type.into(),
+        body: input.body.clone(),
+        evidence_refs_json: refs.clone(),
+        created_at_unix: created,
     };
-    let mut attestations=Vec::new();
-    if let Some(items)=refs.as_array() {
+    let mut attestations = Vec::new();
+    if let Some(items) = refs.as_array() {
         for item in items {
-            let Some(a)=item.get("producer_attestation") else { continue; };
-            if a.get("status").and_then(Value::as_str)!=Some("verified") { continue; }
+            let Some(a) = item.get("producer_attestation") else {
+                continue;
+            };
+            if a.get("status").and_then(Value::as_str) != Some("verified") {
+                continue;
+            }
             attestations.push(crate::postgres::PgAgentEvidenceAttestation {
-                attestation_id:a.get("attestation_id").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                message_id:message_id.clone(),project_id:project_id.clone(),run_id:run_id.clone(),
-                task_id:input.task_id.clone(),producer_role:input.sender_role.clone(),
-                artifact_locator:item.get("locator").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                sha256:a.get("sha256").and_then(Value::as_str).unwrap_or_default().to_owned(),
-                byte_length:a.get("byte_length").and_then(Value::as_i64).unwrap_or(0),
-                verified_at_unix:a.get("verified_at_unix").and_then(Value::as_i64).unwrap_or(created)
+                attestation_id: a
+                    .get("attestation_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                message_id: message_id.clone(),
+                project_id: project_id.clone(),
+                run_id: run_id.clone(),
+                task_id: input.task_id.clone(),
+                producer_role: input.sender_role.clone(),
+                artifact_locator: item
+                    .get("locator")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                sha256: a
+                    .get("sha256")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+                byte_length: a.get("byte_length").and_then(Value::as_i64).unwrap_or(0),
+                verified_at_unix: a
+                    .get("verified_at_unix")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(created),
             });
         }
     }
-    let sequence=crate::postgres::pg_publish_agent_inter_message(
-        &postgres.agent,&message,&input.lease_owner,&attestations
-    ).await.map_err(|error|{
-        if error.contains("MESSAGE_LEASE_CONFLICT") { err(StatusCode::CONFLICT,error) }
-        else if error.contains("MESSAGE_DISPATCH_NOT_FOUND") { err(StatusCode::NOT_FOUND,error) }
-        else { err(StatusCode::INTERNAL_SERVER_ERROR,error) }
+    let sequence = crate::postgres::pg_publish_agent_inter_message(
+        &postgres.agent,
+        &message,
+        &input.lease_owner,
+        &attestations,
+    )
+    .await
+    .map_err(|error| {
+        if error.contains("MESSAGE_LEASE_CONFLICT") {
+            err(StatusCode::CONFLICT, error)
+        } else if error.contains("MESSAGE_DISPATCH_NOT_FOUND") {
+            err(StatusCode::NOT_FOUND, error)
+        } else {
+            err(StatusCode::INTERNAL_SERVER_ERROR, error)
+        }
     })?;
     Ok(Json(json!({
         "id":message_id,"project_id":project_id,"run_id":run_id,
@@ -555,43 +628,73 @@ fn validate_list_cursor(query: &ListQuery) -> Result<(), &'static str> {
 
 pub async fn list_messages(
     State(state): State<Arc<AppState>>,
-    Path((project_id,run_id)): Path<(String,String)>,
+    Path((project_id, run_id)): Path<(String, String)>,
     headers: HeaderMap,
     Query(query): Query<ListQuery>,
 ) -> ApiResult {
     authorize(&headers)?;
-    validate_list_cursor(&query).map_err(|message|err(StatusCode::BAD_REQUEST,message))?;
-    let limit=query.limit.unwrap_or(100).clamp(1,200);
-    let Some(task_id)=query.task_id.as_deref() else {
+    validate_list_cursor(&query).map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
+    let limit = query.limit.unwrap_or(100).clamp(1, 200);
+    let Some(task_id) = query.task_id.as_deref() else {
         return Err(err(StatusCode::BAD_REQUEST,
             "PostgreSQL Agent message listing requires task_id; global rowid cursors are not supported"));
     };
     if query.after_rowid.is_some() {
-        return Err(err(StatusCode::BAD_REQUEST,
-            "after_rowid is a legacy SQLite cursor; use after_sequence with task_id"));
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "after_rowid is a legacy SQLite cursor; use after_sequence with task_id",
+        ));
     }
-    let pool=&state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent repository is unavailable"))?
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Agent repository is unavailable",
+            )
+        })?
         .agent;
-    let run_exists:bool=sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$1 AND project_id=$2)"
-    ).bind(&run_id).bind(&project_id).fetch_one(pool).await
-      .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    if !run_exists { return Err(err(StatusCode::NOT_FOUND,"Agent Run not found")); }
-    let rows=crate::postgres::pg_list_agent_inter_messages(
-        pool,&project_id,&run_id,task_id,query.after_sequence.unwrap_or(0),limit+1
-    ).await.map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    let page_len=rows.len().min(limit as usize);
-    let has_more=rows.len()>page_len;
-    let next_cursor=rows.get(page_len.saturating_sub(1)).filter(|_|page_len>0)
-        .map(|row|json!({"after_sequence":row.sequence}));
-    let messages:Vec<Value>=rows.into_iter().take(page_len).map(|row|json!({
-        "id":row.id,"task_id":row.task_id,"sequence":row.sequence,
-        "sender_role":row.sender_role,"recipient_role":row.recipient_role,
-        "message_type":row.message_type,"body":row.body,
-        "evidence_refs":row.evidence_refs_json,"dispatch_id":row.dispatch_id,
-        "lease_epoch":row.lease_epoch,"created_at_unix":row.created_at_unix
-    })).collect();
+    let run_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$1 AND project_id=$2)",
+    )
+    .bind(&run_id)
+    .bind(&project_id)
+    .fetch_one(pool)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if !run_exists {
+        return Err(err(StatusCode::NOT_FOUND, "Agent Run not found"));
+    }
+    let rows = crate::postgres::pg_list_agent_inter_messages(
+        pool,
+        &project_id,
+        &run_id,
+        task_id,
+        query.after_sequence.unwrap_or(0),
+        limit + 1,
+    )
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let page_len = rows.len().min(limit as usize);
+    let has_more = rows.len() > page_len;
+    let next_cursor = rows
+        .get(page_len.saturating_sub(1))
+        .filter(|_| page_len > 0)
+        .map(|row| json!({"after_sequence":row.sequence}));
+    let messages: Vec<Value> = rows
+        .into_iter()
+        .take(page_len)
+        .map(|row| {
+            json!({
+                "id":row.id,"task_id":row.task_id,"sequence":row.sequence,
+                "sender_role":row.sender_role,"recipient_role":row.recipient_role,
+                "message_type":row.message_type,"body":row.body,
+                "evidence_refs":row.evidence_refs_json,"dispatch_id":row.dispatch_id,
+                "lease_epoch":row.lease_epoch,"created_at_unix":row.created_at_unix
+            })
+        })
+        .collect();
     Ok(Json(json!({
         "project_id":project_id,"run_id":run_id,"messages":messages,
         "has_more":has_more,"next_cursor":next_cursor,

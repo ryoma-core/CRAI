@@ -322,7 +322,6 @@ pub fn store_original(
     })
 }
 
-
 /// Read-only archive inventory. It never deletes or moves files: candidates may
 /// be recent writes whose PostgreSQL transaction has not committed yet.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -339,17 +338,22 @@ pub fn inspect_archive_inventory(
     archive_root: &Path,
     referenced_paths: &[String],
 ) -> Result<ArchiveInventoryReport, String> {
-    let root = archive_root.canonicalize()
+    let root = archive_root
+        .canonicalize()
         .map_err(|error| format!("Archive root could not be opened: {error}"))?;
     let mut referenced = std::collections::HashSet::new();
     for value in referenced_paths {
         let relative = Path::new(value);
         if relative.is_absolute()
-            || relative.components().any(|part| !matches!(part, std::path::Component::Normal(_)))
+            || relative
+                .components()
+                .any(|part| !matches!(part, std::path::Component::Normal(_)))
             || !value.starts_with("sources/")
             || !value.ends_with(".bin")
         {
-            return Err(format!("Unsafe or unsupported referenced archive path: {value}"));
+            return Err(format!(
+                "Unsafe or unsupported referenced archive path: {value}"
+            ));
         }
         referenced.insert(value.replace('\\', "/"));
     }
@@ -374,15 +378,19 @@ pub fn inspect_archive_inventory(
         report.missing_referenced_files.sort();
         return Ok(report);
     }
-    let source_root = sources.canonicalize()
+    let source_root = sources
+        .canonicalize()
         .map_err(|error| format!("Archive sources directory could not be opened: {error}"))?;
     if !source_root.starts_with(&root) {
         return Err("Archive sources directory escapes configured root".into());
     }
     for directory in fs::read_dir(&source_root)
-        .map_err(|error| format!("Archive sources directory could not be read: {error}"))? {
-        let directory = directory.map_err(|error| format!("Archive entry could not be read: {error}"))?;
-        let file_type = directory.file_type()
+        .map_err(|error| format!("Archive sources directory could not be read: {error}"))?
+    {
+        let directory =
+            directory.map_err(|error| format!("Archive entry could not be read: {error}"))?;
+        let file_type = directory
+            .file_type()
             .map_err(|error| format!("Archive entry type could not be read: {error}"))?;
         if !file_type.is_dir() || file_type.is_symlink() {
             report.ignored_entries += 1;
@@ -390,29 +398,44 @@ pub fn inspect_archive_inventory(
         }
         let canonical_dir = match directory.path().canonicalize() {
             Ok(path) if path.starts_with(&source_root) => path,
-            _ => { report.ignored_entries += 1; continue; }
-        };
-        for entry in fs::read_dir(canonical_dir)
-            .map_err(|error| format!("Archive source directory could not be read: {error}"))? {
-            let entry = entry.map_err(|error| format!("Archive file entry could not be read: {error}"))?;
-            let kind = entry.file_type()
-                .map_err(|error| format!("Archive file type could not be read: {error}"))?;
-            if !kind.is_file() || kind.is_symlink() || entry.path().extension().and_then(|x| x.to_str()) != Some("bin") {
+            _ => {
                 report.ignored_entries += 1;
                 continue;
             }
-            let canonical_file = entry.path().canonicalize()
+        };
+        for entry in fs::read_dir(canonical_dir)
+            .map_err(|error| format!("Archive source directory could not be read: {error}"))?
+        {
+            let entry =
+                entry.map_err(|error| format!("Archive file entry could not be read: {error}"))?;
+            let kind = entry
+                .file_type()
+                .map_err(|error| format!("Archive file type could not be read: {error}"))?;
+            if !kind.is_file()
+                || kind.is_symlink()
+                || entry.path().extension().and_then(|x| x.to_str()) != Some("bin")
+            {
+                report.ignored_entries += 1;
+                continue;
+            }
+            let canonical_file = entry
+                .path()
+                .canonicalize()
                 .map_err(|error| format!("Archive file could not be canonicalized: {error}"))?;
             if !canonical_file.starts_with(&source_root) {
                 report.ignored_entries += 1;
                 continue;
             }
-            let relative = canonical_file.strip_prefix(&root)
+            let relative = canonical_file
+                .strip_prefix(&root)
                 .map_err(|_| "Archive file escaped configured root".to_string())?
-                .to_string_lossy().replace('\\', "/");
+                .to_string_lossy()
+                .replace('\\', "/");
             if !referenced.contains(&relative) {
-                let size = entry.metadata()
-                    .map_err(|error| format!("Archive file metadata could not be read: {error}"))?.len();
+                let size = entry
+                    .metadata()
+                    .map_err(|error| format!("Archive file metadata could not be read: {error}"))?
+                    .len();
                 report.unreferenced_bytes = report.unreferenced_bytes.saturating_add(size);
                 report.unreferenced_files.push(relative);
             }
@@ -527,16 +550,26 @@ mod tests {
         let temp = TempDir::new();
         let source_id = Uuid::new_v4().to_string();
         let referenced = store_original(&temp.0, &source_id, b"referenced", "text/plain").unwrap();
-        let orphan = store_original(&temp.0, &Uuid::new_v4().to_string(), b"orphan", "text/plain").unwrap();
+        let orphan = store_original(
+            &temp.0,
+            &Uuid::new_v4().to_string(),
+            b"orphan",
+            "text/plain",
+        )
+        .unwrap();
         let missing = format!("sources/{}/{}.bin", Uuid::new_v4(), "a".repeat(64));
         let report = inspect_archive_inventory(
             &temp.0,
             &[referenced.relative_path.clone(), missing.clone()],
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(report.referenced_files, 2);
         assert_eq!(report.present_referenced_files, 1);
         assert_eq!(report.missing_referenced_files, vec![missing]);
-        assert_eq!(report.unreferenced_files, vec![orphan.relative_path.clone()]);
+        assert_eq!(
+            report.unreferenced_files,
+            vec![orphan.relative_path.clone()]
+        );
         assert_eq!(report.unreferenced_bytes, 6);
         assert!(temp.0.join(orphan.relative_path).exists());
     }
@@ -547,5 +580,4 @@ mod tests {
         assert!(inspect_archive_inventory(&temp.0, &["../outside.bin".into()]).is_err());
         assert!(inspect_archive_inventory(&temp.0, &["sources/../../outside.bin".into()]).is_err());
     }
-
 }

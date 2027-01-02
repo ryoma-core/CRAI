@@ -635,7 +635,7 @@ async fn project_trace_postgres(
     ).bind(project_id).bind(limit).fetch_all(&pools.runtime).await
         .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
     for row in audit_rows {
-        let details:String=row.get("details_json");
+        let details: String = row.get("details_json");
         events.push(json!({
             "id":row.get::<String,_>("id"),"timestamp_unix":row.get::<i64,_>("created_at_unix"),
             "kind":"audit","event_type":row.get::<String,_>("event_type"),
@@ -650,13 +650,22 @@ async fn project_trace_postgres(
                 payload_json::text AS payload_json,evidence_refs_json::text AS evidence_refs_json,
                 previous_hash,event_hash,received_at_unix
          FROM runtime.cross_system_events WHERE project_id=$1
-         ORDER BY occurred_at_unix DESC,received_at_unix DESC LIMIT $2"
-    ).bind(project_id).bind(limit).fetch_all(&pools.runtime).await
-        .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
+         ORDER BY occurred_at_unix DESC,received_at_unix DESC LIMIT $2",
+    )
+    .bind(project_id)
+    .bind(limit)
+    .fetch_all(&pools.runtime)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
+        )
+    })?;
     for row in ledger_rows {
-        let payload_raw:String=row.get("payload_json");
-        let evidence_raw:String=row.get("evidence_refs_json");
-        let payload=parse_bounded_json(&payload_raw,16*1024);
+        let payload_raw: String = row.get("payload_json");
+        let evidence_raw: String = row.get("evidence_refs_json");
+        let payload = parse_bounded_json(&payload_raw, 16 * 1024);
         events.push(json!({
             "id":row.get::<String,_>("id"),"timestamp_unix":row.get::<i64,_>("occurred_at_unix"),
             "received_at_unix":row.get::<i64,_>("received_at_unix"),"kind":"cross_system_event",
@@ -680,8 +689,8 @@ async fn project_trace_postgres(
     ).bind(project_id).bind(limit).fetch_all(&pools.evidence).await
         .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
     for row in query_rows {
-        let planned:String=row.get("planned_queries_json");
-        let outcome:Option<String>=row.get("outcome_json");
+        let planned: String = row.get("planned_queries_json");
+        let outcome: Option<String> = row.get("outcome_json");
         events.push(json!({
             "id":row.get::<String,_>("id"),"timestamp_unix":row.get::<i64,_>("created_at_unix"),
             "completed_at":row.get::<Option<String>,_>("completed_at"),"kind":"query_execution",
@@ -696,17 +705,26 @@ async fn project_trace_postgres(
         }));
     }
 
-    let retrieval_rows=sqlx::query(
+    let retrieval_rows = sqlx::query(
         "SELECT rr.id,rr.query_execution_id,rr.strategy,rr.top_k,rr.status,
                 rr.metadata_json::text AS metadata_json,
                 EXTRACT(EPOCH FROM rr.created_at)::BIGINT AS created_at_unix
          FROM evidence.retrieval_runs rr
          JOIN evidence.query_executions qe ON qe.id=rr.query_execution_id
-         WHERE qe.project_id=$1 ORDER BY rr.created_at DESC LIMIT $2"
-    ).bind(project_id).bind(limit).fetch_all(&pools.evidence).await
-        .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
+         WHERE qe.project_id=$1 ORDER BY rr.created_at DESC LIMIT $2",
+    )
+    .bind(project_id)
+    .bind(limit)
+    .fetch_all(&pools.evidence)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
+        )
+    })?;
     for row in retrieval_rows {
-        let metadata:String=row.get("metadata_json");
+        let metadata: String = row.get("metadata_json");
         events.push(json!({
             "id":row.get::<String,_>("id"),"timestamp_unix":row.get::<i64,_>("created_at_unix"),
             "kind":"retrieval_run","query_execution_id":row.get::<String,_>("query_execution_id"),
@@ -716,11 +734,20 @@ async fn project_trace_postgres(
         }));
     }
 
-    let agent_rows=sqlx::query(
+    let agent_rows = sqlx::query(
         "SELECT id,status,request_text,started_at_unix,updated_at_unix,finished_at_unix,error_text
-         FROM agent.agent_runs WHERE project_id=$1 ORDER BY started_at_unix DESC LIMIT $2"
-    ).bind(project_id).bind(limit).fetch_all(&pools.agent).await
-        .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
+         FROM agent.agent_runs WHERE project_id=$1 ORDER BY started_at_unix DESC LIMIT $2",
+    )
+    .bind(project_id)
+    .bind(limit)
+    .fetch_all(&pools.agent)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
+        )
+    })?;
     for row in agent_rows {
         events.push(json!({
             "id":row.get::<String,_>("id"),"timestamp_unix":row.get::<i64,_>("started_at_unix"),
@@ -733,14 +760,23 @@ async fn project_trace_postgres(
         }));
     }
 
-    let role_rows=sqlx::query(
+    let role_rows = sqlx::query(
         "SELECT run_id,role,stage,cycle,status,output_json::text AS output_json,updated_at_unix
          FROM agent.agent_run_role_states WHERE project_id=$1
-         ORDER BY updated_at_unix DESC,run_id,role,stage,cycle LIMIT $2"
-    ).bind(project_id).bind(limit).fetch_all(&pools.agent).await
-        .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
+         ORDER BY updated_at_unix DESC,run_id,role,stage,cycle LIMIT $2",
+    )
+    .bind(project_id)
+    .bind(limit)
+    .fetch_all(&pools.agent)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
+        )
+    })?;
     for row in role_rows {
-        let output:String=row.get("output_json");
+        let output: String = row.get("output_json");
         events.push(json!({
             "id":format!("{}:{}:{}:{}",row.get::<String,_>("run_id"),row.get::<String,_>("role"),row.get::<String,_>("stage"),row.get::<i64,_>("cycle")),
             "timestamp_unix":row.get::<i64,_>("updated_at_unix"),"kind":"agent_role",
@@ -783,7 +819,7 @@ async fn project_trace_postgres(
     ).bind(project_id).bind(limit).fetch_all(&pools.agent).await
         .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
     for row in asset_rows {
-        let result:Option<String>=row.get("result_json");
+        let result: Option<String> = row.get("result_json");
         events.push(json!({
             "id":row.get::<String,_>("id"),"timestamp_unix":row.get::<i64,_>("created_at_unix"),
             "updated_at_unix":row.get::<i64,_>("updated_at_unix"),"kind":"asset_job",
@@ -845,12 +881,21 @@ async fn project_trace_postgres(
         }));
     }
 
-    let repair_attempt_rows=sqlx::query(
+    let repair_attempt_rows = sqlx::query(
         "SELECT id,run_id,attempt_number,error_fingerprint,error_summary,created_at_unix
          FROM agent.agent_run_repair_attempts WHERE project_id=$1
-         ORDER BY created_at_unix DESC,id DESC LIMIT $2"
-    ).bind(project_id).bind(limit).fetch_all(&pools.agent).await
-        .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
+         ORDER BY created_at_unix DESC,id DESC LIMIT $2",
+    )
+    .bind(project_id)
+    .bind(limit)
+    .fetch_all(&pools.agent)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
+        )
+    })?;
     for row in repair_attempt_rows {
         events.push(json!({
             "id":row.get::<String,_>("id"),"timestamp_unix":row.get::<i64,_>("created_at_unix"),
@@ -862,13 +907,22 @@ async fn project_trace_postgres(
         }));
     }
 
-    let repair_run_rows=sqlx::query(
+    let repair_run_rows = sqlx::query(
         "SELECT id,run_id,status,current_attempt_id,started_at_unix,updated_at_unix,
                 interrupted_at_unix,recovery_count,last_error
          FROM agent.agent_repair_runs WHERE project_id=$1
-         ORDER BY started_at_unix DESC,id DESC LIMIT $2"
-    ).bind(project_id).bind(limit).fetch_all(&pools.agent).await
-        .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
+         ORDER BY started_at_unix DESC,id DESC LIMIT $2",
+    )
+    .bind(project_id)
+    .bind(limit)
+    .fetch_all(&pools.agent)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
+        )
+    })?;
     for row in repair_run_rows {
         events.push(json!({
             "id":row.get::<String,_>("id"),"timestamp_unix":row.get::<i64,_>("started_at_unix"),
@@ -882,11 +936,20 @@ async fn project_trace_postgres(
         }));
     }
 
-    let experience_rows=sqlx::query(
+    let experience_rows = sqlx::query(
         "SELECT id,action_type,outcome,summary,confidence,created_at_unix
-         FROM agent.agent_experiences WHERE project_id=$1 ORDER BY created_at_unix DESC LIMIT $2"
-    ).bind(project_id).bind(limit).fetch_all(&pools.agent).await
-        .map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))))?;
+         FROM agent.agent_experiences WHERE project_id=$1 ORDER BY created_at_unix DESC LIMIT $2",
+    )
+    .bind(project_id)
+    .bind(limit)
+    .fetch_all(&pools.agent)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":e.to_string()})),
+        )
+    })?;
     for row in experience_rows {
         events.push(json!({
             "id":row.get::<String,_>("id"),"timestamp_unix":row.get::<i64,_>("created_at_unix"),
@@ -898,11 +961,13 @@ async fn project_trace_postgres(
         }));
     }
 
-    events.sort_by(|left,right|
-        right["timestamp_unix"].as_i64().cmp(&left["timestamp_unix"].as_i64())
-            .then_with(||left["kind"].as_str().cmp(&right["kind"].as_str()))
-            .then_with(||left["id"].as_str().cmp(&right["id"].as_str()))
-    );
+    events.sort_by(|left, right| {
+        right["timestamp_unix"]
+            .as_i64()
+            .cmp(&left["timestamp_unix"].as_i64())
+            .then_with(|| left["kind"].as_str().cmp(&right["kind"].as_str()))
+            .then_with(|| left["id"].as_str().cmp(&right["id"].as_str()))
+    });
     events.truncate(1500);
     Ok(Json(json!({
         "project_id":project_id,"generated_at_unix":now_unix(),"event_count":events.len(),

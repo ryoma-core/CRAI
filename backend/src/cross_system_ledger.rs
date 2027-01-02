@@ -434,8 +434,19 @@ pub async fn trace_event(
     const MAX_TRACE_EVENTS: usize = 200;
     const MAX_TRACE_DEPTH: usize = 32;
     let rows: Vec<(
-        i64, String, String, String, String, Option<String>, String,
-        i64, String, String, Option<String>, String, i64
+        i64,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+        i64,
+        String,
+        String,
+        Option<String>,
+        String,
+        i64,
     )> = if let Some(pools) = state.postgres.as_ref() {
         let rows = sqlx::query(
             "SELECT ledger_sequence AS ledger_rowid,id,source,event_type,external_event_id,
@@ -444,19 +455,37 @@ pub async fn trace_event(
                     received_at_unix
              FROM runtime.cross_system_events
              WHERE project_id=$1
-             ORDER BY ledger_sequence DESC LIMIT $2"
+             ORDER BY ledger_sequence DESC LIMIT $2",
         )
         .bind(&project_id)
         .bind(MAX_SCAN_EVENTS + 1)
         .fetch_all(&pools.runtime)
         .await
-        .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
-        rows.into_iter().map(|row| (
-            row.get("ledger_rowid"), row.get("id"), row.get("source"), row.get("event_type"),
-            row.get("external_event_id"), row.get("correlation_id"), row.get("actor"),
-            row.get("occurred_at_unix"), row.get("payload_json"), row.get("evidence_refs_json"),
-            row.get("previous_hash"), row.get("event_hash"), row.get("received_at_unix")
-        )).collect()
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":error.to_string()})),
+            )
+        })?;
+        rows.into_iter()
+            .map(|row| {
+                (
+                    row.get("ledger_rowid"),
+                    row.get("id"),
+                    row.get("source"),
+                    row.get("event_type"),
+                    row.get("external_event_id"),
+                    row.get("correlation_id"),
+                    row.get("actor"),
+                    row.get("occurred_at_unix"),
+                    row.get("payload_json"),
+                    row.get("evidence_refs_json"),
+                    row.get("previous_hash"),
+                    row.get("event_hash"),
+                    row.get("received_at_unix"),
+                )
+            })
+            .collect()
     } else {
         let rows = sqlx::query(
             "SELECT rowid AS ledger_rowid,id,source,event_type,external_event_id,correlation_id,actor,
@@ -471,12 +500,25 @@ pub async fn trace_event(
         .fetch_all(&state.agent_db)
         .await
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?;
-        rows.into_iter().map(|row| (
-            row.get("ledger_rowid"), row.get("id"), row.get("source"), row.get("event_type"),
-            row.get("external_event_id"), row.get("correlation_id"), row.get("actor"),
-            row.get("occurred_at_unix"), row.get("payload_json"), row.get("evidence_refs_json"),
-            row.get("previous_hash"), row.get("event_hash"), row.get("received_at_unix")
-        )).collect()
+        rows.into_iter()
+            .map(|row| {
+                (
+                    row.get("ledger_rowid"),
+                    row.get("id"),
+                    row.get("source"),
+                    row.get("event_type"),
+                    row.get("external_event_id"),
+                    row.get("correlation_id"),
+                    row.get("actor"),
+                    row.get("occurred_at_unix"),
+                    row.get("payload_json"),
+                    row.get("evidence_refs_json"),
+                    row.get("previous_hash"),
+                    row.get("event_hash"),
+                    row.get("received_at_unix"),
+                )
+            })
+            .collect()
     };
 
     let scan_truncated = rows.len() as i64 > MAX_SCAN_EVENTS;
@@ -484,9 +526,22 @@ pub async fn trace_event(
     let mut event_order = BTreeMap::<String, i64>::new();
     let mut parents = BTreeMap::<String, String>::new();
     let mut children = BTreeMap::<String, Vec<String>>::new();
-    for (ledger_rowid,id,source,event_type,external_event_id,correlation_id,actor,
-        occurred_at_unix,payload_json,evidence_json,previous_hash,event_hash,received_at_unix)
-        in rows.into_iter().take(MAX_SCAN_EVENTS as usize) {
+    for (
+        ledger_rowid,
+        id,
+        source,
+        event_type,
+        external_event_id,
+        correlation_id,
+        actor,
+        occurred_at_unix,
+        payload_json,
+        evidence_json,
+        previous_hash,
+        event_hash,
+        received_at_unix,
+    ) in rows.into_iter().take(MAX_SCAN_EVENTS as usize)
+    {
         event_order.insert(id.clone(), ledger_rowid);
         let payload: Value = serde_json::from_str(&payload_json).unwrap_or(Value::Null);
         let evidence_refs: Value =
@@ -673,9 +728,12 @@ pub async fn reconcile_events(
                 Json(json!({"error":message})),
             )
         })?;
-    let rows: Vec<(String,String,String,String,String)> =
+    let rows: Vec<(String, String, String, String, String)> =
         if let Some(pools) = state.postgres.as_ref() {
-            let placeholders = (1..=expected_events.len()).map(|i| format!("${}", i + 2)).collect::<Vec<_>>().join(",");
+            let placeholders = (1..=expected_events.len())
+                .map(|i| format!("${}", i + 2))
+                .collect::<Vec<_>>()
+                .join(",");
             let statement = format!(
                 "SELECT external_event_id,id,event_hash,event_type,payload_sha256
                  FROM runtime.cross_system_events
@@ -683,13 +741,29 @@ pub async fn reconcile_events(
                  ORDER BY external_event_id"
             );
             let mut query = sqlx::query(&statement).bind(&project_id).bind(&source);
-            for expected in &expected_events { query = query.bind(&expected.external_event_id); }
-            query.fetch_all(&pools.runtime).await
-                .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?
-                .into_iter().map(|row| (
-                    row.get("external_event_id"),row.get("id"),row.get("event_hash"),
-                    row.get("event_type"),row.get("payload_sha256")
-                )).collect()
+            for expected in &expected_events {
+                query = query.bind(&expected.external_event_id);
+            }
+            query
+                .fetch_all(&pools.runtime)
+                .await
+                .map_err(|error| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error":error.to_string()})),
+                    )
+                })?
+                .into_iter()
+                .map(|row| {
+                    (
+                        row.get("external_event_id"),
+                        row.get("id"),
+                        row.get("event_hash"),
+                        row.get("event_type"),
+                        row.get("payload_sha256"),
+                    )
+                })
+                .collect()
         } else {
             let placeholders = vec!["?"; expected_events.len()].join(",");
             let statement = format!(
@@ -699,26 +773,45 @@ pub async fn reconcile_events(
                  ORDER BY external_event_id"
             );
             let mut query = sqlx::query(&statement).bind(&project_id).bind(&source);
-            for expected in &expected_events { query = query.bind(&expected.external_event_id); }
-            query.fetch_all(&state.agent_db).await
-                .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"error":error.to_string()}))))?
-                .into_iter().map(|row| (
-                    row.get("external_event_id"),row.get("id"),row.get("event_hash"),
-                    row.get("event_type"),event_payload_sha256(
-                        &row.get::<String,_>("payload_json"),
-                        &row.get::<String,_>("evidence_refs_json")
+            for expected in &expected_events {
+                query = query.bind(&expected.external_event_id);
+            }
+            query
+                .fetch_all(&state.agent_db)
+                .await
+                .map_err(|error| {
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({"error":error.to_string()})),
                     )
-                )).collect()
+                })?
+                .into_iter()
+                .map(|row| {
+                    (
+                        row.get("external_event_id"),
+                        row.get("id"),
+                        row.get("event_hash"),
+                        row.get("event_type"),
+                        event_payload_sha256(
+                            &row.get::<String, _>("payload_json"),
+                            &row.get::<String, _>("evidence_refs_json"),
+                        ),
+                    )
+                })
+                .collect()
         };
     let mut present_by_id = BTreeMap::<String, Value>::new();
-    for (external_id,event_id,event_hash,event_type,payload_digest) in rows {
-        present_by_id.insert(external_id.clone(), json!({
-            "external_event_id":external_id,
-            "event_id":event_id,
-            "event_hash":event_hash,
-            "event_type":event_type,
-            "payload_sha256":payload_digest
-        }));
+    for (external_id, event_id, event_hash, event_type, payload_digest) in rows {
+        present_by_id.insert(
+            external_id.clone(),
+            json!({
+                "external_event_id":external_id,
+                "event_id":event_id,
+                "event_hash":event_hash,
+                "event_type":event_type,
+                "payload_sha256":payload_digest
+            }),
+        );
     }
     let mut missing = Vec::new();
     let mut mismatched = Vec::new();
@@ -731,11 +824,19 @@ pub async fn reconcile_events(
             .get("event_type")
             .and_then(Value::as_str)
             .unwrap_or("");
-        let digest_mismatch = expected.payload_sha256.as_deref().is_some_and(|digest|
-            actual.get("payload_sha256").and_then(Value::as_str).is_none_or(|actual_digest| !digest.eq_ignore_ascii_case(actual_digest))
-        );
+        let digest_mismatch = expected.payload_sha256.as_deref().is_some_and(|digest| {
+            actual
+                .get("payload_sha256")
+                .and_then(Value::as_str)
+                .is_none_or(|actual_digest| !digest.eq_ignore_ascii_case(actual_digest))
+        });
         if let Some(mut mismatch) = reconciliation_mismatch(expected, actual_type) {
-            if let Some(object) = mismatch.as_object_mut() { object.insert("payload_sha256_mismatch".into(), Value::Bool(digest_mismatch)); }
+            if let Some(object) = mismatch.as_object_mut() {
+                object.insert(
+                    "payload_sha256_mismatch".into(),
+                    Value::Bool(digest_mismatch),
+                );
+            }
             mismatched.push(mismatch);
         } else if digest_mismatch {
             mismatched.push(json!({
@@ -795,11 +896,20 @@ pub async fn ingest_event(
             Json(json!({"error":"PostgreSQL ledger transaction could not start","details":error.to_string()}))
         ))?;
         let event_result = postgres_integrity::append_cross_system_event(
-            &mut *tx, &project_id, request, received_at
-        ).await.map_err(|error| (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(json!({"error":"PostgreSQL cross-system event append failed","details":error}))
-        ))?;
+            &mut *tx,
+            &project_id,
+            request,
+            received_at,
+        )
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(
+                    json!({"error":"PostgreSQL cross-system event append failed","details":error}),
+                ),
+            )
+        })?;
         postgres_integrity::append_project_audit(
             &mut *tx,
             &project_id,
@@ -814,11 +924,15 @@ pub async fn ingest_event(
                 "event_hash":event_result.get("event_hash"),
                 "payload_sha256":validated.payload_sha256
             }),
-            received_at
-        ).await.map_err(|error| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"PostgreSQL project audit append failed","details":error}))
-        ))?;
+            received_at,
+        )
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error":"PostgreSQL project audit append failed","details":error})),
+            )
+        })?;
         tx.commit().await.map_err(|error| (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error":"PostgreSQL ledger transaction commit failed","details":error.to_string()}))
@@ -1070,10 +1184,17 @@ pub async fn rebuild_projection(
     agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
     if let Some(pools) = state.postgres.as_ref() {
         let report = crate::postgres_integrity::rebuild_project_projection(
-            &pools.runtime, &project_id, now_unix()
-        ).await.map_err(|error| (
-            StatusCode::CONFLICT,Json(json!({"error":error,"storage":"postgresql"}))
-        ))?;
+            &pools.runtime,
+            &project_id,
+            now_unix(),
+        )
+        .await
+        .map_err(|error| {
+            (
+                StatusCode::CONFLICT,
+                Json(json!({"error":error,"storage":"postgresql"})),
+            )
+        })?;
         if report["status"].as_str() != Some("verified") {
             return Err((
                 StatusCode::CONFLICT,
@@ -1081,7 +1202,7 @@ pub async fn rebuild_projection(
                     "error":"PostgreSQL cross-system projection rebuild did not pass full ledger integrity verification",
                     "storage":"postgresql",
                     "report":report
-                }))
+                })),
             ));
         }
         return Ok(Json(report));
@@ -1662,11 +1783,13 @@ pub async fn get_projection(
             StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":error.to_string()}))
         ))?;
         let Some(row) = row else {
-            return Ok(Json(json!({"project_id":project_id,"status":"not_built","rebuild_available":true,"storage":"postgresql"})));
+            return Ok(Json(
+                json!({"project_id":project_id,"status":"not_built","rebuild_available":true,"storage":"postgresql"}),
+            ));
         };
-        let source_json:String=row.get("source_counts_json");
-        let type_json:String=row.get("event_type_counts_json");
-        let errors_json:String=row.get("verification_errors");
+        let source_json: String = row.get("source_counts_json");
+        let type_json: String = row.get("event_type_counts_json");
+        let errors_json: String = row.get("verification_errors");
         return Ok(Json(json!({
             "project_id":project_id,"status":row.get::<String,_>("verification_status"),
             "schema_version":row.get::<i32,_>("schema_version"),

@@ -17,18 +17,28 @@ use uuid::Uuid;
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
 fn engineering_writer_task(operation: &str, timeout_ms: i64) -> crate::task_protocol::TaskEnvelope {
-    let task_id=Uuid::new_v4().to_string();
-    let created_at_unix_ms=now_unix().saturating_mul(1000).max(1);
+    let task_id = Uuid::new_v4().to_string();
+    let created_at_unix_ms = now_unix().saturating_mul(1000).max(1);
     crate::task_protocol::TaskEnvelope {
-        protocol_version:crate::task_protocol::TASK_PROTOCOL_VERSION.to_owned(),
-        task_id:task_id.clone(),correlation_id:task_id,
-        requester_id:"backend.engineering_intelligence".into(),
-        target_id:"sqlite_writer.agent".into(),task_type:"sqlite_writer".into(),
-        operation:operation.into(),payload:None,payload_ref:None,
-        status:crate::task_protocol::TaskStatus::Pending,
-        created_at_unix_ms,deadline_at_unix_ms:created_at_unix_ms.saturating_add(timeout_ms),
-        attempt:1,max_attempts:3,lease_owner:None,lease_expires_at_unix_ms:None,
-        error:None,cancel_requested_at_unix_ms:None,acknowledged_at_unix_ms:None
+        protocol_version: crate::task_protocol::TASK_PROTOCOL_VERSION.to_owned(),
+        task_id: task_id.clone(),
+        correlation_id: task_id,
+        requester_id: "backend.engineering_intelligence".into(),
+        target_id: "sqlite_writer.agent".into(),
+        task_type: "sqlite_writer".into(),
+        operation: operation.into(),
+        payload: None,
+        payload_ref: None,
+        status: crate::task_protocol::TaskStatus::Pending,
+        created_at_unix_ms,
+        deadline_at_unix_ms: created_at_unix_ms.saturating_add(timeout_ms),
+        attempt: 1,
+        max_attempts: 3,
+        lease_owner: None,
+        lease_expires_at_unix_ms: None,
+        error: None,
+        cancel_requested_at_unix_ms: None,
+        acknowledged_at_unix_ms: None,
     }
 }
 
@@ -337,82 +347,154 @@ pub(crate) struct AgentExecutionSpanStart {
 }
 
 pub async fn start_agent_execution_span_postgres(
-    pool:&sqlx::PgPool,
-    request:AgentExecutionSpanStart,
-)->Result<String,String>{
-    let AgentExecutionSpanStart{
-        project_id,task_id,dispatch_id,agent_run_id,span_kind,agent_role,lease_owner,lease_epoch
-    }=request;
-    if !bounded_text(&project_id,128)||!bounded_text(&task_id,128)
-        ||!bounded_text(&dispatch_id,128)||!bounded_text(&span_kind,64)
-        ||!bounded_text(&agent_role,64)||!bounded_text(&lease_owner,256)||lease_epoch<=0{
+    pool: &sqlx::PgPool,
+    request: AgentExecutionSpanStart,
+) -> Result<String, String> {
+    let AgentExecutionSpanStart {
+        project_id,
+        task_id,
+        dispatch_id,
+        agent_run_id,
+        span_kind,
+        agent_role,
+        lease_owner,
+        lease_epoch,
+    } = request;
+    if !bounded_text(&project_id, 128)
+        || !bounded_text(&task_id, 128)
+        || !bounded_text(&dispatch_id, 128)
+        || !bounded_text(&span_kind, 64)
+        || !bounded_text(&agent_role, 64)
+        || !bounded_text(&lease_owner, 256)
+        || lease_epoch <= 0
+    {
         return Err("Invalid Agent execution span identity".into());
     }
-    let span_id=Uuid::new_v4().to_string();
-    let inserted=crate::postgres::pg_start_agent_execution_span(
-        pool,&span_id,&project_id,&task_id,&dispatch_id,agent_run_id.as_deref(),
-        &span_kind,&agent_role,&lease_owner,lease_epoch,now_unix_ms()
-    ).await?;
-    if inserted{Ok(span_id)}else{Err("Dispatch lease changed or expired before Agent span creation".into())}
+    let span_id = Uuid::new_v4().to_string();
+    let inserted = crate::postgres::pg_start_agent_execution_span(
+        pool,
+        &span_id,
+        &project_id,
+        &task_id,
+        &dispatch_id,
+        agent_run_id.as_deref(),
+        &span_kind,
+        &agent_role,
+        &lease_owner,
+        lease_epoch,
+        now_unix_ms(),
+    )
+    .await?;
+    if inserted {
+        Ok(span_id)
+    } else {
+        Err("Dispatch lease changed or expired before Agent span creation".into())
+    }
 }
 
 pub async fn finish_agent_execution_span_postgres(
-    pool:&sqlx::PgPool,
-    span_id:&str,
-    dispatch_id:&str,
-    lease_owner:&str,
-    lease_epoch:i64,
-    status:&str,
-    failure_stage:Option<&str>,
-)->Result<bool,String>{
-    if !matches!(status,"completed"|"failed"|"cancelled"|"interrupted"){
+    pool: &sqlx::PgPool,
+    span_id: &str,
+    dispatch_id: &str,
+    lease_owner: &str,
+    lease_epoch: i64,
+    status: &str,
+    failure_stage: Option<&str>,
+) -> Result<bool, String> {
+    if !matches!(status, "completed" | "failed" | "cancelled" | "interrupted") {
         return Err("Invalid Agent execution span terminal status".into());
     }
     crate::postgres::pg_finish_agent_execution_span(
-        pool,span_id,dispatch_id,lease_owner,lease_epoch,status,failure_stage,now_unix_ms()
-    ).await
+        pool,
+        span_id,
+        dispatch_id,
+        lease_owner,
+        lease_epoch,
+        status,
+        failure_stage,
+        now_unix_ms(),
+    )
+    .await
 }
 
 pub async fn start_agent_execution_span_queued(
-    _writer:crate::sqlite_writer::SqliteWriteQueue,
-    postgres:Option<&sqlx::PgPool>,
-    request:AgentExecutionSpanStart,
-)->Result<String,String>{
-    let AgentExecutionSpanStart{
-        project_id,task_id,dispatch_id,agent_run_id,span_kind,agent_role,lease_owner,lease_epoch
-    }=request;
-    if !bounded_text(&project_id,128)||!bounded_text(&task_id,128)
-        ||!bounded_text(&dispatch_id,128)||!bounded_text(&span_kind,64)
-        ||!bounded_text(&agent_role,64)||!bounded_text(&lease_owner,256)||lease_epoch<=0 {
+    _writer: crate::sqlite_writer::SqliteWriteQueue,
+    postgres: Option<&sqlx::PgPool>,
+    request: AgentExecutionSpanStart,
+) -> Result<String, String> {
+    let AgentExecutionSpanStart {
+        project_id,
+        task_id,
+        dispatch_id,
+        agent_run_id,
+        span_kind,
+        agent_role,
+        lease_owner,
+        lease_epoch,
+    } = request;
+    if !bounded_text(&project_id, 128)
+        || !bounded_text(&task_id, 128)
+        || !bounded_text(&dispatch_id, 128)
+        || !bounded_text(&span_kind, 64)
+        || !bounded_text(&agent_role, 64)
+        || !bounded_text(&lease_owner, 256)
+        || lease_epoch <= 0
+    {
         return Err("Invalid Agent execution span identity".into());
     }
-    let pool=postgres.ok_or_else(||"PostgreSQL Agent Execution Span repository is unavailable".to_owned())?;
-    let span_id=Uuid::new_v4().to_string();
-    let inserted=crate::postgres::pg_start_agent_execution_span(
-        pool,&span_id,&project_id,&task_id,&dispatch_id,agent_run_id.as_deref(),
-        &span_kind,&agent_role,&lease_owner,lease_epoch,now_unix_ms()
-    ).await?;
-    if inserted { Ok(span_id) } else { Err("Dispatch lease changed or expired before Agent span creation".into()) }
+    let pool = postgres
+        .ok_or_else(|| "PostgreSQL Agent Execution Span repository is unavailable".to_owned())?;
+    let span_id = Uuid::new_v4().to_string();
+    let inserted = crate::postgres::pg_start_agent_execution_span(
+        pool,
+        &span_id,
+        &project_id,
+        &task_id,
+        &dispatch_id,
+        agent_run_id.as_deref(),
+        &span_kind,
+        &agent_role,
+        &lease_owner,
+        lease_epoch,
+        now_unix_ms(),
+    )
+    .await?;
+    if inserted {
+        Ok(span_id)
+    } else {
+        Err("Dispatch lease changed or expired before Agent span creation".into())
+    }
 }
 
 pub async fn finish_agent_execution_span_queued(
-    _writer:crate::sqlite_writer::SqliteWriteQueue,
-    postgres:Option<&sqlx::PgPool>,
-    span_id:String,
-    dispatch_id:String,
-    lease_owner:String,
-    lease_epoch:i64,
-    status:String,
-    failure_stage:Option<String>,
-)->Result<bool,String>{
-    if !matches!(status.as_str(),"completed"|"failed"|"cancelled"|"interrupted") {
+    _writer: crate::sqlite_writer::SqliteWriteQueue,
+    postgres: Option<&sqlx::PgPool>,
+    span_id: String,
+    dispatch_id: String,
+    lease_owner: String,
+    lease_epoch: i64,
+    status: String,
+    failure_stage: Option<String>,
+) -> Result<bool, String> {
+    if !matches!(
+        status.as_str(),
+        "completed" | "failed" | "cancelled" | "interrupted"
+    ) {
         return Err("Invalid Agent execution span terminal status".into());
     }
-    let pool=postgres.ok_or_else(||"PostgreSQL Agent Execution Span repository is unavailable".to_owned())?;
+    let pool = postgres
+        .ok_or_else(|| "PostgreSQL Agent Execution Span repository is unavailable".to_owned())?;
     crate::postgres::pg_finish_agent_execution_span(
-        pool,&span_id,&dispatch_id,&lease_owner,lease_epoch,&status,
-        failure_stage.as_deref(),now_unix_ms()
-    ).await
+        pool,
+        &span_id,
+        &dispatch_id,
+        &lease_owner,
+        lease_epoch,
+        &status,
+        failure_stage.as_deref(),
+        now_unix_ms(),
+    )
+    .await
 }
 
 #[derive(Deserialize)]
@@ -533,12 +615,15 @@ pub async fn evaluate_pending_experiences_in_transaction(
 /// prevent duplicate workers from racing; cursor, lifecycle event, and Outbox
 /// event are committed atomically.
 pub async fn evaluate_pending_experiences_postgres(
-    pool:&PgPool,
-    limit:i64,
-)->Result<usize,String>{
-    let now=now_unix();
-    let cutoff=now.saturating_sub(24*60*60);
-    let mut tx=pool.begin().await.map_err(|e|format!("Start PostgreSQL lifecycle transaction: {e}"))?;
+    pool: &PgPool,
+    limit: i64,
+) -> Result<usize, String> {
+    let now = now_unix();
+    let cutoff = now.saturating_sub(24 * 60 * 60);
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| format!("Start PostgreSQL lifecycle transaction: {e}"))?;
     let rows=sqlx::query(
         "SELECT e.id,e.category,e.outcome,e.confidence,e.created_at,
                 e.verification_status,e.source_run_id,e.verification_run_id,
@@ -559,75 +644,107 @@ pub async fn evaluate_pending_experiences_postgres(
          LIMIT $2 FOR UPDATE OF e SKIP LOCKED"
     ).bind(cutoff).bind(limit.clamp(1,1000))
       .fetch_all(&mut *tx).await.map_err(|e|format!("Read due PostgreSQL Cognitive Experiences: {e}"))?;
-    let mut evaluated=0usize;
-    for row in rows{
-        let experience_id:String=row.try_get("id").map_err(|e|e.to_string())?;
-        let category:String=row.try_get("category").map_err(|e|e.to_string())?;
-        let outcome:String=row.try_get("outcome").map_err(|e|e.to_string())?;
-        let confidence:f64=row.try_get("confidence").map_err(|e|e.to_string())?;
-        let verification_status:String=row.try_get("verification_status").unwrap_or_else(|_|"unverified".into());
-        let source_run:Option<String>=row.try_get("source_run_id").unwrap_or(None);
-        let verification_run:Option<String>=row.try_get("verification_run_id").unwrap_or(None);
-        let artifact_path:Option<String>=row.try_get("artifact_path").unwrap_or(None);
-        let artifact_hash:String=row.try_get("artifact_sha256").unwrap_or_default();
-        let verifier:String=row.try_get("verifier_identity").unwrap_or_default();
-        let verified_at:Option<i64>=row.try_get("verified_at_unix").unwrap_or(None);
-        let provenance=crate::cognitive_memory::experience_provenance_is_valid(
-            source_run.as_deref(),verification_run.as_deref(),artifact_path.as_deref(),
-            &artifact_hash,&verifier,verified_at,&verification_status
+    let mut evaluated = 0usize;
+    for row in rows {
+        let experience_id: String = row.try_get("id").map_err(|e| e.to_string())?;
+        let category: String = row.try_get("category").map_err(|e| e.to_string())?;
+        let outcome: String = row.try_get("outcome").map_err(|e| e.to_string())?;
+        let confidence: f64 = row.try_get("confidence").map_err(|e| e.to_string())?;
+        let verification_status: String = row
+            .try_get("verification_status")
+            .unwrap_or_else(|_| "unverified".into());
+        let source_run: Option<String> = row.try_get("source_run_id").unwrap_or(None);
+        let verification_run: Option<String> = row.try_get("verification_run_id").unwrap_or(None);
+        let artifact_path: Option<String> = row.try_get("artifact_path").unwrap_or(None);
+        let artifact_hash: String = row.try_get("artifact_sha256").unwrap_or_default();
+        let verifier: String = row.try_get("verifier_identity").unwrap_or_default();
+        let verified_at: Option<i64> = row.try_get("verified_at_unix").unwrap_or(None);
+        let provenance = crate::cognitive_memory::experience_provenance_is_valid(
+            source_run.as_deref(),
+            verification_run.as_deref(),
+            artifact_path.as_deref(),
+            &artifact_hash,
+            &verifier,
+            verified_at,
+            &verification_status,
         );
-        let outcome_class=crate::cognitive_memory::experience_outcome_class_with_provenance(
-            crate::cognitive_memory::ExperienceOutcomeProvenance{
-                outcome:&outcome,source_run_id:source_run.as_deref(),
-                verification_run_id:verification_run.as_deref(),artifact_path:artifact_path.as_deref(),
-                artifact_sha256:&artifact_hash,verifier_identity:&verifier,
-                verified_at_unix:verified_at,verification_status:&verification_status
-            }
+        let outcome_class = crate::cognitive_memory::experience_outcome_class_with_provenance(
+            crate::cognitive_memory::ExperienceOutcomeProvenance {
+                outcome: &outcome,
+                source_run_id: source_run.as_deref(),
+                verification_run_id: verification_run.as_deref(),
+                artifact_path: artifact_path.as_deref(),
+                artifact_sha256: &artifact_hash,
+                verifier_identity: &verifier,
+                verified_at_unix: verified_at,
+                verification_status: &verification_status,
+            },
         );
-        let age_days:f64=row.try_get("age_days").unwrap_or(0.0);
-        let (next_state,reason)=classify_memory_lifecycle(outcome_class,confidence,age_days);
-        let latest_state:Option<String>=row.try_get("latest_state").unwrap_or(None);
+        let age_days: f64 = row.try_get("age_days").unwrap_or(0.0);
+        let (next_state, reason) = classify_memory_lifecycle(outcome_class, confidence, age_days);
+        let latest_state: Option<String> = row.try_get("latest_state").unwrap_or(None);
         sqlx::query(
             "INSERT INTO agent.cognitive_experience_evaluation_cursors(experience_id,last_evaluated_at_unix)
              VALUES($1,$2) ON CONFLICT(experience_id) DO UPDATE
              SET last_evaluated_at_unix=EXCLUDED.last_evaluated_at_unix"
         ).bind(&experience_id).bind(now).execute(&mut *tx).await
           .map_err(|e|format!("Advance Cognitive Experience evaluation cursor: {e}"))?;
-        if latest_state.as_deref()==Some(next_state){continue;}
-        let evidence=json!({
+        if latest_state.as_deref() == Some(next_state) {
+            continue;
+        }
+        let evidence = json!({
             "category":category,"outcome_class":outcome_class,"confidence":confidence,
             "verification_status":verification_status,"provenance_valid":provenance,
             "age_days":age_days,"evaluation_trigger":"automatic_pending_memory_scan"
         });
-        let event_id=Uuid::new_v4().to_string();
+        let event_id = Uuid::new_v4().to_string();
         sqlx::query(
             "INSERT INTO agent.cognitive_experience_lifecycle_events
              (id,experience_id,state,reason,evidence_json,evaluated_by,created_at_unix)
-             VALUES($1,$2,$3,$4,$5,'crai-memory-lifecycle-policy/1',$6)"
-        ).bind(&event_id).bind(&experience_id).bind(next_state).bind(reason)
-         .bind(&evidence).bind(now).execute(&mut *tx).await
-         .map_err(|e|format!("Append Cognitive Experience lifecycle event: {e}"))?;
-        let outbox_id=format!("cognitive-experience-lifecycle:{experience_id}:{next_state}:{now}");
-        let payload=json!({
+             VALUES($1,$2,$3,$4,$5,'crai-memory-lifecycle-policy/1',$6)",
+        )
+        .bind(&event_id)
+        .bind(&experience_id)
+        .bind(next_state)
+        .bind(reason)
+        .bind(&evidence)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| format!("Append Cognitive Experience lifecycle event: {e}"))?;
+        let outbox_id =
+            format!("cognitive-experience-lifecycle:{experience_id}:{next_state}:{now}");
+        let payload = json!({
             "experience_id":experience_id,"state":next_state,"reason":reason,
             "evidence":evidence,"evaluated_at_unix":now
         });
         crate::postgres::pg_enqueue_domain_outbox(
-            &mut tx,&outbox_id,"agent","cognitive_experience",&experience_id,
-            "agent.cognitive_experience.lifecycle_changed",&payload,&outbox_id,now
-        ).await.map_err(|e|format!("Enqueue Cognitive Experience lifecycle event: {e}"))?;
-        evaluated+=1;
+            &mut tx,
+            &outbox_id,
+            "agent",
+            "cognitive_experience",
+            &experience_id,
+            "agent.cognitive_experience.lifecycle_changed",
+            &payload,
+            &outbox_id,
+            now,
+        )
+        .await
+        .map_err(|e| format!("Enqueue Cognitive Experience lifecycle event: {e}"))?;
+        evaluated += 1;
     }
-    tx.commit().await.map_err(|e|format!("Commit PostgreSQL lifecycle evaluation: {e}"))?;
+    tx.commit()
+        .await
+        .map_err(|e| format!("Commit PostgreSQL lifecycle evaluation: {e}"))?;
     Ok(evaluated)
 }
 
 /// Lifecycle evaluation is maintenance work, not part of the chat request path.
-pub fn spawn_experience_evaluation_worker_postgres(pool:PgPool){
-    tokio::spawn(async move{
-        let mut ticker=tokio::time::interval(std::time::Duration::from_secs(60));
+pub fn spawn_experience_evaluation_worker_postgres(pool: PgPool) {
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop{
+        loop {
             ticker.tick().await;
             match evaluate_pending_experiences_postgres(&pool,128).await{
                 Ok(evaluated) if evaluated>0=>eprintln!("PostgreSQL Cognitive Experience lifecycle worker evaluated {evaluated} experience(s)."),
@@ -707,50 +824,84 @@ pub fn spawn_experience_evaluation_worker(
 }
 
 pub async fn get_resource_policy(
-    State(state):State<Arc<AppState>>,
-    Path(project_id):Path<String>,
-)->ApiResult{
-    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
-    let pool=&state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Engineering Intelligence repository is unavailable"))?.agent;
-    let row:Option<(i64,f64,f64,f64,i64,i64)>=sqlx::query(
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+) -> ApiResult {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Engineering Intelligence repository is unavailable",
+            )
+        })?
+        .agent;
+    let row: Option<(i64, f64, f64, f64, i64, i64)> = sqlx::query(
         "SELECT max_parallelism,cpu_threshold_percent,memory_threshold_percent,
                 gpu_memory_threshold_percent,min_free_memory_mb,updated_at_unix
-         FROM agent.engineering_resource_policies WHERE project_id=$1"
-    ).bind(&project_id).fetch_optional(pool).await
-      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-      .map(|r|(r.get("max_parallelism"),r.get("cpu_threshold_percent"),
-        r.get("memory_threshold_percent"),r.get("gpu_memory_threshold_percent"),
-        r.get("min_free_memory_mb"),r.get("updated_at_unix")));
-    if let Some((max_parallelism,cpu,memory,gpu,free,updated))=row {
+         FROM agent.engineering_resource_policies WHERE project_id=$1",
+    )
+    .bind(&project_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .map(|r| {
+        (
+            r.get("max_parallelism"),
+            r.get("cpu_threshold_percent"),
+            r.get("memory_threshold_percent"),
+            r.get("gpu_memory_threshold_percent"),
+            r.get("min_free_memory_mb"),
+            r.get("updated_at_unix"),
+        )
+    });
+    if let Some((max_parallelism, cpu, memory, gpu, free, updated)) = row {
         Ok(Json(json!({"project_id":project_id,"configured":true,
             "max_parallelism":max_parallelism,"cpu_threshold_percent":cpu,
             "memory_threshold_percent":memory,"gpu_memory_threshold_percent":gpu,
             "min_free_memory_mb":free,"updated_at_unix":updated})))
     } else {
-        Ok(Json(json!({"project_id":project_id,"configured":false,"max_parallelism":4,
+        Ok(Json(
+            json!({"project_id":project_id,"configured":false,"max_parallelism":4,
             "cpu_threshold_percent":85,"memory_threshold_percent":85,
-            "gpu_memory_threshold_percent":90,"min_free_memory_mb":1024})))
+            "gpu_memory_threshold_percent":90,"min_free_memory_mb":1024}),
+        ))
     }
 }
 
 pub async fn update_resource_policy(
-    State(state):State<Arc<AppState>>,
-    Path(project_id):Path<String>,
-    Json(p):Json<ResourcePolicyInput>,
-)->ApiResult{
-    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
-    if !(1..=4).contains(&p.max_parallelism)||!p.cpu_threshold_percent.is_finite()
-        ||!(1.0..=100.0).contains(&p.cpu_threshold_percent)
-        ||!p.memory_threshold_percent.is_finite()||!(1.0..=100.0).contains(&p.memory_threshold_percent)
-        ||!p.gpu_memory_threshold_percent.is_finite()
-        ||!(1.0..=100.0).contains(&p.gpu_memory_threshold_percent)
-        ||!(128..=1_048_576).contains(&p.min_free_memory_mb) {
-        return Err(err(StatusCode::BAD_REQUEST,"Resource policy values are outside supported bounds"));
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Json(p): Json<ResourcePolicyInput>,
+) -> ApiResult {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    if !(1..=4).contains(&p.max_parallelism)
+        || !p.cpu_threshold_percent.is_finite()
+        || !(1.0..=100.0).contains(&p.cpu_threshold_percent)
+        || !p.memory_threshold_percent.is_finite()
+        || !(1.0..=100.0).contains(&p.memory_threshold_percent)
+        || !p.gpu_memory_threshold_percent.is_finite()
+        || !(1.0..=100.0).contains(&p.gpu_memory_threshold_percent)
+        || !(128..=1_048_576).contains(&p.min_free_memory_mb)
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Resource policy values are outside supported bounds",
+        ));
     }
-    let pool=&state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Engineering Intelligence repository is unavailable"))?.agent;
-    let now=now_unix();
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Engineering Intelligence repository is unavailable",
+            )
+        })?
+        .agent;
+    let now = now_unix();
     sqlx::query(
         "INSERT INTO agent.engineering_resource_policies
          (project_id,max_parallelism,cpu_threshold_percent,memory_threshold_percent,
@@ -761,12 +912,21 @@ pub async fn update_resource_policy(
           cpu_threshold_percent=EXCLUDED.cpu_threshold_percent,
           memory_threshold_percent=EXCLUDED.memory_threshold_percent,
           gpu_memory_threshold_percent=EXCLUDED.gpu_memory_threshold_percent,
-          min_free_memory_mb=EXCLUDED.min_free_memory_mb,updated_at_unix=EXCLUDED.updated_at_unix"
-    ).bind(&project_id).bind(p.max_parallelism as i64).bind(p.cpu_threshold_percent)
-      .bind(p.memory_threshold_percent).bind(p.gpu_memory_threshold_percent)
-      .bind(p.min_free_memory_mb).bind(now).execute(pool).await
-      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"project_id":project_id,"saved":true,"updated_at_unix":now,"storage":"postgresql"})))
+          min_free_memory_mb=EXCLUDED.min_free_memory_mb,updated_at_unix=EXCLUDED.updated_at_unix",
+    )
+    .bind(&project_id)
+    .bind(p.max_parallelism as i64)
+    .bind(p.cpu_threshold_percent)
+    .bind(p.memory_threshold_percent)
+    .bind(p.gpu_memory_threshold_percent)
+    .bind(p.min_free_memory_mb)
+    .bind(now)
+    .execute(pool)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(
+        json!({"project_id":project_id,"saved":true,"updated_at_unix":now,"storage":"postgresql"}),
+    ))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1117,79 +1277,171 @@ pub async fn record_resource_sample(
             "Invalid resource telemetry sample",
         ));
     }
-    let id=Uuid::new_v4().to_string();
-    let now=now_unix();
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Engineering Intelligence repository is unavailable"))?.agent;
-        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let active:i64=sqlx::query_scalar("SELECT COUNT(*) FROM agent.agent_task_dispatches WHERE project_id=$1 AND status IN ('claimed','running') AND lease_expires_at_unix >= $2")
+    let id = Uuid::new_v4().to_string();
+    let now = now_unix();
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Engineering Intelligence repository is unavailable",
+            )
+        })?
+        .agent;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let active:i64=sqlx::query_scalar("SELECT COUNT(*) FROM agent.agent_task_dispatches WHERE project_id=$1 AND status IN ('claimed','running') AND lease_expires_at_unix >= $2")
             .bind(&project_id).bind(now).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let planned:i64=sqlx::query_scalar("SELECT COUNT(*) FROM agent.project_tasks WHERE project_id=$1 AND status='planned'")
-            .bind(&project_id).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let mut sample=p.clone(); sample.active_jobs=Some(active); sample.agent_running=Some(active); sample.agent_queued=Some(planned);
-        let previous=sqlx::query("SELECT metrics_json,observed_at_unix FROM agent.engineering_resource_samples WHERE project_id=$1 ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
+    let planned: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent.project_tasks WHERE project_id=$1 AND status='planned'",
+    )
+    .bind(&project_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let mut sample = p.clone();
+    sample.active_jobs = Some(active);
+    sample.agent_running = Some(active);
+    sample.agent_queued = Some(planned);
+    let previous=sqlx::query("SELECT metrics_json,observed_at_unix FROM agent.engineering_resource_samples WHERE project_id=$1 ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
             .bind(&project_id).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let previous_diagnosis=previous.as_ref().and_then(|r|{
-            let at:i64=r.get("observed_at_unix");
-            if now.saturating_sub(at)>120{return None;}
-            r.get::<Value,_>("metrics_json").get("diagnosis").cloned()
-        });
-        let previous_severity=previous_diagnosis.as_ref().and_then(|v|v.get("status").and_then(Value::as_str).map(str::to_owned));
-        let previous_components=previous_diagnosis.as_ref().and_then(|v|v.get("bottlenecks").and_then(Value::as_array))
-            .map(|items|items.iter().filter_map(|v|v.get("component").and_then(Value::as_str).map(str::to_owned)).collect::<Vec<_>>()).unwrap_or_default();
-        let diagnosis=apply_resource_hysteresis(previous_diagnosis.as_ref(),&sample,diagnose_resource_sample(&sample));
-        let current_severity=diagnosis.get("status").and_then(Value::as_str).unwrap_or("unknown");
-        let current_components=diagnosis.get("bottlenecks").and_then(Value::as_array)
-            .map(|items|items.iter().filter_map(|v|v.get("component").and_then(Value::as_str).map(str::to_owned)).collect::<Vec<_>>()).unwrap_or_default();
-        let changed=previous_severity.as_deref()!=Some(current_severity)||previous_components!=current_components;
-        if changed&&(current_severity!="normal"||matches!(previous_severity.as_deref(),Some("warning"|"critical"))){
-            let severity=match current_severity{"critical"=>"critical","warning"=>"warning",_=>"info"};
-            sqlx::query("INSERT INTO agent.engineering_observability_events(id,project_id,component,event_type,severity,details_json,created_at_unix) VALUES($1,$2,'resource_intelligence','bottleneck_state_changed',$3,$4,$5)")
+    let previous_diagnosis = previous.as_ref().and_then(|r| {
+        let at: i64 = r.get("observed_at_unix");
+        if now.saturating_sub(at) > 120 {
+            return None;
+        }
+        r.get::<Value, _>("metrics_json").get("diagnosis").cloned()
+    });
+    let previous_severity = previous_diagnosis
+        .as_ref()
+        .and_then(|v| v.get("status").and_then(Value::as_str).map(str::to_owned));
+    let previous_components = previous_diagnosis
+        .as_ref()
+        .and_then(|v| v.get("bottlenecks").and_then(Value::as_array))
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| {
+                    v.get("component")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let diagnosis = apply_resource_hysteresis(
+        previous_diagnosis.as_ref(),
+        &sample,
+        diagnose_resource_sample(&sample),
+    );
+    let current_severity = diagnosis
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    let current_components = diagnosis
+        .get("bottlenecks")
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|v| {
+                    v.get("component")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let changed = previous_severity.as_deref() != Some(current_severity)
+        || previous_components != current_components;
+    if changed
+        && (current_severity != "normal"
+            || matches!(previous_severity.as_deref(), Some("warning" | "critical")))
+    {
+        let severity = match current_severity {
+            "critical" => "critical",
+            "warning" => "warning",
+            _ => "info",
+        };
+        sqlx::query("INSERT INTO agent.engineering_observability_events(id,project_id,component,event_type,severity,details_json,created_at_unix) VALUES($1,$2,'resource_intelligence','bottleneck_state_changed',$3,$4,$5)")
                 .bind(Uuid::new_v4().to_string()).bind(&project_id).bind(severity)
                 .bind(json!({"previous_severity":previous_severity,"current_severity":current_severity,"previous_bottlenecks":previous_components,"current_bottlenecks":current_components,"diagnosis":diagnosis.clone()}))
                 .bind(now).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        }
-        let mut metrics=serde_json::to_value(&sample).map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if let Some(object)=metrics.as_object_mut(){object.insert("diagnosis".into(),diagnosis.clone());}
-        sqlx::query("INSERT INTO agent.engineering_resource_samples(id,project_id,cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,metrics_json,source,observed_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
+    }
+    let mut metrics =
+        serde_json::to_value(&sample).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if let Some(object) = metrics.as_object_mut() {
+        object.insert("diagnosis".into(), diagnosis.clone());
+    }
+    sqlx::query("INSERT INTO agent.engineering_resource_samples(id,project_id,cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,metrics_json,source,observed_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)")
             .bind(&id).bind(&project_id).bind(sample.cpu_percent).bind(sample.memory_percent).bind(sample.free_memory_mb)
             .bind(sample.gpu_memory_percent).bind(sample.active_jobs.unwrap_or(0)).bind(&metrics).bind(sample.source.trim()).bind(now)
             .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        sqlx::query("DELETE FROM agent.engineering_resource_samples WHERE project_id=$1 AND (observed_at_unix<$2 OR id NOT IN (SELECT id FROM agent.engineering_resource_samples WHERE project_id=$1 ORDER BY observed_at_unix DESC,id DESC LIMIT 1000))")
+    sqlx::query("DELETE FROM agent.engineering_resource_samples WHERE project_id=$1 AND (observed_at_unix<$2 OR id NOT IN (SELECT id FROM agent.engineering_resource_samples WHERE project_id=$1 ORDER BY observed_at_unix DESC,id DESC LIMIT 1000))")
             .bind(&project_id).bind(now.saturating_sub(7*24*60*60)).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let recent:Vec<Value>=sqlx::query_scalar("SELECT DISTINCT ON(project_id) metrics_json->'diagnosis' FROM agent.engineering_resource_samples WHERE observed_at_unix >= $1 AND metrics_json->'diagnosis'->>'status' IN ('normal','warning','critical') ORDER BY project_id,observed_at_unix DESC,id DESC")
+    tx.commit()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let recent:Vec<Value>=sqlx::query_scalar("SELECT DISTINCT ON(project_id) metrics_json->'diagnosis' FROM agent.engineering_resource_samples WHERE observed_at_unix >= $1 AND metrics_json->'diagnosis'->>'status' IN ('normal','warning','critical') ORDER BY project_id,observed_at_unix DESC,id DESC")
             .bind(now.saturating_sub(120)).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let mut global_severity="normal";
-        for value in recent{
-            match value.get("status").and_then(Value::as_str){
-                Some("critical")=>{global_severity="critical";break;}
-                Some("warning")=>global_severity="warning",
-                _=>{}
+    let mut global_severity = "normal";
+    for value in recent {
+        match value.get("status").and_then(Value::as_str) {
+            Some("critical") => {
+                global_severity = "critical";
+                break;
             }
+            Some("warning") => global_severity = "warning",
+            _ => {}
         }
-        if diagnosis.get("status").and_then(Value::as_str)==Some(global_severity){
-            state.runtime_manager.set_resource_pressure(global_severity);
+    }
+    if diagnosis.get("status").and_then(Value::as_str) == Some(global_severity) {
+        state.runtime_manager.set_resource_pressure(global_severity);
+    }
+    let critical_indexing_pressure = global_severity == "critical"
+        && (sample.cpu_percent >= 98.0
+            || sample.memory_percent >= 95.0
+            || sample.free_memory_mb < 512);
+    let sync_snapshot = state.sync_jobs.snapshot().map_err(|e| {
+        err(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("Read Knowledge Sync state: {e}"),
+        )
+    })?;
+    let mut indexing_control =
+        json!({"action":"none","reason":"resource_pressure_below_indexing_pause_threshold"});
+    if critical_indexing_pressure {
+        if sync_snapshot
+            .as_ref()
+            .is_some_and(|job| job.status == "running" && !job.pause_requested)
+        {
+            indexing_control = match state.sync_jobs.request_pause_for_resource_pressure() {
+                Ok(job) => {
+                    json!({"action":"pause_requested","reason":"critical_cpu_or_host_memory_pressure","effective_at":"next_durable_stage_boundary","job_id":job.job_id})
+                }
+                Err(error) => json!({"action":"not_applied","reason":error}),
+            };
+        } else if sync_snapshot
+            .as_ref()
+            .is_some_and(|job| job.status == "running" && job.pause_requested)
+        {
+            indexing_control = json!({"action":"pause_already_requested","reason":"existing_pause_request_preserved"});
+        } else {
+            indexing_control =
+                json!({"action":"not_applied","reason":"no_running_knowledge_sync_job"});
         }
-        let critical_indexing_pressure=global_severity=="critical"
-            &&(sample.cpu_percent>=98.0||sample.memory_percent>=95.0||sample.free_memory_mb<512);
-        let sync_snapshot=state.sync_jobs.snapshot().map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,format!("Read Knowledge Sync state: {e}")))?;
-        let mut indexing_control=json!({"action":"none","reason":"resource_pressure_below_indexing_pause_threshold"});
-        if critical_indexing_pressure{
-            if sync_snapshot.as_ref().is_some_and(|job|job.status=="running"&&!job.pause_requested){
-                indexing_control=match state.sync_jobs.request_pause_for_resource_pressure(){
-                    Ok(job)=>json!({"action":"pause_requested","reason":"critical_cpu_or_host_memory_pressure","effective_at":"next_durable_stage_boundary","job_id":job.job_id}),
-                    Err(error)=>json!({"action":"not_applied","reason":error})
-                };
-            }else if sync_snapshot.as_ref().is_some_and(|job|job.status=="running"&&job.pause_requested){
-                indexing_control=json!({"action":"pause_already_requested","reason":"existing_pause_request_preserved"});
-            }else{
-                indexing_control=json!({"action":"not_applied","reason":"no_running_knowledge_sync_job"});
-            }
-        }else if sync_snapshot.as_ref().is_some_and(|job|job.status=="paused"&&job.pause_reason.as_deref()==Some("resource_pressure")){
-            indexing_control=json!({"action":"resume_required","reason":"resource_pressure_recovered","automatic_resume":false,"resume_endpoint":"/api/knowledge/sync/resume"});
-        }
-        return Ok(Json(json!({"id":id,"recorded":true,"observed_at_unix":now,"diagnosis":diagnosis,
-            "indexing_control":indexing_control,"retention":{"max_age_days":7,"max_samples_per_project":1000},"storage":"postgresql"})));
+    } else if sync_snapshot.as_ref().is_some_and(|job| {
+        job.status == "paused" && job.pause_reason.as_deref() == Some("resource_pressure")
+    }) {
+        indexing_control = json!({"action":"resume_required","reason":"resource_pressure_recovered","automatic_resume":false,"resume_endpoint":"/api/knowledge/sync/resume"});
+    }
+    return Ok(Json(
+        json!({"id":id,"recorded":true,"observed_at_unix":now,"diagnosis":diagnosis,
+            "indexing_control":indexing_control,"retention":{"max_age_days":7,"max_samples_per_project":1000},"storage":"postgresql"}),
+    ));
 }
 /// Keep an existing pressure decision until the corresponding signal falls
 /// below a lower release threshold. Missing corroborating metrics fail closed.
@@ -1668,56 +1920,72 @@ pub async fn get_resource_samples(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> ApiResult {
-    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
-    let pool=&state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Engineering Intelligence repository is unavailable"))?
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Engineering Intelligence repository is unavailable",
+            )
+        })?
         .agent;
-    let rows=sqlx::query(
+    let rows = sqlx::query(
         "SELECT id,observed_at_unix,cpu_percent,memory_percent,free_memory_mb,
                 gpu_memory_percent,active_jobs,metrics_json,source
          FROM agent.engineering_resource_samples
          WHERE project_id=$1 ORDER BY observed_at_unix DESC,id DESC LIMIT 300",
-    ).bind(&project_id).fetch_all(pool).await
-      .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    let samples:Vec<Value>=rows.into_iter().rev().map(|row|{
-        let metrics:Value=row.get("metrics_json");
-        let get=|key:&str|metrics.get(key).cloned().unwrap_or(Value::Null);
-        json!({
-            "id":row.get::<String,_>("id"),
-            "observed_at_unix":row.get::<i64,_>("observed_at_unix"),
-            "cpu_percent":row.get::<f64,_>("cpu_percent"),
-            "memory_percent":row.get::<f64,_>("memory_percent"),
-            "free_memory_mb":row.get::<i64,_>("free_memory_mb"),
-            "gpu_memory_percent":row.get::<Option<f64>,_>("gpu_memory_percent"),
-            "active_jobs":row.get::<i64,_>("active_jobs"),
-            "source":row.get::<String,_>("source"),
-            "gpu_utilization_percent":get("gpu_utilization_percent"),
-            "gpu_memory_used_mb":get("gpu_memory_used_mb"),
-            "gpu_memory_total_mb":get("gpu_memory_total_mb"),
-            "disk_read_mb_s":get("disk_read_mb_s"),
-            "disk_write_mb_s":get("disk_write_mb_s"),
-            "disk_queue_length":get("disk_queue_length"),
-            "disk_latency_ms":get("disk_latency_ms"),
-            "network_rx_mb_s":get("network_rx_mb_s"),
-            "network_tx_mb_s":get("network_tx_mb_s"),
-            "network_utilization_percent":get("network_utilization_percent"),
-            "process_cpu_percent":get("process_cpu_percent"),
-            "process_memory_mb":get("process_memory_mb"),
-            "agent_running":get("agent_running"),
-            "agent_queued":get("agent_queued"),
-            "llm_in_flight":get("llm_in_flight"),
-            "llm_queue_depth":get("llm_queue_depth"),
-            "llm_queue_wait_ms":get("llm_queue_wait_ms"),
-            "llm_lease_duration_ms":get("llm_lease_duration_ms"),
-            "llm_request_latency_ms":get("llm_request_latency_ms"),
-            "llm_ttft_ms":get("llm_ttft_ms"),
-            "llm_inference_latency_ms":get("llm_inference_latency_ms"),
-            "llm_tokens_per_second":get("llm_tokens_per_second"),
-            "agent_attribution":get("agent_attribution"),
-            "diagnosis":get("diagnosis")
+    )
+    .bind(&project_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let samples: Vec<Value> = rows
+        .into_iter()
+        .rev()
+        .map(|row| {
+            let metrics: Value = row.get("metrics_json");
+            let get = |key: &str| metrics.get(key).cloned().unwrap_or(Value::Null);
+            json!({
+                "id":row.get::<String,_>("id"),
+                "observed_at_unix":row.get::<i64,_>("observed_at_unix"),
+                "cpu_percent":row.get::<f64,_>("cpu_percent"),
+                "memory_percent":row.get::<f64,_>("memory_percent"),
+                "free_memory_mb":row.get::<i64,_>("free_memory_mb"),
+                "gpu_memory_percent":row.get::<Option<f64>,_>("gpu_memory_percent"),
+                "active_jobs":row.get::<i64,_>("active_jobs"),
+                "source":row.get::<String,_>("source"),
+                "gpu_utilization_percent":get("gpu_utilization_percent"),
+                "gpu_memory_used_mb":get("gpu_memory_used_mb"),
+                "gpu_memory_total_mb":get("gpu_memory_total_mb"),
+                "disk_read_mb_s":get("disk_read_mb_s"),
+                "disk_write_mb_s":get("disk_write_mb_s"),
+                "disk_queue_length":get("disk_queue_length"),
+                "disk_latency_ms":get("disk_latency_ms"),
+                "network_rx_mb_s":get("network_rx_mb_s"),
+                "network_tx_mb_s":get("network_tx_mb_s"),
+                "network_utilization_percent":get("network_utilization_percent"),
+                "process_cpu_percent":get("process_cpu_percent"),
+                "process_memory_mb":get("process_memory_mb"),
+                "agent_running":get("agent_running"),
+                "agent_queued":get("agent_queued"),
+                "llm_in_flight":get("llm_in_flight"),
+                "llm_queue_depth":get("llm_queue_depth"),
+                "llm_queue_wait_ms":get("llm_queue_wait_ms"),
+                "llm_lease_duration_ms":get("llm_lease_duration_ms"),
+                "llm_request_latency_ms":get("llm_request_latency_ms"),
+                "llm_ttft_ms":get("llm_ttft_ms"),
+                "llm_inference_latency_ms":get("llm_inference_latency_ms"),
+                "llm_tokens_per_second":get("llm_tokens_per_second"),
+                "agent_attribution":get("agent_attribution"),
+                "diagnosis":get("diagnosis")
+            })
         })
-    }).collect();
-    Ok(Json(json!({"project_id":project_id,"samples":samples,"storage":"postgresql"})))
+        .collect();
+    Ok(Json(
+        json!({"project_id":project_id,"samples":samples,"storage":"postgresql"}),
+    ))
 }
 
 pub async fn record_llm_runtime_metrics_queued(
@@ -1813,14 +2081,27 @@ pub async fn record_llm_runtime_metrics_queued(
 }
 
 pub async fn record_llm_runtime_metrics_postgres(
-    pool:&PgPool,input:LlmRuntimeMetricsInput
-)->Result<(),String>{
-    let metrics=[input.request_latency_ms,input.inference_latency_ms,input.ttft_ms,input.tokens_per_second,input.queue_wait_ms];
-    if metrics.into_iter().flatten().any(|value|!value.is_finite()||value<0.0)||input.completion_tokens.is_some_and(|value|value<0){
+    pool: &PgPool,
+    input: LlmRuntimeMetricsInput,
+) -> Result<(), String> {
+    let metrics = [
+        input.request_latency_ms,
+        input.inference_latency_ms,
+        input.ttft_ms,
+        input.tokens_per_second,
+        input.queue_wait_ms,
+    ];
+    if metrics
+        .into_iter()
+        .flatten()
+        .any(|value| !value.is_finite() || value < 0.0)
+        || input.completion_tokens.is_some_and(|value| value < 0)
+    {
         return Err("Invalid LLM runtime telemetry".into());
     }
-    let now=now_unix();let id=Uuid::new_v4().to_string();
-    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    let now = now_unix();
+    let id = Uuid::new_v4().to_string();
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     sqlx::query("INSERT INTO agent.engineering_llm_request_metrics(id,project_id,model_id,request_latency_ms,inference_latency_ms,ttft_ms,tokens_per_second,completion_tokens,queue_wait_ms,agent_role,task_id,dispatch_id,observed_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)")
         .bind(id).bind(&input.project_id).bind(input.model_id.map(|v|v.chars().take(128).collect::<String>()))
         .bind(input.request_latency_ms).bind(input.inference_latency_ms).bind(input.ttft_ms).bind(input.tokens_per_second)
@@ -1830,7 +2111,7 @@ pub async fn record_llm_runtime_metrics_postgres(
         .execute(&mut *tx).await.map_err(|e|e.to_string())?;
     sqlx::query("DELETE FROM agent.engineering_llm_request_metrics WHERE project_id=$1 AND (observed_at_unix<$2 OR id NOT IN(SELECT id FROM agent.engineering_llm_request_metrics WHERE project_id=$1 ORDER BY observed_at_unix DESC,id DESC LIMIT 1000))")
         .bind(&input.project_id).bind(now.saturating_sub(7*24*60*60)).execute(&mut *tx).await.map_err(|e|e.to_string())?;
-    tx.commit().await.map_err(|e|e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -1881,16 +2162,20 @@ pub async fn record_llm_runtime_metrics(
 }
 
 async fn get_resource_status_postgres(
-    state:&AppState,pool:&PgPool,project_id:String
-)->ApiResult{
-    let now=now_unix();
+    state: &AppState,
+    pool: &PgPool,
+    project_id: String,
+) -> ApiResult {
+    let now = now_unix();
     let latest=sqlx::query("SELECT id,cpu_percent,memory_percent,free_memory_mb,gpu_memory_percent,active_jobs,metrics_json,source,observed_at_unix FROM agent.engineering_resource_samples WHERE project_id=$1 ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
         .bind(&project_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let last_known_row=sqlx::query("SELECT metrics_json,observed_at_unix FROM agent.engineering_resource_samples WHERE project_id=$1 AND observed_at_unix>=$2 AND metrics_json->'diagnosis'->>'status' IN ('normal','warning','critical') ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
         .bind(&project_id).bind(now.saturating_sub(120)).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let last_known_diagnosis=last_known_row.and_then(|r|{
-        let observed:i64=r.get("observed_at_unix");
-        (observed<=now+30).then(||r.get::<Value,_>("metrics_json").get("diagnosis").cloned()).flatten()
+    let last_known_diagnosis = last_known_row.and_then(|r| {
+        let observed: i64 = r.get("observed_at_unix");
+        (observed <= now + 30)
+            .then(|| r.get::<Value, _>("metrics_json").get("diagnosis").cloned())
+            .flatten()
     });
     let sample=latest.as_ref().map(|row|{
         let metrics:Value=row.get("metrics_json");
@@ -1917,32 +2202,68 @@ async fn get_resource_status_postgres(
             "observed_at_unix":observed,"age_seconds":age,"freshness":freshness,
             "last_known_diagnosis":last_known_diagnosis,"diagnosis":diagnosis})
     });
-    let current_diagnosis=sample.as_ref().and_then(|v|v.get("diagnosis")).cloned().unwrap_or(json!({"status":"unknown","bottlenecks":[],"recommended_actions":[]}));
-    let diagnosis=if current_diagnosis.get("status").and_then(Value::as_str)==Some("partial"){last_known_diagnosis.clone().unwrap_or(current_diagnosis)}else{current_diagnosis};
+    let current_diagnosis = sample
+        .as_ref()
+        .and_then(|v| v.get("diagnosis"))
+        .cloned()
+        .unwrap_or(json!({"status":"unknown","bottlenecks":[],"recommended_actions":[]}));
+    let diagnosis = if current_diagnosis.get("status").and_then(Value::as_str) == Some("partial") {
+        last_known_diagnosis.clone().unwrap_or(current_diagnosis)
+    } else {
+        current_diagnosis
+    };
     let recent_diagnoses:Vec<Value>=sqlx::query_scalar("SELECT DISTINCT ON(project_id) metrics_json->'diagnosis' FROM agent.engineering_resource_samples WHERE observed_at_unix>=$1 AND metrics_json->'diagnosis'->>'status' IN ('normal','warning','critical') ORDER BY project_id,observed_at_unix DESC,id DESC")
         .bind(now.saturating_sub(120)).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let mut host_pressure_severity="normal";
-    for value in recent_diagnoses{
-        match value.get("status").and_then(Value::as_str){
-            Some("critical")=>{host_pressure_severity="critical";break;}
-            Some("warning")=>host_pressure_severity="warning",
-            _=>{}
+    let mut host_pressure_severity = "normal";
+    for value in recent_diagnoses {
+        match value.get("status").and_then(Value::as_str) {
+            Some("critical") => {
+                host_pressure_severity = "critical";
+                break;
+            }
+            Some("warning") => host_pressure_severity = "warning",
+            _ => {}
         }
     }
     let policy=sqlx::query("SELECT max_parallelism,cpu_threshold_percent,memory_threshold_percent,gpu_memory_threshold_percent,min_free_memory_mb FROM agent.engineering_resource_policies WHERE project_id=$1")
         .bind(&project_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let sample_tuple=latest.as_ref().map(|r|(r.get::<f64,_>("cpu_percent"),r.get::<f64,_>("memory_percent"),
-        r.get::<i64,_>("free_memory_mb"),r.get::<Option<f64>,_>("gpu_memory_percent"),r.get::<i32,_>("active_jobs") as i64));
-    let sample_time=latest.as_ref().map(|r|r.get::<i64,_>("observed_at_unix"));
-    let (mut capacity,mut reason)=if let Some(policy)=policy.as_ref(){
-        resource_capacity(4,policy.get::<i32,_>("max_parallelism").max(1) as usize,sample_tuple,
-            (policy.get("cpu_threshold_percent"),policy.get("memory_threshold_percent"),
-             policy.get("gpu_memory_threshold_percent"),i64::from(policy.get::<i32,_>("min_free_memory_mb"))),now,sample_time)
-    }else{(4,"resource_policy_not_configured")};
-    match diagnosis.get("status").and_then(Value::as_str){
-        Some("critical")=>{capacity=1;reason="critical_resource_bottleneck";}
-        Some("warning")=>{capacity=capacity.min(capacity.div_ceil(2).max(1));reason="resource_bottleneck_throttled";}
-        _=>{}
+    let sample_tuple = latest.as_ref().map(|r| {
+        (
+            r.get::<f64, _>("cpu_percent"),
+            r.get::<f64, _>("memory_percent"),
+            r.get::<i64, _>("free_memory_mb"),
+            r.get::<Option<f64>, _>("gpu_memory_percent"),
+            r.get::<i32, _>("active_jobs") as i64,
+        )
+    });
+    let sample_time = latest.as_ref().map(|r| r.get::<i64, _>("observed_at_unix"));
+    let (mut capacity, mut reason) = if let Some(policy) = policy.as_ref() {
+        resource_capacity(
+            4,
+            policy.get::<i32, _>("max_parallelism").max(1) as usize,
+            sample_tuple,
+            (
+                policy.get("cpu_threshold_percent"),
+                policy.get("memory_threshold_percent"),
+                policy.get("gpu_memory_threshold_percent"),
+                i64::from(policy.get::<i32, _>("min_free_memory_mb")),
+            ),
+            now,
+            sample_time,
+        )
+    } else {
+        (4, "resource_policy_not_configured")
+    };
+    match diagnosis.get("status").and_then(Value::as_str) {
+        Some("critical") => {
+            capacity = 1;
+            reason = "critical_resource_bottleneck";
+        }
+        Some("warning") => {
+            capacity = capacity.min(capacity.div_ceil(2).max(1));
+            reason = "resource_bottleneck_throttled";
+        }
+        _ => {}
     }
     let llm_row=sqlx::query("SELECT model_id,request_latency_ms,inference_latency_ms,ttft_ms,tokens_per_second,completion_tokens,queue_wait_ms,agent_role,task_id,dispatch_id,observed_at_unix FROM agent.engineering_llm_request_metrics WHERE project_id=$1 ORDER BY observed_at_unix DESC,id DESC LIMIT 1")
         .bind(&project_id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
@@ -1968,17 +2289,50 @@ async fn get_resource_status_postgres(
             "agent_role":r.get::<String,_>("agent_role"),"lease_epoch":r.get::<i64,_>("lease_epoch"),"status":r.get::<String,_>("status"),
             "started_at_unix_ms":r.get::<i64,_>("started_at_unix_ms"),"ended_at_unix_ms":r.get::<Option<i64>,_>("ended_at_unix_ms"),
             "duration_ms":r.get::<Option<i64>,_>("duration_ms"),"failure_stage":r.get::<Option<String>,_>("failure_stage")})).collect::<Vec<_>>();
-    let active_profile=state.runtime_manager.active_profile().await;
-    let runtime_admission=state.runtime_manager.status_json(active_profile,None).get("request_admission").cloned().unwrap_or(Value::Null);
-    let configured_llm_limit=runtime_admission.get("max_in_flight").and_then(Value::as_u64).unwrap_or(1);
-    let host_effective_llm_limit=match host_pressure_severity{"critical"=>1,"warning"=>configured_llm_limit.div_ceil(2).max(1),_=>configured_llm_limit};
-    let runtime_effective_llm_limit=runtime_admission.get("adaptive_max_in_flight").and_then(Value::as_u64).unwrap_or(configured_llm_limit);
-    let recovery_verified=host_pressure_severity=="normal"&&host_effective_llm_limit==configured_llm_limit&&runtime_effective_llm_limit==configured_llm_limit;
-    let configured_dag_limit=policy.as_ref().map(|p|p.get::<i32,_>("max_parallelism") as i64).unwrap_or(4);
-    let mut applied_actions:Vec<&str>=Vec::new();
-    if capacity<configured_dag_limit.max(1) as usize&&matches!(reason,"critical_resource_bottleneck"|"resource_bottleneck_throttled"|"critical_resource_pressure"|"resource_pressure_throttled"){applied_actions.push("reduce_dag_dispatch_parallelism");}
-    if host_effective_llm_limit<configured_llm_limit{applied_actions.push("reduce_llm_admission_capacity");}
-    Ok(Json(json!({"project_id":project_id,"latest_sample":sample,"bottleneck_diagnosis":diagnosis,
+    let active_profile = state.runtime_manager.active_profile().await;
+    let runtime_admission = state
+        .runtime_manager
+        .status_json(active_profile, None)
+        .get("request_admission")
+        .cloned()
+        .unwrap_or(Value::Null);
+    let configured_llm_limit = runtime_admission
+        .get("max_in_flight")
+        .and_then(Value::as_u64)
+        .unwrap_or(1);
+    let host_effective_llm_limit = match host_pressure_severity {
+        "critical" => 1,
+        "warning" => configured_llm_limit.div_ceil(2).max(1),
+        _ => configured_llm_limit,
+    };
+    let runtime_effective_llm_limit = runtime_admission
+        .get("adaptive_max_in_flight")
+        .and_then(Value::as_u64)
+        .unwrap_or(configured_llm_limit);
+    let recovery_verified = host_pressure_severity == "normal"
+        && host_effective_llm_limit == configured_llm_limit
+        && runtime_effective_llm_limit == configured_llm_limit;
+    let configured_dag_limit = policy
+        .as_ref()
+        .map(|p| p.get::<i32, _>("max_parallelism") as i64)
+        .unwrap_or(4);
+    let mut applied_actions: Vec<&str> = Vec::new();
+    if capacity < configured_dag_limit.max(1) as usize
+        && matches!(
+            reason,
+            "critical_resource_bottleneck"
+                | "resource_bottleneck_throttled"
+                | "critical_resource_pressure"
+                | "resource_pressure_throttled"
+        )
+    {
+        applied_actions.push("reduce_dag_dispatch_parallelism");
+    }
+    if host_effective_llm_limit < configured_llm_limit {
+        applied_actions.push("reduce_llm_admission_capacity");
+    }
+    Ok(Json(
+        json!({"project_id":project_id,"latest_sample":sample,"bottleneck_diagnosis":diagnosis,
         "host_pressure_severity":host_pressure_severity,"host_effective_llm_admission_limit":host_effective_llm_limit,
         "runtime_admission":runtime_admission,"llm_telemetry":llm_telemetry,"recent_llm_requests":recent_llm,
         "recent_agent_execution_spans":spans,"recovery_verification":{"status":if recovery_verified{"restored"}else if host_pressure_severity=="normal"{"restoration_pending"}else{"pressure_active"},
@@ -1987,49 +2341,84 @@ async fn get_resource_status_postgres(
         "orchestration":{"recommended_parallelism":capacity,"decision":reason,"applied_actions":applied_actions,
             "policy":"resource-pressure-adaptive-dag-and-llm-admission-v1",
             "automatic_scope":"DAG dispatch and new LLM request admission; in-flight requests are not terminated, model unload/context rewrite and process termination are not automatic"},
-        "telemetry_note":"Samples are supplied by the local runtime/worker. Missing or stale telemetry never claims measured resource availability.","storage":"postgresql"})))
+        "telemetry_note":"Samples are supplied by the local runtime/worker. Missing or stale telemetry never claims measured resource availability.","storage":"postgresql"}),
+    ))
 }
 
 pub async fn get_resource_status(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> ApiResult {
-    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
-    let pool=&state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Engineering Intelligence repository is unavailable"))?
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Engineering Intelligence repository is unavailable",
+            )
+        })?
         .agent;
-    get_resource_status_postgres(&state,pool,project_id).await
+    get_resource_status_postgres(&state, pool, project_id).await
 }
 
 pub async fn create_acceptance_link(
-    State(state):State<Arc<AppState>>,
-    Path((project_id,task_id)):Path<(String,String)>,
-    Json(p):Json<AcceptanceLinkInput>,
-)->ApiResult{
-    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
-    if !bounded_text(&p.criterion_id,128)||!bounded_text(&p.criterion_text,2048)
-        ||!bounded_text(&p.test_ref,512)
-        ||!matches!(p.test_kind.as_str(),"cargo_test"|"compiler_check"|"integration_test"|"manual") {
-        return Err(err(StatusCode::BAD_REQUEST,"Invalid acceptance criterion or test mapping"));
+    State(state): State<Arc<AppState>>,
+    Path((project_id, task_id)): Path<(String, String)>,
+    Json(p): Json<AcceptanceLinkInput>,
+) -> ApiResult {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    if !bounded_text(&p.criterion_id, 128)
+        || !bounded_text(&p.criterion_text, 2048)
+        || !bounded_text(&p.test_ref, 512)
+        || !matches!(
+            p.test_kind.as_str(),
+            "cargo_test" | "compiler_check" | "integration_test" | "manual"
+        )
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Invalid acceptance criterion or test mapping",
+        ));
     }
-    let valid=match p.test_kind.as_str(){
-        "compiler_check"=>p.test_ref.trim()=="cargo check --locked --message-format=json",
-        "cargo_test"=>p.test_ref.trim()=="cargo test --locked --all-targets --no-fail-fast",
-        "integration_test"=>is_allowlisted_integration_test_ref(p.test_ref.trim()),
-        _=>true
+    let valid = match p.test_kind.as_str() {
+        "compiler_check" => p.test_ref.trim() == "cargo check --locked --message-format=json",
+        "cargo_test" => p.test_ref.trim() == "cargo test --locked --all-targets --no-fail-fast",
+        "integration_test" => is_allowlisted_integration_test_ref(p.test_ref.trim()),
+        _ => true,
     };
-    if !valid{return Err(err(StatusCode::BAD_REQUEST,
-        "Compiler and Cargo test mappings must use an exact allowlisted command; integration tests may select one safe Cargo test target"));}
-    let pool=&state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Acceptance repository is unavailable"))?.agent;
-    let id=Uuid::new_v4().to_string();
-    let now=now_unix();
-    let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let exists:bool=sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM agent.project_tasks WHERE id=$1 AND project_id=$2)"
-    ).bind(&task_id).bind(&project_id).fetch_one(&mut *tx).await
-      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if !exists{return Err(err(StatusCode::NOT_FOUND,"Task not found in project"));}
+    if !valid {
+        return Err(err(StatusCode::BAD_REQUEST,
+        "Compiler and Cargo test mappings must use an exact allowlisted command; integration tests may select one safe Cargo test target"));
+    }
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Acceptance repository is unavailable",
+            )
+        })?
+        .agent;
+    let id = Uuid::new_v4().to_string();
+    let now = now_unix();
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent.project_tasks WHERE id=$1 AND project_id=$2)",
+    )
+    .bind(&task_id)
+    .bind(&project_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if !exists {
+        return Err(err(StatusCode::NOT_FOUND, "Task not found in project"));
+    }
     sqlx::query(
         "INSERT INTO agent.acceptance_test_links
          (id,project_id,task_id,criterion_id,criterion_text,test_kind,test_ref,status,created_at_unix,updated_at_unix)
@@ -2037,30 +2426,51 @@ pub async fn create_acceptance_link(
     ).bind(&id).bind(&project_id).bind(&task_id).bind(p.criterion_id.trim())
       .bind(p.criterion_text.trim()).bind(&p.test_kind).bind(p.test_ref.trim()).bind(now)
       .execute(&mut *tx).await.map_err(|e|err(StatusCode::CONFLICT,e))?;
-    crate::postgres_integrity::append_project_audit(&mut tx,&project_id,
-        "acceptance.test_link_created",Some(&id),"agent_control",
+    crate::postgres_integrity::append_project_audit(
+        &mut tx,
+        &project_id,
+        "acceptance.test_link_created",
+        Some(&id),
+        "agent_control",
         json!({"task_id":task_id,"criterion_id":p.criterion_id.trim(),
-            "test_kind":p.test_kind,"test_ref":p.test_ref.trim()}),now)
-        .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            "test_kind":p.test_kind,"test_ref":p.test_ref.trim()}),
+        now,
+    )
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tx.commit()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({"id":id,"task_id":task_id,"status":"pending",
         "traceability":"criterion_linked_to_test","storage":"postgresql"})))
 }
 
 pub async fn list_acceptance_links(
-    State(state):State<Arc<AppState>>,
-    Path((project_id,task_id)):Path<(String,String)>,
-)->ApiResult{
-    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
-    let pool=&state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Acceptance repository is unavailable"))?.agent;
-    let rows=sqlx::query(
+    State(state): State<Arc<AppState>>,
+    Path((project_id, task_id)): Path<(String, String)>,
+) -> ApiResult {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Acceptance repository is unavailable",
+            )
+        })?
+        .agent;
+    let rows = sqlx::query(
         "SELECT id,criterion_id,criterion_text,test_kind,test_ref,status,compiler_check_id,
                 evidence_json,created_at_unix,updated_at_unix
          FROM agent.acceptance_test_links WHERE project_id=$1 AND task_id=$2
-         ORDER BY created_at_unix,id"
-    ).bind(&project_id).bind(&task_id).fetch_all(pool).await
-      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+         ORDER BY created_at_unix,id",
+    )
+    .bind(&project_id)
+    .bind(&task_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let items:Vec<Value>=rows.into_iter().map(|row|json!({
         "id":row.get::<String,_>("id"),"criterion_id":row.get::<String,_>("criterion_id"),
         "criterion_text":row.get::<String,_>("criterion_text"),
@@ -2071,7 +2481,9 @@ pub async fn list_acceptance_links(
         "created_at_unix":row.get::<i64,_>("created_at_unix"),
         "updated_at_unix":row.get::<i64,_>("updated_at_unix")
     })).collect();
-    Ok(Json(json!({"project_id":project_id,"task_id":task_id,"items":items,"total":items.len()})))
+    Ok(Json(
+        json!({"project_id":project_id,"task_id":task_id,"items":items,"total":items.len()}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -2234,110 +2646,200 @@ pub async fn attach_acceptance_evidence_in_transaction(
 }
 
 async fn attach_acceptance_evidence_postgres(
-    pool:&PgPool,command:&AcceptanceEvidenceCommand
-)->ApiResult{
-    let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    pool: &PgPool,
+    command: &AcceptanceEvidenceCommand,
+) -> ApiResult {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let link=sqlx::query("SELECT test_kind,test_ref FROM agent.acceptance_test_links WHERE id=$1 AND project_id=$2 AND task_id=$3 FOR UPDATE")
         .bind(&command.link_id).bind(&command.project_id).bind(&command.task_id).fetch_optional(&mut *tx).await
         .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?.ok_or_else(||err(StatusCode::NOT_FOUND,"Acceptance-test mapping not found"))?;
-    let test_kind:String=link.get("test_kind");let test_ref:String=link.get("test_ref");
-    let expected_command=match test_kind.as_str(){
-        "compiler_check"=>"cargo check --locked --message-format=json".to_owned(),
-        "cargo_test"=>"cargo test --locked --all-targets --no-fail-fast".to_owned(),
-        "integration_test" if is_allowlisted_integration_test_ref(&test_ref)=>test_ref.clone(),
-        _=>return Err(err(StatusCode::BAD_REQUEST,"This acceptance mapping requires a dedicated trusted evidence adapter"))
+    let test_kind: String = link.get("test_kind");
+    let test_ref: String = link.get("test_ref");
+    let expected_command = match test_kind.as_str() {
+        "compiler_check" => "cargo check --locked --message-format=json".to_owned(),
+        "cargo_test" => "cargo test --locked --all-targets --no-fail-fast".to_owned(),
+        "integration_test" if is_allowlisted_integration_test_ref(&test_ref) => test_ref.clone(),
+        _ => {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "This acceptance mapping requires a dedicated trusted evidence adapter",
+            ))
+        }
     };
-    if test_ref!=expected_command{return Err(err(StatusCode::CONFLICT,"Acceptance mapping does not match its allowlisted test command"));}
+    if test_ref != expected_command {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "Acceptance mapping does not match its allowlisted test command",
+        ));
+    }
     let check=sqlx::query("SELECT status,exit_code,timed_out,output_limited,command,started_at_unix FROM agent.compiler_checks WHERE id=$1 AND project_id=$2")
         .bind(&command.check_id).bind(&command.project_id).fetch_optional(&mut *tx).await
         .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?.ok_or_else(||err(StatusCode::NOT_FOUND,"Compiler or Cargo Test execution not found"))?;
-    let actual_command:String=check.get("command");
-    if actual_command!=expected_command{return Err(err(StatusCode::CONFLICT,"Execution command does not match this acceptance mapping"));}
-    let status:String=check.get("status");let exit:Option<i64>=check.get("exit_code");
-    let timed:bool=check.get("timed_out");let limited:bool=check.get("output_limited");let started_at:i64=check.get("started_at_unix");
+    let actual_command: String = check.get("command");
+    if actual_command != expected_command {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "Execution command does not match this acceptance mapping",
+        ));
+    }
+    let status: String = check.get("status");
+    let exit: Option<i64> = check.get("exit_code");
+    let timed: bool = check.get("timed_out");
+    let limited: bool = check.get("output_limited");
+    let started_at: i64 = check.get("started_at_unix");
     let latest_patch_at:Option<i64>=sqlx::query_scalar("SELECT MAX(EXTRACT(EPOCH FROM updated_at)::bigint) FROM agent.project_patch_batches WHERE project_id=$1 AND task_id=$2 AND status='applied'")
         .bind(&command.project_id).bind(&command.task_id).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let fresh=acceptance_evidence_is_fresh(started_at,latest_patch_at);
-    let succeeded=status=="succeeded"&&exit==Some(0)&&!timed&&!limited;
-    let evidence_status=acceptance_evidence_status(succeeded,fresh);
-    let evidence=json!({"check_id":command.check_id,"execution_kind":test_kind,"command":actual_command,"status":status,
+    let fresh = acceptance_evidence_is_fresh(started_at, latest_patch_at);
+    let succeeded = status == "succeeded" && exit == Some(0) && !timed && !limited;
+    let evidence_status = acceptance_evidence_status(succeeded, fresh);
+    let evidence = json!({"check_id":command.check_id,"execution_kind":test_kind,"command":actual_command,"status":status,
         "exit_code":exit,"timed_out":timed,"output_limited":limited,"started_at_unix":started_at,
         "latest_applied_patch_at_unix":latest_patch_at,"fresh_after_latest_patch":fresh});
     let updated=sqlx::query("UPDATE agent.acceptance_test_links SET status=$1,compiler_check_id=$2,evidence_json=$3,updated_at_unix=$4 WHERE id=$5 AND project_id=$6 AND task_id=$7 AND test_kind=$8")
         .bind(evidence_status).bind(&command.check_id).bind(&evidence).bind(now_unix())
         .bind(&command.link_id).bind(&command.project_id).bind(&command.task_id).bind(&test_kind)
         .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if updated.rows_affected()!=1{return Err(err(StatusCode::CONFLICT,"Acceptance mapping changed while evidence was attached"));}
+    if updated.rows_affected() != 1 {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "Acceptance mapping changed while evidence was attached",
+        ));
+    }
     let linked_batches=sqlx::query_scalar::<_,String>("SELECT id FROM agent.project_patch_batches WHERE project_id=$1 AND task_id=$2 AND status='applied' ORDER BY created_at,id")
         .bind(&command.project_id).bind(&command.task_id).fetch_all(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     crate::postgres_integrity::append_project_audit(&mut tx,&command.project_id,"acceptance.test_evidence_attached",Some(&command.link_id),"agent_control",
         json!({"task_id":command.task_id,"check_id":command.check_id,"execution_kind":test_kind,"status":evidence_status,
             "fresh_after_latest_patch":fresh,"linked_patch_batch_ids":linked_batches}),now_unix())
         .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"link_id":command.link_id,"execution_kind":test_kind,"status":evidence_status,"evidence":evidence,"storage":"postgresql"})))
+    tx.commit()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(
+        json!({"link_id":command.link_id,"execution_kind":test_kind,"status":evidence_status,"evidence":evidence,"storage":"postgresql"}),
+    ))
 }
 
 pub async fn attach_acceptance_evidence(
-    State(state):State<Arc<AppState>>,
-    Path((project_id,task_id,link_id)):Path<(String,String,String)>,
-    Json(p):Json<AcceptanceEvidenceInput>,
-)->ApiResult{
-    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
-    let pool=&state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Acceptance repository is unavailable"))?.agent;
-    let command=AcceptanceEvidenceCommand{project_id,task_id,link_id,check_id:p.check_id};
-    attach_acceptance_evidence_postgres(pool,&command).await
+    State(state): State<Arc<AppState>>,
+    Path((project_id, task_id, link_id)): Path<(String, String, String)>,
+    Json(p): Json<AcceptanceEvidenceInput>,
+) -> ApiResult {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Acceptance repository is unavailable",
+            )
+        })?
+        .agent;
+    let command = AcceptanceEvidenceCommand {
+        project_id,
+        task_id,
+        link_id,
+        check_id: p.check_id,
+    };
+    attach_acceptance_evidence_postgres(pool, &command).await
 }
 
 pub async fn attach_manual_acceptance_evidence(
-    State(state):State<Arc<AppState>>,
-    Path((project_id,task_id,link_id)):Path<(String,String,String)>,
-    headers:HeaderMap,
-    Json(p):Json<ManualAcceptanceEvidenceInput>,
-)->ApiResult{
+    State(state): State<Arc<AppState>>,
+    Path((project_id, task_id, link_id)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Json(p): Json<ManualAcceptanceEvidenceInput>,
+) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
-    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
-    if !bounded_text(&p.operator_note,4096)||!bounded_text(&p.evidence_reference,2048) {
-        return Err(err(StatusCode::BAD_REQUEST,"Manual attestation requires a bounded note and evidence reference"));
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    if !bounded_text(&p.operator_note, 4096) || !bounded_text(&p.evidence_reference, 2048) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Manual attestation requires a bounded note and evidence reference",
+        ));
     }
-    let pool=&state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Acceptance repository is unavailable"))?.agent;
-    let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let link=sqlx::query(
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Acceptance repository is unavailable",
+            )
+        })?
+        .agent;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let link = sqlx::query(
         "SELECT criterion_id FROM agent.acceptance_test_links
-         WHERE id=$1 AND project_id=$2 AND task_id=$3 AND test_kind='manual' FOR UPDATE"
-    ).bind(&link_id).bind(&project_id).bind(&task_id).fetch_optional(&mut *tx).await
-      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-      .ok_or_else(||err(StatusCode::NOT_FOUND,"Manual acceptance mapping not found"))?;
-    let criterion_id:String=link.get("criterion_id");
-    let latest_patch_at:Option<i64>=sqlx::query_scalar(
+         WHERE id=$1 AND project_id=$2 AND task_id=$3 AND test_kind='manual' FOR UPDATE",
+    )
+    .bind(&link_id)
+    .bind(&project_id)
+    .bind(&task_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Manual acceptance mapping not found"))?;
+    let criterion_id: String = link.get("criterion_id");
+    let latest_patch_at: Option<i64> = sqlx::query_scalar(
         "SELECT MAX(EXTRACT(EPOCH FROM updated_at)::bigint)
-         FROM agent.project_patch_batches WHERE project_id=$1 AND task_id=$2 AND status='applied'"
-    ).bind(&project_id).bind(&task_id).fetch_one(&mut *tx).await
-      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let now=now_unix();
-    if latest_patch_at.is_some_and(|patched_at|now<=patched_at) {
-        return Err(err(StatusCode::CONFLICT,"Manual attestation must occur after the latest applied patch"));
+         FROM agent.project_patch_batches WHERE project_id=$1 AND task_id=$2 AND status='applied'",
+    )
+    .bind(&project_id)
+    .bind(&task_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let now = now_unix();
+    if latest_patch_at.is_some_and(|patched_at| now <= patched_at) {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "Manual attestation must occur after the latest applied patch",
+        ));
     }
-    let evidence=json!({"kind":"manual_attestation","passed":p.passed,"operator":"control_operator",
+    let evidence = json!({"kind":"manual_attestation","passed":p.passed,"operator":"control_operator",
         "operator_note":p.operator_note.trim(),"evidence_reference":p.evidence_reference.trim(),
         "attested_at_unix":now,"latest_applied_patch_at_unix":latest_patch_at,"fresh_after_latest_patch":true});
-    let status=if p.passed{"passed"}else{"failed"};
+    let status = if p.passed { "passed" } else { "failed" };
     sqlx::query(
         "UPDATE agent.acceptance_test_links SET status=$1,compiler_check_id=NULL,
          evidence_json=$2,updated_at_unix=$3
-         WHERE id=$4 AND project_id=$5 AND task_id=$6 AND test_kind='manual'"
-    ).bind(status).bind(&evidence).bind(now).bind(&link_id).bind(&project_id).bind(&task_id)
-      .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    crate::postgres_integrity::append_project_audit(&mut tx,&project_id,
-        "acceptance.manual_evidence_attached",Some(&link_id),"control_operator",
+         WHERE id=$4 AND project_id=$5 AND task_id=$6 AND test_kind='manual'",
+    )
+    .bind(status)
+    .bind(&evidence)
+    .bind(now)
+    .bind(&link_id)
+    .bind(&project_id)
+    .bind(&task_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    crate::postgres_integrity::append_project_audit(
+        &mut tx,
+        &project_id,
+        "acceptance.manual_evidence_attached",
+        Some(&link_id),
+        "control_operator",
         json!({"task_id":task_id,"criterion_id":criterion_id,"passed":p.passed,
-            "operator":"control_operator","evidence_reference":p.evidence_reference.trim()}),now)
-        .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"link_id":link_id,"status":status,"evidence":evidence,
-        "attestation_required_control_token":true,"storage":"postgresql"})))
+            "operator":"control_operator","evidence_reference":p.evidence_reference.trim()}),
+        now,
+    )
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tx.commit()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(
+        json!({"link_id":link_id,"status":status,"evidence":evidence,
+        "attestation_required_control_token":true,"storage":"postgresql"}),
+    ))
 }
 
 fn acceptance_evidence_status(check_succeeded: bool, evidence_is_fresh: bool) -> &'static str {
@@ -2781,34 +3283,71 @@ pub async fn run_completion_judge_in_transaction(
 }
 
 async fn controlled_verification_is_acceptable_postgres(
-    tx:&mut sqlx::Transaction<'_,sqlx::Postgres>,project_id:&str,run_id:&str,verification:Option<&Value>
-)->Result<bool,sqlx::Error>{
-    let Some(value)=verification else{return Ok(false)};
-    if value.get("status").and_then(Value::as_str)!=Some("succeeded")
-        || value.get("passed").and_then(Value::as_bool)!=Some(true)
-        || value.get("exit_code").and_then(Value::as_i64)!=Some(0)
-        || value.get("timed_out").and_then(Value::as_bool)!=Some(false)
-        || value.get("output_limited").and_then(Value::as_bool)!=Some(false){return Ok(false);}
-    let Some(check_id)=value.get("check_id").and_then(Value::as_str).filter(|v|!v.trim().is_empty()) else{return Ok(false)};
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    project_id: &str,
+    run_id: &str,
+    verification: Option<&Value>,
+) -> Result<bool, sqlx::Error> {
+    let Some(value) = verification else {
+        return Ok(false);
+    };
+    if value.get("status").and_then(Value::as_str) != Some("succeeded")
+        || value.get("passed").and_then(Value::as_bool) != Some(true)
+        || value.get("exit_code").and_then(Value::as_i64) != Some(0)
+        || value.get("timed_out").and_then(Value::as_bool) != Some(false)
+        || value.get("output_limited").and_then(Value::as_bool) != Some(false)
+    {
+        return Ok(false);
+    }
+    let Some(check_id) = value
+        .get("check_id")
+        .and_then(Value::as_str)
+        .filter(|v| !v.trim().is_empty())
+    else {
+        return Ok(false);
+    };
     let check=sqlx::query("SELECT c.status,c.exit_code,c.timed_out,c.output_limited,c.started_at_unix FROM agent.compiler_checks c JOIN agent.agent_run_verification_checks a ON a.check_id=c.id AND a.project_id=c.project_id WHERE c.id=$1 AND c.project_id=$2 AND a.run_id=$3")
         .bind(check_id).bind(project_id).bind(run_id).fetch_optional(&mut **tx).await?;
-    let Some(check)=check else{return Ok(false)};
-    let status:String=check.get("status");let exit_code:Option<i64>=check.get("exit_code");
-    let timed_out:bool=check.get("timed_out");let output_limited:bool=check.get("output_limited");
-    let started_at:i64=check.get("started_at_unix");
+    let Some(check) = check else { return Ok(false) };
+    let status: String = check.get("status");
+    let exit_code: Option<i64> = check.get("exit_code");
+    let timed_out: bool = check.get("timed_out");
+    let output_limited: bool = check.get("output_limited");
+    let started_at: i64 = check.get("started_at_unix");
     let latest_patch_at:Option<i64>=sqlx::query_scalar("SELECT MAX(EXTRACT(EPOCH FROM batch.updated_at)::bigint) FROM agent.project_patch_batches batch WHERE batch.project_id=$1 AND batch.task_id IN (SELECT DISTINCT task_id FROM agent.agent_task_dispatches WHERE project_id=$1 AND agent_run_id=$2) AND batch.status='applied'")
         .bind(project_id).bind(run_id).fetch_one(&mut **tx).await?;
-    Ok(status=="succeeded"&&exit_code==Some(0)&&!timed_out&&!output_limited&&latest_patch_at.is_none_or(|patched|started_at>patched))
+    Ok(status == "succeeded"
+        && exit_code == Some(0)
+        && !timed_out
+        && !output_limited
+        && latest_patch_at.is_none_or(|patched| started_at > patched))
 }
 
-async fn run_completion_judge_postgres(pool:&PgPool,command:&CompletionJudgeCommand)->ApiResult{
-    let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let run=sqlx::query("SELECT status,result_json FROM agent.agent_runs WHERE id=$1 AND project_id=$2 FOR UPDATE")
-        .bind(&command.run_id).bind(&command.project_id).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-        .ok_or_else(||err(StatusCode::NOT_FOUND,"Agent Run not found"))?;
-    let run_status:String=run.get("status");
-    if run_status=="running"{return Err(err(StatusCode::CONFLICT,"Independent completion judgement requires a stopped Agent Run"));}
-    let results:Value=run.get("result_json");
+async fn run_completion_judge_postgres(
+    pool: &PgPool,
+    command: &CompletionJudgeCommand,
+) -> ApiResult {
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let run = sqlx::query(
+        "SELECT status,result_json FROM agent.agent_runs WHERE id=$1 AND project_id=$2 FOR UPDATE",
+    )
+    .bind(&command.run_id)
+    .bind(&command.project_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .ok_or_else(|| err(StatusCode::NOT_FOUND, "Agent Run not found"))?;
+    let run_status: String = run.get("status");
+    if run_status == "running" {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "Independent completion judgement requires a stopped Agent Run",
+        ));
+    }
+    let results: Value = run.get("result_json");
     let task_ids:Vec<String>=sqlx::query_scalar("SELECT DISTINCT task_id FROM agent.agent_task_dispatches WHERE project_id=$1 AND agent_run_id=$2 ORDER BY task_id")
         .bind(&command.project_id).bind(&command.run_id).fetch_all(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let links=sqlx::query("SELECT id,task_id,criterion_id,status,test_kind,test_ref,compiler_check_id FROM agent.acceptance_test_links WHERE project_id=$1 AND task_id=ANY($2::text[]) ORDER BY task_id,criterion_id,id")
@@ -2816,28 +3355,73 @@ async fn run_completion_judge_postgres(pool:&PgPool,command:&CompletionJudgeComm
     let link_evidence:Vec<Value>=links.iter().map(|r|json!({"link_id":r.get::<String,_>("id"),"task_id":r.get::<String,_>("task_id"),
         "criterion_id":r.get::<String,_>("criterion_id"),"status":r.get::<String,_>("status"),"test_kind":r.get::<String,_>("test_kind"),
         "test_ref":r.get::<String,_>("test_ref"),"compiler_check_id":r.get::<Option<String>,_>("compiler_check_id")})).collect();
-    let all_dispatched_tasks_mapped=!task_ids.is_empty()&&task_ids.iter().all(|task|links.iter().any(|link|link.get::<String,_>("task_id").as_str()==task.as_str()));
-    let items=results.as_array().cloned().unwrap_or_default();
-    let latest_patch_index=items.iter().enumerate().filter_map(|(index,item)|is_applied_patch_result(item).then_some(index)).next_back();
-    let review_index=items.iter().rposition(|item|item.get("type").and_then(Value::as_str)==Some("independent_post_change_review"));
-    let review=review_index.map(|index|&items[index]);
+    let all_dispatched_tasks_mapped = !task_ids.is_empty()
+        && task_ids.iter().all(|task| {
+            links
+                .iter()
+                .any(|link| link.get::<String, _>("task_id").as_str() == task.as_str())
+        });
+    let items = results.as_array().cloned().unwrap_or_default();
+    let latest_patch_index = items
+        .iter()
+        .enumerate()
+        .filter_map(|(index, item)| is_applied_patch_result(item).then_some(index))
+        .next_back();
+    let review_index = items.iter().rposition(|item| {
+        item.get("type").and_then(Value::as_str) == Some("independent_post_change_review")
+    });
+    let review = review_index.map(|index| &items[index]);
     let latest_patch_at:Option<i64>=sqlx::query_scalar("SELECT MAX(EXTRACT(EPOCH FROM updated_at)::bigint) FROM agent.project_patch_batches WHERE project_id=$1 AND task_id=ANY($2::text[]) AND status='applied'")
         .bind(&command.project_id).bind(&task_ids).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let review_after_patch=review_index.is_some_and(|index|latest_patch_index.is_none_or(|patch_index|index>patch_index)
-        &&review.and_then(|v|v.get("reviewed_at_unix")).and_then(Value::as_i64).is_some_and(|reviewed|latest_patch_at.is_none_or(|patched|reviewed>patched)));
-    let review_ok=review_after_patch&&independent_review_is_acceptable(review);
-    let verification=items.iter().rev().find(|item|item.get("type").and_then(Value::as_str)==Some("controlled_verification"));
-    let verification_ok=controlled_verification_is_acceptable_postgres(&mut tx,&command.project_id,&command.run_id,verification).await
-        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let verification_failed=controlled_verification_reports_failure(verification);
-    let any_failed=links.iter().any(|r|r.get::<String,_>("status")=="failed")||verification_failed;
-    let all_passed=!links.is_empty()&&links.iter().all(|r|r.get::<String,_>("status")=="passed");
-    let (verdict,rationale)=if any_failed||verification.is_some_and(|v|v.get("passed").and_then(Value::as_bool)==Some(false)){
-        ("reject","At least one mapped acceptance test or executable verification failed.")
-    }else if matches!(run_status.as_str(),"completed"|"awaiting_user_verification")&&all_dispatched_tasks_mapped&&all_passed&&review_ok&&verification_ok{
+    let review_after_patch = review_index.is_some_and(|index| {
+        latest_patch_index.is_none_or(|patch_index| index > patch_index)
+            && review
+                .and_then(|v| v.get("reviewed_at_unix"))
+                .and_then(Value::as_i64)
+                .is_some_and(|reviewed| latest_patch_at.is_none_or(|patched| reviewed > patched))
+    });
+    let review_ok = review_after_patch && independent_review_is_acceptable(review);
+    let verification = items
+        .iter()
+        .rev()
+        .find(|item| item.get("type").and_then(Value::as_str) == Some("controlled_verification"));
+    let verification_ok = controlled_verification_is_acceptable_postgres(
+        &mut tx,
+        &command.project_id,
+        &command.run_id,
+        verification,
+    )
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let verification_failed = controlled_verification_reports_failure(verification);
+    let any_failed = links
+        .iter()
+        .any(|r| r.get::<String, _>("status") == "failed")
+        || verification_failed;
+    let all_passed = !links.is_empty()
+        && links
+            .iter()
+            .all(|r| r.get::<String, _>("status") == "passed");
+    let (verdict, rationale) = if any_failed
+        || verification.is_some_and(|v| v.get("passed").and_then(Value::as_bool) == Some(false))
+    {
+        (
+            "reject",
+            "At least one mapped acceptance test or executable verification failed.",
+        )
+    } else if matches!(
+        run_status.as_str(),
+        "completed" | "awaiting_user_verification"
+    ) && all_dispatched_tasks_mapped
+        && all_passed
+        && review_ok
+        && verification_ok
+    {
         ("approve","Every dispatched task has acceptance mappings; all mapped acceptance tests passed, executable verification passed, and an independent-runtime post-change review is evidence-consistent.")
-    }else{("defer","One or more dispatched tasks lack acceptance mappings, or required acceptance evidence, fresh executable verification, or independent-runtime review evidence is missing or incomplete.")};
-    let evidence=json!({"task_ids":task_ids,"acceptance_links":link_evidence,"acceptance_link_count":links.len(),
+    } else {
+        ("defer","One or more dispatched tasks lack acceptance mappings, or required acceptance evidence, fresh executable verification, or independent-runtime review evidence is missing or incomplete.")
+    };
+    let evidence = json!({"task_ids":task_ids,"acceptance_links":link_evidence,"acceptance_link_count":links.len(),
         "all_dispatched_tasks_mapped":all_dispatched_tasks_mapped,
         "unmapped_dispatched_task_ids":task_ids.iter().filter(|task|!links.iter().any(|link|link.get::<String,_>("task_id").as_str()==task.as_str())).cloned().collect::<Vec<_>>(),
         "all_acceptance_links_passed":all_passed,"independent_review_present":review.is_some(),"independent_review_acceptable":review_ok,
@@ -2845,47 +3429,84 @@ async fn run_completion_judge_postgres(pool:&PgPool,command:&CompletionJudgeComm
         "latest_applied_patch_at_unix":latest_patch_at,"independent_review_status":review.and_then(|v|v.get("status")).cloned().unwrap_or(Value::Null),
         "controlled_verification_present":verification.is_some(),"controlled_verification_passed":verification_ok,
         "controlled_verification_failed":verification_failed,"agent_run_status":run_status});
-    let input=json!({"run_id":command.run_id,"results":results,"evidence":evidence});
-    let input_sha256=hex::encode(sha2::Sha256::digest(input.to_string().as_bytes()));
-    let id=Uuid::new_v4().to_string();let now=now_unix();
+    let input = json!({"run_id":command.run_id,"results":results,"evidence":evidence});
+    let input_sha256 = hex::encode(sha2::Sha256::digest(input.to_string().as_bytes()));
+    let id = Uuid::new_v4().to_string();
+    let now = now_unix();
     sqlx::query("INSERT INTO agent.independent_completion_judgements(id,project_id,run_id,judge_identity,verdict,rationale,evidence_json,input_sha256,created_at_unix) VALUES($1,$2,$3,'crai-deterministic-evidence-judge/1',$4,$5,$6,$7,$8) ON CONFLICT(project_id,run_id,judge_identity,input_sha256) DO NOTHING")
         .bind(&id).bind(&command.project_id).bind(&command.run_id).bind(verdict).bind(rationale).bind(&evidence).bind(&input_sha256).bind(now)
         .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let transition=if run_status=="awaiting_user_verification"&&matches!(verdict,"approve"|"reject"){
-        let next=if verdict=="approve"{"completed"}else{"failed"};
+    let transition = if run_status == "awaiting_user_verification"
+        && matches!(verdict, "approve" | "reject")
+    {
+        let next = if verdict == "approve" {
+            "completed"
+        } else {
+            "failed"
+        };
         let updated=sqlx::query("UPDATE agent.agent_runs SET status=$1,error_text=$2,updated_at_unix=$3,finished_at_unix=$3 WHERE id=$4 AND project_id=$5 AND status='awaiting_user_verification'")
             .bind(next).bind(if verdict=="approve"{None}else{Some(rationale)}).bind(now).bind(&command.run_id).bind(&command.project_id)
             .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if updated.rows_affected()!=1{return Err(err(StatusCode::CONFLICT,"Agent Run status changed during completion judgement"));}
-        let task_status=if verdict=="approve"{"completed"}else{"failed"};
+        if updated.rows_affected() != 1 {
+            return Err(err(
+                StatusCode::CONFLICT,
+                "Agent Run status changed during completion judgement",
+            ));
+        }
+        let task_status = if verdict == "approve" {
+            "completed"
+        } else {
+            "failed"
+        };
         sqlx::query("UPDATE agent.project_tasks task SET status=$1,updated_at=now() WHERE task.project_id=$2 AND task.status='implemented' AND task.id IN (SELECT DISTINCT dispatch.task_id FROM agent.agent_task_dispatches dispatch WHERE dispatch.project_id=$2 AND dispatch.agent_run_id=$3 AND dispatch.status='completed') AND NOT EXISTS(SELECT 1 FROM agent.agent_task_dispatches active WHERE active.project_id=task.project_id AND active.task_id=task.id AND active.status IN ('claimed','running'))")
             .bind(task_status).bind(&command.project_id).bind(&command.run_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         sqlx::query("UPDATE agent.agent_run_execution_state SET current_stage=$1,stage_budget_seconds=0,stage_started_at_unix=$2,deadline_at_unix=$2,updated_at_unix=$2,revision=revision+1 WHERE project_id=$3 AND run_id=$4")
             .bind(next).bind(now).bind(&command.project_id).bind(&command.run_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        crate::postgres_integrity::append_project_audit(&mut tx,&command.project_id,"agent_run.completion_judge_transition",Some(&command.run_id),"crai-deterministic-evidence-judge/1",
-            json!({"from":"awaiting_user_verification","to":next,"verdict":verdict}),now).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        crate::postgres_integrity::append_project_audit(
+            &mut tx,
+            &command.project_id,
+            "agent_run.completion_judge_transition",
+            Some(&command.run_id),
+            "crai-deterministic-evidence-judge/1",
+            json!({"from":"awaiting_user_verification","to":next,"verdict":verdict}),
+            now,
+        )
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
         Some(next)
-    }else{
+    } else {
         crate::postgres_integrity::append_project_audit(&mut tx,&command.project_id,"agent_run.completion_judged",Some(&command.run_id),"crai-deterministic-evidence-judge/1",
             json!({"verdict":verdict,"acceptance_link_count":links.len(),"review_acceptable":review_ok,"controlled_verification_passed":verification_ok}),now)
             .await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         None
     };
-    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"run_id":command.run_id,"verdict":verdict,"rationale":rationale,"evidence":evidence,"input_sha256":input_sha256,
+    tx.commit()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(
+        json!({"run_id":command.run_id,"verdict":verdict,"rationale":rationale,"evidence":evidence,"input_sha256":input_sha256,
         "judge_identity":"crai-deterministic-evidence-judge/1","independent_of_agent_model":true,"recorded":true,
         "run_status_transition":transition,"storage":"postgresql",
-        "enforcement":"acceptance-mapped runs require approve; unmapped legacy runs retain the existing completion gate"})))
+        "enforcement":"acceptance-mapped runs require approve; unmapped legacy runs retain the existing completion gate"}),
+    ))
 }
 
 pub async fn run_completion_judge(
-    State(state):State<Arc<AppState>>,
-    Path((project_id,run_id)):Path<(String,String)>,
-)->ApiResult{
-    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
-    let pool=&state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Completion Judge repository is unavailable"))?.agent;
-    run_completion_judge_postgres(pool,&CompletionJudgeCommand{project_id,run_id}).await
+    State(state): State<Arc<AppState>>,
+    Path((project_id, run_id)): Path<(String, String)>,
+) -> ApiResult {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Completion Judge repository is unavailable",
+            )
+        })?
+        .agent;
+    run_completion_judge_postgres(pool, &CompletionJudgeCommand { project_id, run_id }).await
 }
 
 #[derive(Deserialize)]
@@ -2895,32 +3516,56 @@ pub struct MemoryLifecycleInput {
     evidence: Value,
 }
 pub async fn update_memory_lifecycle(
-    State(state):State<Arc<AppState>>,
-    Path(experience_id):Path<String>,
-    headers:HeaderMap,
-    Json(p):Json<MemoryLifecycleInput>,
-)->ApiResult{
+    State(state): State<Arc<AppState>>,
+    Path(experience_id): Path<String>,
+    headers: HeaderMap,
+    Json(p): Json<MemoryLifecycleInput>,
+) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
-    if !matches!(p.state.as_str(),"active"|"quarantined"|"archived")
-        ||!bounded_text(&p.reason,2048)||p.evidence.to_string().len()>8192 {
-        return Err(err(StatusCode::BAD_REQUEST,"Invalid experience lifecycle transition"));
+    if !matches!(p.state.as_str(), "active" | "quarantined" | "archived")
+        || !bounded_text(&p.reason, 2048)
+        || p.evidence.to_string().len() > 8192
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Invalid experience lifecycle transition",
+        ));
     }
-    let pool=&state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Lifecycle repository is unavailable"))?.agent;
-    let id=Uuid::new_v4().to_string();
-    let now=now_unix();
-    let inserted=sqlx::query(
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Cognitive Lifecycle repository is unavailable",
+            )
+        })?
+        .agent;
+    let id = Uuid::new_v4().to_string();
+    let now = now_unix();
+    let inserted = sqlx::query(
         "INSERT INTO agent.cognitive_experience_lifecycle_events
          (id,experience_id,state,reason,evidence_json,evaluated_by,created_at_unix)
          SELECT $1,$2,$3,$4,$5,'control_operator',$6
-         WHERE EXISTS(SELECT 1 FROM agent.cognitive_experiences WHERE id=$2)"
-    ).bind(&id).bind(&experience_id).bind(&p.state).bind(p.reason.trim())
-      .bind(&p.evidence).bind(now).execute(pool).await
-      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if inserted.rows_affected()==0{return Err(err(StatusCode::NOT_FOUND,"Cognitive experience not found"));}
-    Ok(Json(json!({"id":id,"experience_id":experience_id,"state":p.state,
+         WHERE EXISTS(SELECT 1 FROM agent.cognitive_experiences WHERE id=$2)",
+    )
+    .bind(&id)
+    .bind(&experience_id)
+    .bind(&p.state)
+    .bind(p.reason.trim())
+    .bind(&p.evidence)
+    .bind(now)
+    .execute(pool)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if inserted.rows_affected() == 0 {
+        return Err(err(StatusCode::NOT_FOUND, "Cognitive experience not found"));
+    }
+    Ok(Json(
+        json!({"id":id,"experience_id":experience_id,"state":p.state,
         "recorded":true,"storage":"postgresql",
-        "policy":"Lifecycle changes are append-only; archived memories are retained, not silently deleted."})))
+        "policy":"Lifecycle changes are append-only; archived memories are retained, not silently deleted."}),
+    ))
 }
 
 fn classify_memory_lifecycle(
@@ -3023,10 +3668,20 @@ pub async fn evaluate_memory_lifecycle(
     headers: HeaderMap,
 ) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
-    let pool=&state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Lifecycle repository is unavailable"))?
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Cognitive Lifecycle repository is unavailable",
+            )
+        })?
         .agent;
-    let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let row=sqlx::query(
         "SELECT category,outcome,confidence,verification_status,source_run_id,
                 verification_run_id,artifact_path,artifact_sha256,verifier_identity,
@@ -3036,43 +3691,62 @@ pub async fn evaluate_memory_lifecycle(
     ).bind(&experience_id).fetch_optional(&mut *tx).await
       .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
       .ok_or_else(||err(StatusCode::NOT_FOUND,"Cognitive experience not found"))?;
-    let category:String=row.get("category");
-    let outcome:String=row.get("outcome");
-    let confidence:f64=row.get("confidence");
-    let verification_status:String=row.get("verification_status");
-    let source_run:Option<String>=row.get("source_run_id");
-    let verification_run:Option<String>=row.get("verification_run_id");
-    let artifact_path:Option<String>=row.get("artifact_path");
-    let artifact_hash:String=row.get("artifact_sha256");
-    let verifier:String=row.get("verifier_identity");
-    let verified_at:Option<i64>=row.get("verified_at_unix");
-    let age_days:f64=row.get("age_days");
-    let provenance=crate::cognitive_memory::experience_provenance_is_valid(
-        source_run.as_deref(),verification_run.as_deref(),artifact_path.as_deref(),
-        &artifact_hash,&verifier,verified_at,&verification_status
+    let category: String = row.get("category");
+    let outcome: String = row.get("outcome");
+    let confidence: f64 = row.get("confidence");
+    let verification_status: String = row.get("verification_status");
+    let source_run: Option<String> = row.get("source_run_id");
+    let verification_run: Option<String> = row.get("verification_run_id");
+    let artifact_path: Option<String> = row.get("artifact_path");
+    let artifact_hash: String = row.get("artifact_sha256");
+    let verifier: String = row.get("verifier_identity");
+    let verified_at: Option<i64> = row.get("verified_at_unix");
+    let age_days: f64 = row.get("age_days");
+    let provenance = crate::cognitive_memory::experience_provenance_is_valid(
+        source_run.as_deref(),
+        verification_run.as_deref(),
+        artifact_path.as_deref(),
+        &artifact_hash,
+        &verifier,
+        verified_at,
+        &verification_status,
     );
-    let outcome_class=crate::cognitive_memory::experience_outcome_class_with_provenance(
-        crate::cognitive_memory::ExperienceOutcomeProvenance{
-            outcome:&outcome,source_run_id:source_run.as_deref(),
-            verification_run_id:verification_run.as_deref(),artifact_path:artifact_path.as_deref(),
-            artifact_sha256:&artifact_hash,verifier_identity:&verifier,
-            verified_at_unix:verified_at,verification_status:&verification_status
-        }
+    let outcome_class = crate::cognitive_memory::experience_outcome_class_with_provenance(
+        crate::cognitive_memory::ExperienceOutcomeProvenance {
+            outcome: &outcome,
+            source_run_id: source_run.as_deref(),
+            verification_run_id: verification_run.as_deref(),
+            artifact_path: artifact_path.as_deref(),
+            artifact_sha256: &artifact_hash,
+            verifier_identity: &verifier,
+            verified_at_unix: verified_at,
+            verification_status: &verification_status,
+        },
     );
-    let (next_state,reason)=classify_memory_lifecycle(outcome_class,confidence,age_days);
-    let evidence=json!({
+    let (next_state, reason) = classify_memory_lifecycle(outcome_class, confidence, age_days);
+    let evidence = json!({
         "category":category,"outcome_class":outcome_class,"confidence":confidence,
         "verification_status":verification_status,"provenance_valid":provenance,"age_days":age_days
     });
-    let id=Uuid::new_v4().to_string();
-    let now=now_unix();
+    let id = Uuid::new_v4().to_string();
+    let now = now_unix();
     sqlx::query(
         "INSERT INTO agent.cognitive_experience_lifecycle_events
          (id,experience_id,state,reason,evidence_json,evaluated_by,created_at_unix)
-         VALUES($1,$2,$3,$4,$5,'crai-memory-lifecycle-policy/1',$6)"
-    ).bind(&id).bind(&experience_id).bind(next_state).bind(reason).bind(&evidence).bind(now)
-      .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+         VALUES($1,$2,$3,$4,$5,'crai-memory-lifecycle-policy/1',$6)",
+    )
+    .bind(&id)
+    .bind(&experience_id)
+    .bind(next_state)
+    .bind(reason)
+    .bind(&evidence)
+    .bind(now)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    tx.commit()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({
         "experience_id":experience_id,"state":next_state,"reason":reason,
         "evidence":evidence,"recorded":true,"storage":"postgresql",
@@ -3081,32 +3755,47 @@ pub async fn evaluate_memory_lifecycle(
 }
 
 pub async fn memory_lifecycle_status(
-    State(state):State<Arc<AppState>>,
-    Path(experience_id):Path<String>,
-    headers:HeaderMap,
-)->ApiResult{
+    State(state): State<Arc<AppState>>,
+    Path(experience_id): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
-    let pool=&state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Lifecycle repository is unavailable"))?.agent;
-    let exists:bool=sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM agent.cognitive_experiences WHERE id=$1)"
-    ).bind(&experience_id).fetch_one(pool).await
-      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if !exists{return Err(err(StatusCode::NOT_FOUND,"Cognitive experience not found"));}
-    let row=sqlx::query(
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Cognitive Lifecycle repository is unavailable",
+            )
+        })?
+        .agent;
+    let exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM agent.cognitive_experiences WHERE id=$1)")
+            .bind(&experience_id)
+            .fetch_one(pool)
+            .await
+            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if !exists {
+        return Err(err(StatusCode::NOT_FOUND, "Cognitive experience not found"));
+    }
+    let row = sqlx::query(
         "SELECT state,reason,evidence_json,evaluated_by,created_at_unix
          FROM agent.cognitive_experience_lifecycle_events
-         WHERE experience_id=$1 ORDER BY created_at_unix DESC,id DESC LIMIT 1"
-    ).bind(&experience_id).fetch_optional(pool).await
-      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(match row{
-        Some(row)=>json!({"experience_id":experience_id,"state":row.get::<String,_>("state"),
+         WHERE experience_id=$1 ORDER BY created_at_unix DESC,id DESC LIMIT 1",
+    )
+    .bind(&experience_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(match row {
+        Some(row) => json!({"experience_id":experience_id,"state":row.get::<String,_>("state"),
             "reason":row.get::<String,_>("reason"),"evidence":row.get::<Value,_>("evidence_json"),
             "evaluated_by":row.get::<String,_>("evaluated_by"),
             "updated_at_unix":row.get::<i64,_>("created_at_unix")}),
-        None=>json!({"experience_id":experience_id,"state":"quarantined",
+        None => json!({"experience_id":experience_id,"state":"quarantined",
             "lifecycle_recorded":false,
-            "reason":"No lifecycle evaluation is available; the experience is excluded from retrieval."})
+            "reason":"No lifecycle evaluation is available; the experience is excluded from retrieval."}),
     }))
 }
 
@@ -3224,29 +3913,63 @@ pub(crate) struct AgentRuntimeEventInput {
 }
 
 pub async fn record_agent_runtime_event(
-    _pool:SqlitePool,
-    _writer:&crate::sqlite_writer::SqliteWriteQueue,
-    postgres:Option<&crate::postgres::PostgresPools>,
-    input:AgentRuntimeEventInput,
-)->Result<(),String>{
-    let AgentRuntimeEventInput{project_id,run_id,task_id,role,event_type,severity,duration_ms,details}=input;
-    if !matches!(role.as_str(),"Architect"|"Developer"|"Reviewer"|"Tester"|"AssetAgent")
-        ||!matches!(event_type.as_str(),"request_started"|"request_completed"|"request_failed")
-        ||!matches!(severity.as_str(),"info"|"warning"|"error")
-        ||duration_ms.is_some_and(|value|value<0)||details.to_string().len()>16*1024 {
+    _pool: SqlitePool,
+    _writer: &crate::sqlite_writer::SqliteWriteQueue,
+    postgres: Option<&crate::postgres::PostgresPools>,
+    input: AgentRuntimeEventInput,
+) -> Result<(), String> {
+    let AgentRuntimeEventInput {
+        project_id,
+        run_id,
+        task_id,
+        role,
+        event_type,
+        severity,
+        duration_ms,
+        details,
+    } = input;
+    if !matches!(
+        role.as_str(),
+        "Architect" | "Developer" | "Reviewer" | "Tester" | "AssetAgent"
+    ) || !matches!(
+        event_type.as_str(),
+        "request_started" | "request_completed" | "request_failed"
+    ) || !matches!(severity.as_str(), "info" | "warning" | "error")
+        || duration_ms.is_some_and(|value| value < 0)
+        || details.to_string().len() > 16 * 1024
+    {
         return Err("Invalid internal Agent runtime observability event".into());
     }
-    let pg=&postgres.ok_or_else(||"PostgreSQL Engineering Intelligence repository is unavailable".to_owned())?.agent;
-    let run_exists:bool=sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$1 AND project_id=$2)"
-    ).bind(&run_id).bind(&project_id).fetch_one(pg).await.map_err(|e|e.to_string())?;
-    if !run_exists{return Err("Agent runtime observability run does not belong to this project".into());}
-    if let Some(task_id)=task_id.as_deref(){
-        let linked:bool=sqlx::query_scalar(
+    let pg = &postgres
+        .ok_or_else(|| "PostgreSQL Engineering Intelligence repository is unavailable".to_owned())?
+        .agent;
+    let run_exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$1 AND project_id=$2)",
+    )
+    .bind(&run_id)
+    .bind(&project_id)
+    .fetch_one(pg)
+    .await
+    .map_err(|e| e.to_string())?;
+    if !run_exists {
+        return Err("Agent runtime observability run does not belong to this project".into());
+    }
+    if let Some(task_id) = task_id.as_deref() {
+        let linked: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM agent.agent_task_dispatches
-             WHERE project_id=$1 AND agent_run_id=$2 AND task_id=$3)"
-        ).bind(&project_id).bind(&run_id).bind(task_id).fetch_one(pg).await.map_err(|e|e.to_string())?;
-        if !linked{return Err("Agent runtime observability task is not dispatched by the supplied run".into());}
+             WHERE project_id=$1 AND agent_run_id=$2 AND task_id=$3)",
+        )
+        .bind(&project_id)
+        .bind(&run_id)
+        .bind(task_id)
+        .fetch_one(pg)
+        .await
+        .map_err(|e| e.to_string())?;
+        if !linked {
+            return Err(
+                "Agent runtime observability task is not dispatched by the supplied run".into(),
+            );
+        }
     }
     sqlx::query(
         "INSERT INTO agent.engineering_observability_events
@@ -3260,42 +3983,84 @@ pub async fn record_agent_runtime_event(
 }
 
 pub async fn record_engineering_event(
-    State(state):State<Arc<AppState>>,
-    Path(project_id):Path<String>,
-    Json(p):Json<EngineeringEventInput>,
-)->ApiResult{
-    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
-    if !bounded_text(&p.component,64)||!bounded_text(&p.event_type,128)
-        ||!matches!(p.severity.as_str(),"debug"|"info"|"warning"|"error"|"critical")
-        ||p.duration_ms.is_some_and(|value|value<0)||p.details.to_string().len()>16*1024 {
-        return Err(err(StatusCode::BAD_REQUEST,"Invalid observability event"));
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Json(p): Json<EngineeringEventInput>,
+) -> ApiResult {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    if !bounded_text(&p.component, 64)
+        || !bounded_text(&p.event_type, 128)
+        || !matches!(
+            p.severity.as_str(),
+            "debug" | "info" | "warning" | "error" | "critical"
+        )
+        || p.duration_ms.is_some_and(|value| value < 0)
+        || p.details.to_string().len() > 16 * 1024
+    {
+        return Err(err(StatusCode::BAD_REQUEST, "Invalid observability event"));
     }
-    let pool=&state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Engineering Intelligence repository is unavailable"))?.agent;
-    if let Some(run_id)=p.run_id.as_deref(){
-        let exists:bool=sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$1 AND project_id=$2)"
-        ).bind(run_id).bind(&project_id).fetch_one(pool).await
-          .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if !exists{return Err(err(StatusCode::BAD_REQUEST,"Observability run_id does not belong to this project"));}
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Engineering Intelligence repository is unavailable",
+            )
+        })?
+        .agent;
+    if let Some(run_id) = p.run_id.as_deref() {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent.agent_runs WHERE id=$1 AND project_id=$2)",
+        )
+        .bind(run_id)
+        .bind(&project_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        if !exists {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "Observability run_id does not belong to this project",
+            ));
+        }
     }
-    if let Some(task_id)=p.task_id.as_deref(){
-        let exists:bool=sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM agent.project_tasks WHERE id=$1 AND project_id=$2)"
-        ).bind(task_id).bind(&project_id).fetch_one(pool).await
-          .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if !exists{return Err(err(StatusCode::BAD_REQUEST,"Observability task_id does not belong to this project"));}
+    if let Some(task_id) = p.task_id.as_deref() {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent.project_tasks WHERE id=$1 AND project_id=$2)",
+        )
+        .bind(task_id)
+        .bind(&project_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        if !exists {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "Observability task_id does not belong to this project",
+            ));
+        }
     }
-    if let (Some(run_id),Some(task_id))=(p.run_id.as_deref(),p.task_id.as_deref()){
-        let linked:bool=sqlx::query_scalar(
+    if let (Some(run_id), Some(task_id)) = (p.run_id.as_deref(), p.task_id.as_deref()) {
+        let linked: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM agent.agent_task_dispatches
-             WHERE project_id=$1 AND agent_run_id=$2 AND task_id=$3)"
-        ).bind(&project_id).bind(run_id).bind(task_id).fetch_one(pool).await
-          .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if !linked{return Err(err(StatusCode::BAD_REQUEST,"Observability task_id is not dispatched by the supplied run_id"));}
+             WHERE project_id=$1 AND agent_run_id=$2 AND task_id=$3)",
+        )
+        .bind(&project_id)
+        .bind(run_id)
+        .bind(task_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        if !linked {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "Observability task_id is not dispatched by the supplied run_id",
+            ));
+        }
     }
-    let id=Uuid::new_v4().to_string();
-    let now=now_unix();
+    let id = Uuid::new_v4().to_string();
+    let now = now_unix();
     sqlx::query(
         "INSERT INTO agent.engineering_observability_events
          (id,project_id,run_id,task_id,component,event_type,severity,duration_ms,details_json,created_at_unix)
@@ -3304,7 +4069,9 @@ pub async fn record_engineering_event(
       .bind(p.component.trim()).bind(p.event_type.trim()).bind(&p.severity)
       .bind(p.duration_ms).bind(&p.details).bind(now).execute(pool).await
       .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"id":id,"recorded":true,"created_at_unix":now,"storage":"postgresql"})))
+    Ok(Json(
+        json!({"id":id,"recorded":true,"created_at_unix":now,"storage":"postgresql"}),
+    ))
 }
 
 pub async fn record_scheduler_observation(
@@ -3349,26 +4116,43 @@ pub struct EventQuery {
     severity: Option<String>,
 }
 pub async fn list_engineering_events(
-    State(state):State<Arc<AppState>>,
-    Path(project_id):Path<String>,
-    Query(q):Query<EventQuery>,
-)->ApiResult{
-    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
-    if q.severity.as_deref().is_some_and(|severity|
-        !matches!(severity,"debug"|"info"|"warning"|"error"|"critical")) {
-        return Err(err(StatusCode::BAD_REQUEST,"Invalid severity filter"));
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Query(q): Query<EventQuery>,
+) -> ApiResult {
+    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
+    if q.severity.as_deref().is_some_and(|severity| {
+        !matches!(
+            severity,
+            "debug" | "info" | "warning" | "error" | "critical"
+        )
+    }) {
+        return Err(err(StatusCode::BAD_REQUEST, "Invalid severity filter"));
     }
-    let limit=q.limit.unwrap_or(100).clamp(1,500) as i64;
-    let pool=&state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Engineering Intelligence repository is unavailable"))?.agent;
-    let rows=sqlx::query(
+    let limit = q.limit.unwrap_or(100).clamp(1, 500) as i64;
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Engineering Intelligence repository is unavailable",
+            )
+        })?
+        .agent;
+    let rows = sqlx::query(
         "SELECT id,run_id,task_id,component,event_type,severity,duration_ms,
                 details_json,created_at_unix
          FROM agent.engineering_observability_events
          WHERE project_id=$1 AND ($2::text IS NULL OR severity=$2)
-         ORDER BY created_at_unix DESC,id DESC LIMIT $3"
-    ).bind(&project_id).bind(q.severity.as_deref()).bind(limit).fetch_all(pool).await
-      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+         ORDER BY created_at_unix DESC,id DESC LIMIT $3",
+    )
+    .bind(&project_id)
+    .bind(q.severity.as_deref())
+    .bind(limit)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let items:Vec<Value>=rows.into_iter().map(|row|json!({
         "id":row.get::<String,_>("id"),"run_id":row.get::<Option<String>,_>("run_id"),
         "task_id":row.get::<Option<String>,_>("task_id"),
@@ -3376,73 +4160,135 @@ pub async fn list_engineering_events(
         "severity":row.get::<String,_>("severity"),"duration_ms":row.get::<Option<i64>,_>("duration_ms"),
         "details":row.get::<Value,_>("details_json"),"created_at_unix":row.get::<i64,_>("created_at_unix")
     })).collect();
-    Ok(Json(json!({"project_id":project_id,"items":items,"limit":limit,"storage":"postgresql"})))
+    Ok(Json(
+        json!({"project_id":project_id,"items":items,"limit":limit,"storage":"postgresql"}),
+    ))
 }
 
 pub async fn run_fault_injection_plan(
-    State(state):State<Arc<AppState>>,
-    Path((project_id,plan_id)):Path<(String,String)>,
-)->ApiResult{
-    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
-    let enabled=std::env::var("CRAI_FAULT_INJECTION_ENABLED").ok()
-        .is_some_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"on"));
+    State(state): State<Arc<AppState>>,
+    Path((project_id, plan_id)): Path<(String, String)>,
+) -> ApiResult {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    let enabled = std::env::var("CRAI_FAULT_INJECTION_ENABLED")
+        .ok()
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on"));
     if !enabled {
         return Err(err(StatusCode::FORBIDDEN,
             "Fault-injection execution is disabled. Set CRAI_FAULT_INJECTION_ENABLED=1 only in a local test environment."));
     }
-    let pool=&state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Fault Injection repository is unavailable"))?.agent;
-    let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let row=sqlx::query(
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Fault Injection repository is unavailable",
+            )
+        })?
+        .agent;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let row = sqlx::query(
         "UPDATE agent.engineering_fault_injection_runs
          SET status='running',updated_at_unix=$1
-         WHERE id=$2 AND project_id=$3 AND status='planned' RETURNING scenario"
-    ).bind(now_unix()).bind(&plan_id).bind(&project_id).fetch_optional(&mut *tx).await
-      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-      .ok_or_else(||err(StatusCode::CONFLICT,"Only a planned fault-injection scenario can be executed"))?;
-    let scenario:String=row.get("scenario");
-    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let result=execute_fault_scenario(&scenario).await;
-    let (final_status,result_json)=match result{
-        Ok(value)=>{let passed=value.get("passed").and_then(Value::as_bool)==Some(true);
-            (if passed{"passed"}else{"failed"},value)},
-        Err(error)=>("failed",json!({"error":error,"passed":false}))
+         WHERE id=$2 AND project_id=$3 AND status='planned' RETURNING scenario",
+    )
+    .bind(now_unix())
+    .bind(&plan_id)
+    .bind(&project_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?
+    .ok_or_else(|| {
+        err(
+            StatusCode::CONFLICT,
+            "Only a planned fault-injection scenario can be executed",
+        )
+    })?;
+    let scenario: String = row.get("scenario");
+    tx.commit()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let result = execute_fault_scenario(&scenario).await;
+    let (final_status, result_json) = match result {
+        Ok(value) => {
+            let passed = value.get("passed").and_then(Value::as_bool) == Some(true);
+            (if passed { "passed" } else { "failed" }, value)
+        }
+        Err(error) => ("failed", json!({"error":error,"passed":false})),
     };
-    let updated=sqlx::query(
+    let updated = sqlx::query(
         "UPDATE agent.engineering_fault_injection_runs
          SET status=$1,result_json=$2,updated_at_unix=$3
-         WHERE id=$4 AND project_id=$5 AND status='running'"
-    ).bind(final_status).bind(&result_json).bind(now_unix()).bind(&plan_id).bind(&project_id)
-      .execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if updated.rows_affected()!=1{return Err(err(StatusCode::CONFLICT,"Fault-injection result could not be committed"));}
-    Ok(Json(json!({"id":plan_id,"scenario":scenario,"status":final_status,"result":result_json,
+         WHERE id=$4 AND project_id=$5 AND status='running'",
+    )
+    .bind(final_status)
+    .bind(&result_json)
+    .bind(now_unix())
+    .bind(&plan_id)
+    .bind(&project_id)
+    .execute(pool)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if updated.rows_affected() != 1 {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "Fault-injection result could not be committed",
+        ));
+    }
+    Ok(Json(
+        json!({"id":plan_id,"scenario":scenario,"status":final_status,"result":result_json,
         "storage":"postgresql",
-        "execution_scope":"isolated_in_memory_fixture; production workers, leases and project data were not modified"})))
+        "execution_scope":"isolated_in_memory_fixture; production workers, leases and project data were not modified"}),
+    ))
 }
 
 pub async fn plan_fault_injection(
-    State(state):State<Arc<AppState>>,
-    Path(project_id):Path<String>,
-    Json(p):Json<FaultPlanInput>,
-)->ApiResult{
-    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
-    if !FAULT_SCENARIOS.contains(&p.scenario.as_str())||p.parameters.to_string().len()>8192 {
-        return Err(err(StatusCode::BAD_REQUEST,"Unsupported fault scenario or oversized parameters"));
+    State(state): State<Arc<AppState>>,
+    Path(project_id): Path<String>,
+    Json(p): Json<FaultPlanInput>,
+) -> ApiResult {
+    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
+    if !FAULT_SCENARIOS.contains(&p.scenario.as_str()) || p.parameters.to_string().len() > 8192 {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Unsupported fault scenario or oversized parameters",
+        ));
     }
-    let pool=&state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Fault Injection repository is unavailable"))?.agent;
-    let id=Uuid::new_v4().to_string();
-    let now=now_unix();
-    let plan=json!({"scenario":p.scenario,"parameters":p.parameters,
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Fault Injection repository is unavailable",
+            )
+        })?
+        .agent;
+    let id = Uuid::new_v4().to_string();
+    let now = now_unix();
+    let plan = json!({"scenario":p.scenario,"parameters":p.parameters,
         "execution_mode":"plan_only","requires_explicit_local_harness_enablement":true});
     sqlx::query(
         "INSERT INTO agent.engineering_fault_injection_runs
          (id,project_id,scenario,status,plan_json,result_json,created_at_unix,updated_at_unix)
-         VALUES($1,$2,$3,'planned',$4,'{}'::jsonb,$5,$5)"
-    ).bind(&id).bind(&project_id).bind(&p.scenario).bind(&plan).bind(now)
-      .execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"id":id,"status":"planned","plan":plan,"storage":"postgresql",
-        "warning":"Plan only. Execution requires explicit local harness enablement and does not mutate production workers or leases."})))
+         VALUES($1,$2,$3,'planned',$4,'{}'::jsonb,$5,$5)",
+    )
+    .bind(&id)
+    .bind(&project_id)
+    .bind(&p.scenario)
+    .bind(&plan)
+    .bind(now)
+    .execute(pool)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(
+        json!({"id":id,"status":"planned","plan":plan,"storage":"postgresql",
+        "warning":"Plan only. Execution requires explicit local harness enablement and does not mutate production workers or leases."}),
+    ))
 }
 
 #[cfg(test)]

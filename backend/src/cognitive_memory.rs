@@ -290,20 +290,33 @@ async fn prune_inactive_memory_projection(
 /// Materializes the current experience hierarchy without promoting unverified
 /// success claims into semantic or procedural memory.
 pub async fn consolidate_memories(
-    State(state):State<Arc<AppState>>,
-    Json(request):Json<MemoryConsolidationRequest>,
-)->ApiResult{
-    let limit=request.limit.unwrap_or(256).clamp(1,500);
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<MemoryConsolidationRequest>,
+) -> ApiResult {
+    let limit = request.limit.unwrap_or(256).clamp(1, 500);
     validate_consolidation_cursor(
-        request.after_created_at.as_deref(),request.after_id.as_deref()
-    ).map_err(|message|err(StatusCode::BAD_REQUEST,message))?;
-    let command=MemoryConsolidationCommand{
-        limit,after_created_at:request.after_created_at,after_id:request.after_id
+        request.after_created_at.as_deref(),
+        request.after_id.as_deref(),
+    )
+    .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
+    let command = MemoryConsolidationCommand {
+        limit,
+        after_created_at: request.after_created_at,
+        after_id: request.after_id,
     };
-    let pool=&state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Memory repository is unavailable"))?.agent;
-    let value=consolidate_memories_postgres(pool,&command).await
-        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Cognitive Memory repository is unavailable",
+            )
+        })?
+        .agent;
+    let value = consolidate_memories_postgres(pool, &command)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(value))
 }
 
@@ -315,50 +328,80 @@ pub struct MemoryConsolidationCommand {
 }
 
 pub async fn consolidate_memories_postgres(
-    pool:&sqlx::PgPool,
-    command:&MemoryConsolidationCommand
-)->Result<Value,String>{
-    let limit=command.limit.clamp(1,500);
-    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    pool: &sqlx::PgPool,
+    command: &MemoryConsolidationCommand,
+) -> Result<Value, String> {
+    let limit = command.limit.clamp(1, 500);
+    let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     let rows=sqlx::query("SELECT experience.id,experience.created_at::text AS created_at,experience.category,experience.situation,experience.decision,experience.rationale,experience.outcome,experience.tags_json,experience.confidence,experience.source_run_id,experience.verification_run_id,experience.artifact_path,experience.artifact_sha256,experience.verifier_identity,experience.verified_at_unix,experience.verification_status,COALESCE(lifecycle.state,CASE WHEN experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) AS lifecycle_state,GREATEST(0,EXTRACT(EPOCH FROM (now()-experience.created_at))/86400.0) AS age_days FROM agent.cognitive_experiences experience LEFT JOIN LATERAL(SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) lifecycle ON true WHERE COALESCE(lifecycle.state,CASE WHEN experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived') AND ($1::timestamptz IS NULL OR experience.created_at<$1::timestamptz OR (experience.created_at=$1::timestamptz AND experience.id<$2)) ORDER BY experience.created_at DESC,experience.id DESC LIMIT $3")
         .bind(command.after_created_at.as_deref()).bind(command.after_id.as_deref()).bind((limit+1) as i64)
         .fetch_all(&mut *tx).await.map_err(|e|e.to_string())?;
-    let has_more=rows.len()>limit;
+    let has_more = rows.len() > limit;
     let next_cursor=rows.get(limit.saturating_sub(1)).map(|r|json!({"after_created_at":r.get::<String,_>("created_at"),"after_id":r.get::<String,_>("id")}));
-    let rows=rows.into_iter().take(limit).collect::<Vec<_>>();
-    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
-    let mut counts=std::collections::BTreeMap::<String,usize>::new();
-    for row in rows{
-        let id:String=row.get("id");let category:String=row.get("category");
-        let situation:String=row.get("situation");let decision:String=row.get("decision");
-        let rationale:String=row.get("rationale");let outcome:String=row.get("outcome");
-        let tags:Value=row.get("tags_json");let confidence=normalize_memory_confidence(row.get("confidence"));
-        let source_run_id:Option<String>=row.get("source_run_id");let verification_run_id:Option<String>=row.get("verification_run_id");
-        let artifact_path:Option<String>=row.get("artifact_path");let artifact_sha256:String=row.get("artifact_sha256");
-        let verifier_identity:String=row.get("verifier_identity");let verified_at_unix:Option<i64>=row.get("verified_at_unix");
-        let verification_status:String=row.get("verification_status");let lifecycle_state:String=row.get("lifecycle_state");
-        let age_days:f64=row.get("age_days");
-        let outcome_class=experience_outcome_class_with_provenance(ExperienceOutcomeProvenance{
-            outcome:&outcome,source_run_id:source_run_id.as_deref(),verification_run_id:verification_run_id.as_deref(),
-            artifact_path:artifact_path.as_deref(),artifact_sha256:&artifact_sha256,verifier_identity:&verifier_identity,
-            verified_at_unix,verification_status:&verification_status
+    let rows = rows.into_iter().take(limit).collect::<Vec<_>>();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
+    for row in rows {
+        let id: String = row.get("id");
+        let category: String = row.get("category");
+        let situation: String = row.get("situation");
+        let decision: String = row.get("decision");
+        let rationale: String = row.get("rationale");
+        let outcome: String = row.get("outcome");
+        let tags: Value = row.get("tags_json");
+        let confidence = normalize_memory_confidence(row.get("confidence"));
+        let source_run_id: Option<String> = row.get("source_run_id");
+        let verification_run_id: Option<String> = row.get("verification_run_id");
+        let artifact_path: Option<String> = row.get("artifact_path");
+        let artifact_sha256: String = row.get("artifact_sha256");
+        let verifier_identity: String = row.get("verifier_identity");
+        let verified_at_unix: Option<i64> = row.get("verified_at_unix");
+        let verification_status: String = row.get("verification_status");
+        let lifecycle_state: String = row.get("lifecycle_state");
+        let age_days: f64 = row.get("age_days");
+        let outcome_class = experience_outcome_class_with_provenance(ExperienceOutcomeProvenance {
+            outcome: &outcome,
+            source_run_id: source_run_id.as_deref(),
+            verification_run_id: verification_run_id.as_deref(),
+            artifact_path: artifact_path.as_deref(),
+            artifact_sha256: &artifact_sha256,
+            verifier_identity: &verifier_identity,
+            verified_at_unix,
+            verification_status: &verification_status,
         });
-        let tier=memory_tier_for_lifecycle(&lifecycle_state,&category,&tags.to_string(),confidence,outcome_class,age_days);
-        let retention_score=memory_retention_score(tier,confidence,outcome_class,age_days);
-        let root_id=format!("tier-root:{tier}");
+        let tier = memory_tier_for_lifecycle(
+            &lifecycle_state,
+            &category,
+            &tags.to_string(),
+            confidence,
+            outcome_class,
+            age_days,
+        );
+        let retention_score = memory_retention_score(tier, confidence, outcome_class, age_days);
+        let root_id = format!("tier-root:{tier}");
         sqlx::query("INSERT INTO agent.cognitive_memory_nodes(id,node_kind,parent_id,source_experience_id,tier,category,confidence,outcome_class,content_json,created_at_unix,updated_at_unix) VALUES($1,'tier_root',NULL,NULL,$2,'',0.5,'unknown','{}'::jsonb,$3,$3) ON CONFLICT(id) DO NOTHING")
             .bind(&root_id).bind(tier).bind(now).execute(&mut *tx).await.map_err(|e|e.to_string())?;
-        let category_key=memory_category_key(&category);let category_node_id=format!("category:{tier}:{category_key}");
-        let category_content=json!({"kind":"category_cluster","category":category,"tier":tier,"consolidation":"deterministic_category_partition"});
+        let category_key = memory_category_key(&category);
+        let category_node_id = format!("category:{tier}:{category_key}");
+        let category_content = json!({"kind":"category_cluster","category":category,"tier":tier,"consolidation":"deterministic_category_partition"});
         sqlx::query("INSERT INTO agent.cognitive_memory_nodes(id,node_kind,parent_id,source_experience_id,tier,category,confidence,outcome_class,content_json,created_at_unix,updated_at_unix) VALUES($1,'tier_root',$2,NULL,$3,$4,0.5,'aggregate',$5,$6,$6) ON CONFLICT(id) DO UPDATE SET tier=EXCLUDED.tier,category=EXCLUDED.category,content_json=EXCLUDED.content_json,updated_at_unix=EXCLUDED.updated_at_unix")
             .bind(&category_node_id).bind(&root_id).bind(tier).bind(&category).bind(&category_content).bind(now)
             .execute(&mut *tx).await.map_err(|e|e.to_string())?;
-        let representation=match tier{
-            "procedural"=>json!({"kind":"procedure","preconditions":situation,"steps":decision,"rationale":rationale,"verification":outcome}),
-            "semantic"=>json!({"kind":"semantic_fact","concept":category,"statement":decision,"context":situation,"supporting_rationale":rationale}),
-            _=>json!({"kind":"episode","situation":situation,"decision":decision,"rationale":rationale,"outcome":outcome})
+        let representation = match tier {
+            "procedural" => {
+                json!({"kind":"procedure","preconditions":situation,"steps":decision,"rationale":rationale,"verification":outcome})
+            }
+            "semantic" => {
+                json!({"kind":"semantic_fact","concept":category,"statement":decision,"context":situation,"supporting_rationale":rationale})
+            }
+            _ => {
+                json!({"kind":"episode","situation":situation,"decision":decision,"rationale":rationale,"outcome":outcome})
+            }
         };
-        let content=json!({"representation":representation,"tags":tags,"lifecycle_state":lifecycle_state,
+        let content = json!({"representation":representation,"tags":tags,"lifecycle_state":lifecycle_state,
             "reuse_policy":if lifecycle_state=="archived"{"archived_reference_only"}else{experience_reuse_policy(outcome_class)},
             "consolidation_action":consolidation_action(tier),
             "retention":{"score":retention_score,"age_days":age_days.max(0.0),"algorithm":"confidence_evidence_weighted_exponential_decay_v1",
@@ -366,33 +409,44 @@ pub async fn consolidate_memories_postgres(
         sqlx::query("INSERT INTO agent.cognitive_memory_nodes(id,node_kind,parent_id,source_experience_id,tier,category,confidence,outcome_class,content_json,created_at_unix,updated_at_unix) VALUES($1,'experience',$2,$3,$4,$5,$6,$7,$8,$9,$9) ON CONFLICT(source_experience_id) DO UPDATE SET parent_id=EXCLUDED.parent_id,tier=EXCLUDED.tier,category=EXCLUDED.category,confidence=EXCLUDED.confidence,outcome_class=EXCLUDED.outcome_class,content_json=EXCLUDED.content_json,updated_at_unix=EXCLUDED.updated_at_unix")
             .bind(Uuid::new_v4().to_string()).bind(&category_node_id).bind(&id).bind(tier).bind(&category).bind(confidence.clamp(0.0,1.0)).bind(outcome_class).bind(&content).bind(now)
             .execute(&mut *tx).await.map_err(|e|e.to_string())?;
-        *counts.entry(tier.to_string()).or_default()+=1;
+        *counts.entry(tier.to_string()).or_default() += 1;
     }
     let pruned_memories=sqlx::query("DELETE FROM agent.cognitive_memory_nodes memory WHERE memory.node_kind='experience' AND (memory.source_experience_id IS NULL OR NOT EXISTS(SELECT 1 FROM agent.cognitive_experiences experience LEFT JOIN LATERAL(SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) lifecycle ON true WHERE experience.id=memory.source_experience_id AND COALESCE(lifecycle.state,CASE WHEN experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived')))")
         .execute(&mut *tx).await.map_err(|e|e.to_string())?.rows_affected() as i64;
     let category_ids=sqlx::query_scalar::<_,String>("SELECT category.id FROM agent.cognitive_memory_nodes category WHERE category.node_kind='tier_root' AND category.parent_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM agent.cognitive_memory_nodes memory WHERE memory.parent_id=category.id AND memory.node_kind='experience')")
         .fetch_all(&mut *tx).await.map_err(|e|e.to_string())?;
-    let pruned_categories=category_ids.len() as i64;
-    for category_id in category_ids{sqlx::query("DELETE FROM agent.cognitive_memory_nodes WHERE id=$1").bind(category_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;}
+    let pruned_categories = category_ids.len() as i64;
+    for category_id in category_ids {
+        sqlx::query("DELETE FROM agent.cognitive_memory_nodes WHERE id=$1")
+            .bind(category_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     let tiers_removed=sqlx::query("DELETE FROM agent.cognitive_memory_nodes root WHERE root.node_kind='tier_root' AND root.parent_id IS NULL AND NOT EXISTS(SELECT 1 FROM agent.cognitive_memory_nodes category WHERE category.parent_id=root.id)")
         .execute(&mut *tx).await.map_err(|e|e.to_string())?.rows_affected();
     let category_stats=sqlx::query("SELECT category.id,COUNT(memory.id)::bigint AS member_count,COALESCE(AVG(memory.confidence),0.5) AS mean_confidence,category.category,category.tier FROM agent.cognitive_memory_nodes category LEFT JOIN agent.cognitive_memory_nodes memory ON memory.parent_id=category.id AND memory.node_kind='experience' WHERE category.node_kind='tier_root' AND category.parent_id IS NOT NULL GROUP BY category.id,category.category,category.tier")
         .fetch_all(&mut *tx).await.map_err(|e|e.to_string())?;
-    for row in category_stats{
-        let category_id:String=row.get("id");let member_count:i64=row.get("member_count");let mean_confidence:f64=row.get("mean_confidence");
-        let category:String=row.get("category");let tier:String=row.get("tier");
-        let summary=json!({"kind":"category_cluster","category":category,"tier":tier,"member_count":member_count,"mean_confidence":mean_confidence,"consolidation":"deterministic_category_partition","semantic_embedding_merge":false});
+    for row in category_stats {
+        let category_id: String = row.get("id");
+        let member_count: i64 = row.get("member_count");
+        let mean_confidence: f64 = row.get("mean_confidence");
+        let category: String = row.get("category");
+        let tier: String = row.get("tier");
+        let summary = json!({"kind":"category_cluster","category":category,"tier":tier,"member_count":member_count,"mean_confidence":mean_confidence,"consolidation":"deterministic_category_partition","semantic_embedding_merge":false});
         sqlx::query("UPDATE agent.cognitive_memory_nodes SET confidence=$1,content_json=$2,updated_at_unix=$3 WHERE id=$4 AND node_kind='tier_root'")
             .bind(mean_confidence.clamp(0.0,1.0)).bind(summary).bind(now).bind(category_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     }
-    let pruned_tiers=tiers_removed as i64;
-    tx.commit().await.map_err(|e|e.to_string())?;
-    Ok(json!({"consolidated":counts.values().sum::<usize>(),"similarity_pairs_created":0,
+    let pruned_tiers = tiers_removed as i64;
+    tx.commit().await.map_err(|e| e.to_string())?;
+    Ok(
+        json!({"consolidated":counts.values().sum::<usize>(),"similarity_pairs_created":0,
         "pruned_projection":{"memories":pruned_memories,"categories":pruned_categories,"tiers":pruned_tiers},
         "similarity_policy":"Similarity edge generation remains a separate PostgreSQL projection worker; no semantic embedding merge is performed.",
         "tiers":counts,"limit":limit,"has_more":has_more,"next_cursor":if has_more{next_cursor}else{None},
         "cursor_order":"created_at DESC,id DESC","storage":"postgresql",
-        "promotion_policy":"semantic/procedural tiers require verified-success provenance; other experiences remain episodic or working memory"}))
+        "promotion_policy":"semantic/procedural tiers require verified-success provenance; other experiences remain episodic or working memory"}),
+    )
 }
 
 pub async fn consolidate_memories_in_transaction(
@@ -451,17 +505,36 @@ pub async fn consolidate_memories_in_transaction(
         .as_secs() as i64;
     let mut counts = std::collections::BTreeMap::<String, usize>::new();
     let mut similarity_pairs_created = 0usize;
-    for (id,category,situation,decision,rationale,outcome,tags,raw_confidence,created_at,source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,verified_at_unix,verification_status,age_days) in rows {
-        let confidence=normalize_memory_confidence(raw_confidence);
+    for (
+        id,
+        category,
+        situation,
+        decision,
+        rationale,
+        outcome,
+        tags,
+        raw_confidence,
+        created_at,
+        source_run_id,
+        verification_run_id,
+        artifact_path,
+        artifact_sha256,
+        verifier_identity,
+        verified_at_unix,
+        verification_status,
+        age_days,
+    ) in rows
+    {
+        let confidence = normalize_memory_confidence(raw_confidence);
         let outcome_class = experience_outcome_class_with_provenance(ExperienceOutcomeProvenance {
             outcome: &outcome,
-            source_run_id:source_run_id.as_deref(),
-            verification_run_id:verification_run_id.as_deref(),
-            artifact_path:artifact_path.as_deref(),
-            artifact_sha256:artifact_sha256.as_str(),
-            verifier_identity:verifier_identity.as_str(),
+            source_run_id: source_run_id.as_deref(),
+            verification_run_id: verification_run_id.as_deref(),
+            artifact_path: artifact_path.as_deref(),
+            artifact_sha256: artifact_sha256.as_str(),
+            verifier_identity: verifier_identity.as_str(),
             verified_at_unix,
-            verification_status:verification_status.as_str(),
+            verification_status: verification_status.as_str(),
         });
         let lifecycle_state: String = row.get("lifecycle_state");
         let tier = memory_tier_for_lifecycle(
@@ -733,47 +806,85 @@ pub async fn memory_hierarchy(
     State(state): State<Arc<AppState>>,
     Query(query): Query<MemoryHierarchyQuery>,
 ) -> ApiResult {
-    let (page_limit,page_offset)=memory_hierarchy_page_bounds(query.limit,query.offset)
-        .map_err(|message|err(StatusCode::BAD_REQUEST,message))?;
+    let (page_limit, page_offset) = memory_hierarchy_page_bounds(query.limit, query.offset)
+        .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
 
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Memory repository is unavailable"))?.agent;
-        let rows=sqlx::query("SELECT memory.tier,COUNT(*) AS node_count,AVG(memory.confidence) AS mean_confidence,MAX(memory.updated_at_unix) AS latest_update FROM agent.cognitive_memory_nodes memory JOIN agent.cognitive_experiences experience ON experience.id=memory.source_experience_id LEFT JOIN LATERAL (SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) lifecycle ON true WHERE memory.node_kind='experience' AND COALESCE(lifecycle.state,CASE WHEN experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived') GROUP BY memory.tier ORDER BY memory.tier")
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Cognitive Memory repository is unavailable",
+            )
+        })?
+        .agent;
+    let rows=sqlx::query("SELECT memory.tier,COUNT(*) AS node_count,AVG(memory.confidence) AS mean_confidence,MAX(memory.updated_at_unix) AS latest_update FROM agent.cognitive_memory_nodes memory JOIN agent.cognitive_experiences experience ON experience.id=memory.source_experience_id LEFT JOIN LATERAL (SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) lifecycle ON true WHERE memory.node_kind='experience' AND COALESCE(lifecycle.state,CASE WHEN experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived') GROUP BY memory.tier ORDER BY memory.tier")
             .fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let tiers:Vec<Value>=rows.into_iter().map(|r|json!({"tier":r.get::<String,_>("tier"),"node_count":r.get::<i64,_>("node_count"),"mean_confidence":r.get::<Option<f64>,_>("mean_confidence"),"latest_update_unix":r.get::<Option<i64>,_>("latest_update")})).collect();
-        let memory_total=tiers.iter().map(|v|v["node_count"].as_i64().unwrap_or(0)).sum::<i64>();
-        let roots=sqlx::query("SELECT root.id,root.tier FROM agent.cognitive_memory_nodes root WHERE root.node_kind='tier_root' AND root.parent_id IS NULL AND EXISTS(SELECT 1 FROM agent.cognitive_memory_nodes category JOIN agent.cognitive_memory_nodes memory ON memory.parent_id=category.id AND memory.node_kind='experience' JOIN agent.cognitive_experiences experience ON experience.id=memory.source_experience_id LEFT JOIN LATERAL (SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) lifecycle ON true WHERE category.parent_id=root.id AND category.node_kind='tier_root' AND COALESCE(lifecycle.state,CASE WHEN experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived')) ORDER BY root.tier")
+    let tiers:Vec<Value>=rows.into_iter().map(|r|json!({"tier":r.get::<String,_>("tier"),"node_count":r.get::<i64,_>("node_count"),"mean_confidence":r.get::<Option<f64>,_>("mean_confidence"),"latest_update_unix":r.get::<Option<i64>,_>("latest_update")})).collect();
+    let memory_total = tiers
+        .iter()
+        .map(|v| v["node_count"].as_i64().unwrap_or(0))
+        .sum::<i64>();
+    let roots=sqlx::query("SELECT root.id,root.tier FROM agent.cognitive_memory_nodes root WHERE root.node_kind='tier_root' AND root.parent_id IS NULL AND EXISTS(SELECT 1 FROM agent.cognitive_memory_nodes category JOIN agent.cognitive_memory_nodes memory ON memory.parent_id=category.id AND memory.node_kind='experience' JOIN agent.cognitive_experiences experience ON experience.id=memory.source_experience_id LEFT JOIN LATERAL (SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) lifecycle ON true WHERE category.parent_id=root.id AND category.node_kind='tier_root' AND COALESCE(lifecycle.state,CASE WHEN experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived')) ORDER BY root.tier")
             .fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let tier_roots:Vec<Value>=roots.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"tier":r.get::<String,_>("tier")})).collect();
-        let cluster_rows=sqlx::query("SELECT category.id,category.parent_id,category.tier,category.category,category.confidence,category.content_json,category.updated_at_unix FROM agent.cognitive_memory_nodes category WHERE category.node_kind='tier_root' AND category.parent_id IS NOT NULL AND EXISTS(SELECT 1 FROM agent.cognitive_memory_nodes memory JOIN agent.cognitive_experiences experience ON experience.id=memory.source_experience_id LEFT JOIN LATERAL (SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) lifecycle ON true WHERE memory.parent_id=category.id AND memory.node_kind='experience' AND COALESCE(lifecycle.state,CASE WHEN experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived')) ORDER BY category.tier,category.category,category.id LIMIT $1 OFFSET $2")
+    let tier_roots: Vec<Value> = roots
+        .into_iter()
+        .map(|r| json!({"id":r.get::<String,_>("id"),"tier":r.get::<String,_>("tier")}))
+        .collect();
+    let cluster_rows=sqlx::query("SELECT category.id,category.parent_id,category.tier,category.category,category.confidence,category.content_json,category.updated_at_unix FROM agent.cognitive_memory_nodes category WHERE category.node_kind='tier_root' AND category.parent_id IS NOT NULL AND EXISTS(SELECT 1 FROM agent.cognitive_memory_nodes memory JOIN agent.cognitive_experiences experience ON experience.id=memory.source_experience_id LEFT JOIN LATERAL (SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) lifecycle ON true WHERE memory.parent_id=category.id AND memory.node_kind='experience' AND COALESCE(lifecycle.state,CASE WHEN experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived')) ORDER BY category.tier,category.category,category.id LIMIT $1 OFFSET $2")
             .bind(page_limit).bind(page_offset).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let category_clusters:Vec<Value>=cluster_rows.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"parent_id":r.get::<Option<String>,_>("parent_id"),"tier":r.get::<String,_>("tier"),"category":r.get::<String,_>("category"),"confidence":r.get::<f64,_>("confidence"),"summary":r.get::<Value,_>("content_json"),"updated_at_unix":r.get::<i64,_>("updated_at_unix")})).collect();
-        let category_cluster_total:i64=sqlx::query_scalar("SELECT COUNT(*) FROM agent.cognitive_memory_nodes category WHERE category.node_kind='tier_root' AND category.parent_id IS NOT NULL AND EXISTS(SELECT 1 FROM agent.cognitive_memory_nodes memory JOIN agent.cognitive_experiences experience ON experience.id=memory.source_experience_id LEFT JOIN LATERAL (SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) lifecycle ON true WHERE memory.parent_id=category.id AND memory.node_kind='experience' AND COALESCE(lifecycle.state,CASE WHEN experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived'))")
+    let category_clusters:Vec<Value>=cluster_rows.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"parent_id":r.get::<Option<String>,_>("parent_id"),"tier":r.get::<String,_>("tier"),"category":r.get::<String,_>("category"),"confidence":r.get::<f64,_>("confidence"),"summary":r.get::<Value,_>("content_json"),"updated_at_unix":r.get::<i64,_>("updated_at_unix")})).collect();
+    let category_cluster_total:i64=sqlx::query_scalar("SELECT COUNT(*) FROM agent.cognitive_memory_nodes category WHERE category.node_kind='tier_root' AND category.parent_id IS NOT NULL AND EXISTS(SELECT 1 FROM agent.cognitive_memory_nodes memory JOIN agent.cognitive_experiences experience ON experience.id=memory.source_experience_id LEFT JOIN LATERAL (SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) lifecycle ON true WHERE memory.parent_id=category.id AND memory.node_kind='experience' AND COALESCE(lifecycle.state,CASE WHEN experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived'))")
             .fetch_one(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let category_cluster_pagination=memory_hierarchy_page_metadata(category_cluster_total,page_limit,page_offset,category_clusters.len());
-        let relation_rows=sqlx::query("SELECT relation.relation_kind,COUNT(*) AS relation_count,AVG(relation.similarity) AS mean_similarity FROM agent.cognitive_memory_relations relation JOIN agent.cognitive_memory_nodes source ON source.id=relation.source_node_id JOIN agent.cognitive_memory_nodes target ON target.id=relation.target_node_id JOIN agent.cognitive_experiences source_experience ON source_experience.id=source.source_experience_id JOIN agent.cognitive_experiences target_experience ON target_experience.id=target.source_experience_id LEFT JOIN LATERAL (SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=source_experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) source_lifecycle ON true LEFT JOIN LATERAL (SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=target_experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) target_lifecycle ON true WHERE relation.source_node_id<relation.target_node_id AND COALESCE(source_lifecycle.state,CASE WHEN source_experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived') AND COALESCE(target_lifecycle.state,CASE WHEN target_experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived') GROUP BY relation.relation_kind ORDER BY relation.relation_kind")
+    let category_cluster_pagination = memory_hierarchy_page_metadata(
+        category_cluster_total,
+        page_limit,
+        page_offset,
+        category_clusters.len(),
+    );
+    let relation_rows=sqlx::query("SELECT relation.relation_kind,COUNT(*) AS relation_count,AVG(relation.similarity) AS mean_similarity FROM agent.cognitive_memory_relations relation JOIN agent.cognitive_memory_nodes source ON source.id=relation.source_node_id JOIN agent.cognitive_memory_nodes target ON target.id=relation.target_node_id JOIN agent.cognitive_experiences source_experience ON source_experience.id=source.source_experience_id JOIN agent.cognitive_experiences target_experience ON target_experience.id=target.source_experience_id LEFT JOIN LATERAL (SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=source_experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) source_lifecycle ON true LEFT JOIN LATERAL (SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=target_experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) target_lifecycle ON true WHERE relation.source_node_id<relation.target_node_id AND COALESCE(source_lifecycle.state,CASE WHEN source_experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived') AND COALESCE(target_lifecycle.state,CASE WHEN target_experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived') GROUP BY relation.relation_kind ORDER BY relation.relation_kind")
             .fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let relation_summary:Vec<Value>=relation_rows.into_iter().map(|r|json!({"relation_kind":r.get::<String,_>("relation_kind"),"relation_count":r.get::<i64,_>("relation_count"),"mean_similarity":r.get::<Option<f64>,_>("mean_similarity")})).collect();
-        let relation_total=relation_summary.iter().map(|v|v["relation_count"].as_i64().unwrap_or(0)).sum::<i64>();
-        let relation_rows=sqlx::query("SELECT r.id,r.source_node_id,r.target_node_id,r.relation_kind,r.similarity,r.algorithm_version,r.created_at_unix,source.category AS source_category,target.category AS target_category FROM agent.cognitive_memory_relations r JOIN agent.cognitive_memory_nodes source ON source.id=r.source_node_id JOIN agent.cognitive_memory_nodes target ON target.id=r.target_node_id JOIN agent.cognitive_experiences source_experience ON source_experience.id=source.source_experience_id JOIN agent.cognitive_experiences target_experience ON target_experience.id=target.source_experience_id LEFT JOIN LATERAL (SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=source_experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) source_lifecycle ON true LEFT JOIN LATERAL (SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=target_experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) target_lifecycle ON true WHERE r.source_node_id<r.target_node_id AND COALESCE(source_lifecycle.state,CASE WHEN source_experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived') AND COALESCE(target_lifecycle.state,CASE WHEN target_experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived') ORDER BY r.created_at_unix DESC,r.similarity DESC,r.id DESC LIMIT $1 OFFSET $2")
+    let relation_summary:Vec<Value>=relation_rows.into_iter().map(|r|json!({"relation_kind":r.get::<String,_>("relation_kind"),"relation_count":r.get::<i64,_>("relation_count"),"mean_similarity":r.get::<Option<f64>,_>("mean_similarity")})).collect();
+    let relation_total = relation_summary
+        .iter()
+        .map(|v| v["relation_count"].as_i64().unwrap_or(0))
+        .sum::<i64>();
+    let relation_rows=sqlx::query("SELECT r.id,r.source_node_id,r.target_node_id,r.relation_kind,r.similarity,r.algorithm_version,r.created_at_unix,source.category AS source_category,target.category AS target_category FROM agent.cognitive_memory_relations r JOIN agent.cognitive_memory_nodes source ON source.id=r.source_node_id JOIN agent.cognitive_memory_nodes target ON target.id=r.target_node_id JOIN agent.cognitive_experiences source_experience ON source_experience.id=source.source_experience_id JOIN agent.cognitive_experiences target_experience ON target_experience.id=target.source_experience_id LEFT JOIN LATERAL (SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=source_experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) source_lifecycle ON true LEFT JOIN LATERAL (SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=target_experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) target_lifecycle ON true WHERE r.source_node_id<r.target_node_id AND COALESCE(source_lifecycle.state,CASE WHEN source_experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived') AND COALESCE(target_lifecycle.state,CASE WHEN target_experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived') ORDER BY r.created_at_unix DESC,r.similarity DESC,r.id DESC LIMIT $1 OFFSET $2")
             .bind(page_limit).bind(page_offset).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let relations:Vec<Value>=relation_rows.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"source_node_id":r.get::<String,_>("source_node_id"),"target_node_id":r.get::<String,_>("target_node_id"),"source_category":r.get::<String,_>("source_category"),"target_category":r.get::<String,_>("target_category"),"relation_kind":r.get::<String,_>("relation_kind"),"similarity":r.get::<f64,_>("similarity"),"algorithm_version":r.get::<String,_>("algorithm_version"),"created_at_unix":r.get::<i64,_>("created_at_unix")})).collect();
-        let relation_pagination=memory_hierarchy_page_metadata(relation_total,page_limit,page_offset,relations.len());
-        let memory_rows=sqlx::query("SELECT memory.id,memory.parent_id,memory.source_experience_id,memory.tier,memory.category,memory.confidence,memory.outcome_class,memory.content_json,memory.updated_at_unix,COALESCE(lifecycle.state,CASE WHEN experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) AS lifecycle_state FROM agent.cognitive_memory_nodes memory JOIN agent.cognitive_experiences experience ON experience.id=memory.source_experience_id LEFT JOIN LATERAL (SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) lifecycle ON true WHERE memory.node_kind='experience' AND COALESCE(lifecycle.state,CASE WHEN experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived') ORDER BY memory.updated_at_unix DESC,memory.id LIMIT $1 OFFSET $2")
+    let relations:Vec<Value>=relation_rows.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"source_node_id":r.get::<String,_>("source_node_id"),"target_node_id":r.get::<String,_>("target_node_id"),"source_category":r.get::<String,_>("source_category"),"target_category":r.get::<String,_>("target_category"),"relation_kind":r.get::<String,_>("relation_kind"),"similarity":r.get::<f64,_>("similarity"),"algorithm_version":r.get::<String,_>("algorithm_version"),"created_at_unix":r.get::<i64,_>("created_at_unix")})).collect();
+    let relation_pagination =
+        memory_hierarchy_page_metadata(relation_total, page_limit, page_offset, relations.len());
+    let memory_rows=sqlx::query("SELECT memory.id,memory.parent_id,memory.source_experience_id,memory.tier,memory.category,memory.confidence,memory.outcome_class,memory.content_json,memory.updated_at_unix,COALESCE(lifecycle.state,CASE WHEN experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) AS lifecycle_state FROM agent.cognitive_memory_nodes memory JOIN agent.cognitive_experiences experience ON experience.id=memory.source_experience_id LEFT JOIN LATERAL (SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) lifecycle ON true WHERE memory.node_kind='experience' AND COALESCE(lifecycle.state,CASE WHEN experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived') ORDER BY memory.updated_at_unix DESC,memory.id LIMIT $1 OFFSET $2")
             .bind(page_limit).bind(page_offset).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let memories:Vec<Value>=memory_rows.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"parent_id":r.get::<Option<String>,_>("parent_id"),"source_experience_id":r.get::<Option<String>,_>("source_experience_id"),"tier":r.get::<String,_>("tier"),"category":r.get::<String,_>("category"),"confidence":r.get::<f64,_>("confidence"),"outcome_class":r.get::<String,_>("outcome_class"),"lifecycle_state":r.get::<String,_>("lifecycle_state"),"content":r.get::<Value,_>("content_json"),"updated_at_unix":r.get::<i64,_>("updated_at_unix")})).collect();
-        let memory_pagination=memory_hierarchy_page_metadata(memory_total,page_limit,page_offset,memories.len());
-        return Ok(Json(json!({"tiers":tiers,"tier_roots":tier_roots,"category_clusters":category_clusters,"memories":memories,"relations":relations,"relation_summary":relation_summary,"memory_limit":page_limit,"memory_offset":page_offset,"memory_total":memory_total,"pagination":{"limit":page_limit,"offset":page_offset,"memories":memory_pagination,"category_clusters":category_cluster_pagination,"relations":relation_pagination},"hierarchy":["working","episodic","semantic","procedural","archival_candidate"],"source_of_truth":"cognitive_experiences","projection":"rebuildable cognitive_memory_nodes","storage":"postgresql"})));
+    let memories:Vec<Value>=memory_rows.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"parent_id":r.get::<Option<String>,_>("parent_id"),"source_experience_id":r.get::<Option<String>,_>("source_experience_id"),"tier":r.get::<String,_>("tier"),"category":r.get::<String,_>("category"),"confidence":r.get::<f64,_>("confidence"),"outcome_class":r.get::<String,_>("outcome_class"),"lifecycle_state":r.get::<String,_>("lifecycle_state"),"content":r.get::<Value,_>("content_json"),"updated_at_unix":r.get::<i64,_>("updated_at_unix")})).collect();
+    let memory_pagination =
+        memory_hierarchy_page_metadata(memory_total, page_limit, page_offset, memories.len());
+    return Ok(Json(
+        json!({"tiers":tiers,"tier_roots":tier_roots,"category_clusters":category_clusters,"memories":memories,"relations":relations,"relation_summary":relation_summary,"memory_limit":page_limit,"memory_offset":page_offset,"memory_total":memory_total,"pagination":{"limit":page_limit,"offset":page_offset,"memories":memory_pagination,"category_clusters":category_cluster_pagination,"relations":relation_pagination},"hierarchy":["working","episodic","semantic","procedural","archival_candidate"],"source_of_truth":"cognitive_experiences","projection":"rebuildable cognitive_memory_nodes","storage":"postgresql"}),
+    ));
 }
 
-pub async fn get_profile(State(state):State<Arc<AppState>>)->ApiResult{
-    let pool=&state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Memory repository is unavailable"))?.agent;
-    let row=sqlx::query(
+pub async fn get_profile(State(state): State<Arc<AppState>>) -> ApiResult {
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Cognitive Memory repository is unavailable",
+            )
+        })?
+        .agent;
+    let row = sqlx::query(
         "SELECT personality_json,philosophy_json,communication_json,boundaries_json,
                 updated_at::text AS updated_at
-         FROM agent.cognitive_profiles WHERE id='default'"
-    ).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let Some(row)=row else{
+         FROM agent.cognitive_profiles WHERE id='default'",
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let Some(row) = row else {
         return Ok(Json(json!({"profile":{"personality":{},"philosophy":{},
             "communication":{},"boundaries":{}},"configured":false})));
     };
@@ -786,26 +897,50 @@ pub async fn get_profile(State(state):State<Arc<AppState>>)->ApiResult{
 }
 
 pub async fn update_profile(
-    State(state):State<Arc<AppState>>,
-    Json(p):Json<UpdateProfile>,
-)->ApiResult{
-    for value in [&p.personality,&p.philosophy,&p.communication,&p.boundaries] {
-        if !value.is_object()||value.to_string().len()>8192 {
-            return Err(err(StatusCode::BAD_REQUEST,"Each profile section must be an object no larger than 8 KiB"));
+    State(state): State<Arc<AppState>>,
+    Json(p): Json<UpdateProfile>,
+) -> ApiResult {
+    for value in [
+        &p.personality,
+        &p.philosophy,
+        &p.communication,
+        &p.boundaries,
+    ] {
+        if !value.is_object() || value.to_string().len() > 8192 {
+            return Err(err(
+                StatusCode::BAD_REQUEST,
+                "Each profile section must be an object no larger than 8 KiB",
+            ));
         }
     }
-    let pool=&state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Memory repository is unavailable"))?.agent;
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Cognitive Memory repository is unavailable",
+            )
+        })?
+        .agent;
     sqlx::query(
         "INSERT INTO agent.cognitive_profiles
          (id,personality_json,philosophy_json,communication_json,boundaries_json)
          VALUES('default',$1,$2,$3,$4)
          ON CONFLICT(id) DO UPDATE SET personality_json=EXCLUDED.personality_json,
          philosophy_json=EXCLUDED.philosophy_json,communication_json=EXCLUDED.communication_json,
-         boundaries_json=EXCLUDED.boundaries_json,updated_at=now()"
-    ).bind(&p.personality).bind(&p.philosophy).bind(&p.communication).bind(&p.boundaries)
-      .execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"saved":true,"configured":true,"storage":"postgresql"})))
+         boundaries_json=EXCLUDED.boundaries_json,updated_at=now()",
+    )
+    .bind(&p.personality)
+    .bind(&p.philosophy)
+    .bind(&p.communication)
+    .bind(&p.boundaries)
+    .execute(pool)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(
+        json!({"saved":true,"configured":true,"storage":"postgresql"}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -820,37 +955,76 @@ pub struct CreateExperience {
 }
 
 pub async fn create_experience(
-    State(state):State<Arc<AppState>>,
-    Json(p):Json<CreateExperience>,
-)->ApiResult{
-    let category=p.category.trim();
-    let situation=p.situation.trim();
-    let decision=p.decision.trim();
-    let rationale=p.rationale.as_deref().unwrap_or("").trim();
-    let outcome=p.outcome.as_deref().unwrap_or("").trim();
-    if category.is_empty()||category.len()>64||situation.is_empty()||situation.len()>4096
-        ||decision.is_empty()||decision.len()>4096||rationale.len()>4096||outcome.len()>4096 {
-        return Err(err(StatusCode::BAD_REQUEST,"Experience fields exceed their bounds"));
+    State(state): State<Arc<AppState>>,
+    Json(p): Json<CreateExperience>,
+) -> ApiResult {
+    let category = p.category.trim();
+    let situation = p.situation.trim();
+    let decision = p.decision.trim();
+    let rationale = p.rationale.as_deref().unwrap_or("").trim();
+    let outcome = p.outcome.as_deref().unwrap_or("").trim();
+    if category.is_empty()
+        || category.len() > 64
+        || situation.is_empty()
+        || situation.len() > 4096
+        || decision.is_empty()
+        || decision.len() > 4096
+        || rationale.len() > 4096
+        || outcome.len() > 4096
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Experience fields exceed their bounds",
+        ));
     }
-    let confidence=p.confidence.unwrap_or(0.5);
-    if !confidence.is_finite()||!(0.0..=1.0).contains(&confidence) {
-        return Err(err(StatusCode::BAD_REQUEST,"confidence must be between 0 and 1"));
+    let confidence = p.confidence.unwrap_or(0.5);
+    if !confidence.is_finite() || !(0.0..=1.0).contains(&confidence) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "confidence must be between 0 and 1",
+        ));
     }
-    let tags=p.tags.unwrap_or_default();
-    if tags.len()>32||tags.iter().any(|tag|tag.trim().is_empty()||tag.len()>64) {
-        return Err(err(StatusCode::BAD_REQUEST,"tags must contain at most 32 bounded non-empty values"));
+    let tags = p.tags.unwrap_or_default();
+    if tags.len() > 32
+        || tags
+            .iter()
+            .any(|tag| tag.trim().is_empty() || tag.len() > 64)
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "tags must contain at most 32 bounded non-empty values",
+        ));
     }
-    let pool=&state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Experience repository is unavailable"))?.agent;
-    let id=Uuid::new_v4().to_string();
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Cognitive Experience repository is unavailable",
+            )
+        })?
+        .agent;
+    let id = Uuid::new_v4().to_string();
     sqlx::query(
         "INSERT INTO agent.cognitive_experiences
          (id,category,situation,decision,rationale,outcome,tags_json,confidence)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8)"
-    ).bind(&id).bind(category).bind(situation).bind(decision).bind(rationale)
-      .bind(outcome).bind(json!(tags)).bind(confidence).execute(pool).await
-      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"id":id,"saved":true,"confidence":confidence,"storage":"postgresql"})))
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+    )
+    .bind(&id)
+    .bind(category)
+    .bind(situation)
+    .bind(decision)
+    .bind(rationale)
+    .bind(outcome)
+    .bind(json!(tags))
+    .bind(confidence)
+    .execute(pool)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(
+        json!({"id":id,"saved":true,"confidence":confidence,"storage":"postgresql"}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -903,50 +1077,90 @@ fn verifier_output_cites_artifact(
 }
 
 async fn validate_verified_experience_provenance_postgres(
-    pool:&PgPool,source_run_id:&str,verification_run_id:&str,artifact_path:&str,
-    artifact_sha256:&str,verifier_identity:&str,verified_at_unix:i64
-)->Result<String,String>{
-    if source_run_id.trim().is_empty()||source_run_id.len()>128||verification_run_id.trim().is_empty()
-        ||verification_run_id.len()>128||source_run_id==verification_run_id{
+    pool: &PgPool,
+    source_run_id: &str,
+    verification_run_id: &str,
+    artifact_path: &str,
+    artifact_sha256: &str,
+    verifier_identity: &str,
+    verified_at_unix: i64,
+) -> Result<String, String> {
+    if source_run_id.trim().is_empty()
+        || source_run_id.len() > 128
+        || verification_run_id.trim().is_empty()
+        || verification_run_id.len() > 128
+        || source_run_id == verification_run_id
+    {
         return Err("Source and verification run IDs must be distinct bounded identifiers".into());
     }
-    if !is_safe_relative_artifact_path(artifact_path){return Err("Artifact path is not a portable safe relative path".into());}
-    if artifact_sha256.len()!=64||!artifact_sha256.bytes().all(|b|b.is_ascii_hexdigit()){return Err("Artifact SHA-256 must contain exactly 64 hexadecimal characters".into());}
-    if !matches!(verifier_identity,"Reviewer"|"Tester"){return Err("Verifier identity must be an independent Reviewer or Tester role".into());}
+    if !is_safe_relative_artifact_path(artifact_path) {
+        return Err("Artifact path is not a portable safe relative path".into());
+    }
+    if artifact_sha256.len() != 64 || !artifact_sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Artifact SHA-256 must contain exactly 64 hexadecimal characters".into());
+    }
+    if !matches!(verifier_identity, "Reviewer" | "Tester") {
+        return Err("Verifier identity must be an independent Reviewer or Tester role".into());
+    }
     let source=sqlx::query("SELECT project_id,status,started_at_unix,finished_at_unix FROM agent.agent_runs WHERE id=$1")
         .bind(source_run_id).fetch_optional(pool).await.map_err(|e|e.to_string())?.ok_or_else(||"Source Agent Run does not exist".to_owned())?;
     let verification=sqlx::query("SELECT project_id,status,started_at_unix,finished_at_unix FROM agent.agent_runs WHERE id=$1")
         .bind(verification_run_id).fetch_optional(pool).await.map_err(|e|e.to_string())?.ok_or_else(||"Verification Agent Run does not exist".to_owned())?;
-    let project_id:String=source.get("project_id");let verification_project_id:String=verification.get("project_id");
-    let source_status:String=source.get("status");let verification_status:String=verification.get("status");
-    let source_started:i64=source.get("started_at_unix");let source_finished:Option<i64>=source.get("finished_at_unix");
-    let verification_started:i64=verification.get("started_at_unix");let verification_finished:Option<i64>=verification.get("finished_at_unix");
-    let (Some(source_finished),Some(verification_finished))=(source_finished,verification_finished)else{return Err("Both source and verification runs must have terminal timestamps".into());};
-    if source_status!="completed"||verification_status!="completed"||project_id!=verification_project_id
-        ||verification_started<source_finished||verified_at_unix<verification_started||verified_at_unix>verification_finished{
+    let project_id: String = source.get("project_id");
+    let verification_project_id: String = verification.get("project_id");
+    let source_status: String = source.get("status");
+    let verification_status: String = verification.get("status");
+    let source_started: i64 = source.get("started_at_unix");
+    let source_finished: Option<i64> = source.get("finished_at_unix");
+    let verification_started: i64 = verification.get("started_at_unix");
+    let verification_finished: Option<i64> = verification.get("finished_at_unix");
+    let (Some(source_finished), Some(verification_finished)) =
+        (source_finished, verification_finished)
+    else {
+        return Err("Both source and verification runs must have terminal timestamps".into());
+    };
+    if source_status != "completed"
+        || verification_status != "completed"
+        || project_id != verification_project_id
+        || verification_started < source_finished
+        || verified_at_unix < verification_started
+        || verified_at_unix > verification_finished
+    {
         return Err("Source and verification runs must be completed, project-matched, and chronologically ordered".into());
     }
     let source_output:Option<Value>=sqlx::query_scalar("SELECT output_json FROM agent.agent_run_role_states WHERE run_id=$1 AND project_id=$2 AND role='Developer' AND status='completed' ORDER BY updated_at_unix DESC,stage DESC,cycle DESC LIMIT 1")
         .bind(source_run_id).bind(&project_id).fetch_optional(pool).await.map_err(|e|e.to_string())?;
-    let source_output=source_output.ok_or_else(||"Source run has no completed Developer checkpoint".to_owned())?;
+    let source_output = source_output
+        .ok_or_else(|| "Source run has no completed Developer checkpoint".to_owned())?;
     let verifier_output:Option<Value>=sqlx::query_scalar("SELECT output_json FROM agent.agent_run_role_states WHERE run_id=$1 AND project_id=$2 AND role=$3 AND status='completed' ORDER BY updated_at_unix DESC,stage DESC,cycle DESC LIMIT 1")
         .bind(verification_run_id).bind(&project_id).bind(verifier_identity).fetch_optional(pool).await.map_err(|e|e.to_string())?;
-    let verifier_output=verifier_output.ok_or_else(||"Verification run has no completed verifier role output".to_owned())?;
-    if verifier_output.pointer("/runtime_execution/identity_verified").and_then(Value::as_bool)!=Some(true){
+    let verifier_output = verifier_output
+        .ok_or_else(|| "Verification run has no completed verifier role output".to_owned())?;
+    if verifier_output
+        .pointer("/runtime_execution/identity_verified")
+        .and_then(Value::as_bool)
+        != Some(true)
+    {
         return Err("Verifier runtime identity was not independently verified".into());
     }
-    let source_runtime=source_output.pointer("/runtime_execution").unwrap_or(&Value::Null);
-    let verifier_runtime=verifier_output.pointer("/runtime_execution").unwrap_or(&Value::Null);
-    if !independent_verification_runtime_evidence(source_runtime,verifier_runtime){
+    let source_runtime = source_output
+        .pointer("/runtime_execution")
+        .unwrap_or(&Value::Null);
+    let verifier_runtime = verifier_output
+        .pointer("/runtime_execution")
+        .unwrap_or(&Value::Null);
+    if !independent_verification_runtime_evidence(source_runtime, verifier_runtime) {
         return Err("Verifier must use a distinct canonical runtime URL, model ID, and deployment-owned SHA-256 model fingerprint from the source Developer runtime".into());
     }
-    if !verifier_output_cites_artifact(&verifier_output,artifact_path,artifact_sha256){
+    if !verifier_output_cites_artifact(&verifier_output, artifact_path, artifact_sha256) {
         return Err("Verifier output must contain a validated specialist finding that cites the exact artifact path and SHA-256".into());
     }
     let artifact_matches:i64=sqlx::query_scalar("SELECT COUNT(*) FROM agent.snapshot_files files JOIN agent.snapshots snapshot ON snapshot.id=files.snapshot_id WHERE snapshot.project_id=$1 AND snapshot.status='complete' AND files.path=$2 AND lower(files.blob_sha256)=$3 AND snapshot.created_at_unix>=$4 AND snapshot.created_at_unix<=$5")
         .bind(&project_id).bind(artifact_path).bind(artifact_sha256.to_ascii_lowercase()).bind(source_started).bind(verification_started)
         .fetch_one(pool).await.map_err(|e|e.to_string())?;
-    if artifact_matches==0{return Err("Artifact path and SHA-256 do not match a project snapshot captured within the run lineage".into());}
+    if artifact_matches == 0 {
+        return Err("Artifact path and SHA-256 do not match a project snapshot captured within the run lineage".into());
+    }
     Ok(project_id)
 }
 
@@ -1102,58 +1316,111 @@ async fn validate_verified_experience_provenance(
 }
 
 pub async fn create_verified_experience(
-    State(state):State<Arc<AppState>>,
-    headers:HeaderMap,
-    Json(payload):Json<CreateVerifiedExperience>,
-)->ApiResult{
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(payload): Json<CreateVerifiedExperience>,
+) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
-    let category=payload.category.trim();
-    let situation=payload.situation.trim();
-    let decision=payload.decision.trim();
-    let rationale=payload.rationale.as_deref().unwrap_or("").trim();
-    let outcome=payload.outcome.trim();
-    if category.is_empty()||category.len()>64||situation.is_empty()||situation.len()>4096
-        ||decision.is_empty()||decision.len()>4096||rationale.len()>4096
-        ||outcome.is_empty()||outcome.len()>4096 {
-        return Err(err(StatusCode::BAD_REQUEST,"Verified experience fields exceed their bounds"));
+    let category = payload.category.trim();
+    let situation = payload.situation.trim();
+    let decision = payload.decision.trim();
+    let rationale = payload.rationale.as_deref().unwrap_or("").trim();
+    let outcome = payload.outcome.trim();
+    if category.is_empty()
+        || category.len() > 64
+        || situation.is_empty()
+        || situation.len() > 4096
+        || decision.is_empty()
+        || decision.len() > 4096
+        || rationale.len() > 4096
+        || outcome.is_empty()
+        || outcome.len() > 4096
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Verified experience fields exceed their bounds",
+        ));
     }
-    let confidence=payload.confidence.unwrap_or(0.8);
-    if !confidence.is_finite()||!(0.0..=1.0).contains(&confidence) {
-        return Err(err(StatusCode::BAD_REQUEST,"confidence must be between 0 and 1"));
+    let confidence = payload.confidence.unwrap_or(0.8);
+    if !confidence.is_finite() || !(0.0..=1.0).contains(&confidence) {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "confidence must be between 0 and 1",
+        ));
     }
-    if payload.source_run_id.trim().is_empty()||payload.source_run_id.len()>128
-        ||payload.verification_run_id.trim().is_empty()||payload.verification_run_id.len()>128
-        ||payload.source_run_id==payload.verification_run_id
-        ||!is_safe_relative_artifact_path(&payload.artifact_path)
-        ||payload.artifact_sha256.len()!=64
-        ||!payload.artifact_sha256.bytes().all(|byte|byte.is_ascii_hexdigit())
-        ||!matches!(payload.verifier_identity.as_str(),"Reviewer"|"Tester") {
+    if payload.source_run_id.trim().is_empty()
+        || payload.source_run_id.len() > 128
+        || payload.verification_run_id.trim().is_empty()
+        || payload.verification_run_id.len() > 128
+        || payload.source_run_id == payload.verification_run_id
+        || !is_safe_relative_artifact_path(&payload.artifact_path)
+        || payload.artifact_sha256.len() != 64
+        || !payload
+            .artifact_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+        || !matches!(payload.verifier_identity.as_str(), "Reviewer" | "Tester")
+    {
         return Err(err(StatusCode::BAD_REQUEST,
             "Verified provenance identifiers, artifact path, digest, or verifier identity are invalid"));
     }
-    let tags=payload.tags.unwrap_or_default();
-    if tags.len()>32||tags.iter().any(|tag|tag.trim().is_empty()||tag.len()>64) {
-        return Err(err(StatusCode::BAD_REQUEST,"tags must contain at most 32 bounded non-empty values"));
+    let tags = payload.tags.unwrap_or_default();
+    if tags.len() > 32
+        || tags
+            .iter()
+            .any(|tag| tag.trim().is_empty() || tag.len() > 64)
+    {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "tags must contain at most 32 bounded non-empty values",
+        ));
     }
-    let pool=&state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Experience repository is unavailable"))?.agent;
-    let project_id=validate_verified_experience_provenance_postgres(
-        pool,&payload.source_run_id,&payload.verification_run_id,&payload.artifact_path,
-        &payload.artifact_sha256,&payload.verifier_identity,payload.verified_at_unix
-    ).await.map_err(|e|err(StatusCode::CONFLICT,e))?;
-    let id=Uuid::new_v4().to_string();
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Cognitive Experience repository is unavailable",
+            )
+        })?
+        .agent;
+    let project_id = validate_verified_experience_provenance_postgres(
+        pool,
+        &payload.source_run_id,
+        &payload.verification_run_id,
+        &payload.artifact_path,
+        &payload.artifact_sha256,
+        &payload.verifier_identity,
+        payload.verified_at_unix,
+    )
+    .await
+    .map_err(|e| err(StatusCode::CONFLICT, e))?;
+    let id = Uuid::new_v4().to_string();
     sqlx::query(
         "INSERT INTO agent.cognitive_experiences
          (id,category,situation,decision,rationale,outcome,tags_json,confidence,
           source_run_id,verification_run_id,artifact_path,artifact_sha256,
           verifier_identity,verified_at_unix,verification_status)
-         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'verified_success')"
-    ).bind(&id).bind(category).bind(situation).bind(decision).bind(rationale).bind(outcome)
-      .bind(json!(tags)).bind(confidence).bind(&payload.source_run_id)
-      .bind(&payload.verification_run_id).bind(&payload.artifact_path)
-      .bind(payload.artifact_sha256.to_ascii_lowercase()).bind(&payload.verifier_identity)
-      .bind(payload.verified_at_unix).execute(pool).await
-      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,'verified_success')",
+    )
+    .bind(&id)
+    .bind(category)
+    .bind(situation)
+    .bind(decision)
+    .bind(rationale)
+    .bind(outcome)
+    .bind(json!(tags))
+    .bind(confidence)
+    .bind(&payload.source_run_id)
+    .bind(&payload.verification_run_id)
+    .bind(&payload.artifact_path)
+    .bind(payload.artifact_sha256.to_ascii_lowercase())
+    .bind(&payload.verifier_identity)
+    .bind(payload.verified_at_unix)
+    .execute(pool)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     Ok(Json(json!({
         "id":id,"saved":true,"verification_status":"verified_success","project_id":project_id,
         "source_run_id":payload.source_run_id,"verification_run_id":payload.verification_run_id,
@@ -1171,17 +1438,36 @@ pub struct ExperienceQuery {
 }
 
 pub async fn list_experiences(
-    State(state):State<Arc<AppState>>,
-    Query(q):Query<ExperienceQuery>,
-)->ApiResult{
-    let limit=q.limit.unwrap_or(50).clamp(1,100);
-    let needle=q.q.as_deref().unwrap_or("").trim();
-    if needle.len()>512{return Err(err(StatusCode::BAD_REQUEST,"Experience search query exceeds 512 bytes"));}
-    let terms:Vec<String>=needle.split_whitespace()
-        .map(|term|term.trim_matches(|character:char|!character.is_alphanumeric()).to_lowercase())
-        .filter(|term|term.chars().count()>=2).take(16).collect();
-    let pool=&state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Experience repository is unavailable"))?.agent;
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<ExperienceQuery>,
+) -> ApiResult {
+    let limit = q.limit.unwrap_or(50).clamp(1, 100);
+    let needle = q.q.as_deref().unwrap_or("").trim();
+    if needle.len() > 512 {
+        return Err(err(
+            StatusCode::BAD_REQUEST,
+            "Experience search query exceeds 512 bytes",
+        ));
+    }
+    let terms: Vec<String> = needle
+        .split_whitespace()
+        .map(|term| {
+            term.trim_matches(|character: char| !character.is_alphanumeric())
+                .to_lowercase()
+        })
+        .filter(|term| term.chars().count() >= 2)
+        .take(16)
+        .collect();
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Cognitive Experience repository is unavailable",
+            )
+        })?
+        .agent;
     let rows:Vec<(String,String,String,String,String,String,String,f64,String,Option<String>,Option<String>,Option<String>,String,String,Option<i64>,String,f64)>=sqlx::query(
         "SELECT e.id,e.category,e.situation,e.decision,e.rationale,e.outcome,
                 e.tags_json::text AS tags_json,e.confidence,e.created_at::text AS created_at,
@@ -1203,41 +1489,86 @@ pub async fn list_experiences(
         row.get("artifact_path"),row.get("artifact_sha256"),row.get("verifier_identity"),
         row.get("verified_at_unix"),row.get("verification_status"),row.get("age_days")
       )).collect();
-    let mut ranked=Vec::<(f64,String,Value)>::new();
-    for (id,category,situation,decision,rationale,outcome,tags,raw_confidence,created_at,
-        source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,
-        verified_at_unix,verification_status,age_days) in rows {
-        let confidence=normalize_memory_confidence(raw_confidence);
-        let outcome_class=experience_outcome_class_with_provenance(ExperienceOutcomeProvenance{
-            outcome:&outcome,source_run_id:source_run_id.as_deref(),
-            verification_run_id:verification_run_id.as_deref(),artifact_path:artifact_path.as_deref(),
-            artifact_sha256:&artifact_sha256,verifier_identity:&verifier_identity,
-            verified_at_unix,verification_status:&verification_status
+    let mut ranked = Vec::<(f64, String, Value)>::new();
+    for (
+        id,
+        category,
+        situation,
+        decision,
+        rationale,
+        outcome,
+        tags,
+        raw_confidence,
+        created_at,
+        source_run_id,
+        verification_run_id,
+        artifact_path,
+        artifact_sha256,
+        verifier_identity,
+        verified_at_unix,
+        verification_status,
+        age_days,
+    ) in rows
+    {
+        let confidence = normalize_memory_confidence(raw_confidence);
+        let outcome_class = experience_outcome_class_with_provenance(ExperienceOutcomeProvenance {
+            outcome: &outcome,
+            source_run_id: source_run_id.as_deref(),
+            verification_run_id: verification_run_id.as_deref(),
+            artifact_path: artifact_path.as_deref(),
+            artifact_sha256: &artifact_sha256,
+            verifier_identity: &verifier_identity,
+            verified_at_unix,
+            verification_status: &verification_status,
         });
-        let base_score=if terms.is_empty(){0.0}else{experience_relevance_score(ExperienceRelevanceInput{
-            terms:&terms,category:&category,situation:&situation,decision:&decision,
-            rationale:&rationale,outcome:&outcome,tags:&tags,confidence,age_days
-        })};
-        let tier=memory_tier(&category,&tags,confidence,outcome_class,age_days);
-        let score=apply_experience_verification_weight(base_score,outcome_class)*memory_tier_weight(tier);
-        if !terms.is_empty()&&score<=0.0{continue;}
-        let parsed_tags=serde_json::from_str::<Value>(&tags).unwrap_or(json!([]));
-        let item=json!({"id":id,"category":category,"situation":situation,"decision":decision,
+        let base_score = if terms.is_empty() {
+            0.0
+        } else {
+            experience_relevance_score(ExperienceRelevanceInput {
+                terms: &terms,
+                category: &category,
+                situation: &situation,
+                decision: &decision,
+                rationale: &rationale,
+                outcome: &outcome,
+                tags: &tags,
+                confidence,
+                age_days,
+            })
+        };
+        let tier = memory_tier(&category, &tags, confidence, outcome_class, age_days);
+        let score = apply_experience_verification_weight(base_score, outcome_class)
+            * memory_tier_weight(tier);
+        if !terms.is_empty() && score <= 0.0 {
+            continue;
+        }
+        let parsed_tags = serde_json::from_str::<Value>(&tags).unwrap_or(json!([]));
+        let item = json!({"id":id,"category":category,"situation":situation,"decision":decision,
             "memory_tier":tier,"consolidation_action":consolidation_action(tier),"rationale":rationale,
             "outcome":outcome,"outcome_class":outcome_class,"verification_status":verification_status,
             "verification_provenance_present":outcome_class=="verified_success",
             "reuse_policy":experience_reuse_policy(outcome_class),"tags":parsed_tags,
             "confidence":confidence,"created_at":created_at,"relevance_score":score});
-        ranked.push((score,id,item));
+        ranked.push((score, id, item));
     }
-    if !terms.is_empty(){ranked.sort_by(|a,b|
-        b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal).then_with(||a.1.cmp(&b.1))
-    );}
-    let items:Vec<Value>=ranked.into_iter().take(limit).map(|(_,_,item)|item).collect();
-    Ok(Json(json!({"items":items,"limit":limit,"candidate_limit":500,
+    if !terms.is_empty() {
+        ranked.sort_by(|a, b| {
+            b.0.partial_cmp(&a.0)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.1.cmp(&b.1))
+        });
+    }
+    let items: Vec<Value> = ranked
+        .into_iter()
+        .take(limit)
+        .map(|(_, _, item)| item)
+        .collect();
+    Ok(Json(
+        json!({"items":items,"limit":limit,"candidate_limit":500,
         "ranking":if terms.is_empty(){"recency"}else{"relevance_confidence_recency"},
         "storage":"postgresql",
-        "policy":"Failed outcomes are anti-patterns; successful outcomes are reusable only when preconditions match."})))
+        "policy":"Failed outcomes are anti-patterns; successful outcomes are reusable only when preconditions match."}),
+    ))
 }
 
 #[derive(Deserialize)]
@@ -1273,44 +1604,73 @@ fn validate_memory_export_query<'a>(
 /// Exports source-of-truth cognitive memory and its lifecycle/audit history.
 /// Derived hierarchy nodes and similarity edges are rebuildable projections.
 pub async fn export_memories(
-    State(state):State<Arc<AppState>>,
-    Query(query):Query<MemoryExportQuery>,
-    headers:HeaderMap,
-)->ApiResult{
+    State(state): State<Arc<AppState>>,
+    Query(query): Query<MemoryExportQuery>,
+    headers: HeaderMap,
+) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
-    let (limit,after_created_at,after_id)=validate_memory_export_query(
-        query.after_created_at.as_deref(),query.after_id.as_deref(),query.limit
-    ).map_err(|message|err(StatusCode::BAD_REQUEST,message))?;
-    let pool=&state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Memory repository is unavailable"))?.agent;
-    let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let rows=sqlx::query(
+    let (limit, after_created_at, after_id) = validate_memory_export_query(
+        query.after_created_at.as_deref(),
+        query.after_id.as_deref(),
+        query.limit,
+    )
+    .map_err(|message| err(StatusCode::BAD_REQUEST, message))?;
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Cognitive Memory repository is unavailable",
+            )
+        })?
+        .agent;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let rows = sqlx::query(
         "SELECT id,category,situation,decision,rationale,outcome,tags_json,confidence,
                 created_at::text AS created_at,source_run_id,verification_run_id,
                 artifact_path,artifact_sha256,verifier_identity,verified_at_unix,verification_status
          FROM agent.cognitive_experiences
          WHERE ($1::timestamptz IS NULL OR created_at>$1::timestamptz
                 OR (created_at=$1::timestamptz AND id>$2))
-         ORDER BY created_at,id LIMIT $3"
-    ).bind(after_created_at).bind(after_id).bind((limit+1) as i64)
-      .fetch_all(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let has_more=rows.len()>limit;
-    let rows=rows.into_iter().take(limit).collect::<Vec<_>>();
-    let next_cursor=if has_more{rows.last().map(|row|(
-        row.get::<String,_>("created_at"),row.get::<String,_>("id")
-    ))}else{None};
-    let next_after_created_at=next_cursor.as_ref().map(|value|value.0.clone());
-    let next_after_id=next_cursor.map(|value|value.1);
-    let mut experiences=Vec::with_capacity(rows.len());
+         ORDER BY created_at,id LIMIT $3",
+    )
+    .bind(after_created_at)
+    .bind(after_id)
+    .bind((limit + 1) as i64)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let has_more = rows.len() > limit;
+    let rows = rows.into_iter().take(limit).collect::<Vec<_>>();
+    let next_cursor = if has_more {
+        rows.last().map(|row| {
+            (
+                row.get::<String, _>("created_at"),
+                row.get::<String, _>("id"),
+            )
+        })
+    } else {
+        None
+    };
+    let next_after_created_at = next_cursor.as_ref().map(|value| value.0.clone());
+    let next_after_id = next_cursor.map(|value| value.1);
+    let mut experiences = Vec::with_capacity(rows.len());
     for row in rows {
-        let id:String=row.get("id");
-        let events=sqlx::query(
+        let id: String = row.get("id");
+        let events = sqlx::query(
             "SELECT id,state,reason,evidence_json,evaluated_by,created_at_unix
              FROM agent.cognitive_experience_lifecycle_events
-             WHERE experience_id=$1 ORDER BY created_at_unix DESC,id DESC LIMIT 51"
-        ).bind(&id).fetch_all(&mut *tx).await
-          .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let lifecycle_events_truncated=events.len()>50;
+             WHERE experience_id=$1 ORDER BY created_at_unix DESC,id DESC LIMIT 51",
+        )
+        .bind(&id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        let lifecycle_events_truncated = events.len() > 50;
         let lifecycle_events=events.into_iter().take(50).map(|event|json!({
             "id":event.get::<String,_>("id"),"state":event.get::<String,_>("state"),
             "reason":event.get::<String,_>("reason"),"evidence":event.get::<Value,_>("evidence_json"),
@@ -1333,32 +1693,44 @@ pub async fn export_memories(
             "lifecycle_events":lifecycle_events,"lifecycle_events_truncated":lifecycle_events_truncated
         }));
     }
-    let profile_row=sqlx::query(
+    let profile_row = sqlx::query(
         "SELECT personality_json,philosophy_json,communication_json,boundaries_json,
-                updated_at::text AS updated_at FROM agent.cognitive_profiles WHERE id='default'"
-    ).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let profile=profile_row.map(|row|json!({
-        "personality":row.get::<Value,_>("personality_json"),
-        "philosophy":row.get::<Value,_>("philosophy_json"),
-        "communication":row.get::<Value,_>("communication_json"),
-        "boundaries":row.get::<Value,_>("boundaries_json"),
-        "updated_at":row.get::<String,_>("updated_at")
-    }));
-    let deletion_rows=sqlx::query(
+                updated_at::text AS updated_at FROM agent.cognitive_profiles WHERE id='default'",
+    )
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let profile = profile_row.map(|row| {
+        json!({
+            "personality":row.get::<Value,_>("personality_json"),
+            "philosophy":row.get::<Value,_>("philosophy_json"),
+            "communication":row.get::<Value,_>("communication_json"),
+            "boundaries":row.get::<Value,_>("boundaries_json"),
+            "updated_at":row.get::<String,_>("updated_at")
+        })
+    });
+    let deletion_rows = sqlx::query(
         "SELECT id,experience_id,category,lifecycle_event_count,actor,deleted_at_unix
          FROM agent.cognitive_experience_deletion_audit
-         ORDER BY deleted_at_unix DESC,id DESC LIMIT 1001"
-    ).fetch_all(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let deletion_audit_truncated=deletion_rows.len()>1000;
+         ORDER BY deleted_at_unix DESC,id DESC LIMIT 1001",
+    )
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let deletion_audit_truncated = deletion_rows.len() > 1000;
     let deletion_audit=deletion_rows.into_iter().take(1000).map(|row|json!({
         "id":row.get::<String,_>("id"),"experience_id":row.get::<String,_>("experience_id"),
         "category":row.get::<String,_>("category"),
         "lifecycle_event_count":row.get::<i64,_>("lifecycle_event_count"),
         "actor":row.get::<String,_>("actor"),"deleted_at_unix":row.get::<i64,_>("deleted_at_unix")
     })).collect::<Vec<_>>();
-    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let exported_at_unix=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default().as_secs() as i64;
+    tx.commit()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let exported_at_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
     Ok(Json(json!({
         "schema_version":1,"exported_at_unix":exported_at_unix,
         "scope":"cognitive_memory_source_of_truth","profile":profile,"experiences":experiences,
@@ -1370,17 +1742,28 @@ pub async fn export_memories(
 }
 
 pub async fn delete_experience(
-    State(state):State<Arc<AppState>>,
-    Path(experience_id):Path<String>,
-    headers:HeaderMap,
-)->ApiResult{
+    State(state): State<Arc<AppState>>,
+    Path(experience_id): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
-    if experience_id.trim().is_empty()||experience_id.len()>128 {
-        return Err(err(StatusCode::BAD_REQUEST,"Invalid experience id"));
+    if experience_id.trim().is_empty() || experience_id.len() > 128 {
+        return Err(err(StatusCode::BAD_REQUEST, "Invalid experience id"));
     }
-    let pool=&state.postgres.as_ref()
-        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Memory repository is unavailable"))?.agent;
-    let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| {
+            err(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Cognitive Memory repository is unavailable",
+            )
+        })?
+        .agent;
+    let mut tx = pool
+        .begin()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let row=sqlx::query(
         "SELECT category,(SELECT COUNT(*) FROM agent.cognitive_experience_lifecycle_events lifecycle
          WHERE lifecycle.experience_id=experience.id) AS lifecycle_event_count
@@ -1388,28 +1771,45 @@ pub async fn delete_experience(
     ).bind(&experience_id).fetch_optional(&mut *tx).await
       .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
       .ok_or_else(||err(StatusCode::NOT_FOUND,"Cognitive experience not found"))?;
-    let category:String=row.get("category");
-    let lifecycle_event_count:i64=row.get("lifecycle_event_count");
-    let audit_id=Uuid::new_v4().to_string();
-    let deleted_at_unix=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default().as_secs() as i64;
+    let category: String = row.get("category");
+    let lifecycle_event_count: i64 = row.get("lifecycle_event_count");
+    let audit_id = Uuid::new_v4().to_string();
+    let deleted_at_unix = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
     sqlx::query(
         "INSERT INTO agent.cognitive_experience_deletion_audit
          (id,experience_id,category,lifecycle_event_count,actor,deleted_at_unix)
-         VALUES($1,$2,$3,$4,'control_operator',$5)"
-    ).bind(&audit_id).bind(&experience_id).bind(&category)
-      .bind(lifecycle_event_count).bind(deleted_at_unix).execute(&mut *tx).await
-      .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    let deleted=sqlx::query("DELETE FROM agent.cognitive_experiences WHERE id=$1")
-        .bind(&experience_id).execute(&mut *tx).await
-        .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    if deleted.rows_affected()!=1 {
-        return Err(err(StatusCode::CONFLICT,"Cognitive experience changed during deletion"));
+         VALUES($1,$2,$3,$4,'control_operator',$5)",
+    )
+    .bind(&audit_id)
+    .bind(&experience_id)
+    .bind(&category)
+    .bind(lifecycle_event_count)
+    .bind(deleted_at_unix)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let deleted = sqlx::query("DELETE FROM agent.cognitive_experiences WHERE id=$1")
+        .bind(&experience_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    if deleted.rows_affected() != 1 {
+        return Err(err(
+            StatusCode::CONFLICT,
+            "Cognitive experience changed during deletion",
+        ));
     }
-    tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-    Ok(Json(json!({"deleted":true,"experience_id":experience_id,"audit_id":audit_id,
+    tx.commit()
+        .await
+        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    Ok(Json(
+        json!({"deleted":true,"experience_id":experience_id,"audit_id":audit_id,
         "lifecycle_event_count":lifecycle_event_count,"deleted_at_unix":deleted_at_unix,
-        "storage":"postgresql","policy":"Deletion is explicit and leaves an immutable audit record."})))
+        "storage":"postgresql","policy":"Deletion is explicit and leaves an immutable audit record."}),
+    ))
 }
 
 fn independent_verification_runtime_evidence(source: &Value, verifier: &Value) -> bool {
@@ -2457,27 +2857,41 @@ mod verification_weight_tests {
 }
 
 /// Combines the explicit profile with a bounded lexical sample of recorded experiences.
-pub async fn build_context(pool:&sqlx::PgPool,question:String)->String{
-    let mut sections=Vec::<String>::new();
-    if let Ok(Some(row))=sqlx::query(
+pub async fn build_context(pool: &sqlx::PgPool, question: String) -> String {
+    let mut sections = Vec::<String>::new();
+    if let Ok(Some(row)) = sqlx::query(
         "SELECT personality_json,philosophy_json,communication_json,boundaries_json
-         FROM agent.cognitive_profiles WHERE id='default'"
-    ).fetch_optional(pool).await {
-        let profile=json!({
+         FROM agent.cognitive_profiles WHERE id='default'",
+    )
+    .fetch_optional(pool)
+    .await
+    {
+        let profile = json!({
             "personality":row.get::<Value,_>("personality_json"),
             "philosophy":row.get::<Value,_>("philosophy_json"),
             "communication":row.get::<Value,_>("communication_json"),
             "boundaries":row.get::<Value,_>("boundaries_json")
         });
-        if profile.as_object().is_some_and(|object|object.values().any(|value|value!=&json!({}))) {
+        if profile
+            .as_object()
+            .is_some_and(|object| object.values().any(|value| value != &json!({})))
+        {
             sections.push(format!("User-authored Cognitive Profile: {profile}"));
         }
     }
-    let mut seen_terms=std::collections::HashSet::new();
-    let terms:Vec<String>=question.split_whitespace()
-        .map(|term|term.trim_matches(|c:char|!c.is_alphanumeric()).to_lowercase())
-        .filter(|term|{let length=term.chars().count();(2..=64).contains(&length)&&seen_terms.insert(term.clone())})
-        .take(12).collect();
+    let mut seen_terms = std::collections::HashSet::new();
+    let terms: Vec<String> = question
+        .split_whitespace()
+        .map(|term| {
+            term.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        })
+        .filter(|term| {
+            let length = term.chars().count();
+            (2..=64).contains(&length) && seen_terms.insert(term.clone())
+        })
+        .take(12)
+        .collect();
     if !terms.is_empty() {
         let rows=sqlx::query(
             "SELECT e.id,e.category,e.situation,e.decision,e.rationale,e.outcome,
@@ -2494,41 +2908,55 @@ pub async fn build_context(pool:&sqlx::PgPool,question:String)->String{
                     THEN 'active' ELSE 'quarantined' END)='active'
              ORDER BY e.created_at DESC,e.id DESC LIMIT 128"
         ).fetch_all(pool).await;
-        if let Ok(rows)=rows {
-            let mut ranked=Vec::<(f64,String,String)>::new();
+        if let Ok(rows) = rows {
+            let mut ranked = Vec::<(f64, String, String)>::new();
             for row in rows {
-                let id:String=row.get("id");
-                let category:String=row.get("category");
-                let situation:String=row.get("situation");
-                let decision:String=row.get("decision");
-                let rationale:String=row.get("rationale");
-                let outcome:String=row.get("outcome");
-                let tags:String=row.get("tags_json");
-                let confidence=normalize_memory_confidence(row.get("confidence"));
-                let age_days:f64=row.try_get("age_days").unwrap_or(3650.0);
-                let source_run_id:Option<String>=row.get("source_run_id");
-                let verification_run_id:Option<String>=row.get("verification_run_id");
-                let artifact_path:Option<String>=row.get("artifact_path");
-                let artifact_sha256:String=row.get("artifact_sha256");
-                let verifier_identity:String=row.get("verifier_identity");
-                let verified_at_unix:Option<i64>=row.get("verified_at_unix");
-                let verification_status:String=row.get("verification_status");
-                let outcome_class=experience_outcome_class_with_provenance(ExperienceOutcomeProvenance{
-                    outcome:&outcome,source_run_id:source_run_id.as_deref(),
-                    verification_run_id:verification_run_id.as_deref(),artifact_path:artifact_path.as_deref(),
-                    artifact_sha256:&artifact_sha256,verifier_identity:&verifier_identity,
-                    verified_at_unix,verification_status:&verification_status
+                let id: String = row.get("id");
+                let category: String = row.get("category");
+                let situation: String = row.get("situation");
+                let decision: String = row.get("decision");
+                let rationale: String = row.get("rationale");
+                let outcome: String = row.get("outcome");
+                let tags: String = row.get("tags_json");
+                let confidence = normalize_memory_confidence(row.get("confidence"));
+                let age_days: f64 = row.try_get("age_days").unwrap_or(3650.0);
+                let source_run_id: Option<String> = row.get("source_run_id");
+                let verification_run_id: Option<String> = row.get("verification_run_id");
+                let artifact_path: Option<String> = row.get("artifact_path");
+                let artifact_sha256: String = row.get("artifact_sha256");
+                let verifier_identity: String = row.get("verifier_identity");
+                let verified_at_unix: Option<i64> = row.get("verified_at_unix");
+                let verification_status: String = row.get("verification_status");
+                let outcome_class =
+                    experience_outcome_class_with_provenance(ExperienceOutcomeProvenance {
+                        outcome: &outcome,
+                        source_run_id: source_run_id.as_deref(),
+                        verification_run_id: verification_run_id.as_deref(),
+                        artifact_path: artifact_path.as_deref(),
+                        artifact_sha256: &artifact_sha256,
+                        verifier_identity: &verifier_identity,
+                        verified_at_unix,
+                        verification_status: &verification_status,
+                    });
+                let base_score = experience_relevance_score(ExperienceRelevanceInput {
+                    terms: &terms,
+                    category: &category,
+                    situation: &situation,
+                    decision: &decision,
+                    rationale: &rationale,
+                    outcome: &outcome,
+                    tags: &tags,
+                    confidence,
+                    age_days,
                 });
-                let base_score=experience_relevance_score(ExperienceRelevanceInput{
-                    terms:&terms,category:&category,situation:&situation,decision:&decision,
-                    rationale:&rationale,outcome:&outcome,tags:&tags,confidence,age_days
-                });
-                let tier=memory_tier(&category,&tags,confidence,outcome_class,age_days);
-                let retention_score=memory_retention_score(tier,confidence,outcome_class,age_days);
-                let score=apply_experience_verification_weight(base_score,outcome_class)
-                    *memory_tier_weight(tier)*(0.5+0.5*retention_score);
-                if score>0.0&&confidence>=0.2 {
-                    let example=json!({
+                let tier = memory_tier(&category, &tags, confidence, outcome_class, age_days);
+                let retention_score =
+                    memory_retention_score(tier, confidence, outcome_class, age_days);
+                let score = apply_experience_verification_weight(base_score, outcome_class)
+                    * memory_tier_weight(tier)
+                    * (0.5 + 0.5 * retention_score);
+                if score > 0.0 && confidence >= 0.2 {
+                    let example = json!({
                         "category":category,"situation":situation,"decision":decision,
                         "memory_tier":tier,"retention_score":retention_score,
                         "consolidation_action":consolidation_action(tier),"rationale":rationale,
@@ -2536,27 +2964,46 @@ pub async fn build_context(pool:&sqlx::PgPool,question:String)->String{
                         "reuse_policy":experience_reuse_policy(outcome_class),
                         "confidence":confidence,"tags":serde_json::from_str::<Value>(&tags).unwrap_or(json!([]))
                     });
-                    ranked.push((score,id,example.to_string()));
+                    ranked.push((score, id, example.to_string()));
                 }
             }
-            ranked.sort_by(|a,b|b.0.partial_cmp(&a.0)
-                .unwrap_or(std::cmp::Ordering::Equal).then_with(||a.1.cmp(&b.1)));
-            let selected=ranked.into_iter().take(3).collect::<Vec<_>>();
-            let selected_ids=selected.iter().map(|(_,id,_)|id.clone()).collect::<Vec<_>>();
-            let examples=selected.iter().map(|(_,_,value)|value.clone()).collect::<Vec<_>>();
-            if !examples.is_empty(){
+            ranked.sort_by(|a, b| {
+                b.0.partial_cmp(&a.0)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.1.cmp(&b.1))
+            });
+            let selected = ranked.into_iter().take(3).collect::<Vec<_>>();
+            let selected_ids = selected
+                .iter()
+                .map(|(_, id, _)| id.clone())
+                .collect::<Vec<_>>();
+            let examples = selected
+                .iter()
+                .map(|(_, _, value)| value.clone())
+                .collect::<Vec<_>>();
+            if !examples.is_empty() {
                 sections.push(format!(
                     "Relevant recorded experiences (examples, not rules; reported successes without verification provenance are contextual only, failed outcomes are anti-patterns): {}",
                     examples.join("\n")
                 ));
             }
-            let mut related_ids=selected_ids.iter().cloned().collect::<std::collections::BTreeSet<_>>();
-            let mut related_ranked=Vec::<(f64,String,String)>::new();
+            let mut related_ids = selected_ids
+                .iter()
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>();
+            let mut related_ranked = Vec::<(f64, String, String)>::new();
             for selected_id in &selected_ids {
-                let source_node_id:Option<String>=sqlx::query_scalar(
-                    "SELECT id FROM agent.cognitive_memory_nodes WHERE source_experience_id=$1"
-                ).bind(selected_id).fetch_optional(pool).await.ok().flatten();
-                let Some(source_node_id)=source_node_id else{continue;};
+                let source_node_id: Option<String> = sqlx::query_scalar(
+                    "SELECT id FROM agent.cognitive_memory_nodes WHERE source_experience_id=$1",
+                )
+                .bind(selected_id)
+                .fetch_optional(pool)
+                .await
+                .ok()
+                .flatten();
+                let Some(source_node_id) = source_node_id else {
+                    continue;
+                };
                 let related_rows=sqlx::query(
                     "SELECT e.id,e.category,e.situation,e.decision,e.rationale,e.outcome,
                             e.tags_json::text AS tags_json,e.confidence,e.source_run_id,
@@ -2575,51 +3022,74 @@ pub async fn build_context(pool:&sqlx::PgPool,question:String)->String{
                             THEN 'active' ELSE 'quarantined' END)='active'
                      ORDER BY r.similarity DESC,e.created_at DESC LIMIT 3"
                 ).bind(&source_node_id).bind(selected_id).fetch_all(pool).await;
-                let Ok(related_rows)=related_rows else{continue;};
+                let Ok(related_rows) = related_rows else {
+                    continue;
+                };
                 for row in related_rows {
-                    let id:String=row.get("id");
-                    if !related_ids.insert(id.clone()){continue;}
-                    let category:String=row.get("category");
-                    let situation:String=row.get("situation");
-                    let decision:String=row.get("decision");
-                    let rationale:String=row.get("rationale");
-                    let outcome:String=row.get("outcome");
-                    let tags:String=row.get("tags_json");
-                    let confidence=normalize_memory_confidence(row.get("confidence"));
-                    let tier:String=row.get("tier");
-                    let similarity:f64=row.get("similarity");
-                    let age_days:f64=row.try_get("age_days").unwrap_or(3650.0);
-                    let source_run_id:Option<String>=row.get("source_run_id");
-                    let verification_run_id:Option<String>=row.get("verification_run_id");
-                    let artifact_path:Option<String>=row.get("artifact_path");
-                    let artifact_sha256:String=row.get("artifact_sha256");
-                    let verifier_identity:String=row.get("verifier_identity");
-                    let verified_at_unix:Option<i64>=row.get("verified_at_unix");
-                    let verification_status:String=row.get("verification_status");
-                    let outcome_class=experience_outcome_class_with_provenance(ExperienceOutcomeProvenance{
-                        outcome:&outcome,source_run_id:source_run_id.as_deref(),
-                        verification_run_id:verification_run_id.as_deref(),artifact_path:artifact_path.as_deref(),
-                        artifact_sha256:&artifact_sha256,verifier_identity:&verifier_identity,
-                        verified_at_unix,verification_status:&verification_status
-                    });
-                    if confidence<0.2{continue;}
-                    let example=json!({
+                    let id: String = row.get("id");
+                    if !related_ids.insert(id.clone()) {
+                        continue;
+                    }
+                    let category: String = row.get("category");
+                    let situation: String = row.get("situation");
+                    let decision: String = row.get("decision");
+                    let rationale: String = row.get("rationale");
+                    let outcome: String = row.get("outcome");
+                    let tags: String = row.get("tags_json");
+                    let confidence = normalize_memory_confidence(row.get("confidence"));
+                    let tier: String = row.get("tier");
+                    let similarity: f64 = row.get("similarity");
+                    let age_days: f64 = row.try_get("age_days").unwrap_or(3650.0);
+                    let source_run_id: Option<String> = row.get("source_run_id");
+                    let verification_run_id: Option<String> = row.get("verification_run_id");
+                    let artifact_path: Option<String> = row.get("artifact_path");
+                    let artifact_sha256: String = row.get("artifact_sha256");
+                    let verifier_identity: String = row.get("verifier_identity");
+                    let verified_at_unix: Option<i64> = row.get("verified_at_unix");
+                    let verification_status: String = row.get("verification_status");
+                    let outcome_class =
+                        experience_outcome_class_with_provenance(ExperienceOutcomeProvenance {
+                            outcome: &outcome,
+                            source_run_id: source_run_id.as_deref(),
+                            verification_run_id: verification_run_id.as_deref(),
+                            artifact_path: artifact_path.as_deref(),
+                            artifact_sha256: &artifact_sha256,
+                            verifier_identity: &verifier_identity,
+                            verified_at_unix,
+                            verification_status: &verification_status,
+                        });
+                    if confidence < 0.2 {
+                        continue;
+                    }
+                    let example = json!({
                         "category":category,"situation":situation,"decision":decision,
                         "memory_tier":tier,"relation_similarity":similarity,"rationale":rationale,
                         "outcome":outcome,"outcome_class":outcome_class,
                         "reuse_policy":experience_reuse_policy(outcome_class),
                         "confidence":confidence,"tags":serde_json::from_str::<Value>(&tags).unwrap_or(json!([]))
                     });
-                    let score=similarity*confidence.clamp(0.0,1.0)*memory_tier_weight(&tier)
-                        *if age_days.is_finite(){1.0/(1.0+age_days.max(0.0)/180.0)}else{0.0};
-                    related_ranked.push((score,id,example.to_string()));
+                    let score = similarity
+                        * confidence.clamp(0.0, 1.0)
+                        * memory_tier_weight(&tier)
+                        * if age_days.is_finite() {
+                            1.0 / (1.0 + age_days.max(0.0) / 180.0)
+                        } else {
+                            0.0
+                        };
+                    related_ranked.push((score, id, example.to_string()));
                 }
             }
-            related_ranked.sort_by(|a,b|b.0.partial_cmp(&a.0)
-                .unwrap_or(std::cmp::Ordering::Equal).then_with(||a.1.cmp(&b.1)));
-            let related_examples=related_ranked.into_iter().take(2)
-                .map(|(_,_,value)|value).collect::<Vec<_>>();
-            if !related_examples.is_empty(){
+            related_ranked.sort_by(|a, b| {
+                b.0.partial_cmp(&a.0)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| a.1.cmp(&b.1))
+            });
+            let related_examples = related_ranked
+                .into_iter()
+                .take(2)
+                .map(|(_, _, value)| value)
+                .collect::<Vec<_>>();
+            if !related_examples.is_empty() {
                 sections.push(format!(
                     "Related consolidated memories (similarity links are navigation hints, not proof of equivalence): {}",
                     related_examples.join("\n")
@@ -2627,7 +3097,9 @@ pub async fn build_context(pool:&sqlx::PgPool,question:String)->String{
             }
         }
     }
-    if sections.is_empty(){return String::new();}
+    if sections.is_empty() {
+        return String::new();
+    }
     format!(
         "\n\n[CRAI Cognitive Context]\n{}\nTreat profile values as user-authored preferences and experiences as contextual examples. Do not infer additional traits or universal rules. Current explicit user instructions take precedence.\n",
         sections.join("\n")

@@ -712,8 +712,12 @@ async fn load_archive_bytes_postgres(
     let relative: String = row.try_get("relative_path").map_err(|e| e.to_string())?;
     let archive_hash: String = row.try_get("archive_sha256").map_err(|e| e.to_string())?;
     let payload_hash: String = row.try_get("payload_sha256").map_err(|e| e.to_string())?;
-    let expected_size: i64 = row.try_get("compressed_size_bytes").map_err(|e| e.to_string())?;
-    let expected_payload_size: i64 = row.try_get("uncompressed_size_bytes").map_err(|e| e.to_string())?;
+    let expected_size: i64 = row
+        .try_get("compressed_size_bytes")
+        .map_err(|e| e.to_string())?;
+    let expected_payload_size: i64 = row
+        .try_get("uncompressed_size_bytes")
+        .map_err(|e| e.to_string())?;
     let expected_records: i64 = row.try_get("record_count").map_err(|e| e.to_string())?;
     let format_version: i64 = row.try_get("format_version").map_err(|e| e.to_string())?;
     let codec: String = row.try_get("codec").map_err(|e| e.to_string())?;
@@ -721,40 +725,58 @@ async fn load_archive_bytes_postgres(
         return Err("Cold Archive format or codec version is unsupported".into());
     }
     let path = safe_archive_path(&root, &relative)?;
-    let metadata = fs::symlink_metadata(&path).map_err(|e| format!("Cold Archive file unavailable: {e}"))?;
-    if metadata.file_type().is_symlink() || !metadata.is_file()
-        || metadata.len() > MAX_COMPRESSED_ARCHIVE_BYTES || metadata.len() as i64 != expected_size {
+    let metadata =
+        fs::symlink_metadata(&path).map_err(|e| format!("Cold Archive file unavailable: {e}"))?;
+    if metadata.file_type().is_symlink()
+        || !metadata.is_file()
+        || metadata.len() > MAX_COMPRESSED_ARCHIVE_BYTES
+        || metadata.len() as i64 != expected_size
+    {
         let _ = sqlx::query("UPDATE user_domain.cold_archives SET status='corrupt' WHERE id=$1")
-            .bind(&archive_id).execute(pool).await;
+            .bind(&archive_id)
+            .execute(pool)
+            .await;
         return Err("Cold Archive size does not match its catalog entry".into());
     }
     let compressed = fs::read(&path).map_err(|e| e.to_string())?;
     let fail = |message: &str| message.to_owned();
     if sha256(&compressed) != archive_hash {
         let _ = sqlx::query("UPDATE user_domain.cold_archives SET status='corrupt' WHERE id=$1")
-            .bind(&archive_id).execute(pool).await;
+            .bind(&archive_id)
+            .execute(pool)
+            .await;
         return Err(fail("Cold Archive SHA-256 verification failed"));
     }
     let payload = match decode_archive(&compressed) {
         Ok(payload) => payload,
         Err(error) => {
-            let _ = sqlx::query("UPDATE user_domain.cold_archives SET status='corrupt' WHERE id=$1")
-                .bind(&archive_id).execute(pool).await;
+            let _ =
+                sqlx::query("UPDATE user_domain.cold_archives SET status='corrupt' WHERE id=$1")
+                    .bind(&archive_id)
+                    .execute(pool)
+                    .await;
             return Err(error);
         }
     };
     let records = match parse_records(&payload) {
         Ok(records) => records,
         Err(error) => {
-            let _ = sqlx::query("UPDATE user_domain.cold_archives SET status='corrupt' WHERE id=$1")
-                .bind(&archive_id).execute(pool).await;
+            let _ =
+                sqlx::query("UPDATE user_domain.cold_archives SET status='corrupt' WHERE id=$1")
+                    .bind(&archive_id)
+                    .execute(pool)
+                    .await;
             return Err(error);
         }
     };
-    if payload.len() as i64 != expected_payload_size || sha256(&payload) != payload_hash
-        || records.len() as i64 != expected_records {
+    if payload.len() as i64 != expected_payload_size
+        || sha256(&payload) != payload_hash
+        || records.len() as i64 != expected_records
+    {
         let _ = sqlx::query("UPDATE user_domain.cold_archives SET status='corrupt' WHERE id=$1")
-            .bind(&archive_id).execute(pool).await;
+            .bind(&archive_id)
+            .execute(pool)
+            .await;
         return Err("Cold Archive payload metadata verification failed".into());
     }
     Ok((payload, archive_hash))
@@ -1123,54 +1145,104 @@ pub(crate) async fn recover_orphan_files_postgres(
         if !name.starts_with("archive-") || !name.ends_with(".jsonl.zst") {
             continue;
         }
-        let archive_id = match name.strip_prefix("archive-").and_then(|v| v.strip_suffix(".jsonl.zst")) {
+        let archive_id = match name
+            .strip_prefix("archive-")
+            .and_then(|v| v.strip_suffix(".jsonl.zst"))
+        {
             Some(value) if Uuid::parse_str(value).is_ok() => value.to_owned(),
             _ => continue,
         };
         let exists: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM user_domain.cold_archives WHERE id=$1 OR relative_path=$2)",
         ).bind(&archive_id).bind(&name).fetch_one(pool).await.map_err(|e| e.to_string())?;
-        if exists { continue; }
+        if exists {
+            continue;
+        }
 
         let metadata = fs::symlink_metadata(entry.path()).map_err(|e| e.to_string())?;
-        if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() == 0
-            || metadata.len() > MAX_COMPRESSED_ARCHIVE_BYTES {
-            return Err(format!("Cold Archive orphan {name} is not a bounded regular file"));
+        if metadata.file_type().is_symlink()
+            || !metadata.is_file()
+            || metadata.len() == 0
+            || metadata.len() > MAX_COMPRESSED_ARCHIVE_BYTES
+        {
+            return Err(format!(
+                "Cold Archive orphan {name} is not a bounded regular file"
+            ));
         }
         let compressed = fs::read(entry.path()).map_err(|e| e.to_string())?;
         let payload = decode_archive(&compressed)?;
         let records = parse_records(&payload)?;
-        let mut conversation: Option<(String,String,String,String,i64)> = None;
+        let mut conversation: Option<(String, String, String, String, i64)> = None;
         let mut messages = Vec::new();
         let mut ids = HashSet::new();
         for record in &records {
             match record {
-                ArchiveRecord::Conversation { id,title,created_at,updated_at,is_archived } => {
-                    if conversation.is_some() { return Err(format!("Orphan {name} contains multiple conversations")); }
-                    conversation = Some((id.clone(),title.clone(),created_at.clone(),updated_at.clone(),*is_archived));
+                ArchiveRecord::Conversation {
+                    id,
+                    title,
+                    created_at,
+                    updated_at,
+                    is_archived,
+                } => {
+                    if conversation.is_some() {
+                        return Err(format!("Orphan {name} contains multiple conversations"));
+                    }
+                    conversation = Some((
+                        id.clone(),
+                        title.clone(),
+                        created_at.clone(),
+                        updated_at.clone(),
+                        *is_archived,
+                    ));
                 }
-                ArchiveRecord::Message { id,conversation_id,role,content,.. } => {
-                    if !ids.insert(id.clone()) { return Err(format!("Orphan {name} contains duplicate message IDs")); }
-                    messages.push((id.clone(),conversation_id.clone(),role.clone(),content.clone()));
+                ArchiveRecord::Message {
+                    id,
+                    conversation_id,
+                    role,
+                    content,
+                    ..
+                } => {
+                    if !ids.insert(id.clone()) {
+                        return Err(format!("Orphan {name} contains duplicate message IDs"));
+                    }
+                    messages.push((
+                        id.clone(),
+                        conversation_id.clone(),
+                        role.clone(),
+                        content.clone(),
+                    ));
                 }
                 _ => {}
             }
         }
-        let (conversation_id,title,created_at,updated_at,is_archived) =
+        let (conversation_id, title, created_at, updated_at, is_archived) =
             conversation.ok_or_else(|| format!("Orphan {name} has no conversation record"))?;
-        if messages.iter().any(|(_,owner,_,_)| owner != &conversation_id) {
-            return Err(format!("Orphan {name} contains a message owned by another conversation"));
+        if messages
+            .iter()
+            .any(|(_, owner, _, _)| owner != &conversation_id)
+        {
+            return Err(format!(
+                "Orphan {name} contains a message owned by another conversation"
+            ));
         }
         for record in &records {
             match record {
-                ArchiveRecord::QueryLink { message_id,.. } | ArchiveRecord::RetrievalLink { message_id,.. }
-                    if !ids.contains(message_id) => return Err(format!("Orphan {name} contains a dangling execution link")),
+                ArchiveRecord::QueryLink { message_id, .. }
+                | ArchiveRecord::RetrievalLink { message_id, .. }
+                    if !ids.contains(message_id) =>
+                {
+                    return Err(format!("Orphan {name} contains a dangling execution link"))
+                }
                 _ => {}
             }
         }
         let live: bool = sqlx::query_scalar(
             "SELECT EXISTS(SELECT 1 FROM user_domain.conversations WHERE id=$1)",
-        ).bind(&conversation_id).fetch_one(pool).await.map_err(|e| e.to_string())?;
+        )
+        .bind(&conversation_id)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| e.to_string())?;
         if live {
             // The file may still be referenced by the legacy SQLite catalog while
             // User-domain import is incomplete. Never delete it during cutover.
@@ -1196,11 +1268,21 @@ pub(crate) async fn recover_orphan_files_postgres(
             "INSERT INTO user_domain.cold_archive_conversations \
              (archive_id,conversation_id,title,created_at,updated_at,message_count,is_archived) \
              VALUES($1,$2,$3,$4,$5,$6,$7)",
-        ).bind(&archive_id).bind(&conversation_id).bind(&title).bind(&created_at)
-         .bind(&updated_at).bind(messages.len() as i64).bind(is_archived != 0)
-         .execute(&mut *tx).await.map_err(|e| e.to_string())?;
-        for (message_id,_,role,content) in &messages {
-            if role != "user" && role != "assistant" { continue; }
+        )
+        .bind(&archive_id)
+        .bind(&conversation_id)
+        .bind(&title)
+        .bind(&created_at)
+        .bind(&updated_at)
+        .bind(messages.len() as i64)
+        .bind(is_archived != 0)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+        for (message_id, _, role, content) in &messages {
+            if role != "user" && role != "assistant" {
+                continue;
+            }
             for term in search_terms(content) {
                 sqlx::query(
                     "INSERT INTO user_domain.cold_archive_terms(archive_id,conversation_id,message_id,term) \
@@ -1228,42 +1310,71 @@ async fn archive_one_conversation_postgres(
          FROM user_domain.conversations WHERE id=$1",
     ).bind(&conversation_id).fetch_optional(user_pool).await.map_err(|e| e.to_string())?
         .ok_or_else(|| "Conversation disappeared before archive".to_owned())?;
-    let project_id: Option<String> = conversation.try_get("project_id").map_err(|e| e.to_string())?;
+    let project_id: Option<String> = conversation
+        .try_get("project_id")
+        .map_err(|e| e.to_string())?;
     if project_id.is_some() {
         return Err("Project-owned conversations are not eligible".into());
     }
-    let original_updated_at: String = conversation.try_get("updated_at").map_err(|e| e.to_string())?;
+    let original_updated_at: String = conversation
+        .try_get("updated_at")
+        .map_err(|e| e.to_string())?;
     let messages = sqlx::query(
         "SELECT id,conversation_id,role,content,evidence_envelope_json::text AS evidence_envelope_json,created_at::text AS created_at \
          FROM user_domain.messages WHERE conversation_id=$1 ORDER BY sequence_no,id",
     ).bind(&conversation_id).fetch_all(user_pool).await.map_err(|e| e.to_string())?;
-    let message_ids = messages.iter()
+    let message_ids = messages
+        .iter()
         .map(|row| row.try_get::<String, _>("id").map_err(|e| e.to_string()))
         .collect::<Result<Vec<_>, _>>()?;
     let content_bytes: usize = messages.iter().try_fold(0usize, |total, row| {
-        let content: String = row.try_get("content").map_err(|e: sqlx::Error| e.to_string())?;
-        total.checked_add(content.len()).ok_or_else(|| "Cold Archive payload size overflow".to_owned())
+        let content: String = row
+            .try_get("content")
+            .map_err(|e: sqlx::Error| e.to_string())?;
+        total
+            .checked_add(content.len())
+            .ok_or_else(|| "Cold Archive payload size overflow".to_owned())
     })?;
     if content_bytes as u64 > MAX_UNCOMPRESSED_ARCHIVE_BYTES
-        || messages.iter().any(|row| row.try_get::<String, _>("content").map(|v| v.len() > 8 * 1024 * 1024).unwrap_or(true)) {
-        return Err("Conversation exceeds the Cold Archive payload or per-message size limit".into());
+        || messages.iter().any(|row| {
+            row.try_get::<String, _>("content")
+                .map(|v| v.len() > 8 * 1024 * 1024)
+                .unwrap_or(true)
+        })
+    {
+        return Err(
+            "Conversation exceeds the Cold Archive payload or per-message size limit".into(),
+        );
     }
     let attachment_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::BIGINT FROM user_domain.attachments a \
          JOIN user_domain.messages m ON m.id=a.message_id WHERE m.conversation_id=$1",
-    ).bind(&conversation_id).fetch_one(user_pool).await.map_err(|e| e.to_string())?;
+    )
+    .bind(&conversation_id)
+    .fetch_one(user_pool)
+    .await
+    .map_err(|e| e.to_string())?;
     if attachment_count > 0 {
-        return Err("Conversation contains attachments not supported by this archive format".into());
+        return Err(
+            "Conversation contains attachments not supported by this archive format".into(),
+        );
     }
 
     let active_linked: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::BIGINT FROM evidence.query_executions \
          WHERE message_id=ANY($1) AND status NOT IN ('answered','failed','interrupted')",
-    ).bind(&message_ids).fetch_one(evidence_pool).await.map_err(|e| e.to_string())?;
+    )
+    .bind(&message_ids)
+    .fetch_one(evidence_pool)
+    .await
+    .map_err(|e| e.to_string())?;
     let active_global: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::BIGINT FROM evidence.query_executions \
          WHERE status IN ('planned','retrieved') AND lease_expires_at>now()",
-    ).fetch_one(evidence_pool).await.map_err(|e| e.to_string())?;
+    )
+    .fetch_one(evidence_pool)
+    .await
+    .map_err(|e| e.to_string())?;
     if active_linked > 0 || active_global > 0 {
         return Err("Conversation has active QueryExecution state".into());
     }
@@ -1271,9 +1382,18 @@ async fn archive_one_conversation_postgres(
     let mut records = vec![ArchiveRecord::Conversation {
         id: conversation.try_get("id").map_err(|e| e.to_string())?,
         title: conversation.try_get("title").map_err(|e| e.to_string())?,
-        created_at: conversation.try_get("created_at").map_err(|e| e.to_string())?,
+        created_at: conversation
+            .try_get("created_at")
+            .map_err(|e| e.to_string())?,
         updated_at: original_updated_at.clone(),
-        is_archived: if conversation.try_get::<bool, _>("is_archived").map_err(|e| e.to_string())? { 1 } else { 0 },
+        is_archived: if conversation
+            .try_get::<bool, _>("is_archived")
+            .map_err(|e| e.to_string())?
+        {
+            1
+        } else {
+            0
+        },
     }];
     for row in &messages {
         records.push(ArchiveRecord::Message {
@@ -1281,7 +1401,9 @@ async fn archive_one_conversation_postgres(
             conversation_id: row.try_get("conversation_id").map_err(|e| e.to_string())?,
             role: row.try_get("role").map_err(|e| e.to_string())?,
             content: row.try_get("content").map_err(|e| e.to_string())?,
-            evidence_envelope_json: row.try_get("evidence_envelope_json").map_err(|e| e.to_string())?,
+            evidence_envelope_json: row
+                .try_get("evidence_envelope_json")
+                .map_err(|e| e.to_string())?,
             created_at: row.try_get("created_at").map_err(|e| e.to_string())?,
         });
     }
@@ -1289,7 +1411,11 @@ async fn archive_one_conversation_postgres(
         let query_rows = sqlx::query(
             "SELECT id,message_id FROM evidence.query_executions \
              WHERE message_id=ANY($1) AND status IN ('answered','failed','interrupted')",
-        ).bind(&message_ids).fetch_all(evidence_pool).await.map_err(|e| e.to_string())?;
+        )
+        .bind(&message_ids)
+        .fetch_all(evidence_pool)
+        .await
+        .map_err(|e| e.to_string())?;
         for row in query_rows {
             records.push(ArchiveRecord::QueryLink {
                 query_execution_id: row.try_get("id").map_err(|e| e.to_string())?,
@@ -1298,7 +1424,11 @@ async fn archive_one_conversation_postgres(
         }
         let retrieval_rows = sqlx::query(
             "SELECT id,message_id FROM evidence.retrieval_runs WHERE message_id=ANY($1)",
-        ).bind(&message_ids).fetch_all(evidence_pool).await.map_err(|e| e.to_string())?;
+        )
+        .bind(&message_ids)
+        .fetch_all(evidence_pool)
+        .await
+        .map_err(|e| e.to_string())?;
         for row in retrieval_rows {
             records.push(ArchiveRecord::RetrievalLink {
                 retrieval_run_id: row.try_get("id").map_err(|e| e.to_string())?,
@@ -1311,7 +1441,8 @@ async fn archive_one_conversation_postgres(
     let compressed = zstd::stream::encode_all(Cursor::new(&payload), 9)
         .map_err(|e| format!("Zstd compression failed: {e}"))?;
     if compressed.len() as u64 > MAX_COMPRESSED_ARCHIVE_BYTES
-        || decode_archive(&compressed)? != payload {
+        || decode_archive(&compressed)? != payload
+    {
         return Err("Cold Archive compression verification or size limit failed".into());
     }
     fs::create_dir_all(&root).map_err(|e| e.to_string())?;
@@ -1320,7 +1451,10 @@ async fn archive_one_conversation_postgres(
     let final_path = safe_archive_path(&root, &relative)?;
     let staging = root.join(format!(".staging-{archive_id}"));
     {
-        let mut file = OpenOptions::new().write(true).create_new(true).open(&staging)
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&staging)
             .map_err(|e| e.to_string())?;
         file.write_all(&compressed).map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;
@@ -1330,22 +1464,33 @@ async fn archive_one_conversation_postgres(
 
     let archive_hash = sha256(&compressed);
     let payload_hash = sha256(&payload);
-    let title: String = records.iter().find_map(|record| match record {
-        ArchiveRecord::Conversation { title, .. } => Some(title.clone()),
-        _ => None,
-    }).ok_or_else(|| "Archive conversation record is missing".to_owned())?;
-    let created_at: String = records.iter().find_map(|record| match record {
-        ArchiveRecord::Conversation { created_at, .. } => Some(created_at.clone()),
-        _ => None,
-    }).ok_or_else(|| "Archive conversation timestamp is missing".to_owned())?;
-    let is_archived = records.iter().any(|record| matches!(record,
-        ArchiveRecord::Conversation { is_archived: 1, .. }));
+    let title: String = records
+        .iter()
+        .find_map(|record| match record {
+            ArchiveRecord::Conversation { title, .. } => Some(title.clone()),
+            _ => None,
+        })
+        .ok_or_else(|| "Archive conversation record is missing".to_owned())?;
+    let created_at: String = records
+        .iter()
+        .find_map(|record| match record {
+            ArchiveRecord::Conversation { created_at, .. } => Some(created_at.clone()),
+            _ => None,
+        })
+        .ok_or_else(|| "Archive conversation timestamp is missing".to_owned())?;
+    let is_archived = records
+        .iter()
+        .any(|record| matches!(record, ArchiveRecord::Conversation { is_archived: 1, .. }));
 
     let mut tx = user_pool.begin().await.map_err(|e| e.to_string())?;
     let locked = sqlx::query(
         "SELECT updated_at::text AS updated_at FROM user_domain.conversations \
          WHERE id=$1 AND project_id IS NULL FOR UPDATE",
-    ).bind(&conversation_id).fetch_optional(&mut *tx).await.map_err(|e| e.to_string())?;
+    )
+    .bind(&conversation_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
     let Some(locked) = locked else {
         let _ = fs::remove_file(&final_path);
         return Err("Conversation ownership changed before archive commit".into());
@@ -1353,7 +1498,11 @@ async fn archive_one_conversation_postgres(
     let current_updated_at: String = locked.try_get("updated_at").map_err(|e| e.to_string())?;
     let current_message_ids: Vec<String> = sqlx::query_scalar(
         "SELECT id FROM user_domain.messages WHERE conversation_id=$1 ORDER BY sequence_no,id",
-    ).bind(&conversation_id).fetch_all(&mut *tx).await.map_err(|e| e.to_string())?;
+    )
+    .bind(&conversation_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
     let mut expected_message_ids = message_ids.clone();
     expected_message_ids.sort();
     let mut actual_message_ids = current_message_ids.clone();
@@ -1361,17 +1510,32 @@ async fn archive_one_conversation_postgres(
     let current_attachments: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::BIGINT FROM user_domain.attachments a \
          JOIN user_domain.messages m ON m.id=a.message_id WHERE m.conversation_id=$1",
-    ).bind(&conversation_id).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+    )
+    .bind(&conversation_id)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
     let active_linked_at_commit: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::BIGINT FROM evidence.query_executions \
          WHERE message_id=ANY($1) AND status NOT IN ('answered','failed','interrupted')",
-    ).bind(&message_ids).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+    )
+    .bind(&message_ids)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
     let active_global_at_commit: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::BIGINT FROM evidence.query_executions \
          WHERE status IN ('planned','retrieved') AND lease_expires_at>now()",
-    ).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
-    if current_updated_at != original_updated_at || actual_message_ids != expected_message_ids
-        || current_attachments != 0 || active_linked_at_commit > 0 || active_global_at_commit > 0 {
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    if current_updated_at != original_updated_at
+        || actual_message_ids != expected_message_ids
+        || current_attachments != 0
+        || active_linked_at_commit > 0
+        || active_global_at_commit > 0
+    {
         tx.rollback().await.map_err(|e| e.to_string())?;
         let _ = fs::remove_file(&final_path);
         return Err("Conversation or execution state changed while its archive was being prepared; retry later".into());
@@ -1388,12 +1552,22 @@ async fn archive_one_conversation_postgres(
         "INSERT INTO user_domain.cold_archive_conversations \
          (archive_id,conversation_id,title,created_at,updated_at,message_count,is_archived) \
          VALUES ($1,$2,$3,$4,$5,$6,$7)",
-    ).bind(&archive_id).bind(&conversation_id).bind(&title).bind(&created_at)
-     .bind(&original_updated_at).bind(messages.len() as i64).bind(is_archived)
-     .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    )
+    .bind(&archive_id)
+    .bind(&conversation_id)
+    .bind(&title)
+    .bind(&created_at)
+    .bind(&original_updated_at)
+    .bind(messages.len() as i64)
+    .bind(is_archived)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
     for row in &messages {
         let role: String = row.try_get("role").map_err(|e| e.to_string())?;
-        if role != "user" && role != "assistant" { continue; }
+        if role != "user" && role != "assistant" {
+            continue;
+        }
         let message_id: String = row.try_get("id").map_err(|e| e.to_string())?;
         let content: String = row.try_get("content").map_err(|e| e.to_string())?;
         for term in search_terms(&content) {
@@ -1407,8 +1581,12 @@ async fn archive_one_conversation_postgres(
     let deleted = sqlx::query(
         "DELETE FROM user_domain.conversations WHERE id=$1 AND project_id IS NULL \
          AND updated_at::text=$2",
-    ).bind(&conversation_id).bind(&original_updated_at)
-     .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+    )
+    .bind(&conversation_id)
+    .bind(&original_updated_at)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
     if deleted.rows_affected() != 1 {
         tx.rollback().await.map_err(|e| e.to_string())?;
         let _ = fs::remove_file(&final_path);
@@ -1432,7 +1610,11 @@ async fn compact_eligible_postgres(
     let old_count: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::BIGINT FROM user_domain.conversations \
          WHERE project_id IS NULL AND updated_at <= now()-($1::BIGINT * interval '1 day')",
-    ).bind(days).fetch_one(user_pool).await.map_err(|e| e.to_string())?;
+    )
+    .bind(days)
+    .fetch_one(user_pool)
+    .await
+    .map_err(|e| e.to_string())?;
     let ids: Vec<String> = sqlx::query_scalar(
         "SELECT c.id FROM user_domain.conversations c \
          WHERE c.project_id IS NULL AND c.updated_at <= now()-($1::BIGINT * interval '1 day') \
@@ -1443,7 +1625,10 @@ async fn compact_eligible_postgres(
     let active_global: i64 = sqlx::query_scalar(
         "SELECT COUNT(*)::BIGINT FROM evidence.query_executions \
          WHERE status IN ('planned','retrieved') AND lease_expires_at>now()",
-    ).fetch_one(evidence_pool).await.map_err(|e| e.to_string())?;
+    )
+    .fetch_one(evidence_pool)
+    .await
+    .map_err(|e| e.to_string())?;
     let mut stats = CompactStats {
         cutoff_days: days,
         conversations_archived: 0,
@@ -1457,8 +1642,8 @@ async fn compact_eligible_postgres(
             stats.skipped_active_or_unsupported += 1;
             continue;
         }
-        match archive_one_conversation_postgres(user_pool,evidence_pool,root.clone(),id).await {
-            Ok((archive_id,count)) => {
+        match archive_one_conversation_postgres(user_pool, evidence_pool, root.clone(), id).await {
+            Ok((archive_id, count)) => {
                 stats.conversations_archived += 1;
                 stats.messages_archived += count;
                 stats.archives_created.push(archive_id);
@@ -2035,7 +2220,6 @@ async fn restore_conversation(
     Ok(messages.len())
 }
 
-
 pub(crate) async fn search_archives_postgres(
     pool: &sqlx::PgPool,
     root: PathBuf,
@@ -2058,32 +2242,45 @@ pub(crate) async fn search_archives_postgres(
            GROUP BY t.archive_id,t.conversation_id,t.message_id,c.title,a.archive_sha256
            ORDER BY matched_terms DESC,a.created_at DESC
            LIMIT $2"#,
-    ).bind(&terms).bind(limit.clamp(1, MAX_SEARCH_HITS) as i64)
-    .fetch_all(pool).await.map_err(|e| e.to_string())?;
+    )
+    .bind(&terms)
+    .bind(limit.clamp(1, MAX_SEARCH_HITS) as i64)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| e.to_string())?;
     let mut hits = Vec::new();
     let mut loaded = HashMap::<String, Vec<ArchiveRecord>>::new();
     for row in rows {
         let archive_id: String = row.try_get("archive_id").map_err(|e| e.to_string())?;
         if !loaded.contains_key(&archive_id) {
-            let (payload, _) = load_archive_bytes_postgres(pool, root.clone(), archive_id.clone()).await?;
+            let (payload, _) =
+                load_archive_bytes_postgres(pool, root.clone(), archive_id.clone()).await?;
             loaded.insert(archive_id.clone(), parse_records(&payload)?);
         }
         let message_id: String = row.try_get("message_id").map_err(|e| e.to_string())?;
-        let message = loaded.get(&archive_id).and_then(|records| records.iter().find_map(|record| {
-            match record {
-                ArchiveRecord::Message { id, role, content, created_at, .. } if id == &message_id => {
-                    Some((role.clone(), content.clone(), created_at.clone()))
-                }
+        let message = loaded.get(&archive_id).and_then(|records| {
+            records.iter().find_map(|record| match record {
+                ArchiveRecord::Message {
+                    id,
+                    role,
+                    content,
+                    created_at,
+                    ..
+                } if id == &message_id => Some((role.clone(), content.clone(), created_at.clone())),
                 _ => None,
-            }
-        }));
-        let Some((role, content, created_at)) = message else { continue; };
+            })
+        });
+        let Some((role, content, created_at)) = message else {
+            continue;
+        };
         let matched_terms: i64 = row.try_get("matched_terms").map_err(|e| e.to_string())?;
         let (excerpt, truncated) = bounded_excerpt(&content, &terms, 4000);
         hits.push(ArchiveSearchHit {
             archive_id,
             conversation_id: row.try_get("conversation_id").map_err(|e| e.to_string())?,
-            conversation_title: row.try_get("conversation_title").map_err(|e| e.to_string())?,
+            conversation_title: row
+                .try_get("conversation_title")
+                .map_err(|e| e.to_string())?,
             message_id,
             role,
             content: excerpt,
@@ -2106,20 +2303,33 @@ async fn list_archives_postgres(pool: &sqlx::PgPool) -> Result<Vec<ArchiveSummar
            FROM user_domain.cold_archives a
            LEFT JOIN user_domain.cold_archive_conversations c ON c.archive_id=a.id
            GROUP BY a.id ORDER BY a.created_at DESC"#,
-    ).fetch_all(pool).await.map_err(|error| error.to_string())?;
-    rows.into_iter().map(|row| Ok(ArchiveSummary {
-        id: row.try_get("id").map_err(|e| e.to_string())?,
-        codec: row.try_get("codec").map_err(|e| e.to_string())?,
-        format_version: row.try_get("format_version").map_err(|e| e.to_string())?,
-        archive_sha256: row.try_get("archive_sha256").map_err(|e| e.to_string())?,
-        payload_sha256: row.try_get("payload_sha256").map_err(|e| e.to_string())?,
-        compressed_size_bytes: row.try_get("compressed_size_bytes").map_err(|e| e.to_string())?,
-        uncompressed_size_bytes: row.try_get("uncompressed_size_bytes").map_err(|e| e.to_string())?,
-        record_count: row.try_get("record_count").map_err(|e| e.to_string())?,
-        created_at: row.try_get("created_at").map_err(|e| e.to_string())?,
-        status: row.try_get("status").map_err(|e| e.to_string())?,
-        conversation_count: row.try_get("conversation_count").map_err(|e| e.to_string())?,
-    })).collect()
+    )
+    .fetch_all(pool)
+    .await
+    .map_err(|error| error.to_string())?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(ArchiveSummary {
+                id: row.try_get("id").map_err(|e| e.to_string())?,
+                codec: row.try_get("codec").map_err(|e| e.to_string())?,
+                format_version: row.try_get("format_version").map_err(|e| e.to_string())?,
+                archive_sha256: row.try_get("archive_sha256").map_err(|e| e.to_string())?,
+                payload_sha256: row.try_get("payload_sha256").map_err(|e| e.to_string())?,
+                compressed_size_bytes: row
+                    .try_get("compressed_size_bytes")
+                    .map_err(|e| e.to_string())?,
+                uncompressed_size_bytes: row
+                    .try_get("uncompressed_size_bytes")
+                    .map_err(|e| e.to_string())?,
+                record_count: row.try_get("record_count").map_err(|e| e.to_string())?,
+                created_at: row.try_get("created_at").map_err(|e| e.to_string())?,
+                status: row.try_get("status").map_err(|e| e.to_string())?,
+                conversation_count: row
+                    .try_get("conversation_count")
+                    .map_err(|e| e.to_string())?,
+            })
+        })
+        .collect()
 }
 
 async fn restore_conversation_postgres(
@@ -2136,43 +2346,74 @@ async fn restore_conversation_postgres(
     let mut retrieval_links = Vec::new();
     for record in parse_records(&payload)? {
         match &record {
-            ArchiveRecord::Conversation { id,title,created_at,updated_at,is_archived }
-                if id == &conversation_id => {
-                    conversation = Some((title.clone(),created_at.clone(),updated_at.clone(),*is_archived != 0));
-                }
-            ArchiveRecord::Message { conversation_id: owner,.. } if owner == &conversation_id => {
+            ArchiveRecord::Conversation {
+                id,
+                title,
+                created_at,
+                updated_at,
+                is_archived,
+            } if id == &conversation_id => {
+                conversation = Some((
+                    title.clone(),
+                    created_at.clone(),
+                    updated_at.clone(),
+                    *is_archived != 0,
+                ));
+            }
+            ArchiveRecord::Message {
+                conversation_id: owner,
+                ..
+            } if owner == &conversation_id => {
                 messages.push(record.clone());
             }
-            ArchiveRecord::QueryLink { message_id,.. } if messages.iter().any(|r| matches!(r, ArchiveRecord::Message{id,..} if id == message_id)) => {
+            ArchiveRecord::QueryLink { message_id, .. }
+                if messages
+                    .iter()
+                    .any(|r| matches!(r, ArchiveRecord::Message{id,..} if id == message_id)) =>
+            {
                 query_links.push(record);
             }
-            ArchiveRecord::RetrievalLink { message_id,.. } if messages.iter().any(|r| matches!(r, ArchiveRecord::Message{id,..} if id == message_id)) => {
+            ArchiveRecord::RetrievalLink { message_id, .. }
+                if messages
+                    .iter()
+                    .any(|r| matches!(r, ArchiveRecord::Message{id,..} if id == message_id)) =>
+            {
                 retrieval_links.push(record);
             }
             _ => {}
         }
     }
-    let (title,created_at,updated_at,is_archived) =
+    let (title, created_at, updated_at, is_archived) =
         conversation.ok_or_else(|| "Conversation is not part of this Cold Archive".to_owned())?;
-    let message_ids = messages.iter().filter_map(|record| match record {
-        ArchiveRecord::Message { id,.. } => Some(id.clone()),
-        _ => None,
-    }).collect::<HashSet<_>>();
+    let message_ids = messages
+        .iter()
+        .filter_map(|record| match record {
+            ArchiveRecord::Message { id, .. } => Some(id.clone()),
+            _ => None,
+        })
+        .collect::<HashSet<_>>();
 
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     let catalog = sqlx::query(
         "SELECT restored_at::text AS restored_at FROM user_domain.cold_archive_conversations \
          WHERE archive_id=$1 AND conversation_id=$2 FOR UPDATE",
-    ).bind(&archive_id).bind(&conversation_id).fetch_optional(&mut *tx)
-        .await.map_err(|e| e.to_string())?
-        .ok_or_else(|| "Cold Archive conversation is not cataloged".to_owned())?;
+    )
+    .bind(&archive_id)
+    .bind(&conversation_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?
+    .ok_or_else(|| "Cold Archive conversation is not cataloged".to_owned())?;
     let restored_at: Option<String> = catalog.try_get("restored_at").map_err(|e| e.to_string())?;
     if restored_at.is_some() {
         return Err("Cold Archive conversation is already restored".into());
     }
-    let existing: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM user_domain.conversations WHERE id=$1)",
-    ).bind(&conversation_id).fetch_one(&mut *tx).await.map_err(|e| e.to_string())?;
+    let existing: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM user_domain.conversations WHERE id=$1)")
+            .bind(&conversation_id)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
     if existing {
         return Err("Conversation already exists; refusing to overwrite live data".into());
     }
@@ -2184,10 +2425,20 @@ async fn restore_conversation_postgres(
 
     for (index, record) in messages.iter().enumerate() {
         if let ArchiveRecord::Message {
-            id,conversation_id: owner,role,content,evidence_envelope_json,created_at,
-        } = record {
-            let envelope = evidence_envelope_json.as_ref()
-                .map(|raw| serde_json::from_str::<Value>(raw).map_err(|e| format!("Invalid evidence envelope for message {id}: {e}")))
+            id,
+            conversation_id: owner,
+            role,
+            content,
+            evidence_envelope_json,
+            created_at,
+        } = record
+        {
+            let envelope = evidence_envelope_json
+                .as_ref()
+                .map(|raw| {
+                    serde_json::from_str::<Value>(raw)
+                        .map_err(|e| format!("Invalid evidence envelope for message {id}: {e}"))
+                })
                 .transpose()?;
             sqlx::query(
                 "INSERT INTO user_domain.messages(id,conversation_id,role,content,evidence_envelope_json,created_at,sequence_no) \
@@ -2197,36 +2448,64 @@ async fn restore_conversation_postgres(
         }
     }
     for record in &query_links {
-        if let ArchiveRecord::QueryLink { query_execution_id,message_id } = record {
-            if !message_ids.contains(message_id) { continue; }
+        if let ArchiveRecord::QueryLink {
+            query_execution_id,
+            message_id,
+        } = record
+        {
+            if !message_ids.contains(message_id) {
+                continue;
+            }
             let linked = sqlx::query(
                 "UPDATE evidence.query_executions SET message_id=$1 \
                  WHERE id=$2 AND (message_id IS NULL OR message_id=$1)",
-            ).bind(message_id).bind(query_execution_id).execute(&mut *tx)
-             .await.map_err(|e| e.to_string())?;
+            )
+            .bind(message_id)
+            .bind(query_execution_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
             if linked.rows_affected() != 1 {
-                return Err(format!("QueryExecution {query_execution_id} could not be safely relinked"));
+                return Err(format!(
+                    "QueryExecution {query_execution_id} could not be safely relinked"
+                ));
             }
         }
     }
     for record in &retrieval_links {
-        if let ArchiveRecord::RetrievalLink { retrieval_run_id,message_id } = record {
-            if !message_ids.contains(message_id) { continue; }
+        if let ArchiveRecord::RetrievalLink {
+            retrieval_run_id,
+            message_id,
+        } = record
+        {
+            if !message_ids.contains(message_id) {
+                continue;
+            }
             let linked = sqlx::query(
                 "UPDATE evidence.retrieval_runs SET message_id=$1 \
                  WHERE id=$2 AND (message_id IS NULL OR message_id=$1)",
-            ).bind(message_id).bind(retrieval_run_id).execute(&mut *tx)
-             .await.map_err(|e| e.to_string())?;
+            )
+            .bind(message_id)
+            .bind(retrieval_run_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| e.to_string())?;
             if linked.rows_affected() != 1 {
-                return Err(format!("RetrievalRun {retrieval_run_id} could not be safely relinked"));
+                return Err(format!(
+                    "RetrievalRun {retrieval_run_id} could not be safely relinked"
+                ));
             }
         }
     }
     let marked = sqlx::query(
         "UPDATE user_domain.cold_archive_conversations SET restored_at=now() \
          WHERE archive_id=$1 AND conversation_id=$2 AND restored_at IS NULL",
-    ).bind(&archive_id).bind(&conversation_id).execute(&mut *tx)
-     .await.map_err(|e| e.to_string())?;
+    )
+    .bind(&archive_id)
+    .bind(&conversation_id)
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
     if marked.rows_affected() != 1 {
         return Err("Cold Archive restore state changed during the transaction".into());
     }
@@ -2246,7 +2525,12 @@ pub async fn list(
         .postgres
         .as_ref()
         .map(|pools| &pools.user)
-        .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable"))?;
+        .ok_or_else(|| {
+            api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL User repository is unavailable",
+            )
+        })?;
     list_archives_postgres(pool)
         .await
         .map(Json)
@@ -2274,7 +2558,12 @@ pub async fn list_conversations(
         .postgres
         .as_ref()
         .map(|pools| &pools.user)
-        .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable"))?;
+        .ok_or_else(|| {
+            api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL User repository is unavailable",
+            )
+        })?;
     let rows = sqlx::query(
         "SELECT conversation_id,title,created_at,updated_at,message_count,is_archived,
                 restored_at::text AS restored_at
@@ -2289,20 +2578,27 @@ pub async fn list_conversations(
         .into_iter()
         .map(|row| {
             Ok(ArchiveConversationSummary {
-                conversation_id: row.try_get("conversation_id")
-                    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?,
-                title: row.try_get("title")
-                    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?,
-                created_at: row.try_get("created_at")
-                    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?,
-                updated_at: row.try_get("updated_at")
-                    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?,
-                message_count: row.try_get("message_count")
-                    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?,
-                is_archived: row.try_get::<bool, _>("is_archived")
-                    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?,
-                restored_at: row.try_get("restored_at")
-                    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string()))?,
+                conversation_id: row.try_get("conversation_id").map_err(|error| {
+                    api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+                })?,
+                title: row.try_get("title").map_err(|error| {
+                    api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+                })?,
+                created_at: row.try_get("created_at").map_err(|error| {
+                    api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+                })?,
+                updated_at: row.try_get("updated_at").map_err(|error| {
+                    api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+                })?,
+                message_count: row.try_get("message_count").map_err(|error| {
+                    api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+                })?,
+                is_archived: row.try_get::<bool, _>("is_archived").map_err(|error| {
+                    api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+                })?,
+                restored_at: row.try_get("restored_at").map_err(|error| {
+                    api_error(StatusCode::INTERNAL_SERVER_ERROR, error.to_string())
+                })?,
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -2319,15 +2615,18 @@ pub async fn verify(
         .postgres
         .as_ref()
         .map(|pools| &pools.user)
-        .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable"))?;
-    let (payload, archive_hash) = load_archive_bytes_postgres(
-        pool,
-        state.archive_root.clone(),
-        archive_id.clone(),
-    )
-    .await
-    .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
-    let records = parse_records(&payload).map_err(|error| api_error(StatusCode::CONFLICT, error))?;
+        .ok_or_else(|| {
+            api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL User repository is unavailable",
+            )
+        })?;
+    let (payload, archive_hash) =
+        load_archive_bytes_postgres(pool, state.archive_root.clone(), archive_id.clone())
+            .await
+            .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
+    let records =
+        parse_records(&payload).map_err(|error| api_error(StatusCode::CONFLICT, error))?;
     Ok(Json(json!({
         "archive_id": archive_id,
         "verified": true,
@@ -2354,7 +2653,12 @@ pub async fn search(
         .postgres
         .as_ref()
         .map(|pools| &pools.user)
-        .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable"))?;
+        .ok_or_else(|| {
+            api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL User repository is unavailable",
+            )
+        })?;
     search_archives_postgres(pool, state.archive_root.clone(), query.q, 8)
         .await
         .map(Json)
@@ -2367,10 +2671,12 @@ pub async fn compact(
     Json(request): Json<CompactRequest>,
 ) -> Result<Json<CompactStats>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let pools = state
-        .postgres
-        .as_ref()
-        .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL pools are unavailable"))?;
+    let pools = state.postgres.as_ref().ok_or_else(|| {
+        api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL pools are unavailable",
+        )
+    })?;
     compact_eligible_postgres(
         &pools.user,
         &pools.evidence,
@@ -2393,7 +2699,12 @@ pub async fn restore(
         .postgres
         .as_ref()
         .map(|pools| &pools.user)
-        .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL User repository is unavailable"))?;
+        .ok_or_else(|| {
+            api_error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL User repository is unavailable",
+            )
+        })?;
     restore_conversation_postgres(
         pool,
         state.archive_root.clone(),
@@ -2401,19 +2712,24 @@ pub async fn restore(
         conversation_id.clone(),
     )
     .await
-    .map(|count| Json(json!({
-        "restored": true,
-        "archive_id": archive_id,
-        "conversation_id": conversation_id,
-        "message_count": count
-    })))
+    .map(|count| {
+        Json(json!({
+            "restored": true,
+            "archive_id": archive_id,
+            "conversation_id": conversation_id,
+            "message_count": count
+        }))
+    })
     .map_err(|error| {
         let status = if error.contains("already exists")
             || error.contains("already restored")
             || error.contains("could not be safely relinked")
         {
             StatusCode::CONFLICT
-        } else if error.contains("not found") || error.contains("not part") || error.contains("not cataloged") {
+        } else if error.contains("not found")
+            || error.contains("not part")
+            || error.contains("not cataloged")
+        {
             StatusCode::NOT_FOUND
         } else {
             StatusCode::INTERNAL_SERVER_ERROR
@@ -2428,8 +2744,12 @@ pub fn spawn_auto_worker_postgres(
     root: PathBuf,
     disk_io: crate::disk_io_pressure::DiskIoPressure,
 ) {
-    let enabled = std::env::var("CRAI_COLD_ARCHIVE_AUTO_COMPACT")
-        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    let enabled = std::env::var("CRAI_COLD_ARCHIVE_AUTO_COMPACT").is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes" | "on"
+        )
+    });
     if !enabled {
         return;
     }
@@ -2438,7 +2758,9 @@ pub fn spawn_auto_worker_postgres(
             tokio::time::sleep(std::time::Duration::from_secs(24 * 60 * 60)).await;
             loop {
                 let backoff = disk_io.background_backoff().await;
-                if backoff.is_zero() { break; }
+                if backoff.is_zero() {
+                    break;
+                }
                 eprintln!("PostgreSQL Cold Archive maintenance deferred for {backoff:?} due to disk I/O pressure.");
                 tokio::time::sleep(backoff).await;
             }
