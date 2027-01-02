@@ -2445,7 +2445,7 @@ pub async fn pg_synchronize_knowledge_navigation_catalog(
         }
         let chunk_count=document.get("chunk_count").and_then(serde_json::Value::as_i64).unwrap_or(0);
         if chunk_count<0 { return Err(format!("Negative Knowledge chunk count for {document_id}")); }
-        let category=source_path.rsplit('/').nth(1).unwrap_or("root");
+        let category=crate::navigation::navigation_document_category(source_path);
         let metadata=serde_json::json!({
             "document_id":document_id,"source_path":source_path,"category":category,
             "generation_id":generation_id,"chunk_count":chunk_count,
