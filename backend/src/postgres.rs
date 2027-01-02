@@ -189,6 +189,7 @@ async fn verify_postgres_foundation(
         ("agent", "workspace_files"),
         ("agent", "workspace_semantic_files"),
         ("agent", "project_tasks"),
+        ("agent", "project_dag_schedulers"),
         ("agent", "agent_run_patch_batches"),
         ("agent", "project_patch_proposals"),
         ("agent", "project_patch_batches"),
