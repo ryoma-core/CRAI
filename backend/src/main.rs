@@ -3553,6 +3553,85 @@ struct KnowledgeSourceAcquireRequest {
 }
 
 
+
+async fn diff_knowledge_source_versions(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Path(source_id): axum::extract::Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let pool = &state.postgres.as_ref().ok_or_else(|| (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error":"PostgreSQL Knowledge repository is unavailable"})),
+    ))?.knowledge;
+    let rows = sqlx::query_as::<_, (String, String, Option<String>, i64)>(
+        "SELECT v.id,v.content_sha256,a.content,v.acquired_at_unix
+         FROM knowledge.source_versions v
+         LEFT JOIN knowledge.artifacts a
+           ON a.source_version_id=v.id AND a.artifact_type='extracted_text'
+         WHERE v.source_id=$1
+         ORDER BY v.acquired_at_unix DESC,v.id DESC LIMIT 2"
+    ).bind(&source_id).fetch_all(pool).await.map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"Knowledge source versions could not be compared","details":error.to_string()})),
+    ))?;
+    if rows.len() < 2 {
+        return Err((StatusCode::CONFLICT, Json(json!({
+            "error":"At least two acquired versions are required for a source diff",
+            "source_id":source_id
+        }))));
+    }
+    let latest = rows[0].2.as_deref().ok_or_else(|| (
+        StatusCode::CONFLICT,
+        Json(json!({"error":"Latest source version has no extracted-text artifact","version_id":rows[0].0})),
+    ))?;
+    let previous = rows[1].2.as_deref().ok_or_else(|| (
+        StatusCode::CONFLICT,
+        Json(json!({"error":"Previous source version has no extracted-text artifact","version_id":rows[1].0})),
+    ))?;
+    let latest_value: Value = serde_json::from_str(latest).map_err(|error| (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(json!({"error":"Latest extracted artifact is not valid JSON","details":error.to_string()})),
+    ))?;
+    let previous_value: Value = serde_json::from_str(previous).map_err(|error| (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(json!({"error":"Previous extracted artifact is not valid JSON","details":error.to_string()})),
+    ))?;
+    let diff = knowledge_diff::compare_artifacts(&previous_value,&latest_value);
+    Ok(Json(json!({
+        "source_id":source_id,
+        "previous_version":{"version_id":rows[1].0,"content_sha256":rows[1].1,"acquired_at_unix":rows[1].3},
+        "latest_version":{"version_id":rows[0].0,"content_sha256":rows[0].1,"acquired_at_unix":rows[0].3},
+        "diff":diff,
+        "storage":"postgresql"
+    })))
+}
+
+async fn list_knowledge_acquisition_artifacts(
+    State(state): State<Arc<AppState>>,
+    axum::extract::Query(query): axum::extract::Query<KnowledgeListQuery>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let pool = &state.postgres.as_ref().ok_or_else(|| (
+        StatusCode::SERVICE_UNAVAILABLE,
+        Json(json!({"error":"PostgreSQL Knowledge repository is unavailable"})),
+    ))?.knowledge;
+    let rows = sqlx::query_as::<_, (String,String,String,String,String,String,i64,String,Option<String>)>(
+        "SELECT a.id,a.source_version_id,v.source_id,a.artifact_type,a.format,a.content_sha256,
+                a.created_at_unix,s.canonical_url,s.title
+         FROM knowledge.artifacts a
+         JOIN knowledge.source_versions v ON v.id=a.source_version_id
+         JOIN knowledge.sources s ON s.id=v.source_id
+         ORDER BY a.created_at_unix DESC,a.id DESC LIMIT $1"
+    ).bind(query.limit.unwrap_or(100).clamp(1,500)).fetch_all(pool).await.map_err(|error| (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        Json(json!({"error":"Knowledge acquisition artifacts could not be listed","details":error.to_string()})),
+    ))?;
+    let artifacts: Vec<Value> = rows.into_iter().map(|(id,version_id,source_id,artifact_type,format,sha256,created_at,url,title)| json!({
+        "artifact_id":id,"source_version_id":version_id,"source_id":source_id,
+        "artifact_type":artifact_type,"format":format,"content_sha256":sha256,
+        "created_at_unix":created_at,"canonical_url":url,"source_title":title
+    })).collect();
+    Ok(Json(json!({"artifacts":artifacts,"storage":"postgresql"})))
+}
+
 #[derive(Deserialize)]
 struct KnowledgeListQuery {
     limit: Option<i64>,
