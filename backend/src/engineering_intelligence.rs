@@ -418,7 +418,6 @@ pub async fn finish_agent_execution_span_postgres(
 }
 
 pub async fn start_agent_execution_span_queued(
-    _writer: crate::sqlite_writer::SqliteWriteQueue,
     postgres: Option<&sqlx::PgPool>,
     request: AgentExecutionSpanStart,
 ) -> Result<String, String> {
@@ -467,7 +466,6 @@ pub async fn start_agent_execution_span_queued(
 }
 
 pub async fn finish_agent_execution_span_queued(
-    _writer: crate::sqlite_writer::SqliteWriteQueue,
     postgres: Option<&sqlx::PgPool>,
     span_id: String,
     dispatch_id: String,
