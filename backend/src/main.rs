@@ -12484,7 +12484,6 @@ async fn chat(
                         }
                     }
                 }
-            }
         } else if selected_chunk_count < 2 {
             knowledge_gap_report = Some(json!({
                 "detected": true, "local_retrieval_count": selected_chunk_count,
