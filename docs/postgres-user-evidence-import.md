@@ -114,7 +114,9 @@ A matching mapped checksum is necessary but not sufficient for domain cutover. D
 
 The Runtime-owned `runtime.domain_outbox` is the durable cross-domain event handoff. Events must be enqueued in the same PostgreSQL transaction as their owning aggregate mutation. Consumers use lease generations, idempotency keys, delivery receipts, bounded retries, and operator-reviewed dead-letter requeue.
 
-A multi-consumer acknowledgement must retain the current lease until the required consumer count has been reached. The acknowledgement path now clears the lease only when the event becomes fully processed. Previously, clearing it after the first consumer forced another claim for every remaining consumer and incorrectly consumed retry attempts. The corrected behavior allows all required consumers to acknowledge under one live lease generation; stale generations remain fenced out.
+A multi-consumer acknowledgement must retain the current lease until the required consumer count has been reached. The acknowledgement path clears the lease only when the event becomes fully processed. Each event with `required_consumer_count > 0` must also have an explicit, immutable consumer identity contract in `runtime.domain_outbox_required_consumers`. The producer registers the exact consumer set before the event is first claimed using `pg_register_domain_outbox_consumers`. Registration is rejected if the count differs, identities are duplicated, or claiming has already begun. ACK is accepted only from a registered consumer, and completion counts only receipts belonging to that required set. Events with a missing or incomplete contract remain unprocessed and are surfaced by the health audit. Legacy events with `required_consumer_count = 0` retain their previous acknowledgement behavior.
+
+The schema change is PostgreSQL migration **74** (`0074_domain_outbox_consumer_contracts.sql`). Startup's foundation check now requires migration version 74 and the new consumer-contract table.
 
 A read-only operator audit is available:
 
