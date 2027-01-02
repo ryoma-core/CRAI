@@ -4271,32 +4271,16 @@ fn validate_action(action: &AgentAction) -> Result<(), String> {
 }
 
 async fn project_root(state: Arc<AppState>, project_id: String) -> Result<PathBuf, String> {
-    let postgres_agent = std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|value| {
-        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-    });
-    let root: Option<String> = if postgres_agent {
-        let pool = &state.postgres.as_ref()
-            .ok_or_else(|| "PostgreSQL Agent storage is required but unavailable".to_owned())?
-            .agent;
-        sqlx::query_scalar("SELECT root_path FROM agent.projects WHERE id=$1")
-            .bind(&project_id)
-            .fetch_optional(pool)
-            .await
-            .map_err(|error| format!("PostgreSQL project root lookup failed: {error}"))?
-            .flatten()
-    } else {
-        let row = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
-            .bind(&project_id)
-            .fetch_optional(&state.agent_db)
-            .await
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| "Project not found".to_string())?;
-        row.get("root_path")
-    };
-    let root = root.ok_or_else(|| "Project directory is not connected".to_string())?;
-    tokio::fs::canonicalize(root)
-        .await
-        .map_err(|error| format!("Project root is unavailable: {error}"))
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||"PostgreSQL Agent storage is required but unavailable".to_owned())?.agent;
+    let root:Option<String>=sqlx::query_scalar(
+        "SELECT root_path FROM agent.projects WHERE id=$1"
+    ).bind(&project_id).fetch_optional(pool).await
+      .map_err(|error|format!("PostgreSQL project root lookup failed: {error}"))?
+      .flatten();
+    let root=root.ok_or_else(||"Project directory is not connected".to_owned())?;
+    tokio::fs::canonicalize(root).await
+        .map_err(|error|format!("Project root is unavailable: {error}"))
 }
 
 async fn inspect_project_file(
@@ -5187,29 +5171,13 @@ async fn persist_action_experiences_queued(
     if records.is_empty() {
         return Ok(());
     }
-    let postgres_agent_writes=std::env::var("CRAI_POSTGRES_AGENT_WRITES")
-        .is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    if postgres_agent_writes {
-        let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for action-experience persistence".to_owned())?.agent;
-        for (index,record) in records.iter().enumerate() {
-            crate::postgres::pg_record_agent_experience(pool,&format!("{run_id}:action:{index}"),&project_id,&run_id,
-                &record.action_type,&record.outcome,&record.summary,record.confidence,record.created_at_unix).await?;
-        }
-        return Ok(());
+    let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for action-experience persistence".to_owned())?.agent;
+    for (index,record) in records.iter().enumerate() {
+        crate::postgres::pg_record_agent_experience(
+            pool,&format!("{run_id}:action:{index}"),&project_id,&run_id,
+            &record.action_type,&record.outcome,&record.summary,record.confidence,record.created_at_unix
+        ).await?;
     }
-    let command = PersistAgentActionExperiencesCommand {
-        project_id,
-        run_id,
-        records,
-    };
-    let task = crate::workspace::workspace_writer_task("agent.action.experiences.persist");
-    let ticket = writer
-        .submit_persist_agent_action_experiences_task(&task, command)
-        .await?;
-    ticket
-        .wait()
-        .await
-        .map_err(|error| format!("Persist Agent Action experiences: {error}"))?;
     Ok(())
 }
 
@@ -21816,36 +21784,15 @@ pub async fn evaluate_arbitration_history(
 ) -> ApiResult {
     agent_control::require_control_auth(&headers)?;
     const HISTORY_LIMIT: i64 = 2000;
-    let postgres_agent = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
-        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
-    let outputs: Vec<Value> = if postgres_agent {
-        let pool = &state.postgres.as_ref().ok_or_else(|| api_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "PostgreSQL Agent storage is enabled but unavailable",
-        ))?.agent;
-        sqlx::query_scalar(
-            "SELECT output_json FROM agent.agent_run_role_states
-             WHERE role='Developer' AND status IN ('completed','warning','failed')
-             ORDER BY updated_at_unix DESC,run_id,stage,cycle LIMIT $1",
-        )
-        .bind(HISTORY_LIMIT + 1)
-        .fetch_all(pool)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    } else {
-        let rows = sqlx::query(
-            "SELECT output_json FROM agent_run_role_states
-             WHERE role='Developer' AND status IN ('completed','warning','failed')
-             ORDER BY updated_at_unix DESC,run_id,stage,cycle LIMIT ?",
-        )
-        .bind(HISTORY_LIMIT + 1)
-        .fetch_all(&state.agent_db)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        rows.into_iter()
-            .filter_map(|row| serde_json::from_str::<Value>(&row.get::<String, _>("output_json")).ok())
-            .collect()
-    };
+    let pool=&state.postgres.as_ref().ok_or_else(||api_error(
+        StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent storage is unavailable"
+    ))?.agent;
+    let outputs:Vec<Value>=sqlx::query_scalar(
+        "SELECT output_json FROM agent.agent_run_role_states
+         WHERE role='Developer' AND status IN ('completed','warning','failed')
+         ORDER BY updated_at_unix DESC,run_id,stage,cycle LIMIT $1"
+    ).bind(HISTORY_LIMIT+1).fetch_all(pool).await
+      .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
 
     let history_truncated = outputs.len() as i64 > HISTORY_LIMIT;
     let rows_examined = outputs.len().min(HISTORY_LIMIT as usize);
@@ -21989,36 +21936,15 @@ pub async fn submit_arbitration_label(
     }
     agent_control::require_permission(&state, project_id, "workspace.write", "project").await?;
 
-    let postgres_agent = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
-        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
-    let output: Option<Value> = if postgres_agent {
-        let pool = &state.postgres.as_ref().ok_or_else(|| api_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "PostgreSQL Agent storage is enabled but unavailable",
-        ))?.agent;
-        sqlx::query_scalar(
-            "SELECT output_json FROM agent.agent_run_role_states
-             WHERE project_id=$1 AND run_id=$2 AND role='Developer' AND status='completed'
-             ORDER BY updated_at_unix DESC,stage DESC,cycle DESC LIMIT 1",
-        )
-        .bind(project_id)
-        .bind(run_id)
-        .fetch_optional(pool)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    } else {
-        let raw: Option<String> = sqlx::query_scalar(
-            "SELECT output_json FROM agent_run_role_states
-             WHERE project_id=? AND run_id=? AND role='Developer' AND status='completed'
-             ORDER BY updated_at_unix DESC,stage DESC,cycle DESC LIMIT 1",
-        )
-        .bind(project_id)
-        .bind(run_id.to_owned())
-        .fetch_optional(&state.agent_db)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        raw.and_then(|value| serde_json::from_str::<Value>(&value).ok())
-    };
+    let pool=&state.postgres.as_ref().ok_or_else(||api_error(
+        StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent storage is unavailable"
+    ))?.agent;
+    let output:Option<Value>=sqlx::query_scalar(
+        "SELECT output_json FROM agent.agent_run_role_states
+         WHERE project_id=$1 AND run_id=$2 AND role='Developer' AND status='completed'
+         ORDER BY updated_at_unix DESC,stage DESC,cycle DESC LIMIT 1"
+    ).bind(project_id).bind(run_id).fetch_optional(pool).await
+      .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     let output = output.ok_or_else(|| {
         api_error(
             StatusCode::NOT_FOUND,
@@ -22139,46 +22065,16 @@ pub async fn get_arbitration_quality(
     agent_control::require_permission(&state, project_id, "workspace.read", "project").await?;
 
     const LABEL_LIMIT: i64 = 5000;
-    let postgres_agent = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
-        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
-    let rows: Vec<(String, String, String, String, String, String, Value, i64)> = if postgres_agent {
-        let pool = &state.postgres.as_ref().ok_or_else(|| api_error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "PostgreSQL Agent storage is enabled but unavailable",
-        ))?.agent;
-        sqlx::query_as(
-            "SELECT run_id,finding_id,labeler_id,expected_decision,actual_decision,
-                    rationale,evidence_refs_json,created_at_unix
-             FROM agent.agent_arbitration_labels WHERE project_id=$1
-             ORDER BY created_at_unix DESC,id DESC LIMIT $2",
-        )
-        .bind(project_id)
-        .bind(LABEL_LIMIT + 1)
-        .fetch_all(pool)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    } else {
-        let sqlite_rows = sqlx::query(
-            "SELECT run_id,finding_id,labeler_id,expected_decision,actual_decision,
-                    rationale,evidence_refs_json,created_at_unix
-             FROM agent_arbitration_labels WHERE project_id=?
-             ORDER BY created_at_unix DESC,id DESC LIMIT ?",
-        )
-        .bind(project_id)
-        .bind(LABEL_LIMIT + 1)
-        .fetch_all(&state.agent_db)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        sqlite_rows.into_iter().map(|row| {
-            let refs = serde_json::from_str::<Value>(&row.get::<String, _>("evidence_refs_json"))
-                .unwrap_or_else(|_| json!([]));
-            (
-                row.get("run_id"), row.get("finding_id"), row.get("labeler_id"),
-                row.get("expected_decision"), row.get("actual_decision"),
-                row.get("rationale"), refs, row.get("created_at_unix"),
-            )
-        }).collect()
-    };
+    let pool=&state.postgres.as_ref().ok_or_else(||api_error(
+        StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent storage is unavailable"
+    ))?.agent;
+    let rows:Vec<(String,String,String,String,String,String,Value,i64)>=sqlx::query_as(
+        "SELECT run_id,finding_id,labeler_id,expected_decision,actual_decision,
+                rationale,evidence_refs_json,created_at_unix
+         FROM agent.agent_arbitration_labels WHERE project_id=$1
+         ORDER BY created_at_unix DESC,id DESC LIMIT $2"
+    ).bind(project_id).bind(LABEL_LIMIT+1).fetch_all(pool).await
+      .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
     let labels_truncated = rows.len() as i64 > LABEL_LIMIT;
 
     let mut latest = BTreeSet::new();
