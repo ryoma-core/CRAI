@@ -1787,9 +1787,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         cognitive_memory::initialize(&databases.agent).await?;
     }
     println!("CRAI Navigation storage: PostgreSQL; SQLite Navigation schema initialization disabled.");
-    if !std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")){
-        memory_lifecycle::initialize(&databases.user).await?;
-    }
+    println!("CRAI Working Memory storage: PostgreSQL; SQLite schema initialization disabled.");
     let cold_archive_root = cold_archive_root_dir();
 
     println!("CRAI User Database initialized: {user_database_path}");
@@ -2142,32 +2140,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     spawn_agent_outbox_consumer(state.clone());
     spawn_knowledge_outbox_consumer(state.clone());
     spawn_asset_outbox_consumer(state.clone());
-    memory_lifecycle::spawn_cleanup_worker_queued(state.user_writer.clone(),state.user_db.clone(),state.postgres.as_ref().map(|p|p.user.clone()));
+    let user_postgres_pool = state
+        .postgres
+        .as_ref()
+        .map(|pools| pools.user.clone())
+        .ok_or_else(|| std::io::Error::other("PostgreSQL User pool is required for Working Memory recovery"))?;
+    memory_lifecycle::spawn_cleanup_worker_postgres(user_postgres_pool.clone());
     engineering_intelligence::spawn_experience_evaluation_worker(
         state.agent_db.clone(),
         state.agent_writer.clone(),
     );
-    if std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|value| {
-        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-    }) {
-        if let Some(pools) = state.postgres.as_ref() {
-            cold_archive::spawn_auto_worker_postgres(
-                pools.user.clone(),
-                pools.evidence.clone(),
-                cold_archive_root.clone(),
-                state.disk_io_pressure.clone(),
-            );
-        } else {
-            eprintln!("PostgreSQL Cold Archive maintenance worker not started: PostgreSQL pools unavailable.");
-        }
-    } else {
-        cold_archive::spawn_auto_worker(
-            state.user_db.clone(),
-            state.user_writer.clone(),
-            cold_archive_root.clone(),
-            state.disk_io_pressure.clone(),
-        );
-    }
+    let evidence_postgres_pool = state
+        .postgres
+        .as_ref()
+        .map(|pools| pools.evidence.clone())
+        .ok_or_else(|| std::io::Error::other("PostgreSQL Evidence pool is required for Cold Archive maintenance"))?;
+    cold_archive::spawn_auto_worker_postgres(
+        user_postgres_pool,
+        evidence_postgres_pool,
+        cold_archive_root.clone(),
+        state.disk_io_pressure.clone(),
+    );
     studio_workflow::spawn_persistent_dag_worker(state.clone());
 
     #[cfg(windows)]
