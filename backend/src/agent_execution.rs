@@ -8616,8 +8616,35 @@ pub(crate) async fn refresh_project_experience_consolidation_in_writer_transacti
 async fn refresh_project_experience_consolidation_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
     pool: sqlx::SqlitePool,
+    postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
 ) -> Result<Vec<Value>, String> {
+    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+        let pg=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for experience consolidation".to_owned())?.agent;
+        let (revision,rows,cached,cached_revision)=crate::postgres::pg_load_agent_experience_snapshot(pg,&project_id).await?;
+        let mut hasher=Sha256::new();
+        let mut observations=Vec::with_capacity(rows.len());
+        for (id,action_type,outcome,summary,confidence,created_at) in rows {
+            update_experience_digest_field(&mut hasher,id.as_bytes());
+            update_experience_digest_field(&mut hasher,action_type.as_bytes());
+            update_experience_digest_field(&mut hasher,outcome.as_bytes());
+            update_experience_digest_field(&mut hasher,summary.as_bytes());
+            hasher.update(confidence.to_bits().to_le_bytes());
+            hasher.update(created_at.to_le_bytes());
+            observations.push((action_type,outcome,summary,confidence,created_at));
+        }
+        let source_count=observations.len() as i64;
+        let source_digest=hex::encode(hasher.finalize());
+        if cached_revision==Some(revision) {
+            if let Some(groups)=cached.and_then(|v|serde_json::from_value::<Vec<Value>>(v).ok()) {
+                return Ok(groups);
+            }
+        }
+        let groups=consolidate_experience_snapshot(observations);
+        let snapshot=serde_json::to_value(&groups).map_err(|e|e.to_string())?;
+        crate::postgres::pg_save_agent_experience_consolidation(pg,&project_id,source_count,&source_digest,&snapshot,now_unix(),revision).await?;
+        return Ok(groups);
+    }
     let schema_ready: bool = sqlx::query_scalar(
         "SELECT
             EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='agent_experience_revisions')
@@ -9307,7 +9334,7 @@ pub async fn build_project_experience_context(
         return String::new();
     }
     let consolidation_future =
-        refresh_project_experience_consolidation_queued(&writer, pool.clone(), project_id.clone());
+        refresh_project_experience_consolidation_queued(&writer, pool.clone(), state.postgres.as_ref(), project_id.clone());
     assert_send_future(&consolidation_future);
     let mut groups = match consolidation_future.await {
         Ok(groups) => groups,
