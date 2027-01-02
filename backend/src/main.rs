@@ -3263,47 +3263,22 @@ fn postgres_knowledge_writes_enabled() -> bool {
 }
 
 async fn knowledge_index_status(
-    State(state): State<Arc<AppState>>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let status = state.knowledge_status.read().await.clone();
-    let postgres_knowledge = std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|value| {
-        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-    });
-    let (indexed_items,indexed_chunks,retrieval_mode)=if postgres_knowledge {
-        let pool=&state.postgres.as_ref().ok_or_else(||(
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error":"PostgreSQL Knowledge catalog is required but unavailable"}))
-        ))?.agent;
-        let (items,chunks)=crate::postgres::pg_knowledge_navigation_index_status(pool)
-            .await.map_err(|error|(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error":"PostgreSQL Knowledge Navigation status lookup failed","details":error.to_string()}))
-            ))?;
-        (items,chunks,"postgresql_item_navigation_on_demand")
-    }else{
-        let items:i64=sqlx::query_scalar(
-            "SELECT COUNT(*) FROM navigation_source_catalog WHERE source_kind='knowledge_item'"
-        ).fetch_one(&state.agent_db).await.map_err(|error|(
+    State(state):State<Arc<AppState>>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let status=state.knowledge_status.read().await.clone();
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge catalog is required but unavailable"}))
+    ))?.agent;
+    let (indexed_items,indexed_chunks)=crate::postgres::pg_knowledge_navigation_index_status(pool)
+        .await.map_err(|error|(
             StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"SQLite Knowledge Navigation status lookup failed","details":error.to_string()}))
+            Json(json!({"error":"PostgreSQL Knowledge Navigation status lookup failed","details":error.to_string()}))
         ))?;
-        let chunks:i64=sqlx::query_scalar(
-            "SELECT COALESCE(SUM(CAST(json_extract(metadata_json,'$.chunk_count') AS INTEGER)),0)
-             FROM navigation_source_catalog WHERE source_kind='knowledge_item'"
-        ).fetch_one(&state.agent_db).await.map_err(|error|(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"SQLite Knowledge Navigation chunk status lookup failed","details":error.to_string()}))
-        ))?;
-        (items,chunks,"sqlite_item_navigation_on_demand")
-    };
     Ok(Json(json!({
-        "status":status,
-        "indexed_items":indexed_items,
-        "indexed_chunks":indexed_chunks,
-        "searchable_chunks":indexed_chunks,
-        "retrieval_mode":retrieval_mode,
-        "vector_index_state":"not_loaded_by_navigation_runtime",
-        "vector_documents":0
+        "status":status,"indexed_items":indexed_items,"indexed_chunks":indexed_chunks,
+        "searchable_chunks":indexed_chunks,"retrieval_mode":"postgresql_item_navigation_on_demand",
+        "vector_index_state":"not_loaded_by_navigation_runtime","vector_documents":0,
+        "storage":"postgresql"
     })))
 }
 
@@ -3337,1233 +3312,116 @@ struct KnowledgeWebSearchRequest {
 }
 
 async fn search_knowledge_sources(
-    State(state): State<Arc<AppState>>,
-    Json(request): Json<KnowledgeWebSearchRequest>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    let query = request.query.trim().to_owned();
-    if query.is_empty() || query.len() > 2048 {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error":"Web search query must contain 1 to 2048 bytes"})),
-        ));
+    State(state):State<Arc<AppState>>,
+    Json(request):Json<KnowledgeWebSearchRequest>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    agent_control::require_system_permission(&state,"knowledge.acquire").await?;
+    let query=request.query.trim().to_owned();
+    if query.is_empty()||query.len()>2048 {
+        return Err((StatusCode::BAD_REQUEST,Json(json!({"error":"Web search query must contain 1 to 2048 bytes"}))));
     }
-    let endpoint = env::var("CRAI_SEARCH_ENDPOINT").map_err(|_| (
+    let endpoint=env::var("CRAI_SEARCH_ENDPOINT").map_err(|_|(
         StatusCode::SERVICE_UNAVAILABLE,
-        Json(json!({"error":"No search provider is configured","details":"Set CRAI_SEARCH_ENDPOINT to a SearXNG /search endpoint"})),
+        Json(json!({"error":"No search provider is configured","details":"Set CRAI_SEARCH_ENDPOINT to a SearXNG /search endpoint"}))
     ))?;
-    let request_id = request.request_id;
-    let postgres_knowledge = std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|value| {
-        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-    });
-    if postgres_knowledge {
-        let pool=&state.postgres.as_ref().ok_or_else(||(
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
-        ))?.knowledge;
-        if let Some(id)=request_id.as_deref() {
-            let changed=crate::postgres::pg_transition_knowledge_research_request(
-                pool,id,"pending","searching",None,unix_timestamp()?
-            ).await.map_err(|error|(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error":"Research request status could not be updated","details":error}))
-            ))?;
-            if !changed {
-                return Err((StatusCode::CONFLICT,Json(json!({
-                    "error":"Research request is not pending or was already claimed",
-                    "request_id":id
-                }))));
-            }
-        }
-        let provider=knowledge_search::SearxngProvider::new(endpoint);
-        return match knowledge_search::KnowledgeSearchProvider::search(&provider,&query,request.limit).await {
-            Ok(candidates)=>{
-                let now=unix_timestamp()?;
-                let mut persisted=Vec::with_capacity(candidates.len());
-                for mut candidate in candidates {
-                    crate::postgres::pg_upsert_knowledge_research_candidate(
-                        pool,&candidate.candidate_id,request_id.as_deref(),
-                        &candidate.title,&candidate.url,&candidate.domain,
-                        Some(&candidate.snippet),candidate.engine.as_deref(),
-                        candidate.published_at.as_deref(),candidate.relevance_score,
-                        "discovered",now
-                    ).await.map_err(|error|(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(json!({"error":"Search candidate could not be persisted","details":error}))
-                    ))?;
-                    if let Some(id)=request_id.as_deref() {
-                        candidate.candidate_id=sqlx::query_scalar(
-                            "SELECT id FROM knowledge.research_candidates
-                             WHERE research_request_id=$1 AND canonical_url=$2"
-                        ).bind(id).bind(&candidate.url).fetch_one(pool).await.map_err(|error|(
-                            StatusCode::INTERNAL_SERVER_ERROR,
-                            Json(json!({"error":"Persisted candidate ID could not be loaded","details":error.to_string()}))
-                        ))?;
-                    }
-                    persisted.push(candidate);
-                }
-                if let Some(id)=request_id.as_deref() {
-                    let changed=crate::postgres::pg_transition_knowledge_research_request(
-                        pool,id,"searching","completed",None,unix_timestamp()?
-                    ).await.map_err(|error|(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(json!({"error":"Research request completion could not be saved","details":error}))
-                    ))?;
-                    if !changed {
-                        return Err((StatusCode::CONFLICT,Json(json!({"error":"Research request state changed while persisting candidates","request_id":id}))));
-                    }
-                }
-                Ok(Json(json!({
-                    "query":query,
-                    "provider":knowledge_search::KnowledgeSearchProvider::provider_name(&provider),
-                    "candidates":persisted,
-                    "storage":"postgresql"
-                })))
-            }
-            Err(error)=>{
-                if let Some(id)=request_id.as_deref() {
-                    let _=crate::postgres::pg_transition_knowledge_research_request(
-                        pool,id,"searching","failed",Some(&error),unix_timestamp()?
-                    ).await;
-                }
-                Err((StatusCode::BAD_GATEWAY,Json(json!({
-                    "error":"Knowledge source search failed","details":error
-                }))))
-            }
-        };
-    }
-    if let Some(id) = request_id.as_deref() {
-        state.agent_writer.execute("knowledge.mark_research_searching", vec![
-            sqlite_writer::WriteStatement::new(
-                "UPDATE knowledge_research_requests SET status='searching',error=NULL,updated_at_unix=? WHERE id=?",
-                vec![sqlite_writer::SqliteValue::Integer(unix_timestamp()?), sqlite_writer::SqliteValue::Text(id.to_owned())],
-            ).expect_rows_affected(1),
-        ]).await.map_err(|error| (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({"error":"Research request status could not be updated","details":error})),
+    let request_id=request.request_id;
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+    ))?.knowledge;
+    if let Some(id)=request_id.as_deref() {
+        let changed=crate::postgres::pg_transition_knowledge_research_request(
+            pool,id,"pending","searching",None,unix_timestamp()?
+        ).await.map_err(|error|(
+            StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Research request status could not be updated","details":error}))
         ))?;
+        if !changed {
+            return Err((StatusCode::CONFLICT,Json(json!({
+                "error":"Research request is not pending or was already claimed","request_id":id
+            }))));
+        }
     }
-
-    let provider = knowledge_search::SearxngProvider::new(endpoint);
-    match knowledge_search::KnowledgeSearchProvider::search(&provider, &query, request.limit).await
-    {
-        Ok(candidates) => {
-            let now = unix_timestamp()?;
-            let mut persisted_candidates = Vec::with_capacity(candidates.len());
+    let provider=knowledge_search::SearxngProvider::new(endpoint);
+    match knowledge_search::KnowledgeSearchProvider::search(&provider,&query,request.limit).await {
+        Ok(candidates)=>{
+            let now=unix_timestamp()?;
+            let mut persisted=Vec::with_capacity(candidates.len());
             for mut candidate in candidates {
-                let mut binds = vec![
-                    sqlite_writer::SqliteValue::Text(candidate.candidate_id.clone()),
-                    request_id
-                        .as_ref()
-                        .map(|id| sqlite_writer::SqliteValue::Text(id.clone()))
-                        .unwrap_or(sqlite_writer::SqliteValue::Null),
-                    sqlite_writer::SqliteValue::Text(candidate.title.clone()),
-                    sqlite_writer::SqliteValue::Text(candidate.url.clone()),
-                    sqlite_writer::SqliteValue::Text(candidate.domain.clone()),
-                    sqlite_writer::SqliteValue::Text(candidate.snippet.clone()),
-                    candidate
-                        .engine
-                        .clone()
-                        .map(sqlite_writer::SqliteValue::Text)
-                        .unwrap_or(sqlite_writer::SqliteValue::Null),
-                    candidate
-                        .published_at
-                        .clone()
-                        .map(sqlite_writer::SqliteValue::Text)
-                        .unwrap_or(sqlite_writer::SqliteValue::Null),
-                    sqlite_writer::SqliteValue::Real(candidate.relevance_score as f64),
-                    sqlite_writer::SqliteValue::Integer(now),
-                ];
-                state.agent_writer.execute("knowledge.persist_research_candidate", vec![
-                    sqlite_writer::WriteStatement::new(
-                        "INSERT INTO knowledge_research_candidates (id,research_request_id,title,canonical_url,domain,snippet,search_engine,published_at,relevance_score,status,created_at_unix) VALUES (?,?,?,?,?,?,?,?,?,'discovered',?) ON CONFLICT(research_request_id,canonical_url) DO UPDATE SET title=excluded.title,domain=excluded.domain,snippet=excluded.snippet,search_engine=excluded.search_engine,published_at=excluded.published_at,relevance_score=excluded.relevance_score",
-                        std::mem::take(&mut binds),
-                    ),
-                ]).await.map_err(|error| (
+                crate::postgres::pg_upsert_knowledge_research_candidate(
+                    pool,&candidate.candidate_id,request_id.as_deref(),
+                    &candidate.title,&candidate.url,&candidate.domain,Some(&candidate.snippet),
+                    candidate.engine.as_deref(),candidate.published_at.as_deref(),
+                    candidate.relevance_score,"discovered",now
+                ).await.map_err(|error|(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error":"Search candidates could not be persisted","details":error})),
+                    Json(json!({"error":"Search candidate could not be persisted","details":error}))
                 ))?;
-                if let Some(id) = request_id.as_deref() {
-                    candidate.candidate_id = sqlx::query_scalar(
-                        "SELECT id FROM knowledge_research_candidates WHERE research_request_id=? AND canonical_url=?",
-                    ).bind(id).bind(&candidate.url).fetch_one(&state.agent_db).await.map_err(|error| (
+                if let Some(id)=request_id.as_deref() {
+                    candidate.candidate_id=sqlx::query_scalar(
+                        "SELECT id FROM knowledge.research_candidates
+                         WHERE research_request_id=$1 AND canonical_url=$2"
+                    ).bind(id).bind(&candidate.url).fetch_one(pool).await.map_err(|error|(
                         StatusCode::INTERNAL_SERVER_ERROR,
-                        Json(json!({"error":"Persisted candidate ID could not be loaded","details":error.to_string()})),
+                        Json(json!({"error":"Persisted candidate ID could not be loaded","details":error.to_string()}))
                     ))?;
                 }
-                persisted_candidates.push(candidate);
+                persisted.push(candidate);
             }
-            if let Some(id) = request_id.as_deref() {
-                state.agent_writer.execute("knowledge.mark_research_completed", vec![
-                    sqlite_writer::WriteStatement::new(
-                        "UPDATE knowledge_research_requests SET status='completed',error=NULL,updated_at_unix=? WHERE id=?",
-                        vec![sqlite_writer::SqliteValue::Integer(unix_timestamp()?),sqlite_writer::SqliteValue::Text(id.to_owned())],
-                    ).expect_rows_affected(1),
-                ]).await.map_err(|error| (
+            if let Some(id)=request_id.as_deref() {
+                let changed=crate::postgres::pg_transition_knowledge_research_request(
+                    pool,id,"searching","completed",None,unix_timestamp()?
+                ).await.map_err(|error|(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({"error":"Research request status could not be saved","details":error})),
+                    Json(json!({"error":"Research request completion could not be saved","details":error}))
                 ))?;
+                if !changed {
+                    return Err((StatusCode::CONFLICT,Json(json!({
+                        "error":"Research request state changed while persisting candidates","request_id":id
+                    }))));
+                }
             }
-            Ok(Json(
-                json!({"query":query,"provider":knowledge_search::KnowledgeSearchProvider::provider_name(&provider),"candidates":persisted_candidates}),
-            ))
+            Ok(Json(json!({"query":query,
+                "provider":knowledge_search::KnowledgeSearchProvider::provider_name(&provider),
+                "candidates":persisted,"storage":"postgresql"})))
         }
-        Err(error) => {
-            if let Some(id) = request_id.as_deref() {
-                let _ = state.agent_writer.execute("knowledge.mark_research_failed", vec![
-                    sqlite_writer::WriteStatement::new(
-                        "UPDATE knowledge_research_requests SET status='failed',error=?,updated_at_unix=? WHERE id=?",
-                        vec![sqlite_writer::SqliteValue::Text(error.clone()),sqlite_writer::SqliteValue::Integer(unix_timestamp()?),sqlite_writer::SqliteValue::Text(id.to_owned())],
-                    ).expect_rows_affected(1),
-                ]).await;
+        Err(error)=>{
+            if let Some(id)=request_id.as_deref() {
+                let _=crate::postgres::pg_transition_knowledge_research_request(
+                    pool,id,"searching","failed",Some(&error),unix_timestamp()?
+                ).await;
             }
-            Err((
-                StatusCode::BAD_GATEWAY,
-                Json(json!({"error":"Knowledge source search failed","details":error})),
-            ))
+            Err((StatusCode::BAD_GATEWAY,Json(json!({"error":"Knowledge source search failed","details":error}))))
         }
     }
 }
 
 async fn create_knowledge_research_request(
-    State(state): State<Arc<AppState>>,
-    Json(request): Json<KnowledgeResearchRequestCreate>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    let query = request.query.trim();
-    if query.is_empty() || query.len() > 4096 {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            Json(json!({
-                "error": "Research query must contain 1 to 4096 bytes"
-            })),
-        ));
+    State(state):State<Arc<AppState>>,
+    Json(request):Json<KnowledgeResearchRequestCreate>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    agent_control::require_system_permission(&state,"knowledge.acquire").await?;
+    let query=request.query.trim();
+    if query.is_empty()||query.len()>4096 {
+        return Err((StatusCode::BAD_REQUEST,Json(json!({"error":"Research query must contain 1 to 4096 bytes"}))));
     }
-    if let Some(scope) = request.scope_json.as_deref() {
-        serde_json::from_str::<Value>(scope).map_err(|error| (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "scope_json must be valid JSON", "details": error.to_string() })),
-        ))?;
-    }
-    let id = Uuid::new_v4().to_string();
-    let now = unix_timestamp()?;
-    if std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v| {
-        matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-    }) {
-        let postgres=state.postgres.as_ref().ok_or_else(||(
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error":"PostgreSQL Knowledge writes are enabled but PostgreSQL is not configured"}))
-        ))?;
-        let scope=match request.scope_json.as_deref(){
-            Some(raw)=>serde_json::from_str::<Value>(raw).map_err(|error|(
-                StatusCode::BAD_REQUEST,Json(json!({"error":"scope_json must be valid JSON","details":error.to_string()}))
-            ))?,
-            None=>Value::Null,
-        };
-        let created=crate::postgres::pg_create_knowledge_research_request(&postgres.knowledge,&id,query,&scope,now)
-            .await.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"PostgreSQL research request could not be saved","details":error}))))?;
-        if !created{return Err((StatusCode::CONFLICT,Json(json!({"error":"Research request ID already exists"}))));}
-        return Ok(Json(json!({"request_id":id,"query":query,"status":"pending","created_at_unix":now,"storage":"postgresql"})));
-    }
-    state.agent_writer.execute(
-        "knowledge.create_research_request",
-        vec![sqlite_writer::WriteStatement::new(
-            "INSERT INTO knowledge_research_requests (id, query, scope_json, status, created_at_unix, updated_at_unix) VALUES (?, ?, ?, 'pending', ?, ?)",
-            vec![
-                sqlite_writer::SqliteValue::Text(id.clone()),
-                sqlite_writer::SqliteValue::Text(query.to_owned()),
-                request.scope_json.as_deref().map(|value| sqlite_writer::SqliteValue::Text(value.to_owned())).unwrap_or(sqlite_writer::SqliteValue::Null),
-                sqlite_writer::SqliteValue::Integer(now),
-                sqlite_writer::SqliteValue::Integer(now),
-            ],
-        )],
-    ).await.map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Research request could not be saved", "details": error })),
-    ))?;
-    Ok(Json(json!({
-        "request_id": id,
-        "query": query,
-        "status": "pending",
-        "created_at_unix": now
-    })))
-}
-
-async fn list_knowledge_research_candidates(
-    State(state): State<Arc<AppState>>,
-    axum::extract::Path(request_id): axum::extract::Path<String>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v| {
-        matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-    }) {
-        let postgres=state.postgres.as_ref().ok_or_else(||(
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error":"PostgreSQL Knowledge reads are enabled but PostgreSQL is not configured"}))
-        ))?;
-        let candidates=crate::postgres::pg_list_knowledge_research_candidates(&postgres.knowledge,&request_id,200)
-            .await.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Research candidates could not be listed","details":error}))))?;
-        return Ok(Json(json!({"request_id":request_id,"candidates":candidates,"storage":"postgresql"})));
-    }
-    let rows = sqlx::query(
-        "SELECT id, title, canonical_url, domain, snippet, search_engine,
-                published_at, relevance_score, status, created_at_unix
-         FROM knowledge_research_candidates
-         WHERE research_request_id = ?
-         ORDER BY relevance_score DESC, created_at_unix DESC
-         LIMIT 200",
-    )
-    .bind(&request_id)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Research candidates could not be listed", "details": error.to_string() })),
-    ))?;
-    let candidates: Vec<Value> = rows
-        .into_iter()
-        .map(|row| {
-            json!({
-                "candidate_id": sqlx::Row::get::<String, _>(&row, "id"),
-                "title": sqlx::Row::get::<String, _>(&row, "title"),
-                "url": sqlx::Row::get::<String, _>(&row, "canonical_url"),
-                "domain": sqlx::Row::get::<String, _>(&row, "domain"),
-                "snippet": sqlx::Row::get::<Option<String>, _>(&row, "snippet"),
-                "engine": sqlx::Row::get::<Option<String>, _>(&row, "search_engine"),
-                "published_at": sqlx::Row::get::<Option<String>, _>(&row, "published_at"),
-                "relevance_score": sqlx::Row::get::<i64, _>(&row, "relevance_score"),
-                "status": sqlx::Row::get::<String, _>(&row, "status"),
-                "created_at_unix": sqlx::Row::get::<i64, _>(&row, "created_at_unix")
-            })
-        })
-        .collect();
-    Ok(Json(
-        json!({ "request_id": request_id, "candidates": candidates }),
-    ))
-}
-
-async fn list_knowledge_research_requests(
-    State(state): State<Arc<AppState>>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v| {
-        matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-    }) {
-        let postgres=state.postgres.as_ref().ok_or_else(||(
-            StatusCode::SERVICE_UNAVAILABLE,
-            Json(json!({"error":"PostgreSQL Knowledge reads are enabled but PostgreSQL is not configured"}))
-        ))?;
-        let requests=crate::postgres::pg_list_knowledge_research_requests(&postgres.knowledge,100)
-            .await.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Research requests could not be listed","details":error}))))?;
-        return Ok(Json(json!({"requests":requests,"storage":"postgresql"})));
-    }
-    let rows = sqlx::query(
-        "SELECT id, query, scope_json, status, error, created_at_unix, updated_at_unix
-         FROM knowledge_research_requests ORDER BY updated_at_unix DESC LIMIT 100",
-    )
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Research requests could not be listed", "details": error.to_string() })),
-    ))?;
-    let requests: Vec<Value> = rows
-        .into_iter()
-        .map(|row| {
-            json!({
-                "request_id": sqlx::Row::get::<String, _>(&row, "id"),
-                "query": sqlx::Row::get::<String, _>(&row, "query"),
-                "scope_json": sqlx::Row::get::<Option<String>, _>(&row, "scope_json"),
-                "status": sqlx::Row::get::<String, _>(&row, "status"),
-                "error": sqlx::Row::get::<Option<String>, _>(&row, "error"),
-                "created_at_unix": sqlx::Row::get::<i64, _>(&row, "created_at_unix"),
-                "updated_at_unix": sqlx::Row::get::<i64, _>(&row, "updated_at_unix")
-            })
-        })
-        .collect();
-    Ok(Json(json!({ "requests": requests })))
-}
-
-async fn list_knowledge_source_versions(
-    State(state): State<Arc<AppState>>,
-    axum::extract::Path(source_id): axum::extract::Path<String>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let postgres_knowledge = std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v|
-        matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    if postgres_knowledge {
-        let pool=&state.postgres.as_ref().ok_or_else(||(StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))))?.knowledge;
-        let exists:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM knowledge.sources WHERE id=$1)")
-            .bind(&source_id).fetch_one(pool).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Source lookup failed","details":e.to_string()}))))?;
-        if !exists { return Err((StatusCode::NOT_FOUND,Json(json!({"error":"Knowledge source was not found"})))); }
-        let rows=sqlx::query(
-            "SELECT v.id,v.version_label,v.published_at,v.updated_at,v.acquired_at_unix,
-             v.content_type,v.content_sha256,v.archive_relative_path,v.acquisition_status,
-             v.predecessor_version_id,
-             (SELECT COUNT(*) FROM knowledge.artifacts a WHERE a.source_version_id=v.id) AS artifact_count
-             FROM knowledge.source_versions v WHERE v.source_id=$1
-             ORDER BY v.acquired_at_unix DESC,v.id DESC LIMIT 100"
-        ).bind(&source_id).fetch_all(pool).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Source versions could not be listed","details":e.to_string()}))))?;
-        let versions:Vec<Value>=rows.into_iter().map(|r|json!({
-            "source_version_id":sqlx::Row::get::<String,_>(&r,"id"),
-            "version_label":sqlx::Row::get::<Option<String>,_>(&r,"version_label"),
-            "published_at":sqlx::Row::get::<Option<String>,_>(&r,"published_at"),
-            "updated_at":sqlx::Row::get::<Option<String>,_>(&r,"updated_at"),
-            "acquired_at_unix":sqlx::Row::get::<i64,_>(&r,"acquired_at_unix"),
-            "content_type":sqlx::Row::get::<Option<String>,_>(&r,"content_type"),
-            "content_sha256":sqlx::Row::get::<String,_>(&r,"content_sha256"),
-            "archive_relative_path":sqlx::Row::get::<String,_>(&r,"archive_relative_path"),
-            "acquisition_status":sqlx::Row::get::<String,_>(&r,"acquisition_status"),
-            "predecessor_version_id":sqlx::Row::get::<Option<String>,_>(&r,"predecessor_version_id"),
-            "artifact_count":sqlx::Row::get::<i64,_>(&r,"artifact_count")
-        })).collect();
-        return Ok(Json(json!({"source_id":source_id,"versions":versions})));
-    }
-    let source_exists: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM knowledge_sources WHERE id = ?")
-            .bind(&source_id)
-            .fetch_one(&state.agent_db)
-            .await
-            .map_err(|error| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": "Source lookup failed", "details": error.to_string() })),
-                )
-            })?;
-    if source_exists == 0 {
-        return Err((
-            StatusCode::NOT_FOUND,
-            Json(json!({
-                "error": "Knowledge source was not found"
-            })),
-        ));
-    }
-    let rows = sqlx::query(
-        "SELECT v.id, v.version_label, v.published_at, v.updated_at,
-                v.acquired_at_unix, v.content_type, v.content_sha256,
-                v.archive_relative_path, v.acquisition_status,
-                v.predecessor_version_id,
-                (SELECT COUNT(*) FROM knowledge_artifacts a WHERE a.source_version_id = v.id) AS artifact_count
-         FROM knowledge_source_versions v
-         WHERE v.source_id = ?
-         ORDER BY v.acquired_at_unix DESC, v.rowid DESC
-         LIMIT 100",
-    )
-    .bind(&source_id)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Source versions could not be listed", "details": error.to_string() })),
-    ))?;
-    let versions: Vec<Value> = rows.into_iter().map(|row| json!({
-        "source_version_id": sqlx::Row::get::<String, _>(&row, "id"),
-        "version_label": sqlx::Row::get::<Option<String>, _>(&row, "version_label"),
-        "published_at": sqlx::Row::get::<Option<String>, _>(&row, "published_at"),
-        "updated_at": sqlx::Row::get::<Option<String>, _>(&row, "updated_at"),
-        "acquired_at_unix": sqlx::Row::get::<i64, _>(&row, "acquired_at_unix"),
-        "content_type": sqlx::Row::get::<Option<String>, _>(&row, "content_type"),
-        "content_sha256": sqlx::Row::get::<String, _>(&row, "content_sha256"),
-        "archive_relative_path": sqlx::Row::get::<String, _>(&row, "archive_relative_path"),
-        "acquisition_status": sqlx::Row::get::<String, _>(&row, "acquisition_status"),
-        "predecessor_version_id": sqlx::Row::get::<Option<String>, _>(&row, "predecessor_version_id"),
-        "artifact_count": sqlx::Row::get::<i64, _>(&row, "artifact_count")
-    })).collect();
-    Ok(Json(
-        json!({ "source_id": source_id, "versions": versions }),
-    ))
-}
-
-async fn list_knowledge_sources(
-    State(state): State<Arc<AppState>>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        let pool=&state.postgres.as_ref().ok_or_else(||(StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))))?.knowledge;
-        let rows=sqlx::query(
-            "SELECT s.id,s.canonical_url,s.title,s.publisher,s.domain,s.document_type,
-             s.created_at_unix,COUNT(v.id)::BIGINT AS version_count,
-             MAX(v.acquired_at_unix) AS latest_acquired_at_unix
-             FROM knowledge.sources s LEFT JOIN knowledge.source_versions v ON v.source_id=s.id
-             GROUP BY s.id ORDER BY MAX(v.acquired_at_unix) DESC NULLS LAST,s.created_at_unix DESC LIMIT 200"
-        ).fetch_all(pool).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Knowledge sources could not be listed","details":e.to_string()}))))?;
-        let sources:Vec<Value>=rows.into_iter().map(|r|json!({
-            "source_id":sqlx::Row::get::<String,_>(&r,"id"),
-            "canonical_url":sqlx::Row::get::<String,_>(&r,"canonical_url"),
-            "title":sqlx::Row::get::<Option<String>,_>(&r,"title"),
-            "publisher":sqlx::Row::get::<Option<String>,_>(&r,"publisher"),
-            "domain":sqlx::Row::get::<Option<String>,_>(&r,"domain"),
-            "document_type":sqlx::Row::get::<Option<String>,_>(&r,"document_type"),
-            "created_at_unix":sqlx::Row::get::<i64,_>(&r,"created_at_unix"),
-            "version_count":sqlx::Row::get::<i64,_>(&r,"version_count"),
-            "latest_acquired_at_unix":sqlx::Row::get::<Option<i64>,_>(&r,"latest_acquired_at_unix")
-        })).collect();
-        return Ok(Json(json!({"sources":sources})));
-    }
-    let rows = sqlx::query(
-        "SELECT s.id, s.canonical_url, s.title, s.publisher, s.domain, s.document_type,
-                s.created_at_unix, COUNT(v.id) AS version_count,
-                MAX(v.acquired_at_unix) AS latest_acquired_at_unix
-         FROM knowledge_sources s
-         LEFT JOIN knowledge_source_versions v ON v.source_id = s.id
-         GROUP BY s.id
-         ORDER BY latest_acquired_at_unix DESC, s.created_at_unix DESC
-         LIMIT 200",
-    )
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Knowledge sources could not be listed", "details": error.to_string() })),
-    ))?;
-    let sources: Vec<Value> = rows.into_iter().map(|row| json!({
-        "source_id": sqlx::Row::get::<String, _>(&row, "id"),
-        "canonical_url": sqlx::Row::get::<String, _>(&row, "canonical_url"),
-        "title": sqlx::Row::get::<Option<String>, _>(&row, "title"),
-        "publisher": sqlx::Row::get::<Option<String>, _>(&row, "publisher"),
-        "domain": sqlx::Row::get::<Option<String>, _>(&row, "domain"),
-        "document_type": sqlx::Row::get::<Option<String>, _>(&row, "document_type"),
-        "created_at_unix": sqlx::Row::get::<i64, _>(&row, "created_at_unix"),
-        "version_count": sqlx::Row::get::<i64, _>(&row, "version_count"),
-        "latest_acquired_at_unix": sqlx::Row::get::<Option<i64>, _>(&row, "latest_acquired_at_unix")
-    })).collect();
-    Ok(Json(json!({ "sources": sources })))
-}
-
-async fn list_knowledge_acquisition_artifacts(
-    State(state): State<Arc<AppState>>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    if std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        let pool=&state.postgres.as_ref().ok_or_else(||(StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))))?.knowledge;
-        let rows=sqlx::query(
-            "SELECT a.id AS artifact_id,a.source_version_id,s.title,s.canonical_url,
-             COUNT(c.id) FILTER(WHERE c.validation_status='unverified')::BIGINT AS unverified_claim_count,
-             a.created_at_unix
-             FROM knowledge.artifacts a JOIN knowledge.source_versions v ON v.id=a.source_version_id
-             JOIN knowledge.sources s ON s.id=v.source_id
-             LEFT JOIN knowledge.claims c ON c.artifact_id=a.id
-             WHERE a.artifact_type='structured_knowledge'
-             GROUP BY a.id,s.title,s.canonical_url
-             ORDER BY a.created_at_unix DESC,a.id DESC LIMIT 100"
-        ).fetch_all(pool).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Knowledge artifacts could not be listed","details":e.to_string()}))))?;
-        let artifacts:Vec<Value>=rows.into_iter().map(|r|json!({
-            "artifact_id":sqlx::Row::get::<String,_>(&r,"artifact_id"),
-            "source_version_id":sqlx::Row::get::<String,_>(&r,"source_version_id"),
-            "title":sqlx::Row::get::<Option<String>,_>(&r,"title"),
-            "canonical_url":sqlx::Row::get::<String,_>(&r,"canonical_url"),
-            "unverified_claim_count":sqlx::Row::get::<i64,_>(&r,"unverified_claim_count"),
-            "created_at_unix":sqlx::Row::get::<i64,_>(&r,"created_at_unix")
-        })).collect();
-        return Ok(Json(json!({"artifacts":artifacts})));
-    }
-    let rows = sqlx::query(
-        "SELECT a.id AS artifact_id, a.source_version_id,
-                s.title, s.canonical_url,
-                COUNT(c.id) AS unverified_claim_count,
-                a.created_at_unix
-         FROM knowledge_artifacts a
-         JOIN knowledge_source_versions v ON v.id = a.source_version_id
-         JOIN knowledge_sources s ON s.id = v.source_id
-         LEFT JOIN knowledge_claims c
-           ON c.artifact_id = a.id AND c.validation_status = 'unverified'
-         WHERE a.artifact_type = 'structured_knowledge'
-         GROUP BY a.id
-         ORDER BY a.created_at_unix DESC
-         LIMIT 100",
-    )
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Knowledge artifacts could not be listed", "details": error.to_string() })),
-    ))?;
-
-    let artifacts: Vec<Value> = rows
-        .into_iter()
-        .map(|row| {
-            json!({
-                "artifact_id": sqlx::Row::get::<String, _>(&row, "artifact_id"),
-                "source_version_id": sqlx::Row::get::<String, _>(&row, "source_version_id"),
-                "title": sqlx::Row::get::<Option<String>, _>(&row, "title"),
-                "canonical_url": sqlx::Row::get::<String, _>(&row, "canonical_url"),
-                "unverified_claim_count": sqlx::Row::get::<i64, _>(&row, "unverified_claim_count"),
-                "created_at_unix": sqlx::Row::get::<i64, _>(&row, "created_at_unix")
-            })
-        })
-        .collect();
-
-    Ok(Json(json!({ "artifacts": artifacts })))
-}
-
-fn unix_timestamp() -> Result<i64, (StatusCode, Json<Value>)> {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|duration| duration.as_secs() as i64)
-        .map_err(|error| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": "System clock error", "details": error.to_string() })),
-            )
-        })
-}
-
-async fn diff_knowledge_source_versions(
-    State(state): State<Arc<AppState>>,
-    axum::extract::Path(source_id): axum::extract::Path<String>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let postgres_knowledge=std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v|
-        matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    let rows:Vec<(String,String,String)>=if postgres_knowledge {
-        let pool=&state.postgres.as_ref().ok_or_else(||(
-            StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
-        ))?.knowledge;
-        sqlx::query("SELECT v.id AS version_id,v.content_sha256,a.content AS extracted_content
-            FROM knowledge.source_versions v JOIN knowledge.artifacts a
-            ON a.source_version_id=v.id AND a.artifact_type='extracted_text'
-            WHERE v.source_id=$1 ORDER BY v.acquired_at_unix DESC,v.id DESC LIMIT 2")
-            .bind(&source_id).fetch_all(pool).await.map_err(|e|(
-                StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Source version diff lookup failed","details":e.to_string()}))
-            ))?.into_iter().map(|r|(sqlx::Row::get(&r,"version_id"),sqlx::Row::get(&r,"content_sha256"),sqlx::Row::get(&r,"extracted_content"))).collect()
-    } else {
-        sqlx::query("SELECT v.id AS version_id,v.content_sha256,a.content AS extracted_content
-            FROM knowledge_source_versions v JOIN knowledge_artifacts a
-            ON a.source_version_id=v.id AND a.artifact_type='extracted_text'
-            WHERE v.source_id=? ORDER BY v.acquired_at_unix DESC,v.rowid DESC LIMIT 2")
-            .bind(&source_id).fetch_all(&state.agent_db).await.map_err(|e|(
-                StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Source version diff lookup failed","details":e.to_string()}))
-            ))?.into_iter().map(|r|(sqlx::Row::get(&r,"version_id"),sqlx::Row::get(&r,"content_sha256"),sqlx::Row::get(&r,"extracted_content"))).collect()
+    let scope=match request.scope_json.as_deref() {
+        Some(raw)=>serde_json::from_str::<Value>(raw).map_err(|error|(
+            StatusCode::BAD_REQUEST,Json(json!({"error":"scope_json must be valid JSON","details":error.to_string()}))
+        ))?,
+        None=>Value::Null
     };
-    if rows.len() < 2 {
-        return Err((
-            StatusCode::CONFLICT,
-            Json(json!({
-                "error": "At least two extracted source versions are required for comparison"
-            })),
-        ));
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+    ))?.knowledge;
+    let id=Uuid::new_v4().to_string();
+    let now=unix_timestamp()?;
+    let created=crate::postgres::pg_create_knowledge_research_request(pool,&id,query,&scope,now)
+        .await.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error":"PostgreSQL research request could not be saved","details":error}))))?;
+    if !created {
+        return Err((StatusCode::CONFLICT,Json(json!({"error":"Research request ID already exists"}))));
     }
-
-    let (latest_id,latest_hash,latest_content)=&rows[0];
-    let (previous_id,previous_hash,previous_content)=&rows[1];
-    let latest: Value = serde_json::from_str(latest_content).map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Latest extraction artifact is invalid", "details": error.to_string() })),
-    ))?;
-    let previous: Value = serde_json::from_str(previous_content).map_err(|error| (
-        StatusCode::INTERNAL_SERVER_ERROR,
-        Json(json!({ "error": "Previous extraction artifact is invalid", "details": error.to_string() })),
-    ))?;
-
-    let mut diff = knowledge_diff::compare_artifacts(&previous, &latest);
-    diff["source_id"] = json!(source_id);
-    diff["latest_version"] = json!({ "id": latest_id, "sha256": latest_hash });
-    diff["previous_version"] = json!({ "id": previous_id, "sha256": previous_hash });
-    Ok(Json(diff))
-}
-
-#[derive(Deserialize)]
-struct KnowledgeRefreshScheduleRequest {
-    interval_seconds: i64,
-    #[serde(default = "default_true")]
-    enabled: bool,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-fn validate_refresh_interval(interval_seconds: i64) -> Result<(), String> {
-    if !(3600..=2_592_000).contains(&interval_seconds) {
-        return Err(
-            "interval_seconds must be between 3600 (1 hour) and 2592000 (30 days)".to_string(),
-        );
-    }
-    Ok(())
-}
-
-async fn set_knowledge_refresh_schedule(State(state):State<Arc<AppState>>,axum::extract::Path(source_id):axum::extract::Path<String>,Json(request):Json<KnowledgeRefreshScheduleRequest>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
- agent_control::require_system_permission(&state,"knowledge.acquire").await?;validate_refresh_interval(request.interval_seconds).map_err(|e|(StatusCode::BAD_REQUEST,Json(json!({"error":e}))))?;let now=unix_timestamp()?;
- let pg=std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
- if pg{let pool=&state.postgres.as_ref().ok_or_else(||(StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))))?.knowledge;let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM knowledge.sources WHERE id=$1").bind(&source_id).fetch_one(pool).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Source lookup failed","details":e.to_string()}))))?;if exists==0{return Err((StatusCode::NOT_FOUND,Json(json!({"error":"Knowledge source was not found"}))));}crate::postgres::pg_upsert_knowledge_refresh_schedule(pool,&source_id,request.interval_seconds,request.enabled,now+request.interval_seconds,now).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Refresh schedule could not be saved","details":e}))))?;return Ok(Json(json!({"source_id":source_id,"interval_seconds":request.interval_seconds,"enabled":request.enabled,"storage":"postgresql"})));}
- let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM knowledge_sources WHERE id=?").bind(&source_id).fetch_one(&state.agent_db).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Source lookup failed","details":e.to_string()}))))?;if exists==0{return Err((StatusCode::NOT_FOUND,Json(json!({"error":"Knowledge source was not found"}))));}
- state.agent_writer.execute("knowledge.upsert_refresh_schedule",vec![sqlite_writer::WriteStatement::new("INSERT INTO knowledge_refresh_schedules(source_id,interval_seconds,enabled,next_refresh_at_unix,created_at_unix,updated_at_unix) VALUES(?,?,?,?,?,?) ON CONFLICT(source_id) DO UPDATE SET interval_seconds=excluded.interval_seconds,enabled=excluded.enabled,next_refresh_at_unix=excluded.next_refresh_at_unix,last_error=NULL,failure_count=0,updated_at_unix=excluded.updated_at_unix",vec![sqlite_writer::SqliteValue::Text(source_id.clone()),sqlite_writer::SqliteValue::Integer(request.interval_seconds),sqlite_writer::SqliteValue::Integer(if request.enabled{1}else{0}),sqlite_writer::SqliteValue::Integer(now+request.interval_seconds),sqlite_writer::SqliteValue::Integer(now),sqlite_writer::SqliteValue::Integer(now)])]).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Refresh schedule could not be saved","details":e}))))?;Ok(Json(json!({"source_id":source_id,"interval_seconds":request.interval_seconds,"enabled":request.enabled})))
-}
-
-async fn delete_knowledge_refresh_schedule(State(state):State<Arc<AppState>>,axum::extract::Path(source_id):axum::extract::Path<String>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
- agent_control::require_system_permission(&state,"knowledge.acquire").await?;let pg=std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
- let deleted=if pg{let pool=&state.postgres.as_ref().ok_or_else(||(StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))))?.knowledge;sqlx::query("DELETE FROM knowledge.refresh_schedules WHERE source_id=$1").bind(&source_id).execute(pool).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Refresh schedule could not be deleted","details":e.to_string()}))))?.rows_affected()>0}else{state.agent_writer.execute("knowledge.delete_refresh_schedule",vec![sqlite_writer::WriteStatement::new("DELETE FROM knowledge_refresh_schedules WHERE source_id=?",vec![sqlite_writer::SqliteValue::Text(source_id.clone())])]).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Refresh schedule could not be deleted","details":e}))))?.rows_affected>0};Ok(Json(json!({"source_id":source_id,"deleted":deleted})))
-}
-
-async fn list_knowledge_refresh_schedules(State(state):State<Arc<AppState>>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
- let pg=std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
- if pg{let pool=&state.postgres.as_ref().ok_or_else(||(StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))))?.knowledge;let rows=sqlx::query("SELECT r.source_id,s.canonical_url,s.title,r.interval_seconds,r.enabled,r.next_refresh_at_unix,r.last_refresh_at_unix,r.last_error,r.failure_count,r.lease_owner,r.lease_expires_at_unix,r.lease_generation FROM knowledge.refresh_schedules r JOIN knowledge.sources s ON s.id=r.source_id ORDER BY r.next_refresh_at_unix,r.source_id").fetch_all(pool).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Refresh schedules could not be listed","details":e.to_string()}))))?;let schedules:Vec<Value>=rows.into_iter().map(|r|json!({"source_id":sqlx::Row::get::<String,_>(&r,"source_id"),"canonical_url":sqlx::Row::get::<String,_>(&r,"canonical_url"),"title":sqlx::Row::get::<Option<String>,_>(&r,"title"),"interval_seconds":sqlx::Row::get::<i64,_>(&r,"interval_seconds"),"enabled":sqlx::Row::get::<bool,_>(&r,"enabled"),"next_refresh_at_unix":sqlx::Row::get::<i64,_>(&r,"next_refresh_at_unix"),"last_refresh_at_unix":sqlx::Row::get::<Option<i64>,_>(&r,"last_refresh_at_unix"),"last_error":sqlx::Row::get::<Option<String>,_>(&r,"last_error"),"failure_count":sqlx::Row::get::<i64,_>(&r,"failure_count"),"lease_owner":sqlx::Row::get::<Option<String>,_>(&r,"lease_owner"),"lease_expires_at_unix":sqlx::Row::get::<Option<i64>,_>(&r,"lease_expires_at_unix"),"lease_generation":sqlx::Row::get::<i64,_>(&r,"lease_generation")})).collect();return Ok(Json(json!({"schedules":schedules,"storage":"postgresql"})));}
- let rows=sqlx::query("SELECT r.source_id,s.canonical_url,s.title,r.interval_seconds,r.enabled,r.next_refresh_at_unix,r.last_refresh_at_unix,r.last_error,r.failure_count FROM knowledge_refresh_schedules r JOIN knowledge_sources s ON s.id=r.source_id ORDER BY r.next_refresh_at_unix").fetch_all(&state.agent_db).await.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Refresh schedules could not be listed","details":e.to_string()}))))?;let schedules:Vec<Value>=rows.into_iter().map(|r|json!({"source_id":sqlx::Row::get::<String,_>(&r,"source_id"),"canonical_url":sqlx::Row::get::<String,_>(&r,"canonical_url"),"title":sqlx::Row::get::<Option<String>,_>(&r,"title"),"interval_seconds":sqlx::Row::get::<i64,_>(&r,"interval_seconds"),"enabled":sqlx::Row::get::<i64,_>(&r,"enabled")!=0,"next_refresh_at_unix":sqlx::Row::get::<i64,_>(&r,"next_refresh_at_unix"),"last_refresh_at_unix":sqlx::Row::get::<Option<i64>,_>(&r,"last_refresh_at_unix"),"last_error":sqlx::Row::get::<Option<String>,_>(&r,"last_error"),"failure_count":sqlx::Row::get::<i64,_>(&r,"failure_count")})).collect();Ok(Json(json!({"schedules":schedules})))
-}
-
-fn outbox_non_empty_string(payload: &Value, key: &str) -> bool {
-    payload.get(key).and_then(Value::as_str).is_some_and(|value| !value.trim().is_empty())
-}
-
-fn valid_knowledge_outbox_payload(event_type: &str, payload: &Value) -> bool {
-    event_type == "knowledge.source_acquired"
-        && outbox_non_empty_string(payload, "source_id")
-        && outbox_non_empty_string(payload, "source_version_id")
-}
-
-fn valid_agent_outbox_payload(event_type: &str, payload: &Value) -> bool {
-    match event_type {
-        "agent.message_published" => outbox_non_empty_string(payload, "message_id"),
-        "agent.run.started" | "agent.run.finalized" | "agent.run.stale_recovered"
-        | "agent.run.cancel_requested" =>
-            outbox_non_empty_string(payload, "run_id"),
-        "agent.dispatch.stale_failed" | "agent.dispatch.expired"
-        | "agent_task.dispatched" | "agent_task.dispatch_failed"
-        | "agent_task.recovery_failed" | "agent_task.recovery_claimed" =>
-            outbox_non_empty_string(payload, "dispatch_id"),
-        "agent.dag_scheduler.enabled" | "agent.dag_scheduler.stopped" =>
-            outbox_non_empty_string(payload, "project_id"),
-        "agent.action_checkpointed" => outbox_non_empty_string(payload, "checkpoint_id"),
-        "agent.round_planned" =>
-            outbox_non_empty_string(payload, "run_id")
-                && payload.get("action_round").and_then(Value::as_i64).is_some_and(|round| round > 0),
-        "workspace.project.archive_upsert" | "workspace.project.archive_delete" =>
-            outbox_non_empty_string(payload, "project_id"),
-        _ => false,
-    }
-}
-
-fn spawn_knowledge_outbox_consumer(state: Arc<AppState>) {
-    tokio::spawn(async move {
-        let worker = format!("crai-knowledge-outbox-{}", Uuid::new_v4());
-        let consumer = "crai-postgres-knowledge-confirm-v1";
-        let Some(pools) = state.postgres.as_ref() else {
-            eprintln!("Knowledge Outbox consumer disabled: PostgreSQL is not configured");
-            return;
-        };
-        let pool = pools.runtime.clone();
-        loop {
-            if let Err(error) = crate::postgres::pg_dead_letter_exhausted_domain_outbox(&pool, 100).await {
-                eprintln!("Knowledge Outbox dead-letter sweep failed: {error}");
-            }
-            match crate::postgres::pg_claim_domain_outbox(&pool, "knowledge", &worker, 1, 120).await {
-                Ok(events) if events.is_empty() => tokio::time::sleep(Duration::from_secs(2)).await,
-                Ok(events) => {
-                    for event in events {
-                        let event_id = event.get("event_id").and_then(Value::as_str).unwrap_or_default().to_owned();
-                        let generation = event.get("lease_generation").and_then(Value::as_i64).unwrap_or(0);
-                        let event_type = event.get("event_type").and_then(Value::as_str).unwrap_or_default();
-                        let schema_version = event.get("schema_version").and_then(Value::as_i64).unwrap_or(0);
-                        let payload = event.get("payload").cloned().unwrap_or(Value::Null);
-                        let source_id = payload.get("source_id").and_then(Value::as_str).unwrap_or_default();
-                        let version_id = payload.get("source_version_id").and_then(Value::as_str).unwrap_or_default();
-                        let lease_lost = Arc::new(AtomicBool::new(false));
-                        let lease_lost_signal = lease_lost.clone();
-                        let lease_pool=pool.clone();
-                        let lease_event_id=event_id.clone();
-                        let lease_worker=worker.clone();
-                        let lease_heartbeat=tokio::spawn(async move {
-                            loop {
-                                tokio::time::sleep(Duration::from_secs(30)).await;
-                                match crate::postgres::pg_renew_domain_outbox_lease(
-                                    &lease_pool,&lease_event_id,&lease_worker,generation,120
-                                ).await {
-                                    Ok(true)=>{},
-                                    Ok(false)=>{lease_lost_signal.store(true, Ordering::Release);break;},
-                                    Err(error)=>eprintln!("Knowledge Outbox lease renewal failed for {lease_event_id}: {error}"),
-                                }
-                            }
-                        });
-                        let result = if event_id.is_empty()
-                            || generation < 1
-                            || schema_version != 1
-                            || !valid_knowledge_outbox_payload(event_type, &payload)
-                        {
-                            Err(format!("Unsupported or malformed Knowledge outbox event: {event_type}"))
-                        } else {
-                            // Knowledge source/version/artifact records are durable PostgreSQL data.
-                            // Do not create a permanent Elasticsearch copy: ES is reserved for
-                            // execution-scoped retrieval context and is cleaned after delivery.
-                            match state.postgres.as_ref() {
-                                None => Err("PostgreSQL Knowledge pool is unavailable".to_owned()),
-                                Some(pools) => {
-                                    match sqlx::query_scalar::<_, bool>(
-                                        "SELECT EXISTS(
-                                            SELECT 1 FROM knowledge.source_versions v
-                                            JOIN knowledge.sources s ON s.id=v.source_id
-                                            WHERE v.id=$1 AND v.source_id=$2
-                                              AND v.acquisition_status IN ('complete','partial')
-                                        )"
-                                    ).bind(version_id).bind(source_id)
-                                     .fetch_one(&pools.knowledge).await {
-                                        Ok(true) => Ok(format!("knowledge.source_versions/{version_id}")),
-                                        Ok(false) => Err(format!(
-                                            "Knowledge source version is not durably present in PostgreSQL: {source_id}/{version_id}"
-                                        )),
-                                        Err(error) => Err(format!(
-                                            "Knowledge PostgreSQL persistence check failed: {error}"
-                                        )),
-                                    }
-                                }
-                            }
-                        };
-                        lease_heartbeat.abort();
-                        if lease_lost.load(Ordering::Acquire) {
-                            eprintln!("Knowledge Outbox lease lost during projection; result will be replayed under a new lease: {event_id}");
-                            continue;
-                        }
-                        match result {
-                            Ok(document_id) => {
-                                let digest = serde_json::to_vec(&json!({
-                                    "event_id": event_id,
-                                    "document_id": document_id,
-                                    "payload": payload
-                                })).map(|bytes| format!("{:x}", sha2::Sha256::digest(bytes)));
-                                match digest {
-                                    Ok(digest) => match crate::postgres::pg_ack_domain_outbox(
-                                        &pool, &event_id, &worker, generation, consumer, Some(&digest)
-                                    ).await {
-                                        Ok(true) => println!("Knowledge Outbox PostgreSQL persistence confirmed and acknowledged: {event_id}"),
-                                        Ok(false) => eprintln!("Knowledge Outbox ACK rejected by lease fence: {event_id}"),
-                                        Err(error) => eprintln!("Knowledge Outbox ACK failed for {event_id}: {error}"),
-                                    },
-                                    Err(error) => {
-                                        let message = error.to_string();
-                                        let _ = crate::postgres::pg_nack_domain_outbox(&pool, &event_id, &worker, generation, &message).await;
-                                    }
-                                }
-                            }
-                            Err(error) => {
-                                eprintln!("Knowledge Outbox projection failed for {event_id}: {error}");
-                                if let Err(nack_error) = crate::postgres::pg_nack_domain_outbox(
-                                    &pool, &event_id, &worker, generation, &error
-                                ).await {
-                                    eprintln!("Knowledge Outbox NACK failed for {event_id}: {nack_error}");
-                                }
-                            }
-                        }
-                    }
-                }
-                Err(error) => {
-                    eprintln!("Knowledge Outbox claim failed: {error}");
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                }
-            }
-        }
-    });
-}
-
-fn spawn_agent_outbox_consumer(state: Arc<AppState>) {
-    tokio::spawn(async move {
-        let worker = format!("crai-agent-outbox-{}", Uuid::new_v4());
-        let consumer = "crai-postgres-agent-event-confirm-v1";
-        let Some(pools) = state.postgres.as_ref() else {
-            eprintln!("Agent Outbox consumer disabled: PostgreSQL is not configured");
-            return;
-        };
-        let pool = pools.runtime.clone();
-        loop {
-            if let Err(error) = crate::postgres::pg_dead_letter_exhausted_domain_outbox(&pool, 100).await {
-                eprintln!("Agent Outbox dead-letter sweep failed: {error}");
-            }
-            match crate::postgres::pg_claim_domain_outbox(&pool, "agent", &worker, 1, 120).await {
-                Ok(events) if events.is_empty() => tokio::time::sleep(Duration::from_secs(2)).await,
-                Ok(events) => {
-                    for event in events {
-                        let event_id = event.get("event_id").and_then(Value::as_str).unwrap_or_default().to_owned();
-                        let generation = event.get("lease_generation").and_then(Value::as_i64).unwrap_or(0);
-                        let event_type = event.get("event_type").and_then(Value::as_str).unwrap_or_default();
-                        let schema_version = event.get("schema_version").and_then(Value::as_i64).unwrap_or(0);
-                        let payload = event.get("payload").cloned().unwrap_or(Value::Null);
-                        let lease_lost = Arc::new(AtomicBool::new(false));
-                        let lease_lost_signal = lease_lost.clone();
-                        let lease_pool=pool.clone();
-                        let lease_event_id=event_id.clone();
-                        let lease_worker=worker.clone();
-                        let lease_heartbeat=tokio::spawn(async move {
-                            loop {
-                                tokio::time::sleep(Duration::from_secs(30)).await;
-                                match crate::postgres::pg_renew_domain_outbox_lease(
-                                    &lease_pool,&lease_event_id,&lease_worker,generation,120
-                                ).await {
-                                    Ok(true)=>{},
-                                    Ok(false)=>{lease_lost_signal.store(true, Ordering::Release);break;},
-                                    Err(error)=>eprintln!("Agent Outbox lease renewal failed for {lease_event_id}: {error}"),
-                                }
-                            }
-                        });
-                        let result = if event_id.is_empty()
-                            || generation < 1
-                            || schema_version != 1
-                            || !valid_agent_outbox_payload(event_type, &payload)
-                        {
-                            Err(format!("Malformed or unsupported Agent outbox event: {event_type}"))
-                        } else {
-                            match event_type {
-                                // Agent messages, runs, dispatches and checkpoints are
-                                // durable PostgreSQL records. Do not mirror them into a
-                                // permanent Elasticsearch index; ES is reserved for the
-                                // execution-scoped retrieval workspace.
-                                "agent.message_published"
-                                | "agent.run.started"
-                                | "agent.run.finalized"
-                                | "agent.run.stale_recovered"
-                                | "agent.dispatch.stale_failed"
-                                | "agent.dispatch.expired"
-                                | "agent.action_checkpointed"
-                                | "agent.round_planned" => {
-                                    match crate::postgres::pg_verify_domain_outbox_event(
-                                        &pool,&event_id,"agent",event_type,&payload
-                                    ).await {
-                                        Ok(true)=>Ok(format!("runtime.domain_outbox/{event_id}")),
-                                        Ok(false)=>Err(format!("Agent event is not durably present in PostgreSQL: {event_id}")),
-                                        Err(error)=>Err(format!("Agent PostgreSQL outbox verification failed: {error}")),
-                                    }
-                                }
-                                "workspace.project.archive_upsert" => {
-                                    match state.postgres.as_ref() {
-                                        None => Err("PostgreSQL pools are unavailable".to_owned()),
-                                        Some(pools) => {
-                                            let user_pool = &pools.user;
-                                            let project_id = payload.get("project_id").and_then(Value::as_str).unwrap_or_default();
-                                            let title = payload.get("title").and_then(Value::as_str).unwrap_or("프로젝트");
-                                            if let Some(conversation_id) = payload.get("conversation_id").and_then(Value::as_str) {
-                                                sqlx::query(
-                                                    "INSERT INTO user_domain.conversations(id,project_id,title,is_archived)
-                                                     VALUES($1,$2,$3,TRUE)
-                                                     ON CONFLICT(id) DO UPDATE SET title=EXCLUDED.title,is_archived=TRUE,updated_at=now()
-                                                     WHERE user_domain.conversations.project_id=EXCLUDED.project_id"
-                                                ).bind(conversation_id).bind(project_id).bind(title).execute(user_pool).await
-                                                 .map_err(|error| error.to_string())
-                                                 .and_then(|result| {
-                                                     if result.rows_affected() == 1 {
-                                                         Ok(conversation_id.to_owned())
-                                                     } else {
-                                                         Err("Project archive conversation ID is already owned by another project".to_owned())
-                                                     }
-                                                 })
-                                            } else {
-                                                match sqlx::query_scalar::<_, Option<String>>(
-                                                    "SELECT (SELECT id FROM user_domain.conversations WHERE project_id=$1
-                                                     ORDER BY created_at ASC,id ASC LIMIT 1)"
-                                                ).bind(project_id).fetch_one(user_pool).await {
-                                                    Ok(Some(existing)) => sqlx::query("UPDATE user_domain.conversations SET is_archived=TRUE,title=$2,updated_at=now() WHERE id=$1 AND project_id=$3")
-                                                        .bind(&existing).bind(title).bind(project_id).execute(user_pool).await
-                                                        .map(|_| existing).map_err(|error| error.to_string()),
-                                                    Ok(None) => {
-                                                        let new_id = format!("project-archive-{project_id}");
-                                                        sqlx::query("INSERT INTO user_domain.conversations(id,project_id,title,is_archived) VALUES($1,$2,$3,TRUE)")
-                                                            .bind(&new_id).bind(project_id).bind(title).execute(user_pool).await
-                                                            .map(|_| new_id).map_err(|error| error.to_string())
-                                                    }
-                                                    Err(error) => Err(error.to_string()),
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                "workspace.project.archive_delete" => {
-                                    match state.postgres.as_ref() {
-                                        Some(pools) => {
-                                            let project_id = payload.get("project_id").and_then(Value::as_str).unwrap_or_default();
-                                            sqlx::query("DELETE FROM user_domain.conversations WHERE project_id=$1")
-                                                .bind(project_id).execute(&pools.user).await
-                                                .map(|_| format!("project:{project_id}")).map_err(|error| error.to_string())
-                                        }
-                                        None => Err("PostgreSQL pools are unavailable".to_owned()),
-                                    }
-                                }
-                                _ => Err(format!("Unsupported Agent outbox event: {event_type}"))
-                            }
-                        };
-                        lease_heartbeat.abort();
-                        if lease_lost.load(Ordering::Acquire) {
-                            eprintln!("Agent Outbox lease lost during projection; result will be replayed under a new lease: {event_id}");
-                            continue;
-                        }
-                        match result {
-                            Ok(document_id) => {
-                                let digest = serde_json::to_vec(&json!({
-                                    "event_id": event_id,
-                                    "document_id": document_id,
-                                    "payload": payload
-                                })).map(|bytes| format!("{:x}", sha2::Sha256::digest(bytes)));
-                                match digest {
-                                    Ok(digest) => match crate::postgres::pg_ack_domain_outbox(
-                                        &pool, &event_id, &worker, generation, consumer, Some(&digest)
-                                    ).await {
-                                        Ok(true) => println!("Agent Outbox PostgreSQL event confirmed and acknowledged: {event_id}"),
-                                        Ok(false) => eprintln!("Agent Outbox ACK rejected by lease fence: {event_id}"),
-                                        Err(error) => eprintln!("Agent Outbox ACK failed for {event_id}: {error}"),
-                                    },
-                                    Err(error) => {
-                                        let message = error.to_string();
-                                        let _ = crate::postgres::pg_nack_domain_outbox(&pool, &event_id, &worker, generation, &message).await;
-                                    }
-                                }
-                            }
-                            Err(error) => {
-                                eprintln!("Agent Outbox projection failed for {event_id}: {error}");
-                                if let Err(nack_error) = crate::postgres::pg_nack_domain_outbox(
-                                    &pool, &event_id, &worker, generation, &error
-                                ).await {
-                                    eprintln!("Agent Outbox NACK failed for {event_id}: {nack_error}");
-                                }
-                            }
-                        }
-                    }
-                }
-                Err(error) => {
-                    eprintln!("Agent Outbox claim failed: {error}");
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                }
-            }
-        }
-    });
-}
-
-fn valid_evidence_outbox_payload(event_type: &str, payload: &Value) -> bool {
-    match event_type {
-        "evidence.query_execution.planned" => {
-            outbox_non_empty_string(payload, "query_execution_id")
-                && outbox_non_empty_string(payload, "parent_execution_id")
-                && payload.get("status").and_then(Value::as_str) == Some("planned")
-                && payload.get("owner_fencing_token").and_then(Value::as_i64).is_some_and(|value| value > 0)
-        }
-        "evidence.retrieval_run.completed" => {
-            outbox_non_empty_string(payload, "retrieval_run_id")
-                && outbox_non_empty_string(payload, "query_execution_id")
-                && payload.get("status").and_then(Value::as_str) == Some("completed")
-        }
-        "evidence.query_execution.answered" | "evidence.query_execution.failed" => {
-            outbox_non_empty_string(payload, "query_execution_id")
-                && payload.get("status").and_then(Value::as_str)
-                    == Some(if event_type.ends_with(".answered") { "answered" } else { "failed" })
-                && payload.get("owner_fencing_token").and_then(Value::as_i64).is_some_and(|value| value > 0)
-        }
-        "evidence.retrieval_run.metadata_updated" => {
-            outbox_non_empty_string(payload, "retrieval_run_id")
-                && outbox_non_empty_string(payload, "query_execution_id")
-                && payload.get("metadata_revision").and_then(Value::as_str) == Some("follow_up_v1")
-        }
-        "evidence.query_execution.message_linked" => {
-            outbox_non_empty_string(payload, "query_execution_id")
-                && outbox_non_empty_string(payload, "retrieval_run_id")
-                && outbox_non_empty_string(payload, "message_id")
-                && payload.get("status").and_then(Value::as_str) == Some("linked")
-        }
-        _ => false,
-    }
-}
-
-fn spawn_evidence_outbox_consumer(state: Arc<AppState>) {
-    tokio::spawn(async move {
-        let worker = format!("crai-evidence-outbox-{}", Uuid::new_v4());
-        let consumer = "crai-postgres-evidence-event-confirm-v1";
-        let Some(pools) = state.postgres.as_ref() else {
-            eprintln!("Evidence Outbox consumer disabled: PostgreSQL is not configured");
-            return;
-        };
-        let pool = pools.runtime.clone();
-        loop {
-            if let Err(error) = crate::postgres::pg_dead_letter_exhausted_domain_outbox(&pool, 100).await {
-                eprintln!("Evidence Outbox dead-letter sweep failed: {error}");
-            }
-            match crate::postgres::pg_claim_domain_outbox(&pool, "evidence", &worker, 16, 120).await {
-                Ok(events) if events.is_empty() => tokio::time::sleep(Duration::from_secs(2)).await,
-                Ok(events) => {
-                    for event in events {
-                        let event_id = event.get("event_id").and_then(Value::as_str).unwrap_or_default().to_owned();
-                        let generation = event.get("lease_generation").and_then(Value::as_i64).unwrap_or(0);
-                        let event_type = event.get("event_type").and_then(Value::as_str).unwrap_or_default();
-                        let schema_version = event.get("schema_version").and_then(Value::as_i64).unwrap_or(0);
-                        let payload = event.get("payload").cloned().unwrap_or(Value::Null);
-                        let result = if event_id.is_empty() || generation < 1 || schema_version != 1
-                            || !valid_evidence_outbox_payload(event_type, &payload)
-                        {
-                            Err(format!("Malformed or unsupported Evidence outbox event: {event_type}"))
-                        } else {
-                            match crate::postgres::pg_verify_domain_outbox_event(
-                                &pool, &event_id, "evidence", event_type, &payload,
-                            ).await {
-                                Ok(true) => Ok(format!("runtime.domain_outbox/{event_id}")),
-                                Ok(false) => Err(format!("Evidence event is not durably present in PostgreSQL: {event_id}")),
-                                Err(error) => Err(format!("Evidence PostgreSQL outbox verification failed: {error}")),
-                            }
-                        };
-                        match result {
-                            Ok(document_id) => {
-                                let digest = serde_json::to_vec(&json!({
-                                    "event_id": event_id,
-                                    "document_id": document_id,
-                                    "payload": payload
-                                })).map(|bytes| format!("{:x}", sha2::Sha256::digest(bytes)));
-                                match digest {
-                                    Ok(digest) => match crate::postgres::pg_ack_domain_outbox(
-                                        &pool, &event_id, &worker, generation, consumer, Some(&digest),
-                                    ).await {
-                                        Ok(true) => println!("Evidence Outbox PostgreSQL event confirmed and acknowledged: {event_id}"),
-                                        Ok(false) => eprintln!("Evidence Outbox ACK rejected by lease fence: {event_id}"),
-                                        Err(error) => eprintln!("Evidence Outbox ACK failed for {event_id}: {error}"),
-                                    },
-                                    Err(error) => {
-                                        let message = error.to_string();
-                                        let _ = crate::postgres::pg_nack_domain_outbox(&pool, &event_id, &worker, generation, &message).await;
-                                    }
-                                }
-                            }
-                            Err(error) => {
-                                eprintln!("Evidence Outbox projection failed for {event_id}: {error}");
-                                if let Err(nack_error) = crate::postgres::pg_nack_domain_outbox(
-                                    &pool, &event_id, &worker, generation, &error,
-                                ).await {
-                                    eprintln!("Evidence Outbox NACK failed for {event_id}: {nack_error}");
-                                }
-                            }
-                        }
-                    }
-                }
-                Err(error) => {
-                    eprintln!("Evidence Outbox claim failed: {error}");
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                }
-            }
-        }
-    });
-}
-
-fn valid_asset_outbox_payload(event_type: &str, payload: &Value) -> bool {
-    if event_type.starts_with("asset.research.") {
-        return outbox_non_empty_string(payload, "research_job_id")
-            && payload.get("status").and_then(Value::as_str).is_some_and(|status| !status.is_empty());
-    }
-    (event_type.starts_with("asset.job.")
-        || event_type.starts_with("blender.job.")
-        || event_type.starts_with("game.e2e."))
-        && (outbox_non_empty_string(payload, "job_id")
-            || outbox_non_empty_string(payload, "source_job_id"))
-}
-
-fn spawn_asset_outbox_consumer(state: Arc<AppState>) {
-    tokio::spawn(async move {
-        let worker = format!("crai-asset-outbox-{}", Uuid::new_v4());
-        let consumer = "crai-postgres-asset-event-confirm-v1";
-        let Some(pools) = state.postgres.as_ref() else {
-            eprintln!("Asset Outbox consumer disabled: PostgreSQL is not configured");
-            return;
-        };
-        let pool = pools.runtime.clone();
-        loop {
-            if let Err(error) = crate::postgres::pg_dead_letter_exhausted_domain_outbox(&pool, 100).await {
-                eprintln!("Asset Outbox dead-letter sweep failed: {error}");
-            }
-            match crate::postgres::pg_claim_domain_outbox(&pool, "asset", &worker, 1, 120).await {
-                Ok(events) if events.is_empty() => tokio::time::sleep(Duration::from_secs(2)).await,
-                Ok(events) => {
-                    for event in events {
-                        let event_id = event.get("event_id").and_then(Value::as_str).unwrap_or_default().to_owned();
-                        let generation = event.get("lease_generation").and_then(Value::as_i64).unwrap_or(0);
-                        let event_type = event.get("event_type").and_then(Value::as_str).unwrap_or_default().to_owned();
-                        let schema_version = event.get("schema_version").and_then(Value::as_i64).unwrap_or(0);
-                        let payload = event.get("payload").cloned().unwrap_or(Value::Null);
-                        let lease_lost = Arc::new(AtomicBool::new(false));
-                        let lease_lost_signal = lease_lost.clone();
-                        let lease_pool = pool.clone();
-                        let lease_event_id = event_id.clone();
-                        let lease_worker = worker.clone();
-                        let heartbeat = tokio::spawn(async move {
-                            loop {
-                                tokio::time::sleep(Duration::from_secs(30)).await;
-                                match crate::postgres::pg_renew_domain_outbox_lease(
-                                    &lease_pool, &lease_event_id, &lease_worker, generation, 120
-                                ).await {
-                                    Ok(true) => {},
-                                    Ok(false) => { lease_lost_signal.store(true, Ordering::Release); break; },
-                                    Err(error) => eprintln!("Asset Outbox lease renewal failed for {lease_event_id}: {error}"),
-                                }
-                            }
-                        });
-                        let result = if event_id.is_empty() || generation < 1
-                            || schema_version != 1
-                            || !valid_asset_outbox_payload(&event_type, &payload)
-                        {
-                            Err(format!("Malformed or unsupported Asset outbox event: {event_type}"))
-                        } else {
-                            // Asset lifecycle state and artifacts are PostgreSQL-owned.
-                            // Keep the durable event in PostgreSQL; do not create a
-                            // permanent Elasticsearch lifecycle projection.
-                            match crate::postgres::pg_verify_domain_outbox_event(
-                                &pool,&event_id,"asset",&event_type,&payload
-                            ).await {
-                                Ok(true)=>Ok(format!("runtime.domain_outbox/{event_id}")),
-                                Ok(false)=>Err(format!("Asset event is not durably present in PostgreSQL: {event_id}")),
-                                Err(error)=>Err(format!("Asset PostgreSQL outbox verification failed: {error}")),
-                            }
-                        };
-                        heartbeat.abort();
-                        if lease_lost.load(Ordering::Acquire) {
-                            eprintln!("Asset Outbox lease lost during projection; result will be replayed under a new lease: {event_id}");
-                            continue;
-                        }
-                        match result {
-                            Ok(document_id) => {
-                                let digest = serde_json::to_vec(&json!({
-                                    "event_id":event_id,"document_id":document_id,"payload":payload
-                                })).map(|bytes| format!("{:x}", sha2::Sha256::digest(bytes)));
-                                match digest {
-                                    Ok(digest) => match crate::postgres::pg_ack_domain_outbox(
-                                        &pool,&event_id,&worker,generation,consumer,Some(&digest)
-                                    ).await {
-                                        Ok(true) => println!("Asset Outbox PostgreSQL event confirmed and acknowledged: {event_id}"),
-                                        Ok(false) => eprintln!("Asset Outbox ACK rejected by lease fence: {event_id}"),
-                                        Err(error) => eprintln!("Asset Outbox ACK failed for {event_id}: {error}"),
-                                    },
-                                    Err(error) => {
-                                        let message = error.to_string();
-                                        let _ = crate::postgres::pg_nack_domain_outbox(&pool,&event_id,&worker,generation,&message).await;
-                                    }
-                                }
-                            }
-                            Err(error) => {
-                                eprintln!("Asset Outbox projection failed for {event_id}: {error}");
-                                if let Err(nack_error) = crate::postgres::pg_nack_domain_outbox(
-                                    &pool,&event_id,&worker,generation,&error
-                                ).await {
-                                    eprintln!("Asset Outbox NACK failed for {event_id}: {nack_error}");
-                                }
-                            }
-                        }
-                    }
-                }
-                Err(error) => {
-                    eprintln!("Asset Outbox claim failed: {error}");
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                }
-            }
-        }
-    });
-}
-
-fn spawn_knowledge_refresh_scheduler(state:Arc<AppState>){tokio::spawn(async move{
- let worker=format!("crai-knowledge-refresh-{}",Uuid::new_v4());let first=tokio::time::Instant::now()+Duration::from_secs(60);let mut ticker=tokio::time::interval_at(first,Duration::from_secs(60));
- loop{ticker.tick().await;let pg=std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
- if pg{let Some(pools)=state.postgres.as_ref()else{eprintln!("Knowledge refresh: PostgreSQL pool unavailable");continue;};let now=match unix_timestamp(){Ok(v)=>v,Err(e)=>{eprintln!("Knowledge refresh clock failed: {e}");continue;}};let claims=crate::postgres::pg_claim_due_knowledge_refresh_sources(&pools.knowledge,&worker,now,1,3600).await;let (source,_interval,_failures,generation)=match claims{Ok(mut v)if !v.is_empty()=>v.remove(0),Ok(_)=>continue,Err(e)=>{eprintln!("Knowledge refresh claim failed: {e}");continue;}};loop{let wait=state.disk_io_pressure.background_backoff().await;if wait.is_zero(){break;}tokio::time::sleep(wait).await;}let refresh_state=state.clone();let refresh_source=source.clone();
-    let mut refresh_task=tokio::spawn(async move{refresh_knowledge_source(State(refresh_state),axum::extract::Path(refresh_source)).await});
-    let result=loop{
-      tokio::select!{
-        completed=&mut refresh_task=>break match completed{Ok(value)=>Some(value),Err(error)=>{eprintln!("Knowledge refresh task failed for {source}: {error}");None}},
-        _=tokio::time::sleep(Duration::from_secs(20*60))=>{
-          let heartbeat_at=match unix_timestamp(){Ok(v)=>v,Err(error)=>{eprintln!("Knowledge refresh heartbeat clock failed: {error}");refresh_task.abort();break None;}};
-          match crate::postgres::pg_heartbeat_knowledge_refresh_lease(&pools.knowledge,&source,&worker,generation,heartbeat_at,3600).await{
-            Ok(true)=>{},
-            Ok(false)=>{eprintln!("Knowledge refresh lease lost for {source} generation {generation}; aborting stale worker");refresh_task.abort();break None;},
-            Err(error)=>{eprintln!("Knowledge refresh heartbeat failed for {source}: {error}; aborting worker");refresh_task.abort();break None;}
-          }
-        }
-      }
-    };
-    let failure=match result{Some(Ok(_))=>None,Some(Err((status,body)))=>Some(format!("HTTP {}: {}",status.as_u16(),body.0.get("details").and_then(Value::as_str).or_else(||body.0.get("error").and_then(Value::as_str)).unwrap_or("scheduled refresh failed"))),None=>Some("refresh task terminated before completion".to_string())};let finish=match unix_timestamp(){Ok(v)=>v,Err(e)=>{eprintln!("Knowledge refresh finish clock failed: {e}");continue;}};match crate::postgres::pg_finish_knowledge_refresh_lease(&pools.knowledge,&source,&worker,generation,finish,failure.as_deref()).await{Ok(true)=>{},Ok(false)=>eprintln!("Stale Knowledge refresh lease rejected for {source} generation {generation}"),Err(e)=>eprintln!("Knowledge refresh lease completion failed for {source}: {e}")};if let Some(e)=failure{eprintln!("Scheduled Knowledge refresh failed for {source}: {e}");}continue;}
- let due=sqlx::query("SELECT source_id,interval_seconds FROM knowledge_refresh_schedules WHERE enabled=1 AND next_refresh_at_unix<=CAST(strftime('%s','now') AS INTEGER) ORDER BY next_refresh_at_unix LIMIT 10").fetch_all(&state.agent_db).await;let Ok(rows)=due else{eprintln!("Knowledge refresh SQLite due query failed");continue;};for row in rows{let source:String=sqlx::Row::get(&row,"source_id");let interval:i64=sqlx::Row::get(&row,"interval_seconds");let claim=state.agent_writer.execute("knowledge.claim_refresh_schedule",vec![sqlite_writer::WriteStatement::new("UPDATE knowledge_refresh_schedules SET next_refresh_at_unix=CAST(strftime('%s','now') AS INTEGER)+900,updated_at_unix=CAST(strftime('%s','now') AS INTEGER) WHERE source_id=? AND enabled=1 AND next_refresh_at_unix<=CAST(strftime('%s','now') AS INTEGER)",vec![sqlite_writer::SqliteValue::Text(source.clone())])]).await;if !matches!(claim,Ok(r)if r.rows_affected==1){continue;}loop{let wait=state.disk_io_pressure.background_backoff().await;if wait.is_zero(){break;}tokio::time::sleep(wait).await;}let result=refresh_knowledge_source(State(state.clone()),axum::extract::Path(source.clone())).await;match result{Ok(_)=>{let _=state.agent_writer.execute("knowledge.complete_refresh_schedule",vec![sqlite_writer::WriteStatement::new("UPDATE knowledge_refresh_schedules SET last_refresh_at_unix=CAST(strftime('%s','now') AS INTEGER),next_refresh_at_unix=CAST(strftime('%s','now') AS INTEGER)+?,last_error=NULL,failure_count=0,updated_at_unix=CAST(strftime('%s','now') AS INTEGER) WHERE source_id=?",vec![sqlite_writer::SqliteValue::Integer(interval),sqlite_writer::SqliteValue::Text(source.clone())])]).await;},Err((status,body))=>{let detail=body.0.get("details").and_then(Value::as_str).or_else(||body.0.get("error").and_then(Value::as_str)).unwrap_or("scheduled refresh failed");let _=state.agent_writer.execute("knowledge.fail_refresh_schedule",vec![sqlite_writer::WriteStatement::new("UPDATE knowledge_refresh_schedules SET last_error=?,failure_count=MIN(failure_count+1,16),next_refresh_at_unix=CAST(strftime('%s','now') AS INTEGER)+MIN(21600,300*(1 << MIN(failure_count,7))),updated_at_unix=CAST(strftime('%s','now') AS INTEGER) WHERE source_id=?",vec![sqlite_writer::SqliteValue::Text(format!("HTTP {}: {}",status.as_u16(),detail)),sqlite_writer::SqliteValue::Text(source.clone())])]).await;eprintln!("Scheduled Knowledge refresh failed for {source}: {detail}");}}}}
- });}
-
-async fn refresh_knowledge_source(State(state):State<Arc<AppState>>,axum::extract::Path(source_id):axum::extract::Path<String>)->Result<Json<Value>,(StatusCode,Json<Value>)>{
- agent_control::require_system_permission(&state,"knowledge.acquire").await?;let pg=std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
- let row=if pg{let pool=&state.postgres.as_ref().ok_or_else(||(StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))))?.knowledge;sqlx::query("SELECT canonical_url,title,publisher,document_type FROM knowledge.sources WHERE id=$1").bind(&source_id).fetch_optional(pool).await}else{sqlx::query("SELECT canonical_url,title,publisher,document_type FROM knowledge_sources WHERE id=?").bind(&source_id).fetch_optional(&state.agent_db).await}.map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Source lookup failed","details":e.to_string()}))))?.ok_or_else(||(StatusCode::NOT_FOUND,Json(json!({"error":"Knowledge source was not found"}))))?;
- let request=KnowledgeSourceAcquireRequest{url:sqlx::Row::get(&row,"canonical_url"),title:sqlx::Row::get(&row,"title"),publisher:sqlx::Row::get(&row,"publisher"),document_type:sqlx::Row::get(&row,"document_type"),version_label:None,published_at:None,updated_at:None,research_request_id:None,candidate_id:None};acquire_knowledge_source(State(state),Json(request)).await
+    Ok(Json(json!({"request_id":id,"query":query,"status":"pending",
+        "created_at_unix":now,"storage":"postgresql"})))
 }
 
 async fn acquire_knowledge_source(
