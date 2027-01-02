@@ -8216,9 +8216,7 @@ pub(crate) async fn refresh_project_experience_consolidation_in_writer_transacti
     Ok(json!({"groups":groups}))
 }
 
-async fn refresh_project_experience_consolidation_queued(
-    _writer: &crate::sqlite_writer::SqliteWriteQueue,
-    _pool: sqlx::SqlitePool,
+async fn refresh_project_experience_consolidation_postgres(
     postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
 ) -> Result<Vec<Value>,String> {
@@ -8580,8 +8578,7 @@ pub(crate) async fn persist_experience_embedding_consolidation_in_writer_transac
     Ok(json!({"persisted":true}))
 }
 
-async fn persist_experience_embedding_consolidation_queued(
-    writer: &crate::sqlite_writer::SqliteWriteQueue,
+async fn persist_experience_embedding_consolidation_postgres(
     postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
     source_digest: String,
@@ -8598,8 +8595,6 @@ async fn persist_experience_embedding_consolidation_queued(
 }
 
 async fn enrich_experience_groups_with_embeddings(
-    writer: crate::sqlite_writer::SqliteWriteQueue,
-    pool: sqlx::SqlitePool,
     postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
     groups: &mut [Value],
@@ -8830,8 +8825,7 @@ async fn enrich_experience_groups_with_embeddings(
     if let Some(source_digest) = source_digest {
         let encoded = serde_json::to_string(&cache_entries)
             .map_err(|error| format!("Experience embedding cache serialization failed: {error}"))?;
-        persist_experience_embedding_consolidation_queued(
-            &writer,
+        persist_experience_embedding_consolidation_postgres(
             postgres,
             project_id.clone(),
             source_digest,
@@ -8844,8 +8838,6 @@ async fn enrich_experience_groups_with_embeddings(
 }
 
 pub async fn build_project_experience_context(
-    writer: crate::sqlite_writer::SqliteWriteQueue,
-    pool: sqlx::SqlitePool,
     postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
     question: String,
@@ -8857,7 +8849,7 @@ pub async fn build_project_experience_context(
         return String::new();
     }
     let consolidation_future =
-        refresh_project_experience_consolidation_queued(&writer, pool.clone(), postgres, project_id.clone());
+        refresh_project_experience_consolidation_postgres(postgres, project_id.clone());
     assert_send_future(&consolidation_future);
     let mut groups = match consolidation_future.await {
         Ok(groups) => groups,
@@ -8868,8 +8860,6 @@ pub async fn build_project_experience_context(
     };
     if let Some(provider) = embedding_provider {
         let embedding_future = enrich_experience_groups_with_embeddings(
-            writer.clone(),
-            pool.clone(),
             postgres,
             project_id.clone(),
             &mut groups,
