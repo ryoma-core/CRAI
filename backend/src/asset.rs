@@ -3293,8 +3293,6 @@ pub async fn create_asset_revision(
             err(status,error)
         })?;
         return Ok(Json(response));
-    }
-    let parent = sqlx::quer
 }
 pub async fn list_jobs(
     State(state): State<Arc<AppState>>,
