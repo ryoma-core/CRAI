@@ -164,6 +164,16 @@ The Working Memory cleanup worker and Cold Archive maintenance worker are now st
 
 This is a bounded Chat and worker cutover, not a claim that every User/Evidence endpoint, worker, or repository is PostgreSQL-only. The Chat handler still contains Agent SQLite-backed task/project context paths that are part of the remaining Agent/Studio workflow migration.
 
+### 11. Studio Workflow project context and scheduler control are PostgreSQL-backed
+
+- Chat project metadata and Studio task/scan context are now read from `agent.projects`, `agent.project_tasks`, and complete `agent.workspace_scan_runs` rows.
+- Studio `next_step` uses the PostgreSQL project/task/scan repositories.
+- DAG scheduler status and stop endpoints now use PostgreSQL dispatch counts and the new `agent.project_dag_schedulers` repository.
+- Scheduler stop updates PostgreSQL state and appends `agent.dag_scheduler.stopped` to the Agent Outbox in the same transaction.
+- Migration `0080_project_dag_scheduler.sql` establishes the scheduler table, enabled-project index, and domain write/truncate guards. Required PostgreSQL migration version is now 80.
+
+The durable DAG claim path, scheduler background worker, dispatch lease renewal/recovery, and role/task execution orchestration in `studio_workflow.rs` still use SQLite and the SQLite writer. The PostgreSQL read-side/context migration must not be mistaken for a full Studio DAG cutover.
+
 ## Required migration sequence
 
 1. **Inventory and classify:** enumerate every production SQLite open/read/write, writer queue, schema initializer, background worker, and route. Mark each as domain persistence, immutable artifact/file access, legacy import-only, or test-only.
@@ -188,6 +198,7 @@ This is a bounded Chat and worker cutover, not a claim that every User/Evidence 
 
 ## Next implementation target
 
+Complete the Studio DAG write/dispatch lifecycle in PostgreSQL: scheduler activation/configuration, atomic ready-task claim, global admission, dispatch lease renewal, worker recovery, role state, Agent Run linking, and task completion/failure. Then migrate remaining Agent execution and task-context consumers, User/Evidence message/recovery paths, Knowledge lifecycle, and Runtime/Telemetry. Only remove global SQLite pools/writers after all live routes and workers have moved. Run final full CI after those slices and source audits are complete.
 Continue the Agent domain audit with Studio Workflow, task dispatch, Agent execution/checkpoint, and remaining Agent background workers. Then finish User/Evidence message persistence and execution recovery, Knowledge lifecycle, and Runtime/Telemetry. Remove global SQLite pools/writers and initialization only after every live route, worker, migration importer, and recovery path is accounted for. Run the final full CI only after implementation and source audits are complete.
 Continue the User/Evidence cutover by auditing remaining QueryExecution lease/recovery and cross-domain message-link call sites, then migrate Agent/Studio task and project context paths. Finish Knowledge lifecycle persistence and Runtime/Telemetry repositories/workers. Remove the remaining global SQLite production pool/writer startup only after all live call paths and recovery workers have been migrated. Run the final full CI after implementation and source audits are complete.
 Continue with the remaining User and Evidence domain paths outside Chat: QueryExecution recovery/lease workers, message/conversation persistence and message-to-execution linking, Evidence record and retrieval lifecycle APIs, Outbox consumers, and User Working Memory/Cold Archive workers. Then finish Knowledge lifecycle and Runtime/Telemetry persistence. Keep global PostgreSQL-required startup and SQLite infrastructure removal until every domain path and recovery worker is migrated. Run the final full CI only after those implementation slices and source audits are complete.
