@@ -311,7 +311,7 @@ async fn authorize_project(
 ) -> Result<(), (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(headers)?;
 
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let postgres_enabled = true;
     let target_project_id:Option<String>=if postgres_enabled {
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Project repository is unavailable"))?.agent;
         sqlx::query_scalar("SELECT target_project_id FROM agent.asset_projects WHERE id=$1")
@@ -356,7 +356,7 @@ pub async fn create_job(
         ));
     }
 
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let postgres_enabled = true;
     if postgres_enabled {
         let pool=state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent.clone();
         let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
@@ -430,7 +430,7 @@ pub async fn list_jobs(
 ) -> ApiResult {
     authorize_project(&state, &headers, &asset_project_id, false).await?;
 
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let postgres_enabled = true;
     let items:Vec<Value>=if postgres_enabled {
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
         let rows=sqlx::query("SELECT j.id,j.query,j.status,j.error,j.parent_job_id,j.created_at_unix,j.updated_at_unix,(SELECT COUNT(*)::BIGINT FROM agent.asset_research_sources s WHERE s.research_job_id=j.id) AS source_count,b.id AS brief_id,b.status AS brief_status FROM agent.asset_research_jobs j LEFT JOIN agent.asset_design_briefs b ON b.research_job_id=j.id WHERE j.asset_project_id=$1 ORDER BY j.created_at_unix DESC,j.id DESC LIMIT 100")
@@ -450,7 +450,7 @@ pub async fn get_job(
     headers: HeaderMap,
 ) -> ApiResult {
     authorize_project(&state,&headers,&asset_project_id,false).await?;
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let postgres_enabled = true;
     let (job,sources,relations,claims,reviews,brief)=if postgres_enabled {
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
         let job=sqlx::query("SELECT id,query,status,error,created_at_unix,started_at_unix,completed_at_unix,updated_at_unix FROM agent.asset_research_jobs WHERE id=$1 AND asset_project_id=$2")
@@ -521,7 +521,7 @@ pub async fn resolve_claim(
         ));
     }
 
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let postgres_enabled = true;
     if postgres_enabled {
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
         let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
@@ -611,7 +611,7 @@ pub async fn retry_job(
     headers: HeaderMap,
 ) -> ApiResult {
     authorize_project(&state, &headers, &asset_project_id, true).await?;
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let postgres_enabled = true;
     if postgres_enabled {
         let pool=state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent.clone();
         let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
@@ -729,7 +729,7 @@ pub async fn cancel_job(
     authorize_project(&state, &headers, &asset_project_id, true).await?;
 
     let timestamp=now();
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let postgres_enabled = true;
     if postgres_enabled {
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
         let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
@@ -783,7 +783,7 @@ pub async fn update_brief(
 
     let digest=hex::encode(Sha256::digest(input.content.as_bytes()));
     let timestamp=now();
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let postgres_enabled = true;
     if postgres_enabled {
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
         let updated=sqlx::query("UPDATE agent.asset_design_briefs b SET content=$1,content_sha256=$2,updated_at_unix=$3 FROM agent.asset_research_jobs j WHERE b.research_job_id=$4 AND b.asset_project_id=$5 AND b.status='draft' AND j.id=b.research_job_id AND j.status='succeeded'")
@@ -828,7 +828,7 @@ pub async fn approve_brief(
     authorize_project(&state, &headers, &asset_project_id, true).await?;
 
     let timestamp=now();
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let postgres_enabled = true;
     if postgres_enabled {
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
         let updated=sqlx::query("UPDATE agent.asset_design_briefs b SET status='approved',approved_at_unix=$1,updated_at_unix=$1 FROM agent.asset_research_jobs j WHERE b.research_job_id=$2 AND b.asset_project_id=$3 AND b.status='draft' AND j.id=b.research_job_id AND j.status='succeeded'")
@@ -870,7 +870,7 @@ pub async fn production_handoff(
     Json(input): Json<ProductionHandoffRequest>,
 ) -> ApiResult {
     authorize_project(&state, &headers, &asset_project_id, false).await?;
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let postgres_enabled = true;
     let (brief_id,brief_content,brief_sha256,query):(String,String,String,String)=if postgres_enabled {
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent;
         let row=sqlx::query("SELECT b.id,b.content,b.content_sha256,j.query FROM agent.asset_design_briefs b JOIN agent.asset_research_jobs j ON j.id=b.research_job_id WHERE b.research_job_id=$1 AND b.asset_project_id=$2 AND b.status='approved' AND j.status='succeeded'")
