@@ -3842,6 +3842,183 @@ pub struct PgLiveParityTable {
 /// Run parity from the cutover gate's reviewed required-table inventory.
 /// Primary-key order is discovered from SQLite metadata, never guessed from
 /// table names. Every configured table must exist in both stores and have a PK.
+/// Compare a reviewed SQLite -> PostgreSQL table mapping. Source and target
+/// table names may differ, but columns and primary-key identity must currently
+/// remain identical; unsupported rebuild transformations fail closed.
+pub async fn pg_compare_and_record_mapped_live_table_checksum(
+    sqlite_pool: &sqlx::SqlitePool,
+    postgres_pool: &PgPool,
+    domain: &str,
+    target_schema: &str,
+    source_table: &str,
+    target_table: &str,
+    source_revision: i64,
+) -> Result<PgDomainTableChecksum, String> {
+    let expected_domain = match target_schema {
+        "user_domain" => "user",
+        "agent" => "agent",
+        "runtime" => "runtime",
+        "evidence" => "evidence",
+        "knowledge" => "knowledge",
+        "telemetry" => "telemetry",
+        _ => return Err(format!("MAPPED_CHECKSUM_SCHEMA_NOT_ALLOWED: {target_schema}")),
+    };
+    if domain != expected_domain || source_revision < 0
+        || source_table.trim().is_empty() || source_table.len() > 256
+        || target_table.trim().is_empty() || target_table.len() > 256 {
+        return Err("Invalid mapped live parity comparison identity".into());
+    }
+    let source_columns: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_table_info(?) ORDER BY name"
+    ).bind(source_table).fetch_all(sqlite_pool).await.map_err(|e|e.to_string())?;
+    let target_columns: Vec<String> = sqlx::query_scalar(
+        "SELECT column_name FROM information_schema.columns
+         WHERE table_schema=$1 AND table_name=$2 ORDER BY column_name"
+    ).bind(target_schema).bind(target_table).fetch_all(postgres_pool).await.map_err(|e|e.to_string())?;
+    if source_columns.is_empty() || source_columns != target_columns {
+        return Err(format!("MAPPED_CHECKSUM_COLUMN_PARITY_FAILED: {source_table} -> {target_schema}.{target_table} source={source_columns:?} target={target_columns:?}"));
+    }
+    let source_types: Vec<(String,String)> = sqlx::query_as(
+        "SELECT name,upper(type) FROM pragma_table_info(?) ORDER BY name"
+    ).bind(source_table).fetch_all(sqlite_pool).await.map_err(|e|e.to_string())?;
+    let target_types: Vec<(String,String)> = sqlx::query_as(
+        "SELECT column_name,udt_name FROM information_schema.columns
+         WHERE table_schema=$1 AND table_name=$2 ORDER BY column_name"
+    ).bind(target_schema).bind(target_table).fetch_all(postgres_pool).await.map_err(|e|e.to_string())?;
+    if source_types.len() != target_types.len() {
+        return Err(format!("MAPPED_CHECKSUM_TYPE_PARITY_FAILED: {source_table} -> {target_schema}.{target_table} column count differs"));
+    }
+    for ((source_name, declared), (target_name, udt)) in source_types.iter().zip(target_types.iter()) {
+        if source_name != target_name {
+            return Err(format!("MAPPED_CHECKSUM_COLUMN_ORDER_FAILED: {source_table} -> {target_schema}.{target_table}"));
+        }
+        let source = declared.trim();
+        let compatible = if source.contains("INT") {
+            matches!(udt.as_str(), "int2" | "int4" | "int8")
+        } else if source.contains("CHAR") || source.contains("CLOB") || source.contains("TEXT") || source.is_empty() {
+            matches!(udt.as_str(), "text" | "varchar" | "bpchar")
+        } else if source.contains("REAL") || source.contains("FLOA") || source.contains("DOUB") {
+            udt == "float8"
+        } else if source.contains("BLOB") {
+            udt == "bytea"
+        } else if source.contains("BOOL") {
+            udt == "bool"
+        } else {
+            false
+        };
+        if !compatible {
+            return Err(format!("MAPPED_CHECKSUM_TYPE_NORMALIZATION_UNSUPPORTED: {source_table}.{source_name} SQLite={declared:?} PostgreSQL={udt:?}"));
+        }
+    }
+    let primary_key_columns: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM pragma_table_info(?) WHERE pk>0 ORDER BY pk"
+    ).bind(source_table).fetch_all(sqlite_pool).await.map_err(|e|e.to_string())?;
+    let target_primary_key: Vec<String> = sqlx::query_scalar(
+        "SELECT kcu.column_name
+         FROM information_schema.table_constraints tc
+         JOIN information_schema.key_column_usage kcu
+           ON kcu.constraint_catalog=tc.constraint_catalog
+          AND kcu.constraint_schema=tc.constraint_schema
+          AND kcu.constraint_name=tc.constraint_name
+          AND kcu.table_schema=tc.table_schema AND kcu.table_name=tc.table_name
+         WHERE tc.constraint_type='PRIMARY KEY' AND tc.table_schema=$1 AND tc.table_name=$2
+         ORDER BY kcu.ordinal_position"
+    ).bind(target_schema).bind(target_table).fetch_all(postgres_pool).await.map_err(|e|e.to_string())?;
+    if primary_key_columns.is_empty() || primary_key_columns != target_primary_key {
+        return Err(format!("MAPPED_CHECKSUM_PRIMARY_KEY_PARITY_FAILED: {source_table} -> {target_schema}.{target_table} source={primary_key_columns:?} target={target_primary_key:?}"));
+    }
+    let (source_row_count, source_digest) =
+        crate::database::sqlite_live_mapped_table_content_checksum(
+            sqlite_pool, target_schema, source_table, target_table, &primary_key_columns
+        ).await?;
+    let (target_row_count, target_digest) =
+        pg_live_table_content_checksum(postgres_pool, target_schema, target_table, &primary_key_columns).await?;
+    let result = PgDomainTableChecksum {
+        domain: domain.to_owned(),
+        table_name: target_table.to_owned(),
+        source_row_count,
+        target_row_count,
+        source_digest,
+        target_digest,
+        source_revision,
+        imported_revision: source_revision,
+    };
+    if !pg_record_domain_table_checksum(postgres_pool, &result).await? {
+        return Err(format!("CHECKSUM_REVISION_NOT_ADVANCED: {domain}.{target_table} revision={source_revision}"));
+    }
+    Ok(result)
+}
+
+/// Compare all completed reviewed mappings for one SQLite source database.
+/// Every selected migration run must be complete; partial/failed runs are
+/// rejected rather than silently omitted from the parity inventory.
+pub async fn pg_compare_reviewed_mapped_domain(
+    sqlite_pool: &sqlx::SqlitePool,
+    postgres_pool: &PgPool,
+    source_database: &str,
+    source_instance: &str,
+    source_revision: i64,
+) -> Result<serde_json::Value, String> {
+    if !matches!(source_database, "user" | "agent")
+        || source_instance.trim().is_empty() || source_revision < 0 {
+        return Err("Invalid reviewed mapped domain parity request".into());
+    }
+    let rows = sqlx::query(
+        "SELECT r.target_schema,r.source_table,r.target_table,r.status
+         FROM runtime.migration_table_runs r
+         JOIN runtime.sqlite_table_contract_reviews review
+           ON review.source_database=r.source_database AND review.table_name=r.source_table
+         WHERE r.source_database=$1 AND r.import_mode IN ('copy','rebuild')
+           AND review.ownership_status='reviewed'
+         ORDER BY r.target_schema,r.target_table"
+    ).bind(source_database).fetch_all(postgres_pool).await.map_err(|e|e.to_string())?;
+    use sqlx::Row;
+    if rows.is_empty() {
+        return Err(format!("REVIEWED_MAPPING_INVENTORY_EMPTY: {source_database}"));
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut results = Vec::with_capacity(rows.len());
+    let mut all_match = true;
+    for row in rows {
+        let schema: String = row.try_get("target_schema").map_err(|e|e.to_string())?;
+        let source: String = row.try_get("source_table").map_err(|e|e.to_string())?;
+        let target: String = row.try_get("target_table").map_err(|e|e.to_string())?;
+        let status: String = row.try_get("status").map_err(|e|e.to_string())?;
+        if status != "completed" {
+            return Err(format!("REVIEWED_MAPPING_IMPORT_INCOMPLETE: {source_database}.{source} -> {schema}.{target} status={status}"));
+        }
+        let domain = match schema.as_str() {
+            "user_domain" => "user",
+            "agent" => "agent",
+            "runtime" => "runtime",
+            "evidence" => "evidence",
+            "knowledge" => "knowledge",
+            "telemetry" => "telemetry",
+            _ => return Err(format!("REVIEWED_MAPPING_SCHEMA_UNSUPPORTED: {schema}")),
+        };
+        if !seen.insert((domain.to_owned(), target.clone())) {
+            return Err(format!("DUPLICATE_REVIEWED_TARGET_MAPPING: {schema}.{target}"));
+        }
+        let comparison = pg_compare_and_record_mapped_live_table_checksum(
+            sqlite_pool, postgres_pool, domain, &schema, &source, &target, source_revision
+        ).await?;
+        let matched = comparison.source_row_count == comparison.target_row_count
+            && comparison.source_digest.eq_ignore_ascii_case(&comparison.target_digest);
+        all_match &= matched;
+        results.push(serde_json::json!({
+            "domain": domain, "source_table": source, "target_schema": schema,
+            "target_table": target, "source_rows": comparison.source_row_count,
+            "target_rows": comparison.target_row_count, "source_sha256": comparison.source_digest,
+            "target_sha256": comparison.target_digest, "matched": matched
+        }));
+    }
+    Ok(serde_json::json!({
+        "source_database": source_database, "source_instance": source_instance,
+        "source_revision": source_revision, "mappings_compared": results.len(),
+        "all_mappings_match": all_match, "mappings": results
+    }))
+}
+
 pub async fn pg_compare_configured_live_domain(
     sqlite_pool:&sqlx::SqlitePool,
     postgres_pool:&PgPool,
