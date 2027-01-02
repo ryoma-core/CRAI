@@ -4456,6 +4456,13 @@ pub async fn pg_agent_run_rounds(pool:&PgPool,project_id:&str,run_id:&str)->Resu
         r.try_get("actions_json").map_err(|e|e.to_string())?,r.try_get("action_count").map_err(|e|e.to_string())?))).collect()
 }
 
+pub async fn pg_fail_dispatch_after_resume_claim_miss(pool:&PgPool,project_id:&str,dispatch_id:&str,lease_owner:&str,lease_epoch:i64,now:i64)->Result<bool,String>{
+    let changed=sqlx::query("UPDATE agent.agent_task_dispatches SET status='failed',lease_epoch=lease_epoch+1,lease_expires_at_unix=$6,updated_at_unix=$6,retry_after_unix=$7 WHERE id=$1 AND project_id=$2 AND status='running' AND lease_owner=$3 AND lease_epoch=$4 AND lease_expires_at_unix>$5")
+        .bind(dispatch_id).bind(project_id).bind(lease_owner).bind(lease_epoch).bind(now).bind(now).bind(now.saturating_add(30))
+        .execute(pool).await.map_err(|e|e.to_string())?;
+    Ok(changed.rows_affected()==1)
+}
+
 pub async fn pg_reacquire_agent_dispatch_for_resume(pool:&PgPool,project_id:&str,run_id:&str,dispatch_id:&str,recovery_owner:Option<&str>,now:i64)->Result<Option<(String,i64)>,String>{
     let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
     let owner=if let Some(owner)=recovery_owner {
