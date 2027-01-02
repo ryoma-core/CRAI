@@ -433,7 +433,7 @@ pub async fn reconcile_terminal_runs_queued(
 )->Result<u64,String>{
     if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")){
         let pool=postgres.ok_or_else(||"PostgreSQL Working Memory repository is unavailable".to_owned())?;
-        let now=unix_time();
+        let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d|d.as_secs().min(i64::MAX as u64) as i64).unwrap_or_default();
         let result=sqlx::query("DELETE FROM user_domain.working_memory_entries entry WHERE entry.expires_at_unix<=$1 OR EXISTS(SELECT 1 FROM evidence.query_executions execution WHERE execution.id=entry.run_id AND execution.status IN ('answered','interrupted','failed'))")
             .bind(now).execute(pool).await.map_err(|e|e.to_string())?;
         return Ok(result.rows_affected());
