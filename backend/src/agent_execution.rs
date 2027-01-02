@@ -12708,39 +12708,18 @@ pub(crate) async fn link_agent_run_span_in_writer_transaction(
 }
 
 async fn link_agent_run_span_queued(
-    writer: &crate::sqlite_writer::SqliteWriteQueue,
+    _writer: &crate::sqlite_writer::SqliteWriteQueue,
     postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
     run_id: String,
     dispatch_id: String,
     lease_owner: String,
     lease_epoch: i64,
-) -> Result<bool, String> {
-    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for span linking".to_owned())?.agent;
-        return crate::postgres::pg_link_agent_run_span(pool,&project_id,&run_id,&dispatch_id,&lease_owner,lease_epoch).await;
-    }
-    let command = LinkAgentRunSpanCommand {
-        project_id,
-        run_id,
-        dispatch_id,
-        lease_owner,
-        lease_epoch,
-    };
-    let task = crate::workspace::workspace_writer_task("agent.run.span.link");
-    let ticket = writer
-        .submit_link_agent_run_span_task(&task, command)
-        .await?;
-    let result = ticket
-        .wait()
-        .await
-        .map_err(|error| format!("Link Agent Run execution span: {error}"))?;
-    let payload: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
-        .map_err(|error| format!("Decode Agent Run span link result: {error}"))?;
-    Ok(payload
-        .get("linked")
-        .and_then(Value::as_bool)
-        .unwrap_or(false))
+) -> Result<bool,String> {
+    let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for span linking".to_owned())?.agent;
+    crate::postgres::pg_link_agent_run_span(
+        pool,&project_id,&run_id,&dispatch_id,&lease_owner,lease_epoch
+    ).await
 }
 
 pub async fn process_chat_response(
