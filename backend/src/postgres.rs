@@ -5900,7 +5900,7 @@ pub async fn import_evidence_from_sqlite(
                   planner_version=EXCLUDED.planner_version,normalizer_version=EXCLUDED.normalizer_version,
                   decomposed=EXCLUDED.decomposed,planned_queries_json=EXCLUDED.planned_queries_json,
                   project_id=EXCLUDED.project_id,status=EXCLUDED.status,outcome_json=EXCLUDED.outcome_json,
-                  message_id=EXCLUDED.message_id,completed_at=EXCLUDED.completed_at,
+                  message_id=EXCLUDED.message_id,created_at=EXCLUDED.created_at,completed_at=EXCLUDED.completed_at,
                   retrieval_started_at=EXCLUDED.retrieval_started_at,retrieval_completed_at=EXCLUDED.retrieval_completed_at,
                   generation_started_at=EXCLUDED.generation_started_at,generation_completed_at=EXCLUDED.generation_completed_at,
                   review_completed_at=EXCLUDED.review_completed_at,backend_instance_id=EXCLUDED.backend_instance_id,
@@ -5951,7 +5951,8 @@ pub async fn import_evidence_from_sqlite(
                  ON CONFLICT(id) DO UPDATE SET parent_execution_id=EXCLUDED.parent_execution_id,
                  query_execution_id=EXCLUDED.query_execution_id,schema_version=EXCLUDED.schema_version,
                  generation_id=EXCLUDED.generation_id,strategy=EXCLUDED.strategy,top_k=EXCLUDED.top_k,
-                 status=EXCLUDED.status,metadata_json=EXCLUDED.metadata_json,message_id=EXCLUDED.message_id",
+                 status=EXCLUDED.status,metadata_json=EXCLUDED.metadata_json,message_id=EXCLUDED.message_id,
+                 created_at=EXCLUDED.created_at",
             ).bind(id).bind(parent).bind(execution).bind(schema).bind(generation).bind(strategy).bind(top_k)
              .bind(status).bind(metadata).bind(message).bind(created).execute(&mut *target).await.map_err(|e| e.to_string())?;
             counts.1 += 1;
@@ -6009,7 +6010,7 @@ pub async fn import_evidence_from_sqlite(
             sqlx::query(
                 "INSERT INTO evidence.retrieval_fallbacks(id,retrieval_run_id,reason,created_at)
                  VALUES($1,$2,$3,$4::timestamptz) ON CONFLICT(id) DO UPDATE SET
-                 retrieval_run_id=EXCLUDED.retrieval_run_id,reason=EXCLUDED.reason",
+                 retrieval_run_id=EXCLUDED.retrieval_run_id,reason=EXCLUDED.reason,created_at=EXCLUDED.created_at",
             )
             .bind(id)
             .bind(run)
