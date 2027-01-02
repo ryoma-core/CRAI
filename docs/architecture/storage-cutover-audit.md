@@ -164,16 +164,19 @@ The Working Memory cleanup worker and Cold Archive maintenance worker are now st
 
 This is a bounded Chat and worker cutover, not a claim that every User/Evidence endpoint, worker, or repository is PostgreSQL-only. The Chat handler still contains Agent SQLite-backed task/project context paths that are part of the remaining Agent/Studio workflow migration.
 
-### 11. Studio Workflow project context and scheduler control are PostgreSQL-backed
+### 11. Studio Workflow context and DAG dispatch lifecycle use PostgreSQL
 
-- Chat project metadata and Studio task/scan context are now read from `agent.projects`, `agent.project_tasks`, and complete `agent.workspace_scan_runs` rows. Chat task work-package construction also uses the PostgreSQL task repository.
-- Studio `next_step` uses the PostgreSQL project/task/scan repositories.
-- Chat task work-package construction uses the PostgreSQL task repository.
-- Studio DAG scheduler status/stop, task claim, dispatch lease renewal/recovery, and role/task execution remain on SQLite because they are one consistency boundary. The attempted scheduler-only PostgreSQL schema was withdrawn rather than leaving the stop endpoint and worker with split authorities.
+- Chat project metadata, Studio task/scan context, next_step, and Chat task work-package construction use PostgreSQL repositories.
+- Chat validates DAG dispatch identity from agent.agent_task_dispatches and extends the pre-run lease in PostgreSQL.
+- claim_ready_tasks_postgres performs scheduler activation, expired-lease handling, global single-flight admission, task status transition, dispatch insert, and agent_task.dispatched Outbox insertion in one PostgreSQL transaction.
+- Global admission is serialized with a transaction-scoped PostgreSQL advisory lock shared by normal claims and recovery claims.
+- Scheduler status and stop APIs use agent.project_dag_schedulers; stop and automatic idle deactivation append Outbox events in the same PostgreSQL transaction.
+- The persistent DAG worker scans enabled schedulers from PostgreSQL, performs stale Agent Run recovery through pg_recover_stale_agent_runs, dispatches ready tasks through the PostgreSQL claim path, and claims failed dispatches for checkpointed resume using a fresh fenced lease.
+- Dispatch heartbeat renewal, initial dispatch failure, and recovery failure are PostgreSQL operations guarded by lease owner and epoch.
+- Migration 0080_agent_dag_domain_write_guards.sql guards the core DAG task/dispatch/role-state tables. Migration 0081_project_dag_scheduler.sql adds the PostgreSQL scheduler table and its write/TRUNCATE guards. Required PostgreSQL migration version is 81.
+- Agent Outbox payload validation recognizes the new DAG dispatch and scheduler lifecycle event types.
 
-The durable DAG claim path, scheduler background worker, dispatch lease renewal/recovery, and role/task execution orchestration in `studio_workflow.rs` still use SQLite and the SQLite writer. The PostgreSQL read-side/context migration must not be mistaken for a full Studio DAG cutover.
-
-The Chat entry path that validates an already-issued DAG dispatch now reads `agent.agent_task_dispatches` from PostgreSQL and extends the claimed lease with a PostgreSQL fenced update. The Studio Agent Run heartbeat also renews the dispatch lease through `pg_renew_agent_task_dispatch_lease`; owner, epoch, active status, and non-expired lease are all part of the update predicate. The scheduler's initial claim and recovery/admission loop remain SQLite-backed and are still a blocking cutover item. Migration `0080_agent_dag_domain_write_guards.sql` now applies the standard runtime write-state and TRUNCATE guards to PostgreSQL `agent.project_tasks`, `agent.agent_task_dispatches`, and `agent.agent_task_role_states`; startup requires migration version 80.
+The legacy SQLite DAG transaction functions and their test fixtures remain in studio_workflow.rs; they are no longer referenced by the live claim API or persistent worker. The broader Agent Run role-state persistence and all Agent Execution dispatch transitions still require a separate audit. Do not treat the Studio DAG slice as proof that the entire Agent domain is SQLite-free.
 
 ## Required migration sequence
 
