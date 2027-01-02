@@ -3593,7 +3593,7 @@ async fn search_knowledge_sources(
             "pending",
             "searching",
             None,
-            unix_timestamp()?,
+            unix_timestamp(),
         )
         .await
         .map_err(|error| {
@@ -3617,7 +3617,7 @@ async fn search_knowledge_sources(
     match knowledge_search::KnowledgeSearchProvider::search(&provider, &query, request.limit).await
     {
         Ok(candidates) => {
-            let now = unix_timestamp()?;
+            let now = unix_timestamp();
             let mut persisted = Vec::with_capacity(candidates.len());
             for mut candidate in candidates {
                 crate::postgres::pg_upsert_knowledge_research_candidate(
@@ -3642,7 +3642,7 @@ async fn search_knowledge_sources(
             }
             if let Some(id) = request_id.as_deref() {
                 let changed=crate::postgres::pg_transition_knowledge_research_request(
-                    pool,id,"searching","completed",None,unix_timestamp()?
+                    pool,id,"searching","completed",None,unix_timestamp()
                 ).await.map_err(|error|(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     Json(json!({"error":"Research request completion could not be saved","details":error}))
@@ -3668,7 +3668,7 @@ async fn search_knowledge_sources(
                     "searching",
                     "failed",
                     Some(&error),
-                    unix_timestamp()?,
+                    unix_timestamp(),
                 )
                 .await;
             }
@@ -3712,7 +3712,7 @@ async fn create_knowledge_research_request(
         })?
         .knowledge;
     let id = Uuid::new_v4().to_string();
-    let now = unix_timestamp()?;
+    let now = unix_timestamp();
     let created = crate::postgres::pg_create_knowledge_research_request(
         pool, &id, query, &scope, now,
     )
@@ -3838,7 +3838,7 @@ async fn acquire_knowledge_source(
         )
     })?;
 
-    let now = unix_timestamp()?;
+    let now = unix_timestamp();
     let version_id = Uuid::new_v4().to_string();
     let commit = crate::postgres::PgKnowledgeAcquisitionCommit {
         source: crate::postgres::PgKnowledgeSource {
@@ -4186,7 +4186,7 @@ async fn review_knowledge_claim(
         ));
     }
     let review_id = Uuid::new_v4().to_string();
-    let now = unix_timestamp()?;
+    let now = unix_timestamp();
     let inserted = sqlx::query(
         "INSERT INTO knowledge.claim_reviews
          (id,claim_id,reviewer,assessment,rationale,evidence_quote,created_at_unix)
@@ -4346,7 +4346,7 @@ async fn create_knowledge_claim(
         "evidence_quote":quote
     });
     let id = Uuid::new_v4().to_string();
-    let now = unix_timestamp()?;
+    let now = unix_timestamp();
     crate::postgres::pg_create_knowledge_claim(
         pool,
         &id,
@@ -4564,7 +4564,7 @@ async fn create_knowledge_acquisition_dataset(
     }
     let fingerprint = hex::encode(sha2::Sha256::digest(cases_json.as_bytes()));
     let dataset_id = Uuid::new_v4().to_string();
-    let now = unix_timestamp()?;
+    let now = unix_timestamp();
     let pool = &state
         .postgres
         .as_ref()
@@ -4710,7 +4710,7 @@ async fn run_knowledge_acquisition_dataset(
         "artifact_id":request.artifact_id,"report":report
     });
     let evaluation_id = Uuid::new_v4().to_string();
-    let now = unix_timestamp()?;
+    let now = unix_timestamp();
     let mut tx = pool.begin().await.map_err(|e| {
         (
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -4835,7 +4835,7 @@ async fn evaluate_knowledge_artifact(
         Json(json!({"error":"Evaluation report could not be serialized","details":error.to_string()}))
     ))?;
     let evaluation_id = Uuid::new_v4().to_string();
-    let now = unix_timestamp()?;
+    let now = unix_timestamp();
     sqlx::query(
         "INSERT INTO knowledge.acquisition_evaluations(id,artifact_id,report_json,created_at_unix)
          VALUES($1,$2,$3,$4)",
@@ -5117,7 +5117,7 @@ async fn structure_knowledge_artifact(
     ))?;
     let content_hash = hex::encode(sha2::Sha256::digest(content.as_bytes()));
     let structured_artifact_id = Uuid::new_v4().to_string();
-    let now = unix_timestamp()?;
+    let now = unix_timestamp();
     {
         let postgres = state.postgres.as_ref().ok_or_else(|| {
             (
@@ -5290,7 +5290,7 @@ async fn extract_knowledge_source_version(
     let content=serde_json::to_string(&extracted).map_err(|e|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Extracted content could not be serialized","details":e.to_string()}))))?;
     let content_hash = hex::encode(sha2::Sha256::digest(content.as_bytes()));
     let artifact_id = Uuid::new_v4().to_string();
-    let now = unix_timestamp()?;
+    let now = unix_timestamp();
     let mut frequencies = std::collections::HashMap::<(i64, String), i64>::new();
     for (index, section) in extracted.sections.iter().enumerate() {
         for term in tokenize_acquisition_query(&format!(
@@ -10555,7 +10555,7 @@ async fn chat(
                         .expect("QueryExecution ID was initialized"),
                     correlation_id: Some(parent_execution_id.clone()),
                     actor: Some("system:query-planner".into()),
-                    occurred_at_unix: Some(unix_timestamp()?),
+                    occurred_at_unix: Some(unix_timestamp()),
                     payload: json!({
                         "query_execution_id": query_execution_id,
                         "retrieval_run_id": retrieval_run_id,
@@ -11472,7 +11472,7 @@ async fn chat(
                         .expect("RetrievalRun ID was initialized"),
                     correlation_id: Some(parent_execution_id.clone()),
                     actor: Some("system:retrieval-engine".into()),
-                    occurred_at_unix: Some(unix_timestamp()?),
+                    occurred_at_unix: Some(unix_timestamp()),
                     payload: json!({
                         "causation_id": causation_id,
                         "query_execution_id": query_execution_id,
