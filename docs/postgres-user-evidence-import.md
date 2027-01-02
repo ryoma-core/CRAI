@@ -292,11 +292,10 @@ The cleanup targets only these exact `record_kind` values:
 
 The configured `CRAI_ELASTICSEARCH_INDEX_PREFIX` is respected. No whole-index delete is issued. Records without one of the exact legacy `record_kind` values, including execution-scoped workspace records, are excluded.
 
-Run the inventory first by starting the backend with:
-- `CRAI_ELASTICSEARCH_PURGE_LEGACY_DOMAIN_PROJECTIONS=1`
-- `CRAI_ELASTICSEARCH_PURGE_CONFIRM` unset
+Run the read-only inventory first by starting the backend with:
+- `CRAI_ELASTICSEARCH_INSPECT_LEGACY_DOMAIN_PROJECTIONS=1`
 
-The operation refuses to proceed without the confirmation token. For the destructive pass, set:
+The inventory mode exits without deleting anything. For the destructive pass, set:
 - `CRAI_ELASTICSEARCH_PURGE_LEGACY_DOMAIN_PROJECTIONS=1`
 - `CRAI_ELASTICSEARCH_PURGE_CONFIRM=PURGE_LEGACY_DOMAIN_PROJECTIONS`
 
