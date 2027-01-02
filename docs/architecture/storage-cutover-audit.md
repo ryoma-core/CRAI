@@ -104,6 +104,19 @@ Project-scoped permission grants were also tightened: create, revoke, and one-ti
 
 The SQLite transaction helpers remain for legacy writer compatibility and are not evidence that the wider Agent domain is cut over. The migration has not been applied to the user's local database in this session. Build, tests, and CI remain unverified.
 
+### 9. Asset Project and Job read paths are PostgreSQL-only
+
+Two Asset read workflows now fail closed instead of selecting SQLite:
+
+- Asset Project listing joins PostgreSQL Asset Projects, game-project directory labels, and Agent status.
+- Asset Job listing reads jobs, artifact metadata, and promotion metadata from PostgreSQL. The permission check is also performed against the PostgreSQL-backed project target before returning the list.
+
+Implementation commits:
+- `6334d19a2fd6609c848303026dab3bfe18873b70` (Asset Project listing)
+- `6915f46248ffe0eac65f6042de367b574cc6e8cd` (Asset Job, artifact, and promotion listing)
+
+These are read-path slices only. Asset mutations, agent enrollment/heartbeat, command dispatch, artifact upload/download, job execution/lease, promotion, cancellation, and recovery still require their own PostgreSQL cutover and transaction/outbox review. Build, tests, and CI are not yet verified.
+
 ## Required migration sequence
 
 1. **Inventory and classify:** enumerate every production SQLite open/read/write, writer queue, schema initializer, background worker, and route. Mark each as domain persistence, immutable artifact/file access, legacy import-only, or test-only.
