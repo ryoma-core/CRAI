@@ -22783,24 +22783,42 @@ pub async fn submit_arbitration_label(
     }
     agent_control::require_permission(&state, project_id, "workspace.write", "project").await?;
 
-    let output: Option<String> = sqlx::query_scalar(
-        "SELECT output_json FROM agent_run_role_states
-         WHERE project_id=? AND run_id=? AND role='Developer' AND status='completed'
-         ORDER BY updated_at_unix DESC,stage DESC,cycle DESC LIMIT 1",
-    )
-    .bind(project_id)
-    .bind(run_id.to_owned())
-    .fetch_optional(&state.agent_db)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let output = output
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .ok_or_else(|| {
-            api_error(
-                StatusCode::NOT_FOUND,
-                "Completed Developer arbitration output was not found",
-            )
-        })?;
+    let postgres_agent = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    let output: Option<Value> = if postgres_agent {
+        let pool = &state.postgres.as_ref().ok_or_else(|| api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Agent storage is enabled but unavailable",
+        ))?.agent;
+        sqlx::query_scalar(
+            "SELECT output_json FROM agent.agent_run_role_states
+             WHERE project_id=$1 AND run_id=$2 AND role='Developer' AND status='completed'
+             ORDER BY updated_at_unix DESC,stage DESC,cycle DESC LIMIT 1",
+        )
+        .bind(project_id)
+        .bind(run_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    } else {
+        let raw: Option<String> = sqlx::query_scalar(
+            "SELECT output_json FROM agent_run_role_states
+             WHERE project_id=? AND run_id=? AND role='Developer' AND status='completed'
+             ORDER BY updated_at_unix DESC,stage DESC,cycle DESC LIMIT 1",
+        )
+        .bind(project_id)
+        .bind(run_id.to_owned())
+        .fetch_optional(&state.agent_db)
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        raw.and_then(|value| serde_json::from_str::<Value>(&value).ok())
+    };
+    let output = output.ok_or_else(|| {
+        api_error(
+            StatusCode::NOT_FOUND,
+            "Completed Developer arbitration output was not found",
+        )
+    })?;
     let verdicts = output
         .pointer("/arbitration/verdicts")
         .and_then(Value::as_array)
@@ -22836,23 +22854,50 @@ pub async fn submit_arbitration_label(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
-    submit_agent_arbitration_label_queued(
-        &state.agent_writer,
-        SubmitAgentArbitrationLabelCommand {
-            id: id.clone(),
-            project_id: project_id.to_owned(),
-            run_id: run_id.to_owned(),
-            finding_id: finding_id.to_owned(),
-            expected_decision: payload.expected_decision.clone(),
-            actual_decision: actual_decision.clone(),
-            labeler_id: labeler_id.to_owned(),
-            rationale: rationale.to_owned(),
-            evidence_refs: payload.evidence_refs.clone(),
+    if postgres_agent {
+        let pool = &state.postgres.as_ref().ok_or_else(|| api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL Agent storage is enabled but unavailable",
+        ))?.agent;
+        let evidence_refs = json!(payload.evidence_refs);
+        let inserted = crate::postgres::pg_record_agent_arbitration_label(
+            pool,
+            &id,
+            project_id,
+            run_id,
+            finding_id,
+            &payload.expected_decision,
+            &actual_decision,
+            labeler_id,
+            rationale,
+            &evidence_refs,
             created_at_unix,
-        },
-    )
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        if !inserted {
+            return Err(api_error(
+                StatusCode::CONFLICT,
+                "Arbitration label was not inserted; verify the run identity and retry with a fresh request",
+            ));
+        }
+    } else {
+        submit_agent_arbitration_label_queued(
+            &state.agent_writer,
+            SubmitAgentArbitrationLabelCommand {
+                id: id.clone(),
+                project_id: project_id.to_owned(),
+                run_id: run_id.to_owned(),
+                finding_id: finding_id.to_owned(),
+                expected_decision: payload.expected_decision.clone(),
+                actual_decision: actual_decision.clone(),
+                labeler_id: labeler_id.to_owned(),
+                rationale: rationale.to_owned(),
+                evidence_refs: payload.evidence_refs.clone(),
+                created_at_unix,
+            },
+        )
+        .await
+        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    }
 
     Ok(Json(json!({
         "id": id,
