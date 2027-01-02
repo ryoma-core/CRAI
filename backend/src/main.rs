@@ -1741,12 +1741,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         state.agent_db.clone(),
         state.agent_writer.clone(),
     );
-    cold_archive::spawn_auto_worker(
-        state.user_db.clone(),
-        state.user_writer.clone(),
-        cold_archive_root.clone(),
-        state.disk_io_pressure.clone(),
-    );
+    if std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|value| {
+        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    }) {
+        if let Some(pools) = state.postgres.as_ref() {
+            cold_archive::spawn_auto_worker_postgres(
+                pools.user.clone(),
+                pools.evidence.clone(),
+                cold_archive_root.clone(),
+                state.disk_io_pressure.clone(),
+            );
+        } else {
+            eprintln!("PostgreSQL Cold Archive maintenance worker not started: PostgreSQL pools unavailable.");
+        }
+    } else {
+        cold_archive::spawn_auto_worker(
+            state.user_db.clone(),
+            state.user_writer.clone(),
+            cold_archive_root.clone(),
+            state.disk_io_pressure.clone(),
+        );
+    }
     studio_workflow::spawn_persistent_dag_worker(state.clone());
 
     #[cfg(windows)]
