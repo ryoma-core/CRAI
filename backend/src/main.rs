@@ -4423,6 +4423,10 @@ fn spawn_evidence_outbox_consumer(state: Arc<AppState>) {
 }
 
 fn valid_asset_outbox_payload(event_type: &str, payload: &Value) -> bool {
+    if event_type.starts_with("asset.research.") {
+        return outbox_non_empty_string(payload, "research_job_id")
+            && payload.get("status").and_then(Value::as_str).is_some_and(|status| !status.is_empty());
+    }
     (event_type.starts_with("asset.job.")
         || event_type.starts_with("blender.job.")
         || event_type.starts_with("game.e2e."))
