@@ -4013,7 +4013,7 @@ fn valid_agent_outbox_payload(event_type: &str, payload: &Value) -> bool {
             outbox_non_empty_string(payload, "run_id"),
         "agent.dispatch.stale_failed" | "agent.dispatch.expired"
         | "agent_task.dispatched" | "agent_task.dispatch_failed"
-        | "agent_task.recovery_failed" =>
+        | "agent_task.recovery_failed" | "agent_task.recovery_claimed" =>
             outbox_non_empty_string(payload, "dispatch_id"),
         "agent.dag_scheduler.enabled" | "agent.dag_scheduler.stopped" =>
             outbox_non_empty_string(payload, "project_id"),
