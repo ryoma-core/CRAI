@@ -1769,7 +1769,7 @@ pub fn require_system_permission(
             "SELECT id FROM agent.system_permission_grants
              WHERE capability=$1 AND revoked_at_unix IS NULL AND expires_at_unix>$2
              ORDER BY created_at_unix DESC,id
-             FOR UPDATE LIMIT 1",
+             LIMIT 1 FOR UPDATE",
         )
         .bind(&capability)
         .bind(used_at_unix)
