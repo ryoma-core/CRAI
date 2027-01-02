@@ -603,33 +603,29 @@ pub async fn create_pairing_code(
     headers: HeaderMap,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     crate::agent_control::require_control_auth(&headers)?;
-    let _target_project_id = require_asset_project_write(&state, &id).await?;
-    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM asset_projects WHERE id=?")
-        .bind(&id)
-        .fetch_one(&state.agent_db)
-        .await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    if exists == 0 {
-        return Err(err(StatusCode::NOT_FOUND, "Asset Project not found"));
-    }
-    let code = Uuid::new_v4().simple().to_string()[..16].to_uppercase();
-    let timestamp = now();
-    state.agent_writer.execute(
-        "asset.create_pairing_code",
-        vec![crate::sqlite_writer::WriteStatement::new(
+    let _target_project_id=require_asset_project_write(&state,&id).await?;
+    let exists:i64=if postgres_asset_enabled() {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
+        sqlx::query_scalar("SELECT COUNT(*) FROM agent.asset_projects WHERE id=$1").bind(&id).fetch_one(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    } else {
+        sqlx::query_scalar("SELECT COUNT(*) FROM asset_projects WHERE id=?").bind(&id).fetch_one(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    };
+    if exists==0 { return Err(err(StatusCode::NOT_FOUND,"Asset Project not found")); }
+    let code=Uuid::new_v4().simple().to_string()[..16].to_uppercase();
+    let timestamp=now();
+    if postgres_asset_enabled() {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
+        sqlx::query("INSERT INTO agent.asset_pairing_codes(code_hash,asset_project_id,expires_at_unix,created_at_unix) VALUES($1,$2,$3,$4)")
+            .bind(hash(&code)).bind(&id).bind(timestamp+600).bind(timestamp).execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    } else {
+        state.agent_writer.execute("asset.create_pairing_code",vec![crate::sqlite_writer::WriteStatement::new(
             "INSERT INTO asset_pairing_codes(code_hash,asset_project_id,expires_at_unix,created_at_unix) VALUES(?,?,?,?)",
-            vec![
-                crate::sqlite_writer::SqliteValue::Text(hash(&code)),
-                crate::sqlite_writer::SqliteValue::Text(id.clone()),
-                crate::sqlite_writer::SqliteValue::Integer(timestamp + 600),
-                crate::sqlite_writer::SqliteValue::Integer(timestamp),
-            ],
-        )],
-    ).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    Ok(Json(
-        json!({"project_id":id,"pairing_code":code,"expires_in_seconds":600}),
-    ))
+            vec![crate::sqlite_writer::SqliteValue::Text(hash(&code)),crate::sqlite_writer::SqliteValue::Text(id.clone()),crate::sqlite_writer::SqliteValue::Integer(timestamp+600),crate::sqlite_writer::SqliteValue::Integer(timestamp)]
+        )]).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    }
+    Ok(Json(json!({"project_id":id,"pairing_code":code,"expires_in_seconds":600})))
 }
+
 #[derive(Deserialize)]
 pub struct EnrollRequest {
     pairing_code: String,
@@ -718,6 +714,9 @@ pub async fn enroll_agent(
     State(state): State<Arc<AppState>>,
     Json(p): Json<EnrollRequest>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    if postgres_asset_enabled() {
+        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent enrollment is not yet migrated; request rejected to prevent SQLite writes in PostgreSQL mode"));
+    }
     let code = p.pairing_code.trim().to_uppercase();
     let name = p.name.trim();
     let os = p.os.trim();

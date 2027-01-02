@@ -898,3 +898,8 @@ Migration 0043 extends the Asset Project projection with timestamps and adds Ass
 ## PostgreSQL Asset Agent authentication foundation
 
 Migration 0044 adds agent.asset_pairing_codes with expiry/consumption fields, a project lookup index, and domain write-freeze/TRUNCATE guards. Asset Project authorization lookup and Agent token authentication/last-seen refresh now use PostgreSQL in PostgreSQL mode. Pairing-code issuance and Agent enrollment remain to be switched; enrollment must be migrated transactionally before PostgreSQL mode can support new Agent enrollment.
+
+
+## PostgreSQL pairing-code issuance and enrollment safety
+
+Pairing-code issuance now writes to agent.asset_pairing_codes in PostgreSQL mode, with the existing SQLite writer retained only in SQLite mode. Agent enrollment still uses a SQLite writer task whose BEGIN IMMEDIATE transaction atomically consumes a pairing code and inserts the Agent. Until an equivalent PostgreSQL transaction is implemented, enrollment explicitly returns HTTP 503 in PostgreSQL mode rather than silently mutating SQLite. Existing agents can authenticate and refresh last-seen state through PostgreSQL.
