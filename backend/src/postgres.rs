@@ -4528,14 +4528,24 @@ pub async fn pg_verify_domain_content_parity(
     .fetch_optional(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
-    let required_count = required
+    let required_names = required
         .as_ref()
-        .and_then(|v| v.as_array())
-        .map_or(0, |v| v.len()) as i64;
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| format!("CUTOVER_REQUIREMENTS_MISSING: domain={domain}"))?
+        .iter()
+        .map(|value| value.as_str().map(str::to_owned)
+            .ok_or_else(|| format!("CUTOVER_REQUIREMENTS_INVALID: domain={domain}")))
+        .collect::<Result<std::collections::BTreeSet<_>, _>>()?;
+    if required_names.is_empty() || required_names.iter().any(|name| name.trim().is_empty()) {
+        return Err(format!("CUTOVER_REQUIREMENTS_EMPTY_OR_INVALID: domain={domain}"));
+    }
+    let required_count = required_names.len() as i64;
     let present_required:i64=sqlx::query_scalar(
-  "SELECT COUNT(*)::bigint FROM runtime.domain_table_checksums c WHERE c.domain=$1 AND c.source_revision=$2 AND c.imported_revision=$2 AND c.source_row_count=c.target_row_count AND c.source_digest=c.target_digest AND (NOT EXISTS(SELECT 1 FROM runtime.domain_cutover_requirements r WHERE r.domain=$1) OR c.table_name IN (SELECT jsonb_array_elements_text(required_tables) FROM runtime.domain_cutover_requirements WHERE domain=$1))"
+  "SELECT COUNT(*)::bigint FROM runtime.domain_table_checksums c WHERE c.domain=$1 AND c.source_revision=$2 AND c.imported_revision=$2 AND c.source_row_count=c.target_row_count AND c.source_digest=c.target_digest AND c.table_name IN (SELECT jsonb_array_elements_text(required_tables) FROM runtime.domain_cutover_requirements WHERE domain=$1)"
  ).bind(domain).bind(source_revision).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
-    let ok = total > 0 && matching == total && present_required >= required_count;
+    // Exact set equality is required: no missing required table and no extra
+    // checksum table can silently widen or narrow the configured cutover scope.
+    let ok = total == required_count && matching == total && present_required == required_count;
     sqlx::query(
   r#"INSERT INTO runtime.domain_migration_state(domain,source_instance,source_revision,imported_revision,source_row_count,target_row_count,source_digest,target_digest,parity_verified_at,status,updated_at)
    SELECT $1,$2,$3,$3,COALESCE(SUM(source_row_count),0),COALESCE(SUM(target_row_count),0),
@@ -4567,9 +4577,19 @@ pub async fn pg_domain_parity_report(
         "SELECT required_tables FROM runtime.domain_cutover_requirements WHERE domain=$1"
     ).bind(domain).fetch_optional(pool).await.map_err(|e|e.to_string())?;
     let required_names: Vec<String> = required.as_ref()
-        .and_then(|v|v.as_array())
-        .into_iter().flatten()
-        .filter_map(|v|v.as_str().map(str::to_owned)).collect();
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| format!("CUTOVER_REQUIREMENTS_MISSING: domain={domain}"))?
+        .iter()
+        .map(|value| value.as_str().map(str::to_owned)
+            .ok_or_else(|| format!("CUTOVER_REQUIREMENTS_INVALID: domain={domain}")))
+        .collect::<Result<Vec<_>, _>>()?;
+    let required_set: std::collections::BTreeSet<String> = required_names.iter().cloned().collect();
+    if required_set.is_empty()
+        || required_set.len() != required_names.len()
+        || required_set.iter().any(|name| name.trim().is_empty())
+    {
+        return Err(format!("CUTOVER_REQUIREMENTS_EMPTY_DUPLICATE_OR_INVALID: domain={domain}"));
+    }
     let rows=sqlx::query(
         "SELECT table_name,source_row_count,target_row_count,source_digest,target_digest,
                 source_revision,imported_revision
@@ -4597,15 +4617,17 @@ pub async fn pg_domain_parity_report(
             "source_revision":source_rev,"imported_revision":imported_rev,"matched":ok
         }));
     }
-    let missing:Vec<String>=required_names.iter().filter(|name|!present.contains(*name)).cloned().collect();
+    let missing:Vec<String>=required_set.iter().filter(|name|!present.contains(*name)).cloned().collect();
+    let unexpected:Vec<String>=present.iter().filter(|name|!required_set.contains(*name)).cloned().collect();
     let total=tables.len() as i64;
-    let required_count=required_names.len() as i64;
-    let verified=total>0 && matched==total && missing.is_empty()
-        && required_count<=total;
+    let required_count=required_set.len() as i64;
+    let verified=total==required_count && matched==total
+        && missing.is_empty() && unexpected.is_empty();
     Ok(serde_json::json!({
         "domain":domain,"source_revision":source_revision,
         "table_count":total,"matching_table_count":matched,
         "required_table_count":required_count,"missing_required_tables":missing,
+        "unexpected_checksum_tables":unexpected,
         "verified":verified,"tables":tables
     }))
 }
