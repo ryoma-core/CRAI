@@ -16123,32 +16123,23 @@ pub(crate) async fn resume_run_impl(
     } else {
         None
     };
-    let (status,cancelled)=if postgres_agent_writes {
-        let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?.agent;
-        let action_value=serde_json::from_str::<Value>(&actions_json).unwrap_or(json!([]));
-        let result_value=Value::Array(compact_action_results(&results));
-        let finalized=crate::postgres::pg_finalize_agent_run(pool,&run_id,&project_id,status,&final_answer,&action_value,&result_value,
-            error_text.as_deref(),now_unix(),dispatch_lease.as_ref()).await
-            .map_err(|e|{let code=if e.contains("lease expired or was reassigned")||e.contains("fencing token changed"){StatusCode::CONFLICT}else{StatusCode::INTERNAL_SERVER_ERROR};api_error(code,e)})?;
-        if !finalized{return Err(api_error(StatusCode::CONFLICT,"Agent Run stopped accepting finalization"));}
-        let persisted=crate::postgres::pg_get_agent_run(pool,&run_id,&project_id).await
-            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-            .ok_or_else(||api_error(StatusCode::INTERNAL_SERVER_ERROR,"Finalized Agent Run disappeared"))?;
-        final_answer=persisted.final_answer;
-        error_text=persisted.error_text;
-        let cancelled=crate::postgres::pg_agent_run_cancel_requested(pool,&project_id,&run_id).await
-            .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        (persisted.status,cancelled)
-    } else {
-        finalize_agent_run(&state.agent_writer,FinalizeAgentRunRequest{
-            project_id:project_id.clone(),run_id:run_id.clone(),requested_status:status.to_owned(),
-            actions_json:actions_json.clone(),results:&mut results,error_text:&mut error_text,
-            final_answer:&mut final_answer,dispatch_lease,
-        }).await.map_err(|error|{
-            let code=if error.contains("lease expired or was reassigned"){StatusCode::CONFLICT}else{StatusCode::INTERNAL_SERVER_ERROR};
-            api_error(code,error)
-        })?
-    };
+    let (status,cancelled)=finalize_agent_run(
+        &state.agent_writer,
+        state.postgres.as_ref(),
+        FinalizeAgentRunRequest {
+            project_id:project_id.clone(),
+            run_id:run_id.clone(),
+            requested_status:status.to_owned(),
+            actions_json:actions_json.clone(),
+            results:&mut results,
+            error_text:&mut error_text,
+            final_answer:&mut final_answer,
+            dispatch_lease,
+        },
+    ).await.map_err(|error|{
+        let code=if error.contains("lease expired or was reassigned")||error.contains("fencing token changed"){StatusCode::CONFLICT}else{StatusCode::INTERNAL_SERVER_ERROR};
+        api_error(code,error)
+    })?;
     let repair_strategy_memory_warning = record_repair_strategy_outcomes_queued(
         &state.agent_writer,
         state.postgres.as_ref(),
