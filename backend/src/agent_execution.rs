@@ -15469,23 +15469,15 @@ pub(crate) async fn resume_run_impl(
                 .get("crai_task_lease_epoch")
                 .and_then(Value::as_i64)
                 .unwrap_or(0);
-            match fail_dispatch_after_resume_claim_miss_queued(
-                &state.agent_writer,
-                &project_id,
-                &dispatch_id,
-                &lease_owner,
-                lease_epoch,
-                now,
-            )
-            .await
-            {
-                Ok(true) | Ok(false) => {}
-                Err(error) => {
-                    eprintln!(
-                        "Agent Run resume failure cleanup could not be persisted for dispatch {dispatch_id}: {error}"
-                    );
-                    return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
-                }
+            let cleanup=if postgres_agent_writes {
+                let pool=&state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent pool is unavailable"))?.agent;
+                crate::postgres::pg_fail_dispatch_after_resume_claim_miss(pool,&project_id,&dispatch_id,&lease_owner,lease_epoch,now).await
+            } else {
+                fail_dispatch_after_resume_claim_miss_queued(&state.agent_writer,&project_id,&dispatch_id,&lease_owner,lease_epoch,now).await
+            };
+            if let Err(error)=cleanup {
+                eprintln!("Agent Run resume failure cleanup could not be persisted for dispatch {dispatch_id}: {error}");
+                return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,error));
             }
         }
         return Err(api_error(
