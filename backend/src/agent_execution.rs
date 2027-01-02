@@ -3704,95 +3704,65 @@ pub(crate) async fn search_project_symbols(
     project_id: String,
     query: String,
     limit: usize,
-) -> Result<Value, String> {
-    let scan_id = latest_semantic_scan_id(state.clone(), project_id.to_owned()).await?;
-    let postgres_agent = std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|value| {
-        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-    });
-    let rows: Vec<(String,String,String)> = if postgres_agent {
-        let pool = &state.postgres.as_ref()
-            .ok_or_else(|| "PostgreSQL Agent storage is required but unavailable".to_owned())?
-            .agent;
-        sqlx::query_as(
-            "SELECT path,language,analysis_json FROM agent.workspace_semantic_files
-             WHERE scan_id=$1 AND analysis_json IS NOT NULL
-               AND octet_length(analysis_json)<=32768
-             ORDER BY path LIMIT 2048"
-        ).bind(&scan_id).fetch_all(pool).await
-            .map_err(|error| format!("PostgreSQL semantic file lookup failed: {error}"))?
-    } else {
-        sqlx::query_as(
-            "SELECT path,language,analysis_json FROM workspace_semantic_files
-             WHERE scan_id=? AND analysis_json IS NOT NULL
-               AND length(CAST(analysis_json AS BLOB))<=32768
-             ORDER BY path LIMIT 2048"
-        ).bind(&scan_id).fetch_all(&state.agent_db).await
-            .map_err(|error| error.to_string())?
-    };
-    let scanned_files = rows.len();
-    let terms = query_terms(&query);
-    let mut top_matches = BTreeMap::<(usize, Reverse<String>, usize), Value>::new();
-    let mut total_matches = 0usize;
-    let mut candidate_sequence = 0usize;
-    let mut malformed = 0usize;
-    for (path, language, raw) in rows {
-        if !valid_relative_path(&path) || sensitive_project_path(&path) {
-            continue;
-        }
-        let Ok(analysis) = serde_json::from_str::<Value>(&raw) else {
-            malformed += 1;
-            continue;
-        };
-        if let Some(symbols) = analysis.get("symbols").and_then(Value::as_array) {
+) -> Result<Value,String> {
+    let scan_id=latest_semantic_scan_id(state.clone(),project_id.clone()).await?;
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||"PostgreSQL Agent pool is unavailable for semantic symbol search".to_owned())?
+        .agent;
+    let rows=sqlx::query(
+        "SELECT path,language,analysis_json
+         FROM agent.workspace_semantic_files
+         WHERE scan_id=$1 AND analysis_json IS NOT NULL
+           AND octet_length(analysis_json::text)<=32768
+         ORDER BY path LIMIT 2048",
+    ).bind(&scan_id).fetch_all(pool).await
+      .map_err(|error|format!("PostgreSQL semantic file lookup failed: {error}"))?;
+    let scanned_files=rows.len();
+    let terms=query_terms(&query);
+    let mut top_matches=BTreeMap::<(usize,Reverse<String>,usize),Value>::new();
+    let mut total_matches=0usize;
+    let mut candidate_sequence=0usize;
+    for row in rows {
+        let path:String=row.try_get("path").map_err(|e:sqlx::Error|e.to_string())?;
+        let language:String=row.try_get("language").map_err(|e:sqlx::Error|e.to_string())?;
+        let analysis:Value=row.try_get("analysis_json").map_err(|e:sqlx::Error|e.to_string())?;
+        if !valid_relative_path(&path)||sensitive_project_path(&path) { continue; }
+        if let Some(symbols)=analysis.get("symbols").and_then(Value::as_array) {
             for symbol in symbols.iter().take(1000) {
-                let name = symbol
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
-                let qualified = symbol
-                    .get("qualified_name")
-                    .and_then(Value::as_str)
-                    .unwrap_or(name);
-                let searchable = format!("{name} {qualified}");
-                let score = lexical_score(&searchable, &terms);
-                if score > 0
-                    || name.eq_ignore_ascii_case(query.trim())
-                    || qualified.eq_ignore_ascii_case(query.trim())
-                {
-                    total_matches = total_matches.saturating_add(1);
-                    let key = (score, Reverse(path.clone()), candidate_sequence);
-                    candidate_sequence = candidate_sequence.saturating_add(1);
-                    let item = json!({
-                        "path":path.clone(),"language":language.clone(),"name":name,"qualified_name":qualified,
-                        "kind":symbol.get("kind"),"public":symbol.get("public")
+                let name=symbol.get("name").and_then(Value::as_str).unwrap_or_default();
+                let qualified=symbol.get("qualified_name").and_then(Value::as_str).unwrap_or(name);
+                let searchable=format!("{name} {qualified}");
+                let score=lexical_score(&searchable,&terms);
+                if score>0||name.eq_ignore_ascii_case(query.trim())
+                    ||qualified.eq_ignore_ascii_case(query.trim()) {
+                    total_matches=total_matches.saturating_add(1);
+                    let key=(score,Reverse(path.clone()),candidate_sequence);
+                    candidate_sequence=candidate_sequence.saturating_add(1);
+                    let item=json!({
+                        "path":path.clone(),"language":language.clone(),"name":name,
+                        "qualified_name":qualified,"kind":symbol.get("kind"),
+                        "public":symbol.get("public")
                     });
-                    if top_matches.len() < limit {
-                        top_matches.insert(key, item);
-                    } else if top_matches
-                        .first_key_value()
-                        .is_some_and(|(worst, _)| &key > worst)
-                    {
+                    if top_matches.len()<limit {
+                        top_matches.insert(key,item);
+                    } else if top_matches.first_key_value().is_some_and(|(worst,_)|&key>worst) {
                         top_matches.pop_first();
-                        top_matches.insert(key, item);
+                        top_matches.insert(key,item);
                     }
                 }
             }
         }
     }
-    let items: Vec<Value> = top_matches
-        .into_iter()
-        .rev()
-        .map(|((score, _, _), mut item)| {
-            item["relevance_score"] = json!(score);
-            item
-        })
-        .collect();
-    let returned = items.len();
+    let items:Vec<Value>=top_matches.into_iter().rev().map(|((score,_,_),mut item)|{
+        item["relevance_score"]=json!(score);item
+    }).collect();
+    let returned=items.len();
     Ok(json!({
         "scan_id":scan_id,"query":query,"items":items,
-        "summary":{"matches":total_matches,"returned":returned,"truncated":total_matches > returned,"scanned_files":scanned_files,"scan_truncated":scanned_files == MAX_SEMANTIC_SCAN_ROWS,"malformed_files":malformed},
-        "source":"workspace_semantic_files",
-        "freshness":"snapshot_based",
+        "summary":{"matches":total_matches,"returned":returned,
+            "truncated":total_matches>returned,"scanned_files":scanned_files,
+            "scan_truncated":scanned_files==MAX_SEMANTIC_SCAN_ROWS,"malformed_files":0},
+        "source":"workspace_semantic_files","freshness":"snapshot_based",
         "note":"Inspect current source and capture its SHA-256 before proposing a patch."
     }))
 }
