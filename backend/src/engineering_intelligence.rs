@@ -747,8 +747,15 @@ pub async fn get_resource_policy(
     Path(project_id): Path<String>,
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let row=sqlx::query("SELECT max_parallelism,cpu_threshold_percent,memory_threshold_percent,gpu_memory_threshold_percent,min_free_memory_mb,updated_at_unix FROM engineering_resource_policies WHERE project_id=?")
-        .bind(&project_id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let row=if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Engineering Intelligence repository is unavailable"))?.agent;
+        sqlx::query("SELECT max_parallelism,cpu_threshold_percent,memory_threshold_percent,gpu_memory_threshold_percent,min_free_memory_mb,updated_at_unix FROM agent.engineering_resource_policies WHERE project_id=$1")
+            .bind(&project_id).fetch_optional(pool).await
+    }else{
+        sqlx::query("SELECT max_parallelism,cpu_threshold_percent,memory_threshold_percent,gpu_memory_threshold_percent,min_free_memory_mb,updated_at_unix FROM engineering_resource_policies WHERE project_id=?")
+            .bind(&project_id).fetch_optional(&state.agent_db).await
+    }.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     if let Some(row) = row {
         Ok(Json(json!({"project_id":project_id,"configured":true,
             "max_parallelism":row.get::<i64,_>("max_parallelism"),
@@ -786,6 +793,14 @@ pub async fn update_resource_policy(
         ));
     }
     let now = now_unix();
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Engineering Intelligence repository is unavailable"))?.agent;
+        sqlx::query("INSERT INTO agent.engineering_resource_policies(project_id,max_parallelism,cpu_threshold_percent,memory_threshold_percent,gpu_memory_threshold_percent,min_free_memory_mb,updated_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(project_id) DO UPDATE SET max_parallelism=EXCLUDED.max_parallelism,cpu_threshold_percent=EXCLUDED.cpu_threshold_percent,memory_threshold_percent=EXCLUDED.memory_threshold_percent,gpu_memory_threshold_percent=EXCLUDED.gpu_memory_threshold_percent,min_free_memory_mb=EXCLUDED.min_free_memory_mb,updated_at_unix=EXCLUDED.updated_at_unix")
+            .bind(&project_id).bind(p.max_parallelism as i64).bind(p.cpu_threshold_percent).bind(p.memory_threshold_percent).bind(p.gpu_memory_threshold_percent).bind(p.min_free_memory_mb).bind(now)
+            .execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        return Ok(Json(json!({"project_id":project_id,"saved":true,"updated_at_unix":now,"storage":"postgresql"})));
+    }
     state.agent_writer.execute(
         "engineering_intelligence.update_resource_policy",
         vec![crate::sqlite_writer::WriteStatement::new(
