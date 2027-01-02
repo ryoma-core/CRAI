@@ -114,7 +114,7 @@ Asset Project, Agent enrollment, command-registration, and conversation workflow
 - Agent enrollment consumes the pairing code and creates the Agent row atomically with its enrollment Outbox event.
 - Agent authentication for artifact uploads uses a PostgreSQL row lock and updates online/last-seen state. An online status transition emits an Asset Outbox event in the same transaction.
 - Agent command claim/completion now use PostgreSQL only. Claims use row locking with `SKIP LOCKED`, claim epochs, and Outbox events; expired claims are requeued with explicit expiry events. Completion validates the current claim epoch and commits directory metadata, command result, and completion event together. Promotion completion remains explicitly blocked pending cross-domain transaction support.
-- Artifact upload validates the running job against PostgreSQL, publishes immutable bytes to Local Storage, then commits artifact metadata and its Outbox event atomically in PostgreSQL. The previous blob is removed only after commit; a failed metadata transaction removes the newly published file.
+- Artifact upload validates the running job against PostgreSQL, publishes immutable bytes to Local Storage, then commits artifact metadata and its Outbox event atomically in PostgreSQL. The previous blob is removed only after commit; a failed metadata transaction removes the newly published file unless the commit response is ambiguous, in which case PostgreSQL metadata is reconciled before any cleanup.
 - Asset Job listing reads jobs, artifact metadata, and promotion metadata from PostgreSQL, after a PostgreSQL-backed project permission check.
 - Asset conversation listing and artifact download metadata lookup use PostgreSQL. Artifact bytes continue to be read from Local Storage using the stored path, preserving the storage architecture.
 - Asset conversation message creation writes the message and its Asset Outbox event in the same PostgreSQL transaction, after checking the target project permission and optional job ownership.
@@ -125,6 +125,7 @@ Implementation commits:
 - `c4081c36c68944e6494254efdc6a11309b27c31e` (Agent enrollment made PostgreSQL-only with transactional Outbox)
 - `4e89b86b942ad6992b6a0359f90649b33f246c8d` (directory-registration commands made PostgreSQL-only)
 - `c1d093c5884c9d30383f7f9a11e37ed74352fe57` (PostgreSQL Agent authentication and transactional artifact upload)
+- `a8459e7b5346d98e74dee8fdf76a01c84f1c4043` (reconcile ambiguous artifact metadata commits before file cleanup)
 - `84daca0d266e483ff004188c68632de8217bfe49` (PostgreSQL Agent command claim/completion and transactional Outbox)
 - `6915f46248ffe0eac65f6042de367b574cc6e8cd` (Asset Job, artifact, and promotion listing)
 - `9450bcdd1d24e5d3a0416bd239d3da013f81858e` (Asset conversation and artifact reads)
