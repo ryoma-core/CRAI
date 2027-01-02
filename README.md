@@ -3,6 +3,85 @@
 CRAI는 로컬 우선(local-first) 개인 엔지니어링 어시스턴트입니다. 이 저장소에는 Rust Backend, React/Vite Frontend, Windows Asset Agent가 포함되어 있습니다. 로컬 모델 Runtime과 통합 PowerShell Launcher는 `CRAI_HOME` 아래에 별도로 설치됩니다.
 
 이 README는 저장소를 빌드, 테스트, 실행하는 일반적인 절차를 설명합니다. 환경별 설정값은 대상 컴퓨터에서 직접 확인하세요.
+## Architecture Constitution (Authoritative)
+
+> **이 절은 CRAI의 저장소 책임과 데이터 수명주기를 정의하는 최상위 설계 기준이다.** 아래의 설치·운영·구현 설명이 이 절과 충돌하면 구현이나 오래된 설명을 정답으로 간주하지 않는다. 먼저 이 절에 맞게 코드와 문서를 수정한다. 새 저장소, 인덱스, 캐시 또는 fallback을 추가하기 전에 반드시 이 계약과 대조한다.
+
+### 1. System goal
+
+CRAI는 문서를 영구적으로 여러 검색 엔진에 복제하는 시스템이 아니다. 필요한 Knowledge를 필요한 실행 시점에 조회하고, 원본과 출처를 보존한 Evidence를 구성한 뒤 Reasoning 및 Verification을 수행하는 local-first Cognitive System이다.
+
+기본 흐름: `Request → Retrieval → Evidence → Reasoning → Verification → Response`
+
+실행 단위 자원은 요청/작업의 수명주기에 종속되며, 완료·실패·만료 시 안전하게 정리할 수 있어야 한다.
+
+### 2. Storage ownership: strict boundaries
+
+| Component | Owns | Must not own |
+|---|---|---|
+| **PostgreSQL** | 모든 도메인의 영구 상태와 메타데이터. Agent, Asset, Knowledge, Evidence, 관계, 작업 상태, Outbox, Recovery 기록, Telemetry, Navigation 및 검색 경로의 권위 데이터 | 임시 실행 문서 본문을 위한 대체 저장소, HNSW 파일 자체 |
+| **Local Storage** | Knowledge Generation, 원본/파생 로컬 파일, immutable HNSW 및 기타 검증된 Artifact | PostgreSQL이 소유하는 도메인 상태의 독립적인 권위 사본 |
+| **Elasticsearch** | **Execution-scoped Retrieval Workspace**. 현재 실행에서 필요한 문서/검색 자료의 임시 적재와 조회 | 영구 도메인 데이터, 영구 Knowledge Vector Index, Generation별 영구 ANN 인덱스, Navigation의 권위 데이터 |
+
+**PostgreSQL is the single source of truth for persistent domain data.** SQLite domain database/fallback/parallel-write path를 운영 경로에 남기지 않는다. Elasticsearch는 PostgreSQL을 대체하거나 영구 데이터의 두 번째 권위 저장소가 아니다.
+
+### 3. Retrieval responsibilities
+
+- **ANN:** Local Storage의 immutable HNSW Artifact를 사용한다. Artifact는 Generation 및 Embedding Model fingerprint와 연결하고, 생성·검증·교체를 원자적으로 관리한다.
+- **BM25 and Navigation:** PostgreSQL 기반 검색 경로를 사용한다. 검색 최적화가 필요해도 영구 데이터의 소유권은 PostgreSQL에 남는다.
+- **Elasticsearch:** 실행 중 필요한 자료를 workspace에 구성해 retrieval에 사용한다. Execution 종료, 실패 복구 또는 TTL 만료 시 해당 execution에 속한 데이터만 정리한다.
+- Retrieval 결과는 원본 문서/Chunk 식별자와 버전·위치·hash 등 provenance를 통해 Evidence로 추적 가능해야 한다.
+- Retrieval channel의 fallback은 명시적이고 관측 가능해야 한다. 실패를 숨긴 채 다른 저장소를 권위 저장소처럼 사용하지 않는다.
+
+### 4. Data flow and lifecycle
+
+1. PostgreSQL에서 요청, Navigation, 도메인 상태 및 Knowledge 메타데이터를 조회한다.
+2. Local Storage에서 해당 Generation의 immutable Artifact와 필요한 원본 자료를 읽는다.
+3. 현재 Execution에 필요한 자료만 Elasticsearch Retrieval Workspace에 구성한다.
+4. Retrieval 결과를 Evidence와 연결하고 Cognitive Core가 Reasoning 및 Verification을 수행한다.
+5. Execution이 끝나면 workspace 정리를 수행한다. 정리 실패는 PostgreSQL의 실행 상태/복구 정보로 추적하고 재시도할 수 있어야 한다.
+6. Knowledge Generation 또는 HNSW Artifact 교체는 새 Artifact의 검증이 끝난 뒤 참조를 전환한다. 기존 실행이 참조 중인 Artifact를 조기 삭제하지 않는다.
+
+Elasticsearch cleanup은 execution-scoped resource cleanup이지 전체 인덱스 삭제가 아니다. Workspace와 무관한 인덱스, 알 수 없는 인덱스, 활성 실행이 참조하는 리소스를 추측으로 삭제하지 않는다. Legacy 영구 인덱스 조사와 삭제는 별도의 명시적 운영자 절차 및 사전 확인을 요구한다.
+
+### 5. PostgreSQL and Outbox invariants
+
+- Agent, Asset, Knowledge 및 모든 도메인의 실제 read/write 경로가 PostgreSQL을 사용해야 한다. 설정값만 PostgreSQL이어서는 안 되며, repository, transaction, migration, handler, worker까지 확인한다.
+- 운영 도메인 경로에서 SQLite fallback, shadow write, dual authority 및 암묵적 자동 전환을 금지한다. PostgreSQL 연결 실패는 명시적인 오류/health 상태로 드러내야 한다.
+- 도메인 변경과 Outbox event 기록은 동일한 PostgreSQL transaction 경계에서 원자적으로 커밋한다.
+- Consumer는 at-least-once 전달을 전제로 idempotent하게 구현한다. Claim/lease, retry, dead-letter 또는 terminal failure, checkpoint 및 recovery 상태를 일관되게 관리한다.
+- Cross-domain event에는 안정적인 event ID, schema/version, aggregate identity, ordering 정보 및 처리 결과가 있어야 한다. 중복 소비와 프로세스 중단 후 재개를 검증한다.
+- Outbox 완료 표시는 실제 downstream commit 이후에만 수행한다. 비동기 오류를 무시하거나 성공으로 오인하지 않는다.
+
+### 6. Change-control rules (do not drift)
+
+다음 변경은 이 문서의 설계 승인 없이 도입하지 않는다.
+
+- Elasticsearch에 영구 Knowledge/Domain/Vector 인덱스 또는 alias를 새로 만드는 것
+- SQLite를 PostgreSQL 장애 시 자동 fallback, 병행 저장소 또는 도메인 캐시로 되살리는 것
+- BM25, Navigation 또는 영구 도메인 검색을 Elasticsearch로 이전하는 것
+- Local HNSW를 Elasticsearch kNN으로 대체하는 것
+- PostgreSQL과 다른 저장소가 동일한 영구 상태의 권위자가 되는 것
+- Execution 수명주기와 무관한 임시 데이터의 무기한 보존
+
+새 기능은 먼저 **데이터 소유자, 영구성, 수명주기, transaction 경계, 복구 방식, 삭제 조건, 관측 지표**를 명시한다. 이 항목을 설명할 수 없으면 구현을 시작하지 않는다.
+
+### 7. Completion and verification gates
+
+설계 완료는 코드 변경만으로 선언하지 않는다. 최소한 다음을 확인한다.
+
+- PostgreSQL schema/migrations 및 Agent·Asset·Knowledge·Telemetry·Navigation의 실제 저장/조회 경로
+- 운영 코드 전체의 SQLite connection, repository, fallback, migration residue 및 dual-write 경로
+- Elasticsearch index/template/alias 생성 코드에서 영구 domain/vector 인덱스가 생성되지 않는지
+- HNSW Artifact fingerprint, atomic publish, concurrent reader 및 cleanup 안전성
+- Outbox transaction atomicity, duplicate delivery, retry, crash recovery 및 cross-domain consistency
+- Execution 종료/실패/TTL 이후 workspace cleanup과 orphan recovery
+- Cutover 전후 데이터 checksum/count/referential integrity 및 rollback 절차
+- Build, unit/integration tests, CI 결과. 실행하지 않은 검증은 **미검증**으로 표시한다.
+
+**현재 상태 주의:** 이 계약은 목표 아키텍처를 정의한다. README에 기록되었다는 사실만으로 코드가 이를 준수한다고 간주하지 않는다. 실제 구현 상태와 검증 결과는 별도로 측정하고 기록한다.
+
+---
 
 ## 개발 환경 준비
 
@@ -117,26 +196,13 @@ Chat Hybrid Retrieval은 별도 설정이 없으면 활성화됩니다. 기존 �
 - 두 값이 모두 없으면 Hybrid Retrieval을 활성화합니다.
 - `CRAI_KNOWLEDGE_ANN_ENABLED`는 ANN Artifact 사용 여부만 제어하며, 기본값은 비활성화입니다. 유효한 Generation/Model fingerprint가 있는 ANN Artifact를 준비한 뒤 활성화하세요.
 
-#### Elasticsearch Dense Vector Index
+#### Elasticsearch Dense Vector Index (Deprecated / Prohibited)
 
-Elasticsearch dense-vector retrieval is an independent ANN channel. It does not replace the immutable Embedding JSONL source, BM25 SQLite index, or optional local HNSW artifact.
+The former generation-scoped Elasticsearch dense-vector index and kNN retrieval design is **retired** and must not be reintroduced. The authoritative retrieval contract is defined in [Architecture Constitution](#architecture-constitution-authoritative): ANN uses immutable local HNSW artifacts; BM25 and Navigation use PostgreSQL; Elasticsearch is restricted to execution-scoped retrieval workspaces.
 
-- `POST /api/evaluation/ann/elasticsearch/status` reports provider and alias availability.
-- `POST /api/evaluation/ann/elasticsearch/build` explicitly streams the active Generation's `embeddings.jsonl` into a new immutable Elasticsearch `dense_vector` index.
-- The builder uses bounded Bulk batches. `CRAI_ELASTICSEARCH_VECTOR_BATCH_RECORDS` accepts 1..512 and defaults to 128; each serialized batch is capped at 8 MiB.
-- The index is generation- and embedding-model-scoped. The model-specific read alias gains the new immutable index only after indexing, refresh, and exact document-count validation succeed. Older generation indices remain attached so in-flight requests using an older Generation snapshot continue to work.
-- Failed builds do not publish the alias. A retry creates a new immutable staging index; abandoned indices can be reviewed and cleaned up manually after verifying that no alias references them.
-- Query-time kNN results are generation-filtered and then validated against the local Chunk index before RRF fusion. Elasticsearch failures preserve BM25 and local HNSW fallback behavior.
-- Optional settings: `CRAI_ELASTICSEARCH_VECTOR_INDEX_PREFIX` (default `crai-knowledge-v1`), `CRAI_ELASTICSEARCH_VECTOR_TIMEOUT_SECS` (default 120), and `CRAI_ELASTICSEARCH_VECTOR_BATCH_RECORDS` (default 128).
+Legacy index inspection and cleanup are separate operator-controlled maintenance operations. Do not run purge operations as part of routine startup, build, sync, migration, or retrieval. Preserve workspace data and unrelated indices. A legacy index's existence is not evidence that the retired retrieval path is still supported.
 
-Build example:
-
-```powershell
-$Base = 'http://127.0.0.1:8080'
-Invoke-RestMethod "$Base/api/evaluation/ann/elasticsearch/status" -Method Get | ConvertTo-Json -Depth 8
-Invoke-RestMethod "$Base/api/evaluation/ann/elasticsearch/build" -Method Post -ContentType 'application/json' -Body '{}' | ConvertTo-Json -Depth 8
-```
-
+`POST /api/evaluation/ann/elasticsearch/status` or legacy build endpoints, if still present for compatibility/diagnostics, must not be interpreted as an approved production retrieval path. Any remaining endpoint or provider implementation is technical debt to remove or explicitly quarantine in code.
 #### ANN Artifact Build 안전 정책
 
 - `POST /api/evaluation/ann/build`와 `POST /api/evaluation/ann/build-incremental`은 Backend 프로세스 안에서 동시에 실행되지 않습니다. 이미 Build가 진행 중이면 두 번째 요청은 Conflict로 거절됩니다.
