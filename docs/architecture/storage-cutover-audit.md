@@ -259,6 +259,8 @@ The following production call paths were moved away from SQLite routing:
 - Snapshot orphan-blob and unregistered-blob startup recovery now consult PostgreSQL metadata. File deletion is followed by a conditional metadata delete that rechecks references.
 - Production RuntimeManager construction now requires a PostgreSQL admission pool and does not receive a SQLite pool or SQLite Writer. SQLite constructors remain for tests/legacy adapters.
 - Chat QueryExecution and Retrieval completion cross-system ledger events now append through the PostgreSQL Runtime ledger transaction instead of submitting a SQLite Writer task.
+- Agent follow-up context now reads project experience consolidation/embedding cache, role-state context, inter-role messages, and producer Evidence attestations through PostgreSQL. The Agent message context builder decodes PostgreSQL JSONB references directly and no longer receives a SQLite pool.
+- The standalone project symbol-search endpoint and chat project-code context use PostgreSQL workspace scan/semantic tables; no SQLite pool remains in `program_analysis.rs`.
 - Production startup skips the legacy SQLite schema initializers for Engineering Intelligence, Knowledge Graph, and Cognitive Memory and refuses to proceed without the PostgreSQL Agent repository.
 
 ### Remaining source-level blockers (not cut over)
