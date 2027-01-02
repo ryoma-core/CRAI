@@ -2739,7 +2739,11 @@ pub async fn pg_create_or_retry_asset_promotion(
         &mut *tx,game_project_id,
         crate::cross_system_ledger::EventIngestRequest {
             source:"asset".into(),event_type:event_type.to_owned(),
-            external_event_id:format!("{effective_id}:{}",if was_retry{"retry"}else{"requested"}),
+            external_event_id:if was_retry {
+                format!("{effective_id}:retry:{command_id}")
+            } else {
+                format!("{effective_id}:requested")
+            },
             correlation_id:Some(job_id.to_owned()),actor:Some("asset-workspace".into()),
             occurred_at_unix:Some(timestamp_unix),payload:audit_payload.clone(),
             evidence_refs:vec![format!("asset-job:{job_id}"),format!("asset-promotion:{effective_id}")],
