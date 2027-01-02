@@ -10222,7 +10222,6 @@ async fn chat(
     // Keep pool handles owned by this handler future. This avoids carrying
     // SQLx executor references borrowed from the Axum state through awaits.
     let agent_db = state.agent_db.clone();
-    let user_db = state.user_db.clone();
     // Never trust a caller-supplied parent ID. Internal DAG dispatches restore
     // their correlation identity only after the persisted lease is validated.
     strip_untrusted_parent_execution_id(&mut payload);
@@ -11345,30 +11344,15 @@ async fn chat(
         let mut archive_fallback_count = 0usize;
         if archive_fallback_attempted {
             let archive_query = queries.join(" ");
-            let postgres_cold_archive_enabled = |name: &str| {
-                std::env::var(name).is_ok_and(|value| {
-                    matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-                })
-            };
-            let archive_search_result = if postgres_cold_archive_enabled("CRAI_POSTGRES_USER_READS")
-                && postgres_cold_archive_enabled("CRAI_POSTGRES_USER_WRITES") {
-                match state.postgres.as_ref() {
-                    Some(pools) => cold_archive::search_archives_postgres(
-                        &pools.user,
-                        state.archive_root.clone(),
-                        archive_query,
-                        5,
-                    ).await,
-                    None => Err("PostgreSQL User repository is unavailable".to_owned()),
-                }
-            } else {
-                cold_archive::search_archives(
-                    user_db.clone(),
+            let archive_search_result = match state.postgres.as_ref() {
+                Some(pools) => cold_archive::search_archives_postgres(
+                    &pools.user,
                     state.archive_root.clone(),
                     archive_query,
                     5,
-                    Some(&state.user_writer),
-                ).await
+                )
+                .await,
+                None => Err("PostgreSQL User repository is unavailable".to_owned()),
             };
             match archive_search_result
             {
@@ -14128,11 +14112,18 @@ async fn chat(
         if let Some(guard) = query_execution_guard.as_mut() {
             guard.disarm();
         }
-        if let Err(error) =
-            memory_lifecycle::release_run_queued(&state.user_writer,query_execution_id.clone(),state.postgres.as_ref().map(|p|&p.user))
-                .await
-        {
-            eprintln!("Working Memory cleanup deferred for {query_execution_id}: {error}");
+        if let Some(user_pool) = state.postgres.as_ref().map(|pools| &pools.user) {
+            if let Err(error) = sqlx::query(
+                "DELETE FROM user_domain.working_memory_entries WHERE run_id=$1",
+            )
+            .bind(&query_execution_id)
+            .execute(user_pool)
+            .await
+            {
+                eprintln!("Working Memory PostgreSQL cleanup deferred for {query_execution_id}: {error}");
+            }
+        } else {
+            eprintln!("Working Memory PostgreSQL cleanup unavailable for {query_execution_id}");
         }
     }
 
