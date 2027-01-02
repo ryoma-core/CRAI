@@ -1521,9 +1521,6 @@ pub async fn search_graph(
     State(state): State<Arc<AppState>>,
     Query(query): Query<GraphSearchQuery>,
 ) -> ApiResult {
-    if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
-        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"This Knowledge Graph operation has not yet been migrated to PostgreSQL; refusing stale SQLite access"));
-    }
     if query.q.len() > 512 {
         return Err(err(
             StatusCode::BAD_REQUEST,
@@ -1539,7 +1536,27 @@ pub async fn search_graph(
     }
     let as_of = query.as_of_unix.unwrap_or_else(now_unix);
     let limit = query.limit.unwrap_or(100).clamp(1, 1000) as i64;
-    let pattern = format!("%{needle}%");
+    let pattern=format!("%{needle}%");
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Knowledge Graph repository is unavailable"))?.agent;
+        let rows=sqlx::query("SELECT e.id AS entity_id,e.entity_type,e.canonical_name,e.aliases_json::text AS aliases_json,r.id AS relation_id,r.predicate,r.confidence,r.extraction_confidence,r.source_claim_id,r.valid_from_unix,r.valid_to_unix,r.observed_at_unix,subject.canonical_name AS subject_name,object.canonical_name AS object_name,c.claim_text,c.evidence_reference,c.validation_status,source.canonical_url AS source_url,source.title AS source_title,version.content_sha256 AS source_sha256 FROM agent.knowledge_graph_entities e LEFT JOIN agent.knowledge_graph_relations r ON (r.subject_entity_id=e.id OR r.object_entity_id=e.id) AND r.valid_from_unix<=$1 AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=$2) AND EXISTS(SELECT 1 FROM knowledge.claims eligible WHERE eligible.id=r.source_claim_id AND eligible.validation_status IN ('verified','unverified','conflicted')) LEFT JOIN agent.knowledge_graph_entities subject ON subject.id=r.subject_entity_id LEFT JOIN agent.knowledge_graph_entities object ON object.id=r.object_entity_id LEFT JOIN knowledge.claims c ON c.id=r.source_claim_id LEFT JOIN knowledge.artifacts artifact ON artifact.id=c.artifact_id LEFT JOIN knowledge.source_versions version ON version.id=artifact.source_version_id LEFT JOIN knowledge.sources source ON source.id=version.source_id WHERE e.canonical_key LIKE $3 OR e.aliases_json::text LIKE $3 ORDER BY CASE c.validation_status WHEN 'verified' THEN 0 WHEN 'unverified' THEN 1 WHEN 'conflicted' THEN 2 ELSE 3 END,r.confidence DESC,e.canonical_key LIMIT $4")
+            .bind(as_of).bind(as_of).bind(&pattern).bind(limit.saturating_add(1)).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let row_truncated=rows.len() as i64>limit;
+        let mut grouped=std::collections::BTreeMap::<String,Value>::new();
+        for row in rows.into_iter().take(limit as usize){
+            let entity_id:String=row.get("entity_id");
+            let entry=grouped.entry(entity_id.clone()).or_insert_with(||json!({"id":entity_id,"entity_type":row.get::<String,_>("entity_type"),"name":row.get::<String,_>("canonical_name"),"aliases":serde_json::from_str::<Value>(&row.get::<String,_>("aliases_json")).unwrap_or(json!([])),"relations":[]}));
+            let relation_id:Option<String>=row.get("relation_id");
+            if let Some(relation_id)=relation_id{
+                let raw_evidence:Option<String>=row.get("evidence_reference");
+                let relation=json!({"id":relation_id,"subject":row.get::<Option<String>,_>("subject_name"),"predicate":row.get::<Option<String>,_>("predicate"),"object":row.get::<Option<String>,_>("object_name"),"confidence":row.get::<Option<f64>,_>("confidence"),"extraction_confidence":row.get::<Option<f64>,_>("extraction_confidence"),"source_claim_id":row.get::<Option<String>,_>("source_claim_id"),"source_claim_text":row.get::<Option<String>,_>("claim_text"),"source_claim_status":row.get::<Option<String>,_>("validation_status"),"source_url":row.get::<Option<String>,_>("source_url"),"source_title":row.get::<Option<String>,_>("source_title"),"source_sha256":row.get::<Option<String>,_>("source_sha256"),"evidence_reference":raw_evidence.and_then(|raw|serde_json::from_str::<Value>(&raw).ok()),"valid_from_unix":row.get::<Option<i64>,_>("valid_from_unix"),"valid_to_unix":row.get::<Option<i64>,_>("valid_to_unix"),"observed_at_unix":row.get::<Option<i64>,_>("observed_at_unix")});
+                if let Some(relations)=entry.get_mut("relations").and_then(Value::as_array_mut){relations.push(relation);}
+            }
+        }
+        let matches:Vec<Value>=grouped.into_values().collect(); let match_count=matches.len();
+        return Ok(Json(json!({"query":query.q,"normalized_query":needle,"as_of_unix":as_of,"matches":matches,"match_count":match_count,"row_limit":limit,"row_truncated":row_truncated,"storage":"postgresql","policy":"Only relations supported by non-rejected claims are returned. Claim status and evidence references remain visible; substring matching is lexical, not semantic."})));
+    }
     let rows = sqlx::query(
         "SELECT e.id AS entity_id,e.entity_type,e.canonical_name,e.aliases_json,
                 r.id AS relation_id,r.predicate,r.confidence,r.extraction_confidence,
