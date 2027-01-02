@@ -904,82 +904,65 @@ fn find_temporal_relation_conflicts(
 /// Finds overlapping, mutually exclusive relation assertions without changing
 /// claim state. Historical non-overlapping versions are intentionally not conflicts.
 pub async fn evaluate_graph_conflicts(
-    State(state): State<Arc<AppState>>,
-    Json(request): Json<GraphConflictEvaluationRequest>,
-) -> ApiResult {
-    const MAX_PREDICATES: usize = 32;
-    const MAX_ASSERTIONS: usize = 2_000;
-    if request.exclusive_predicates.is_empty()
-        || request.exclusive_predicates.len() > MAX_PREDICATES
-    {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Supply between 1 and 32 explicitly exclusive predicates",
-        ));
+    State(state):State<Arc<AppState>>,
+    Json(request):Json<GraphConflictEvaluationRequest>,
+)->ApiResult{
+    const MAX_PREDICATES:usize=32;
+    const MAX_ASSERTIONS:usize=2_000;
+    if request.exclusive_predicates.is_empty()||request.exclusive_predicates.len()>MAX_PREDICATES {
+        return Err(err(StatusCode::BAD_REQUEST,"Supply between 1 and 32 explicitly exclusive predicates"));
     }
-    let mut predicates = BTreeSet::new();
+    let mut predicates=BTreeSet::new();
     for predicate in request.exclusive_predicates {
-        let predicate = predicate.trim().to_string();
-        if !bounded_graph_text(&predicate, 128) || !predicates.insert(predicate) {
-            return Err(err(
-                StatusCode::BAD_REQUEST,
-                "Exclusive predicates must be non-empty, bounded, and unique",
-            ));
+        let predicate=predicate.trim().to_owned();
+        if !bounded_graph_text(&predicate,128)||!predicates.insert(predicate) {
+            return Err(err(StatusCode::BAD_REQUEST,"Exclusive predicates must be non-empty, bounded, and unique"));
         }
     }
-
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    let postgres_pool=if postgres_enabled{Some(&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Knowledge Graph repository is unavailable"))?.agent)}else{None};
-    let mut assertions = Vec::new();
-    let mut truncated = false;
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Knowledge Graph repository is unavailable"))?.agent;
+    let mut assertions=Vec::new();
+    let mut truncated=false;
     for predicate in &predicates {
-        let remaining = MAX_ASSERTIONS.saturating_sub(assertions.len());
-        if remaining == 0 {
-            truncated = true;
-            break;
-        }
-        let limit = (remaining + 1) as i64;
-        let rows=if let Some(pool)=postgres_pool {
-            sqlx::query("SELECT r.id,r.subject_entity_id,subject.canonical_name AS subject_name,r.predicate,r.object_entity_id,object.canonical_name AS object_name,r.source_claim_id,r.valid_from_unix,r.valid_to_unix,c.validation_status FROM agent.knowledge_graph_relations r JOIN agent.knowledge_graph_entities subject ON subject.id=r.subject_entity_id JOIN agent.knowledge_graph_entities object ON object.id=r.object_entity_id JOIN knowledge.claims c ON c.id=r.source_claim_id WHERE r.predicate=$1 AND c.validation_status IN ('verified','unverified','conflicted') AND ($2::bigint IS NULL OR (r.valid_from_unix<=$2 AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=$2))) ORDER BY r.subject_entity_id,r.valid_from_unix,r.id LIMIT $3")
-                .bind(predicate).bind(request.as_of_unix).bind(limit).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-        }else{
-            sqlx::query("SELECT r.id,r.subject_entity_id,subject.canonical_name AS subject_name,r.predicate,r.object_entity_id,object.canonical_name AS object_name,r.source_claim_id,r.valid_from_unix,r.valid_to_unix,c.validation_status FROM knowledge_graph_relations r JOIN knowledge_graph_entities subject ON subject.id=r.subject_entity_id JOIN knowledge_graph_entities object ON object.id=r.object_entity_id JOIN knowledge_claims c ON c.id=r.source_claim_id WHERE r.predicate=? AND c.validation_status IN ('verified','unverified','conflicted') AND (? IS NULL OR (r.valid_from_unix<=? AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=?))) ORDER BY r.subject_entity_id,r.valid_from_unix,r.id LIMIT ?")
-                .bind(predicate).bind(request.as_of_unix).bind(request.as_of_unix).bind(request.as_of_unix).bind(limit)
-                .fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-        };
-        if rows.len() > remaining {
-            truncated = true;
-        }
+        let remaining=MAX_ASSERTIONS.saturating_sub(assertions.len());
+        if remaining==0 { truncated=true; break; }
+        let limit=(remaining+1) as i64;
+        let rows=sqlx::query(
+            "SELECT r.id,r.subject_entity_id,subject.canonical_name AS subject_name,
+                    r.predicate,r.object_entity_id,object.canonical_name AS object_name,
+                    r.source_claim_id,r.valid_from_unix,r.valid_to_unix,c.validation_status
+             FROM agent.knowledge_graph_relations r
+             JOIN agent.knowledge_graph_entities subject ON subject.id=r.subject_entity_id
+             JOIN agent.knowledge_graph_entities object ON object.id=r.object_entity_id
+             JOIN knowledge.claims c ON c.id=r.source_claim_id
+             WHERE r.predicate=$1 AND c.validation_status IN ('verified','unverified','conflicted')
+               AND ($2::bigint IS NULL OR (r.valid_from_unix<=$2
+                    AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=$2)))
+             ORDER BY r.subject_entity_id,r.valid_from_unix,r.id LIMIT $3"
+        ).bind(predicate).bind(request.as_of_unix).bind(limit).fetch_all(pool).await
+          .map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if rows.len()>remaining { truncated=true; }
         for row in rows.into_iter().take(remaining) {
-            assertions.push(GraphConflictAssertion {
-                relation_id: row.get("id"),
-                subject_id: row.get("subject_entity_id"),
-                subject_name: row.get("subject_name"),
-                predicate: row.get("predicate"),
-                object_id: row.get("object_entity_id"),
-                object_name: row.get("object_name"),
-                source_claim_id: row.get("source_claim_id"),
-                claim_validation_status: row.get("validation_status"),
-                valid_from_unix: row.get("valid_from_unix"),
-                valid_to_unix: row.get("valid_to_unix"),
+            assertions.push(GraphConflictAssertion{
+                relation_id:row.get("id"),subject_id:row.get("subject_entity_id"),
+                subject_name:row.get("subject_name"),predicate:row.get("predicate"),
+                object_id:row.get("object_entity_id"),object_name:row.get("object_name"),
+                source_claim_id:row.get("source_claim_id"),
+                claim_validation_status:row.get("validation_status"),
+                valid_from_unix:row.get("valid_from_unix"),valid_to_unix:row.get("valid_to_unix")
             });
         }
-        if truncated {
-            break;
-        }
+        if truncated { break; }
     }
-
-    let conflicts = find_temporal_relation_conflicts(&assertions, &predicates);
+    let conflicts=find_temporal_relation_conflicts(&assertions,&predicates);
     Ok(Json(json!({
-        "format": "crai-graph-conflict-evaluation-v1",
-        "status": if truncated { "partial" } else { "complete" },
-        "as_of_unix": request.as_of_unix,
-        "exclusive_predicates": predicates,
-        "scanned_assertion_count": assertions.len(),
-        "candidate_conflict_count": conflicts.len(),
-        "candidate_conflicts": conflicts,
-        "truncated": truncated,
-        "policy": "Only operator-declared mutually exclusive predicates are compared. Valid-time intervals must overlap. Results are candidates for human review and never mutate claims."
+        "format":"crai-graph-conflict-evaluation-v1",
+        "status":if truncated{"partial"}else{"complete"},
+        "as_of_unix":request.as_of_unix,"exclusive_predicates":predicates,
+        "scanned_assertion_count":assertions.len(),"candidate_conflict_count":conflicts.len(),
+        "candidate_conflicts":conflicts,"truncated":truncated,
+        "storage":"postgresql",
+        "policy":"Only operator-declared mutually exclusive predicates are compared. Valid-time intervals must overlap. Results are candidates for human review and never mutate claims."
     })))
 }
 
@@ -1011,67 +994,63 @@ fn classify_knowledge_gap(assertions: &[(String, String)]) -> &'static str {
 /// Read-only coverage analysis for explicitly requested entity/predicate pairs.
 /// "missing" means no eligible assertion is stored, not that the proposition is false.
 pub async fn analyze_knowledge_gaps(
-    State(state): State<Arc<AppState>>,
-    Json(request): Json<KnowledgeGapRequest>,
-) -> ApiResult {
-    const MAX_ENTITIES: usize = 100;
-    const MAX_PREDICATES: usize = 32;
-    const MAX_ASSERTIONS: i64 = 5_000;
-
-    if request.entity_ids.is_empty()
-        || request.entity_ids.len() > MAX_ENTITIES
-        || request.required_predicates.is_empty()
-        || request.required_predicates.len() > MAX_PREDICATES
-    {
-        return Err(err(
-            StatusCode::BAD_REQUEST,
-            "Supply 1..=100 entity_ids and 1..=32 required_predicates",
+    State(state):State<Arc<AppState>>,
+    Json(request):Json<KnowledgeGapRequest>,
+)->ApiResult{
+    const MAX_ENTITIES:usize=100;
+    const MAX_PREDICATES:usize=32;
+    const MAX_ASSERTIONS:i64=5_000;
+    if request.entity_ids.is_empty()||request.entity_ids.len()>MAX_ENTITIES
+        ||request.required_predicates.is_empty()||request.required_predicates.len()>MAX_PREDICATES {
+        return Err(err(StatusCode::BAD_REQUEST,"Supply 1..=100 entity_ids and 1..=32 required_predicates"));
+    }
+    let as_of=request.as_of_unix.unwrap_or_else(now_unix);
+    let mut entity_ids=BTreeSet::new();
+    for id in request.entity_ids {
+        let id=id.trim().to_owned();
+        if !bounded_graph_text(&id,128)||!entity_ids.insert(id) {
+            return Err(err(StatusCode::BAD_REQUEST,"entity_ids must be unique, non-empty, and at most 128 bytes"));
+        }
+    }
+    let mut predicates=BTreeSet::new();
+    for predicate in request.required_predicates {
+        let predicate=predicate.trim().to_owned();
+        if !bounded_graph_text(&predicate,128)||!predicates.insert(predicate) {
+            return Err(err(StatusCode::BAD_REQUEST,"required_predicates must be unique, non-empty, and at most 128 bytes"));
+        }
+    }
+    let pool=&state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Knowledge Graph repository is unavailable"))?.agent;
+    let ids=entity_ids.iter().cloned().collect::<Vec<_>>();
+    let required=predicates.iter().cloned().collect::<Vec<_>>();
+    let known_rows=sqlx::query(
+        "SELECT id FROM agent.knowledge_graph_entities WHERE id=ANY($1::text[])"
+    ).bind(&ids).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let known_entities=known_rows.into_iter().map(|row|row.get::<String,_>("id")).collect::<BTreeSet<_>>();
+    let rows=if known_entities.is_empty(){Vec::new()}else{
+        let known=known_entities.iter().cloned().collect::<Vec<_>>();
+        sqlx::query(
+            "SELECT r.subject_entity_id,r.predicate,r.object_entity_id,c.validation_status
+             FROM agent.knowledge_graph_relations r
+             JOIN knowledge.claims c ON c.id=r.source_claim_id
+             WHERE r.subject_entity_id=ANY($1::text[]) AND r.predicate=ANY($2::text[])
+               AND c.validation_status IN ('verified','unverified','conflicted')
+               AND r.valid_from_unix<=$3 AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=$3)
+             ORDER BY r.subject_entity_id,r.predicate,r.id LIMIT $4"
+        ).bind(&known).bind(&required).bind(as_of).bind(MAX_ASSERTIONS+1)
+          .fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    };
+    let truncated=rows.len() as i64>MAX_ASSERTIONS;
+    let mut grouped=BTreeMap::<(String,String),Vec<(String,String)>>::new();
+    for row in rows.into_iter().take(MAX_ASSERTIONS as usize) {
+        let key=(row.get::<String,_>("subject_entity_id"),row.get::<String,_>("predicate"));
+        grouped.entry(key).or_default().push((
+            row.get::<String,_>("object_entity_id"),row.get::<String,_>("validation_status")
         ));
     }
-
-    let as_of = request.as_of_unix.unwrap_or_else(now_unix);
-    let mut entity_ids = BTreeSet::new();
-    for id in request.entity_ids {
-        let id = id.trim().to_string();
-        if !bounded_graph_text(&id, 128) || !entity_ids.insert(id) {
-            return Err(err(
-                StatusCode::BAD_REQUEST,
-                "entity_ids must be unique, non-empty, and at most 128 bytes",
-            ));
-        }
-    }
-    let mut predicates = BTreeSet::new();
-    for predicate in request.required_predicates {
-        let predicate = predicate.trim().to_string();
-        if !bounded_graph_text(&predicate, 128) || !predicates.insert(predicate) {
-            return Err(err(
-                StatusCode::BAD_REQUEST,
-                "required_predicates must be unique, non-empty, and at most 128 bytes",
-            ));
-        }
-    }
-
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    if postgres_enabled {
-        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Knowledge Graph repository is unavailable"))?.agent;
-        let ids=entity_ids.iter().cloned().collect::<Vec<_>>();
-        let required=predicates.iter().cloned().collect::<Vec<_>>();
-        let known_rows=sqlx::query("SELECT id FROM agent.knowledge_graph_entities WHERE id=ANY($1::text[])")
-            .bind(&ids).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let known_entities=known_rows.into_iter().map(|r|r.get::<String,_>("id")).collect::<BTreeSet<_>>();
-        let rows=if known_entities.is_empty(){Vec::new()}else{
-            let known=known_entities.iter().cloned().collect::<Vec<_>>();
-            sqlx::query("SELECT r.subject_entity_id,r.predicate,r.object_entity_id,c.validation_status FROM agent.knowledge_graph_relations r JOIN knowledge.claims c ON c.id=r.source_claim_id WHERE r.subject_entity_id=ANY($1::text[]) AND r.predicate=ANY($2::text[]) AND c.validation_status IN ('verified','unverified','conflicted') AND r.valid_from_unix<=$3 AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=$3) ORDER BY r.subject_entity_id,r.predicate,r.id LIMIT $4")
-                .bind(&known).bind(&required).bind(as_of).bind(MAX_ASSERTIONS+1).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
-        };
-        let truncated=rows.len() as i64>MAX_ASSERTIONS;
-        let mut grouped=BTreeMap::<(String,String),Vec<(String,String)>>::new();
-        for row in rows.into_iter().take(MAX_ASSERTIONS as usize){
-            let key=(row.get::<String,_>("subject_entity_id"),row.get::<String,_>("predicate"));
-            grouped.entry(key).or_default().push((row.get::<String,_>("object_entity_id"),row.get::<String,_>("validation_status")));
-        }
-        let mut results=Vec::with_capacity(entity_ids.len()*predicates.len());
-        for entity_id in &entity_ids{for predicate in &predicates{
+    let mut results=Vec::with_capacity(entity_ids.len()*predicates.len());
+    for entity_id in &entity_ids {
+        for predicate in &predicates {
             let known=known_entities.contains(entity_id);
             let assertions=grouped.get(&(entity_id.clone(),predicate.clone())).cloned().unwrap_or_default();
             let observed_status=if known{Some(classify_knowledge_gap(&assertions))}else{None};
@@ -1079,124 +1058,17 @@ pub async fn analyze_knowledge_gaps(
                 "status":if !known{"unknown_entity"}else if truncated{"partial"}else{observed_status.unwrap_or("missing")},
                 "observed_status":observed_status,"assertion_count":assertions.len(),
                 "distinct_object_count":assertions.iter().map(|(object,_)|object).collect::<BTreeSet<_>>().len()}));
-        }}
-        return Ok(Json(json!({"format":"crai-knowledge-gap-analysis-v1","status":if truncated{"partial"}else{"complete"},
-            "as_of_unix":as_of,"entity_count":entity_ids.len(),"known_entity_count":known_entities.len(),
-            "predicate_count":predicates.len(),"scanned_assertion_count":grouped.values().map(Vec::len).sum::<usize>(),
-            "assertion_limit":MAX_ASSERTIONS,"truncated":truncated,"results":results,
-            "storage":"postgresql","policy":"Missing means no eligible assertion is stored, not that the proposition is false."})));
-    }
-
-    let mut known_builder = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-        "SELECT id FROM knowledge_graph_entities WHERE id IN (",
-    );
-    {
-        let mut separated = known_builder.separated(",");
-        for id in &entity_ids {
-            separated.push_bind(id);
         }
     }
-    known_builder.push(")");
-    let known_rows = known_builder
-        .build()
-        .fetch_all(&state.agent_db)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let known_entities = known_rows
-        .into_iter()
-        .map(|row| row.get::<String, _>("id"))
-        .collect::<BTreeSet<_>>();
-
-    let mut assertion_builder = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-        "SELECT r.subject_entity_id,r.predicate,r.object_entity_id,c.validation_status
-         FROM knowledge_graph_relations r
-         JOIN knowledge_claims c ON c.id=r.source_claim_id
-         WHERE r.subject_entity_id IN (",
-    );
-    {
-        let mut separated = assertion_builder.separated(",");
-        for id in &known_entities {
-            separated.push_bind(id);
-        }
-    }
-    assertion_builder.push(") AND r.predicate IN (");
-    {
-        let mut separated = assertion_builder.separated(",");
-        for predicate in &predicates {
-            separated.push_bind(predicate);
-        }
-    }
-    assertion_builder
-        .push(") AND c.validation_status IN ('verified','unverified','conflicted')")
-        .push(" AND (");
-    assertion_builder
-        .push("(r.valid_from_unix <= ")
-        .push_bind(as_of)
-        .push(" AND (r.valid_to_unix IS NULL OR r.valid_to_unix >= ")
-        .push_bind(as_of)
-        .push("))");
-    assertion_builder
-        .push(") ORDER BY r.subject_entity_id,r.predicate,r.id LIMIT ")
-        .push_bind(MAX_ASSERTIONS + 1);
-
-    let rows = if known_entities.is_empty() {
-        Vec::new()
-    } else {
-        assertion_builder
-            .build()
-            .fetch_all(&state.agent_db)
-            .await
-            .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    };
-    let truncated = rows.len() as i64 > MAX_ASSERTIONS;
-    let mut grouped = BTreeMap::<(String, String), Vec<(String, String)>>::new();
-    for row in rows.into_iter().take(MAX_ASSERTIONS as usize) {
-        let key = (
-            row.get::<String, _>("subject_entity_id"),
-            row.get::<String, _>("predicate"),
-        );
-        grouped.entry(key).or_default().push((
-            row.get::<String, _>("object_entity_id"),
-            row.get::<String, _>("validation_status"),
-        ));
-    }
-
-    let mut results = Vec::with_capacity(entity_ids.len() * predicates.len());
-    for entity_id in &entity_ids {
-        for predicate in &predicates {
-            let known = known_entities.contains(entity_id);
-            let assertions = grouped
-                .get(&(entity_id.clone(), predicate.clone()))
-                .cloned()
-                .unwrap_or_default();
-            let observed_status = if known {
-                Some(classify_knowledge_gap(&assertions))
-            } else {
-                None
-            };
-            results.push(json!({
-                "entity_id": entity_id,
-                "predicate": predicate,
-                "status": if !known { "unknown_entity" } else if truncated { "partial" } else { observed_status.unwrap_or("missing") },
-                "observed_status": observed_status,
-                "assertion_count": assertions.len(),
-                "distinct_object_count": assertions.iter().map(|(object, _)| object).collect::<BTreeSet<_>>().len()
-            }));
-        }
-    }
-
     Ok(Json(json!({
-        "format": "crai-knowledge-gap-analysis-v1",
-        "status": if truncated { "partial" } else { "complete" },
-        "as_of_unix": as_of,
-        "entity_count": entity_ids.len(),
-        "known_entity_count": known_entities.len(),
-        "predicate_count": predicates.len(),
-        "scanned_assertion_count": grouped.values().map(Vec::len).sum::<usize>(),
-        "assertion_limit": MAX_ASSERTIONS,
-        "truncated": truncated,
-        "results": results,
-        "semantics": "supported means at least one verified assertion and no detected conflict; unverified means eligible assertions exist but none are verified; conflicted means competing object values or a conflicted source claim; missing means no eligible stored assertion exists and does not mean false in reality; unknown_entity means the entity ID is not stored. A partial response must not be interpreted as a complete absence or conflict assessment."
+        "format":"crai-knowledge-gap-analysis-v1",
+        "status":if truncated{"partial"}else{"complete"},
+        "as_of_unix":as_of,"entity_count":entity_ids.len(),
+        "known_entity_count":known_entities.len(),"predicate_count":predicates.len(),
+        "scanned_assertion_count":grouped.values().map(Vec::len).sum::<usize>(),
+        "assertion_limit":MAX_ASSERTIONS,"truncated":truncated,"results":results,
+        "storage":"postgresql",
+        "semantics":"supported means at least one verified assertion and no detected conflict; unverified means eligible assertions exist but none are verified; conflicted means competing object values or a conflicted source claim; missing means no eligible stored assertion exists and does not mean false in reality; unknown_entity means the entity ID is not stored. A partial response must not be interpreted as a complete absence or conflict assessment."
     })))
 }
 
