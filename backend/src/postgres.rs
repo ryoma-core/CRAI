@@ -5788,11 +5788,11 @@ pub async fn verify_cold_archive_catalog_parity(
             let target_rows = sqlx::query(target_sql).bind(offset).fetch_all(postgres).await
                 .map_err(|e| format!("{table} PostgreSQL checksum page: {e}"))?;
             let source_values = source_rows.iter().map(|row| {
-                (0..row.len()).map(|index| row.try_get::<String,_>(index).map_err(|e| e.to_string()))
+                (0..row.columns().len()).map(|index| row.try_get::<String,_>(index).map_err(|e| e.to_string()))
                     .collect::<Result<Vec<_>,_>>()
             }).collect::<Result<Vec<_>,_>>()?;
             let target_values = target_rows.iter().map(|row| {
-                (0..row.len()).map(|index| row.try_get::<String,_>(index).map_err(|e| e.to_string()))
+                (0..row.columns().len()).map(|index| row.try_get::<String,_>(index).map_err(|e| e.to_string()))
                     .collect::<Result<Vec<_>,_>>()
             }).collect::<Result<Vec<_>,_>>()?;
             if source_values != target_values {
