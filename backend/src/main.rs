@@ -9301,7 +9301,6 @@ mod parent_execution_id_input_tests {
     }
 }
 
-
 /// PostgreSQL-owned domain events require a durable confirmation consumer.
 /// Event bodies stay in PostgreSQL; this worker verifies the claimed immutable
 /// payload and records an idempotent delivery receipt. It never mirrors payloads
@@ -9322,25 +9321,28 @@ fn spawn_domain_outbox_confirmation_worker(
                 Ok(_) => {}
                 Err(error) => eprintln!("CRAI {domain} Outbox dead-letter sweep failed: {error}"),
             }
-            let events = match crate::postgres::pg_claim_domain_outbox(
-                &pool,
-                domain,
-                &worker,
-                32,
-                60,
-            )
-            .await
-            {
-                Ok(events) => events,
-                Err(error) => {
-                    eprintln!("CRAI {domain} Outbox claim failed: {error}");
-                    continue;
-                }
-            };
+            let events =
+                match crate::postgres::pg_claim_domain_outbox(&pool, domain, &worker, 32, 60).await
+                {
+                    Ok(events) => events,
+                    Err(error) => {
+                        eprintln!("CRAI {domain} Outbox claim failed: {error}");
+                        continue;
+                    }
+                };
             for event in events {
-                let event_id = event.get("event_id").and_then(Value::as_str).unwrap_or_default();
-                let event_type = event.get("event_type").and_then(Value::as_str).unwrap_or_default();
-                let generation = event.get("lease_generation").and_then(Value::as_i64).unwrap_or_default();
+                let event_id = event
+                    .get("event_id")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let event_type = event
+                    .get("event_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let generation = event
+                    .get("lease_generation")
+                    .and_then(Value::as_i64)
+                    .unwrap_or_default();
                 let payload = event.get("payload").cloned().unwrap_or(Value::Null);
                 if event_id.is_empty() || event_type.is_empty() || generation < 1 {
                     if !event_id.is_empty() && generation > 0 {
@@ -9356,11 +9358,7 @@ fn spawn_domain_outbox_confirmation_worker(
                     continue;
                 }
                 let verified = match crate::postgres::pg_verify_domain_outbox_event(
-                    &pool,
-                    event_id,
-                    domain,
-                    event_type,
-                    &payload,
+                    &pool, event_id, domain, event_type, &payload,
                 )
                 .await
                 {

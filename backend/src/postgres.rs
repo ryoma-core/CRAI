@@ -10654,7 +10654,13 @@ impl SqliteCell {
         if value.is_null() {
             return Ok(Self::Null);
         }
-        match value.type_info().as_ref().name().to_ascii_uppercase().as_str() {
+        match value
+            .type_info()
+            .as_ref()
+            .name()
+            .to_ascii_uppercase()
+            .as_str()
+        {
             "INTEGER" => Ok(Self::Integer(row.try_get(index)?)),
             "REAL" => Ok(Self::Real(row.try_get(index)?)),
             "TEXT" => Ok(Self::Text(row.try_get(index)?)),
