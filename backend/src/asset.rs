@@ -257,13 +257,14 @@ async fn run_vision_qa(
         })
     };
 
-    let job = if postgres_asset_enabled() {
+    let job: Result<bool, sqlx::Error> = if postgres_asset_enabled() {
         match state.postgres.as_ref() {
             Some(postgres) => sqlx::query(
                 "SELECT id FROM agent.asset_jobs WHERE id=$1 AND asset_project_id=$2 AND agent_id=$3 AND status='running'"
             )
             .bind(job_id).bind(project_id).bind(device_id)
-            .fetch_optional(&postgres.agent).await,
+            .fetch_optional(&postgres.agent).await
+            .map(|row| row.is_some()),
             None => return base_report("failed", false, "PostgreSQL Asset storage is unavailable."),
         }
     } else {
@@ -272,9 +273,10 @@ async fn run_vision_qa(
         )
         .bind(job_id).bind(project_id).bind(device_id)
         .fetch_optional(&state.agent_db).await
+        .map(|row| row.is_some())
     };
 
-    if !matches!(job, Ok(Some(_))) {
+    if !matches!(job, Ok(true)) {
         return base_report(
             "blocked",
             false,
@@ -282,7 +284,7 @@ async fn run_vision_qa(
         );
     }
 
-    let artifact = if postgres_asset_enabled() {
+    let artifact: Result<Option<(String, String, i64)>, sqlx::Error> = if postgres_asset_enabled() {
         match state.postgres.as_ref() {
             Some(postgres) => sqlx::query(
                 "SELECT storage_path,sha256,size_bytes FROM agent.asset_artifacts
@@ -291,7 +293,12 @@ async fn run_vision_qa(
             .bind(project_id)
             .bind(job_id)
             .fetch_optional(&postgres.agent)
-            .await,
+            .await
+            .map(|row| row.map(|row| (
+                row.get::<String, _>("storage_path"),
+                row.get::<String, _>("sha256"),
+                row.get::<i64, _>("size_bytes"),
+            ))),
             None => return base_report("failed", false, "PostgreSQL Asset storage is unavailable."),
         }
     } else {
@@ -303,10 +310,15 @@ async fn run_vision_qa(
         .bind(job_id)
         .fetch_optional(&state.agent_db)
         .await
+        .map(|row| row.map(|row| (
+            row.get::<String, _>("storage_path"),
+            row.get::<String, _>("sha256"),
+            row.get::<i64, _>("size_bytes"),
+        )))
     };
 
-    let artifact = match artifact {
-        Ok(Some(row)) => row,
+    let (storage_path, preview_sha256, preview_size) = match artifact {
+        Ok(Some(values)) => values,
         Ok(None) => {
             return base_report(
                 "blocked",
@@ -323,9 +335,6 @@ async fn run_vision_qa(
         }
     };
 
-    let storage_path: String = artifact.get("storage_path");
-    let preview_sha256: String = artifact.get("sha256");
-    let preview_size: i64 = artifact.get("size_bytes");
     if preview_size <= 0 || preview_size > 8 * 1024 * 1024 {
         return base_report(
             "blocked",
@@ -353,12 +362,13 @@ async fn run_vision_qa(
 
     // Reuse a completed report for the same immutable preview hash if a worker
     // retries its completion callback after the Backend persisted the report.
-    let cached_report = if postgres_asset_enabled() {
+    let cached_report: Result<Option<String>, sqlx::Error> = if postgres_asset_enabled() {
         match state.postgres.as_ref() {
             Some(postgres) => sqlx::query(
                 "SELECT storage_path FROM agent.asset_artifacts WHERE asset_project_id=$1 AND job_id=$2 AND filename='vision-report.json'"
             )
-            .bind(project_id).bind(job_id).fetch_optional(&postgres.agent).await,
+            .bind(project_id).bind(job_id).fetch_optional(&postgres.agent).await
+            .map(|row| row.map(|row| row.get::<String, _>("storage_path"))),
             None => Err(sqlx::Error::PoolClosed),
         }
     } else {
@@ -366,9 +376,9 @@ async fn run_vision_qa(
             "SELECT storage_path FROM asset_artifacts WHERE asset_project_id=? AND job_id=? AND filename='vision-report.json'"
         )
         .bind(project_id).bind(job_id).fetch_optional(&state.agent_db).await
+        .map(|row| row.map(|row| row.get::<String, _>("storage_path")))
     };
-    if let Ok(Some(cached)) = cached_report {
-        let cached_path: String = cached.get("storage_path");
+    if let Ok(Some(cached_path)) = cached_report {
         if let Ok(bytes) = tokio::fs::read(cached_path).await {
             if let Ok(report) = serde_json::from_slice::<Value>(&bytes) {
                 let reusable_status = matches!(
