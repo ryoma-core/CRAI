@@ -1044,18 +1044,6 @@ fn execution_scope_matches(
 
 // PostgreSQL is authoritative for Navigation, User, and Evidence reads.
 // Missing PostgreSQL is an error; runtime flags must never select stale SQLite state.
-fn postgres_navigation_enabled() -> bool {
-    true
-}
-
-fn postgres_user_reads_enabled() -> bool {
-    true
-}
-
-fn postgres_evidence_reads_enabled() -> bool {
-    true
-}
-
 fn source_enabled(request: &SearchRequest, source: &str) -> bool {
     request.sources.is_empty()
         || request
@@ -1908,7 +1896,7 @@ pub async fn search(
         };
         searched.push("knowledge_item".into());
         for row in rows {
-            let metadata=if postgres_navigation_enabled(){row.try_get::<Value,_>("metadata_json").unwrap_or(Value::Null)}else{let raw:String=row.try_get("metadata_json").unwrap_or_default();serde_json::from_str::<Value>(&raw).unwrap_or(Value::Null)};
+            let metadata = row.try_get::<Value, _>("metadata_json").unwrap_or(Value::Null);
             let namespace:String=row.try_get("namespace").unwrap_or_default();
             hits.push(json!({"source_kind":"knowledge_item","source_id":row.try_get::<String,_>("native_id").unwrap_or_default(),"namespace":namespace,"generation_id":namespace,"title":row.try_get::<String,_>("display_label").unwrap_or_default(),"source_path":metadata.get("source_path"),"snippet":metadata.get("source_path")}));
         }
@@ -2508,7 +2496,7 @@ pub async fn resolve(
     // routing switch. Resolve conversations from PostgreSQL whenever User
     // reads or writes have moved, even while other Navigation domains remain
     // on their existing routing configuration.
-    if request.source_kind == "conversation" && postgres_user_reads_enabled() {
+    if request.source_kind == "conversation" {
         let pool = &state.postgres.as_ref().ok_or_else(|| error(
             StatusCode::SERVICE_UNAVAILABLE,
             "PostgreSQL User storage is enabled but unavailable",
@@ -2796,20 +2784,24 @@ pub async fn search_workspace(
         })?;
 
     if let Some(query_execution_id) = query_execution_id.as_deref() {
-        let postgres_evidence_reads = postgres_evidence_reads_enabled();
-        let (execution_project, execution_parent): (Option<String>, Option<String>) = if postgres_evidence_reads {
-            let pool = &state.postgres.as_ref().ok_or_else(|| "PostgreSQL Evidence storage is enabled but unavailable".to_string())?.evidence;
-            let row = sqlx::query("SELECT project_id,parent_execution_id FROM evidence.query_executions WHERE id=$1")
-                .bind(query_execution_id).fetch_optional(pool).await.map_err(|error| error.to_string())?
-                .ok_or_else(|| "query_execution_id does not exist".to_string())?;
-            (row.try_get("project_id").map_err(|error| error.to_string())?,
-             row.try_get("parent_execution_id").map_err(|error| error.to_string())?)
-        } else {
-            let row = sqlx::query("SELECT project_id,parent_execution_id FROM query_executions WHERE id=?")
-                .bind(query_execution_id).fetch_optional(&state.user_db).await.map_err(|error| error.to_string())?
-                .ok_or_else(|| "query_execution_id does not exist".to_string())?;
-            (row.try_get("project_id").unwrap_or(None), row.try_get("parent_execution_id").unwrap_or(None))
-        };
+        let pool = &state
+            .postgres
+            .as_ref()
+            .ok_or_else(|| "PostgreSQL Evidence storage is required".to_string())?
+            .evidence;
+        let row = sqlx::query(
+            "SELECT project_id,parent_execution_id
+             FROM evidence.query_executions WHERE id=$1",
+        )
+        .bind(query_execution_id)
+        .fetch_optional(pool)
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "query_execution_id does not exist".to_string())?;
+        let execution_project: Option<String> =
+            row.try_get("project_id").map_err(|error| error.to_string())?;
+        let execution_parent: Option<String> =
+            row.try_get("parent_execution_id").map_err(|error| error.to_string())?;
         if !execution_scope_matches(
             execution_project.as_deref(),
             execution_parent.as_deref(),
