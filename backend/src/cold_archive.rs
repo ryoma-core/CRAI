@@ -2041,7 +2041,7 @@ fn postgres_user_reads_enabled() -> bool {
     })
 }
 
-async fn search_archives_postgres(
+pub(crate) async fn search_archives_postgres(
     pool: &sqlx::PgPool,
     root: PathBuf,
     query: String,
@@ -2059,7 +2059,7 @@ async fn search_archives_postgres(
            JOIN user_domain.cold_archive_conversations c
              ON c.archive_id=t.archive_id AND c.conversation_id=t.conversation_id
            JOIN user_domain.cold_archives a ON a.id=t.archive_id AND a.status='ready'
-           WHERE t.term=ANY($1)
+           WHERE t.term=ANY($1) AND c.restored_at IS NULL
            GROUP BY t.archive_id,t.conversation_id,t.message_id,c.title,a.archive_sha256
            ORDER BY matched_terms DESC,a.created_at DESC
            LIMIT $2"#,
