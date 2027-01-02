@@ -1593,69 +1593,74 @@ pub async fn create_project(
     }
     let root_path = canonical_root.to_string_lossy().into_owned();
 
-    let duplicate =
-        sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE root_path = ?")
-            .bind(&root_path)
-            .fetch_one(&state.agent_db)
-            .await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    if duplicate > 0 {
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "This directory is already registered to a project",
-        ));
-    }
     let id = Uuid::new_v4().to_string();
-    let project_write = state
-        .agent_writer
-        .execute(
-            "workspace.create_project",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "INSERT INTO projects (id, name, description, root_path) VALUES (?, ?, ?, ?)",
-                vec![
-                    crate::sqlite_writer::SqliteValue::Text(id.clone()),
-                    crate::sqlite_writer::SqliteValue::Text(name.to_owned()),
-                    payload
-                        .description
-                        .clone()
-                        .map(crate::sqlite_writer::SqliteValue::Text)
-                        .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
-                    crate::sqlite_writer::SqliteValue::Text(root_path.clone()),
-                ],
-            )],
-        )
-        .await;
-
-    let mut creation_warnings = Vec::new();
-    if let Err(write_error) = project_write {
-        // A worker or IPC failure can make the caller's outcome ambiguous.
-        // Verify durable state before deciding whether to compensate or return.
-        match sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
-            .bind(&id)
-            .fetch_one(&state.agent_db)
-            .await
-        {
-            Ok(1) => creation_warnings.push(format!(
-                "Agent DB writer reported an error, but the project row was verified: {write_error}"
-            )),
-            Ok(_) => return Err(api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Project creation failed and no committed project row was found: {write_error}"),
-            )),
-            Err(verify_error) => return Err(api_error(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Project creation outcome could not be verified: {write_error}; verification: {verify_error}"),
-            )),
-        }
-    }
-    let project_timestamps =
-        sqlx::query("SELECT created_at, updated_at FROM projects WHERE id = ?")
-            .bind(&id)
-            .fetch_one(&state.agent_db)
-            .await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let created_at: String = project_timestamps.get("created_at");
-    let updated_at: String = project_timestamps.get("updated_at");
+    let (created_at, updated_at, creation_warnings) =
+        if let Some(pools) = state.postgres.as_ref() {
+            let mut tx = pools.agent.begin().await
+                .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+            let duplicate: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM agent.projects WHERE root_path=$1)"
+            ).bind(&root_path).fetch_one(&mut *tx).await
+                .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+            if duplicate {
+                return Err(api_error(StatusCode::CONFLICT,
+                    "This directory is already registered to a project"));
+            }
+            let row = sqlx::query(
+                "INSERT INTO agent.projects(id,name,description,root_path)
+                 VALUES($1,$2,$3,$4)
+                 RETURNING created_at::text AS created_at, updated_at::text AS updated_at"
+            ).bind(&id).bind(name).bind(payload.description.as_deref())
+             .bind(&root_path).fetch_one(&mut *tx).await
+             .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+            let created_at: String = row.get("created_at");
+            let updated_at: String = row.get("updated_at");
+            tx.commit().await
+                .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+            (created_at, updated_at, Vec::<String>::new())
+        } else {
+            let duplicate =
+                sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE root_path = ?")
+                    .bind(&root_path)
+                    .fetch_one(&state.agent_db)
+                    .await
+                    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+            if duplicate > 0 {
+                return Err(api_error(StatusCode::CONFLICT,
+                    "This directory is already registered to a project"));
+            }
+            let project_write = state.agent_writer.execute(
+                "workspace.create_project",
+                vec![crate::sqlite_writer::WriteStatement::new(
+                    "INSERT INTO projects (id, name, description, root_path) VALUES (?, ?, ?, ?)",
+                    vec![
+                        crate::sqlite_writer::SqliteValue::Text(id.clone()),
+                        crate::sqlite_writer::SqliteValue::Text(name.to_owned()),
+                        payload.description.clone()
+                            .map(crate::sqlite_writer::SqliteValue::Text)
+                            .unwrap_or(crate::sqlite_writer::SqliteValue::Null),
+                        crate::sqlite_writer::SqliteValue::Text(root_path.clone()),
+                    ],
+                )],
+            ).await;
+            let mut warnings = Vec::new();
+            if let Err(write_error) = project_write {
+                match sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM projects WHERE id = ?")
+                    .bind(&id).fetch_one(&state.agent_db).await {
+                    Ok(1) => warnings.push(format!(
+                        "Agent DB writer reported an error, but the project row was verified: {write_error}"
+                    )),
+                    Ok(_) => return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("Project creation failed and no committed project row was found: {write_error}"))),
+                    Err(verify_error) => return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,
+                        format!("Project creation outcome could not be verified: {write_error}; verification: {verify_error}"))),
+                }
+            }
+            let timestamps = sqlx::query("SELECT created_at, updated_at FROM projects WHERE id = ?")
+                .bind(&id).fetch_one(&state.agent_db).await
+                .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+            (timestamps.get("created_at"), timestamps.get("updated_at"), warnings)
+        };
 
     // Every project owns one persistent archive conversation from creation.
     let conversation_id = Uuid::new_v4().to_string();
