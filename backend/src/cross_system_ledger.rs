@@ -19,6 +19,9 @@ use crate::{agent_control, AppState};
 #[path = "cross_system_policy.rs"]
 pub(crate) mod global_policy;
 
+#[path = "postgres_integrity.rs"]
+pub(crate) mod postgres_integrity;
+
 type ApiResult = Result<Json<Value>, (StatusCode, Json<Value>)>;
 
 const MAX_EVENT_BYTES: usize = 64 * 1024;
