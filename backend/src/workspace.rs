@@ -636,47 +636,26 @@ async fn acquire_patch_lock(
     operation: &str,
     expected_status: &str,
 ) -> Result<bool, (StatusCode, Json<Value>)> {
-    if let Some(pools) = state.postgres.as_ref() {
-        let result = sqlx::query(
-            "INSERT INTO agent.project_patch_locks(proposal_id,project_id,operation)
-             SELECT id,project_id,$1 FROM agent.project_patch_proposals
-             WHERE id=$2 AND project_id=$3 AND status=$4
-             ON CONFLICT(proposal_id) DO NOTHING"
-        ).bind(operation).bind(patch_id).bind(project_id).bind(expected_status)
-         .execute(&pools.agent).await
-         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        return Ok(result.rows_affected()==1);
-    }
-    let result = state.agent_writer.execute(
-        "workspace.acquire_patch_lock",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "INSERT OR IGNORE INTO project_patch_locks (proposal_id, project_id, operation)
-             SELECT id, project_id, ? FROM project_patch_proposals
-             WHERE id = ? AND project_id = ? AND status = ?",
-            vec![
-                crate::sqlite_writer::SqliteValue::Text(operation.to_owned()),
-                crate::sqlite_writer::SqliteValue::Text(patch_id.to_owned()),
-                crate::sqlite_writer::SqliteValue::Text(project_id.to_owned()),
-                crate::sqlite_writer::SqliteValue::Text(expected_status.to_owned()),
-            ],
-        )],
-    ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    Ok(result.rows_affected==1)
+    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Patch repository is unavailable"))?;
+    let result=sqlx::query(
+        "INSERT INTO agent.project_patch_locks(proposal_id,project_id,operation)
+         SELECT id,project_id,$1 FROM agent.project_patch_proposals
+         WHERE id=$2 AND project_id=$3 AND status=$4
+         ON CONFLICT(proposal_id) DO NOTHING"
+    ).bind(operation).bind(patch_id).bind(project_id).bind(expected_status)
+     .execute(&pools.agent).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(result.rows_affected()==1)
 }
 
-async fn release_patch_lock(state: &AppState, patch_id: &str) {
-    if let Some(pools)=state.postgres.as_ref() {
-        let _=sqlx::query("DELETE FROM agent.project_patch_locks WHERE proposal_id=$1")
-            .bind(patch_id).execute(&pools.agent).await;
-        return;
+async fn release_patch_lock(state:&AppState,patch_id:&str){
+    if let Some(pools)=state.postgres.as_ref(){
+        if let Err(error)=sqlx::query("DELETE FROM agent.project_patch_locks WHERE proposal_id=$1")
+            .bind(patch_id).execute(&pools.agent).await{
+            eprintln!("PostgreSQL Patch lock release deferred for {patch_id}: {error}");
+        }
+    }else{
+        eprintln!("PostgreSQL Patch lock release skipped for {patch_id}: repository unavailable");
     }
-    let _ = state.agent_writer.execute(
-        "workspace.release_patch_lock",
-        vec![crate::sqlite_writer::WriteStatement::new(
-            "DELETE FROM project_patch_locks WHERE proposal_id = ?",
-            vec![crate::sqlite_writer::SqliteValue::Text(patch_id.to_owned())],
-        )],
-    ).await;
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1091,23 +1070,15 @@ pub async fn apply_patch_proposal(
     State(state): State<Arc<AppState>>,
     Path((project_id, patch_id)): Path<(String, String)>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let row=if let Some(pools)=state.postgres.as_ref() {
-        sqlx::query(
-            "SELECT p.path,p.expected_sha256,p.proposed_sha256,p.original_content,p.proposed_content,
-                    p.status,pr.root_path
-             FROM agent.project_patch_proposals p JOIN agent.projects pr ON pr.id=p.project_id
-             WHERE p.id=$1 AND p.project_id=$2"
-        ).bind(&patch_id).bind(&project_id).fetch_optional(&pools.agent).await
-         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    } else {
-        sqlx::query(
-            "SELECT p.path,p.expected_sha256,p.proposed_sha256,p.original_content,p.proposed_content,
-                    p.status,pr.root_path
-             FROM project_patch_proposals p JOIN projects pr ON pr.id=p.project_id
-             WHERE p.id=? AND p.project_id=?"
-        ).bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
-         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-    }.ok_or_else(||api_error(StatusCode::NOT_FOUND,"Patch proposal not found"))?;
+    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Patch repository is unavailable"))?;
+    let row=sqlx::query(
+        "SELECT p.path,p.expected_sha256,p.proposed_sha256,p.original_content,p.proposed_content,
+                p.status,pr.root_path
+         FROM agent.project_patch_proposals p JOIN agent.projects pr ON pr.id=p.project_id
+         WHERE p.id=$1 AND p.project_id=$2"
+    ).bind(&patch_id).bind(&project_id).fetch_optional(&pools.agent).await
+     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+     .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Patch proposal not found"))?;
 
     let status: String = row.get("status");
     if status != "approved" {
@@ -1166,41 +1137,26 @@ pub async fn apply_patch_proposal(
         release_patch_lock(&state, &patch_id).await;
         return Err(api_error(StatusCode::INTERNAL_SERVER_ERROR, error));
     }
-    let transaction_result:Result<(),String>=if let Some(pools)=state.postgres.as_ref() {
-        async {
-            let mut tx=pools.agent.begin().await.map_err(|e|e.to_string())?;
-            let updated=sqlx::query(
-                "UPDATE agent.project_patch_proposals SET status='applied',applied_sha256=$1,updated_at=now()
-                 WHERE id=$2 AND project_id=$3 AND status='approved'"
-            ).bind(&actual_hash).bind(&patch_id).bind(&project_id)
-             .execute(&mut *tx).await.map_err(|e|e.to_string())?;
-            if updated.rows_affected()!=1 {
-                return Err("PATCH_APPLY_CONFLICT: Patch state changed during apply".into());
-            }
-            let payload=json!({"patch_id":patch_id,"sha256":actual_hash,"status":"applied"});
-            crate::postgres_integrity::append_project_audit(
-                &mut *tx,&project_id,"patch.applied",Some(&patch_id),"local_user",
-                payload.clone(),chrono::Utc::now().timestamp()
-            ).await.map_err(|e|e.to_string())?;
-            let event_id=Uuid::new_v4().to_string();
-            crate::postgres::pg_enqueue_domain_outbox(
-                &mut tx,&event_id,"agent","patch_proposal",&patch_id,
-                "agent.patch_proposal.applied",&payload,&event_id,chrono::Utc::now().timestamp()
-            ).await.map_err(|e|e.to_string())?;
-            tx.commit().await.map_err(|e|e.to_string())?;
-            Ok(())
-        }.await
-    } else {
-        async {
-            let command=PatchProposalApplyCommand {
-                project_id:project_id.clone(),patch_id:patch_id.clone(),applied_hash:actual_hash.clone()
-            };
-            let task=workspace_writer_task("workspace.patch_proposal.apply");
-            let ticket=state.agent_writer.submit_patch_proposal_apply_task(&task,command).await?;
-            ticket.wait().await?;
-            Ok(())
-        }.await
-    };
+    let transaction_result:Result<(),String>=async{
+        let mut tx=pools.agent.begin().await.map_err(|e|e.to_string())?;
+        let updated=sqlx::query(
+            "UPDATE agent.project_patch_proposals SET status='applied',applied_sha256=$1,updated_at=now()
+             WHERE id=$2 AND project_id=$3 AND status='approved'"
+        ).bind(&actual_hash).bind(&patch_id).bind(&project_id)
+         .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        if updated.rows_affected()!=1{return Err("PATCH_APPLY_CONFLICT: Patch state changed during apply".into());}
+        let payload=json!({"patch_id":patch_id,"sha256":actual_hash,"status":"applied"});
+        crate::postgres_integrity::append_project_audit(
+            &mut *tx,&project_id,"patch.applied",Some(&patch_id),"local_user",
+            payload.clone(),chrono::Utc::now().timestamp()
+        ).await.map_err(|e|e.to_string())?;
+        let event_id=Uuid::new_v4().to_string();
+        crate::postgres::pg_enqueue_domain_outbox(&mut tx,&event_id,"agent","patch_proposal",&patch_id,
+            "agent.patch_proposal.applied",&payload,&event_id,chrono::Utc::now().timestamp())
+            .await.map_err(|e|e.to_string())?;
+        tx.commit().await.map_err(|e|e.to_string())?;
+        Ok(())
+    }.await;
     if let Err(error) = transaction_result {
         let restored =
             restore_file_if_hash_matches(&file, &actual_hash, original_content.as_bytes())
