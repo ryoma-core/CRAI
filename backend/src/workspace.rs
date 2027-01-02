@@ -4381,59 +4381,66 @@ async fn existing_agent_patch_batch_response(
     key: &str,
     expected_hash: &str,
 ) -> Result<Option<Value>, (StatusCode, Json<Value>)> {
-    let existing = sqlx::query(
-        "SELECT id,task_id,title,status,file_count,total_bytes,agent_action_hash,impact_analysis_json
-         FROM project_patch_batches WHERE project_id=? AND agent_action_key=?"
-    ).bind(project_id).bind(key).fetch_optional(&state.agent_db).await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let Some(existing) = existing else {
-        return Ok(None);
+    let (existing,existing_files)=if let Some(pools)=state.postgres.as_ref() {
+        let row=sqlx::query(
+            "SELECT id,task_id,title,status,file_count,total_bytes,agent_action_hash,impact_analysis_json
+             FROM agent.project_patch_batches WHERE project_id=$1 AND agent_action_key=$2"
+        ).bind(project_id).bind(key).fetch_optional(&pools.agent).await
+         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let Some(row)=row else{return Ok(None)};
+        let id:String=row.get("id");
+        let files=sqlx::query(
+            "SELECT p.id,p.path,p.expected_sha256,p.proposed_sha256,p.unified_diff,p.status
+             FROM agent.project_patch_batch_items i
+             JOIN agent.project_patch_proposals p ON p.id=i.proposal_id
+             WHERE i.batch_id=$1 ORDER BY i.ordinal"
+        ).bind(&id).fetch_all(&pools.agent).await
+         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        (row,files)
+    } else {
+        let row=sqlx::query(
+            "SELECT id,task_id,title,status,file_count,total_bytes,agent_action_hash,impact_analysis_json
+             FROM project_patch_batches WHERE project_id=? AND agent_action_key=?"
+        ).bind(project_id).bind(key).fetch_optional(&state.agent_db).await
+         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let Some(row)=row else{return Ok(None)};
+        let id:String=row.get("id");
+        let files=sqlx::query(
+            "SELECT p.id,p.path,p.expected_sha256,p.proposed_sha256,p.unified_diff,p.status
+             FROM project_patch_batch_items i JOIN project_patch_proposals p ON p.id=i.proposal_id
+             WHERE i.batch_id=? ORDER BY i.ordinal"
+        ).bind(&id).fetch_all(&state.agent_db).await
+         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        (row,files)
     };
-    let stored_hash: Option<String> = existing.get("agent_action_hash");
-    if stored_hash.as_deref() != Some(expected_hash) {
-        return Err(api_error(
-            StatusCode::CONFLICT,
-            "Agent action idempotency key was already used with a different patch payload",
-        ));
+    let stored_hash:Option<String>=existing.get("agent_action_hash");
+    if stored_hash.as_deref()!=Some(expected_hash) {
+        return Err(api_error(StatusCode::CONFLICT,
+            "Agent action idempotency key was already used with a different patch payload"));
     }
-    let existing_id: String = existing.get("id");
-    let existing_status: String = existing.get("status");
-    let existing_files = sqlx::query(
-        "SELECT p.id,p.path,p.expected_sha256,p.proposed_sha256,p.unified_diff,p.status
-         FROM project_patch_batch_items i
-         JOIN project_patch_proposals p ON p.id=i.proposal_id
-         WHERE i.batch_id=? ORDER BY i.ordinal",
-    )
-    .bind(&existing_id)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let files: Vec<Value> = existing_files
-        .into_iter()
-        .map(|row| {
-            json!({
-                "patch_id":row.get::<String,_>("id"),
-                "path":row.get::<String,_>("path"),
-                "expected_sha256":row.get::<String,_>("expected_sha256"),
-                "proposed_sha256":row.get::<String,_>("proposed_sha256"),
-                "unified_diff":row.get::<String,_>("unified_diff"),
-                "status":row.get::<String,_>("status")
-            })
-        })
-        .collect();
+    let id:String=existing.get("id");
+    let status:String=existing.get("status");
+    let files:Vec<Value>=existing_files.into_iter().map(|row|json!({
+        "patch_id":row.get::<String,_>("id"),
+        "path":row.get::<String,_>("path"),
+        "expected_sha256":row.get::<String,_>("expected_sha256"),
+        "proposed_sha256":row.get::<String,_>("proposed_sha256"),
+        "unified_diff":row.get::<String,_>("unified_diff"),
+        "status":row.get::<String,_>("status")
+    })).collect();
+    let impact=existing.try_get::<Value,_>("impact_analysis_json")
+        .or_else(|_|serde_json::from_str::<Value>(&existing.get::<String,_>("impact_analysis_json")))
+        .unwrap_or_else(|_|json!({}));
     Ok(Some(json!({
-        "batch_id":existing_id,"project_id":project_id,
+        "batch_id":id,"project_id":project_id,
         "task_id":existing.get::<Option<String>,_>("task_id"),
         "title":existing.get::<String,_>("title"),
-        "status":existing_status,
+        "status":status,
         "file_count":existing.get::<i64,_>("file_count"),
         "total_bytes":existing.get::<i64,_>("total_bytes"),
-        "files":files,
-        "impact_analysis":serde_json::from_str::<Value>(&existing.get::<String,_>("impact_analysis_json")).unwrap_or(json!({})),
-        "audit_recorded":false,
-        "approval_required":existing_status == "proposed",
-        "awaiting_apply":existing_status == "approved",
-        "applied":existing_status == "applied",
+        "files":files,"impact_analysis":impact,
+        "audit_recorded":false,"approval_required":status=="proposed",
+        "awaiting_apply":status=="approved","applied":status=="applied",
         "idempotent_replay":true
     })))
 }
