@@ -2455,9 +2455,7 @@ pub async fn search(
 
     let mut working_memory_stored = 0usize;
     if let Some(query_execution_id) = request.query_execution_id.as_deref() {
-        let postgres_user_writes = std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|value| {
-            matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-        });
+        let postgres_user_writes = postgres_user_reads_enabled();
         let active: bool = if postgres_user_writes {
             let pool = &state.postgres.as_ref().ok_or_else(||error(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -2738,6 +2736,38 @@ pub async fn resolve(
             "project-scoped source resolution requires project_id",
         ));
     }
+
+    // User-domain ownership is independent of the Navigation/Knowledge
+    // routing switch. Resolve conversations from PostgreSQL whenever User
+    // reads or writes have moved, even while other Navigation domains remain
+    // on their existing routing configuration.
+    if request.source_kind == "conversation" && postgres_user_reads_enabled() {
+        let pool = &state.postgres.as_ref().ok_or_else(|| error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "PostgreSQL User storage is enabled but unavailable",
+        ))?.user;
+        let row = sqlx::query(
+            "SELECT m.id,m.conversation_id,m.role,m.content,
+                    to_char(m.created_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at,
+                    c.project_id,c.title
+             FROM user_domain.messages m
+             JOIN user_domain.conversations c ON c.id=m.conversation_id
+             WHERE m.id=$1 AND ($2::TEXT IS NULL OR c.project_id=$2)",
+        )
+        .bind(&request.source_id)
+        .bind(request.project_id.as_deref())
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+        return row.map(|r| Json(json!({
+            "source_kind":"conversation","source_id":r.get::<String,_>("id"),
+            "conversation_id":r.get::<String,_>("conversation_id"),
+            "project_id":r.get::<Option<String>,_>("project_id"),
+            "title":r.get::<String,_>("title"),"role":r.get::<String,_>("role"),
+            "content":r.get::<String,_>("content"),"created_at":r.get::<String,_>("created_at")
+        }))).ok_or_else(|| error(StatusCode::NOT_FOUND,"source reference not found in requested scope"));
+    }
+
     let postgres_navigation = std::env::var("CRAI_POSTGRES_KNOWLEDGE_WRITES").is_ok_and(|value| {
         matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
     });
@@ -3444,9 +3474,7 @@ pub async fn search_workspace(
 
     let mut working_memory_stored = 0usize;
     if let Some(query_execution_id) = query_execution_id.as_deref() {
-        let postgres_user_writes = std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|value| {
-            matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-        });
+        let postgres_user_writes = postgres_user_reads_enabled();
         let active: bool = if postgres_user_writes {
             let pool = &state.postgres.as_ref().ok_or_else(|| "PostgreSQL Working Memory storage is enabled but unavailable".to_string())?.user;
             sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM user_domain.working_memory_entries WHERE run_id=$1)")
