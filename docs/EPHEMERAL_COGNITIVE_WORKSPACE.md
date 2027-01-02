@@ -24,7 +24,7 @@ Do not persist workspace bodies in PostgreSQL task JSON, `details_json`, durable
 
 ## Universal workspace contract
 
-1. Every top-level request, Agent run, sub-agent task, reviewer/tester pass and background reasoning execution has a server-generated `execution_id` and `workspace_id`. Child executions retain a parent execution reference.
+1. Every top-level request, Agent run, sub-agent task, reviewer/tester pass and background reasoning execution has a server-generated durable `execution_id`. A logical collaboration has one root `workspace_id`; child executions retain parent identity and join the root workspace. Independent background reasoning executions receive independent workspace roots. PostgreSQL stores the trusted execution-to-workspace binding.
 2. Every workspace record includes `workspace_id`, `execution_id`, `record_kind`, timestamp, owner/role/stage where relevant, and source provenance.
 3. All agents participating in one execution use the same workspace identity. Role ownership and revision metadata distinguish their contributions without copying the full workspace into PostgreSQL.
 4. All workspace queries must filter by the active `workspace_id`; cross-workspace reads and writes are prohibited.
@@ -84,7 +84,7 @@ Every record must be partitioned by `workspace_id`. Execution identity and role/
 - `CRAI_ELASTICSEARCH_USERNAME` / `CRAI_ELASTICSEARCH_PASSWORD`: optional Basic authentication pair.
 - `CRAI_ELASTICSEARCH_INDEX_PREFIX`: shared index prefix, default `crai-workspace-v1`.
 - `CRAI_ELASTICSEARCH_TIMEOUT_SECS`: HTTP timeout, default 5 seconds.
-- `CRAI_ELASTICSEARCH_REQUIRED`: require a healthy Elasticsearch service at startup, default false.
+- `CRAI_ELASTICSEARCH_REQUIRED`: production must set this to true. A false value is transitional/degraded mode only and must not admit universal Agent/LLM reasoning executions without a verified Elasticsearch workspace.
 - `CRAI_COGNITIVE_WORKSPACE_TTL_SECS`: orphan cleanup age, default 21600 seconds.
 
 ## Implementation status
@@ -101,3 +101,7 @@ This document is the target contract, not a claim of full implementation. The ex
 - Orphan recovery is idempotent and does not delete active workspaces.
 - Durable final-result promotion is explicit and provenance-preserving.
 - Build, unit/integration tests and CI pass. Any check not run is reported as unverified.
+
+## Architecture review
+
+The design has been formally reviewed and approved with implementation conditions. See [Universal Ephemeral Cognitive Workspace Architecture Review](architecture/universal-ephemeral-workspace-design-review.md) for the identity model, PostgreSQL/Elasticsearch saga boundary, isolation, concurrency, failure handling, data promotion, and verification gates. Approval of the design is not a claim that implementation or cutover is complete.
