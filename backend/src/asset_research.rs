@@ -551,16 +551,15 @@ pub async fn get_job(
         .collect();
 
 
-        json!({
-            "id":row.get::<String,_>("id"),
-            "content":row.get::<String,_>("content"),
-            "status":row.get::<String,_>("status"),
-            "sha256":row.get::<String,_>("content_sha256"),
-            "created_at_unix":row.get::<i64,_>("created_at_unix"),
-            "updated_at_unix":row.get::<i64,_>("updated_at_unix"),
-            "approved_at_unix":row.get::<Option<i64>,_>("approved_at_unix")
-        })
-    });
+    let brief=brief.map(|row|json!({
+        "id":row.get::<String,_>("id"),
+        "content":row.get::<String,_>("content"),
+        "status":row.get::<String,_>("status"),
+        "sha256":row.get::<String,_>("content_sha256"),
+        "created_at_unix":row.get::<i64,_>("created_at_unix"),
+        "updated_at_unix":row.get::<i64,_>("updated_at_unix"),
+        "approved_at_unix":row.get::<Option<i64>,_>("approved_at_unix")
+    }));
 
     Ok(Json(json!({
         "job":{
