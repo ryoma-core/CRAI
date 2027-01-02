@@ -1722,6 +1722,53 @@ impl WorkspaceManager {
         Ok(json!({"before":inventory,"cleanup":results,"deletion_performed":true}))
     }
 
+    /// Index records only when the execution has an active Elasticsearch workspace.
+    /// Unlike the legacy best-effort API, a missing workspace is a hard lifecycle error.
+    pub async fn index_for_execution_required(
+        &self,
+        kind: WorkspaceIndex,
+        execution_id: &str,
+        records: Vec<Value>,
+    ) -> Result<usize, String> {
+        if !self.is_enabled() {
+            return Err("Elasticsearch is required for this execution workspace but is disabled".into());
+        }
+        if execution_id.trim().is_empty() {
+            return Err("Execution workspace identity must not be empty".into());
+        }
+        let workspace_id = self
+            .find_workspace_id(execution_id)
+            .await?
+            .ok_or_else(|| format!("Active Elasticsearch workspace is missing for execution {execution_id}"))?;
+        let indexed = self.index_records(kind, &workspace_id, execution_id, records).await?;
+        if indexed == 0 {
+            return Err(format!("Elasticsearch indexed no records for active execution {execution_id}"));
+        }
+        Ok(indexed)
+    }
+
+    /// Search only an existing execution workspace. Missing workspaces are not
+    /// interpreted as empty context because that would silently bypass isolation.
+    pub async fn search_for_execution_required(
+        &self,
+        kind: WorkspaceIndex,
+        execution_id: &str,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<Value>, String> {
+        if !self.is_enabled() {
+            return Err("Elasticsearch is required for this execution workspace but is disabled".into());
+        }
+        if execution_id.trim().is_empty() {
+            return Err("Execution workspace identity must not be empty".into());
+        }
+        let workspace_id = self
+            .find_workspace_id(execution_id)
+            .await?
+            .ok_or_else(|| format!("Active Elasticsearch workspace is missing for execution {execution_id}"))?;
+        self.search(kind, &workspace_id, query, limit).await
+    }
+
     pub async fn index_for_execution(
         &self,
         kind: WorkspaceIndex,
