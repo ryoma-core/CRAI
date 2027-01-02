@@ -1315,8 +1315,7 @@ pub async fn search_graph(
     let as_of = query.as_of_unix.unwrap_or_else(now_unix);
     let limit = query.limit.unwrap_or(100).clamp(1, 1000) as i64;
     let pattern=format!("%{needle}%");
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    if postgres_enabled {
+
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Knowledge Graph repository is unavailable"))?.agent;
         let rows=sqlx::query("SELECT e.id AS entity_id,e.entity_type,e.canonical_name,e.aliases_json::text AS aliases_json,r.id AS relation_id,r.predicate,r.confidence,r.extraction_confidence,r.source_claim_id,r.valid_from_unix,r.valid_to_unix,r.observed_at_unix,subject.canonical_name AS subject_name,object.canonical_name AS object_name,c.claim_text,c.evidence_reference,c.validation_status,source.canonical_url AS source_url,source.title AS source_title,version.content_sha256 AS source_sha256 FROM agent.knowledge_graph_entities e LEFT JOIN agent.knowledge_graph_relations r ON (r.subject_entity_id=e.id OR r.object_entity_id=e.id) AND r.valid_from_unix<=$1 AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=$2) AND EXISTS(SELECT 1 FROM knowledge.claims eligible WHERE eligible.id=r.source_claim_id AND eligible.validation_status IN ('verified','unverified','conflicted')) LEFT JOIN agent.knowledge_graph_entities subject ON subject.id=r.subject_entity_id LEFT JOIN agent.knowledge_graph_entities object ON object.id=r.object_entity_id LEFT JOIN knowledge.claims c ON c.id=r.source_claim_id LEFT JOIN knowledge.artifacts artifact ON artifact.id=c.artifact_id LEFT JOIN knowledge.source_versions version ON version.id=artifact.source_version_id LEFT JOIN knowledge.sources source ON source.id=version.source_id WHERE e.canonical_key LIKE $3 OR e.aliases_json::text LIKE $3 ORDER BY CASE c.validation_status WHEN 'verified' THEN 0 WHEN 'unverified' THEN 1 WHEN 'conflicted' THEN 2 ELSE 3 END,r.confidence DESC,e.canonical_key LIMIT $4")
             .bind(as_of).bind(as_of).bind(&pattern).bind(limit.saturating_add(1)).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
@@ -1334,100 +1333,6 @@ pub async fn search_graph(
         }
         let matches:Vec<Value>=grouped.into_values().collect(); let match_count=matches.len();
         return Ok(Json(json!({"query":query.q,"normalized_query":needle,"as_of_unix":as_of,"matches":matches,"match_count":match_count,"row_limit":limit,"row_truncated":row_truncated,"storage":"postgresql","policy":"Only relations supported by non-rejected claims are returned. Claim status and evidence references remain visible; substring matching is lexical, not semantic."})));
-    }
-    let rows = sqlx::query(
-        "SELECT e.id AS entity_id,e.entity_type,e.canonical_name,e.aliases_json,
-                r.id AS relation_id,r.predicate,r.confidence,r.extraction_confidence,
-                r.source_claim_id,r.valid_from_unix,r.valid_to_unix,r.observed_at_unix,
-                subject.canonical_name AS subject_name,
-                object.canonical_name AS object_name,
-                c.claim_text,c.evidence_reference,c.validation_status,
-                source.canonical_url AS source_url,source.title AS source_title,
-                version.content_sha256 AS source_sha256
-         FROM knowledge_graph_entities e
-         LEFT JOIN knowledge_graph_relations r
-           ON (r.subject_entity_id=e.id OR r.object_entity_id=e.id)
-          AND r.valid_from_unix<=?
-          AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=?)
-          AND EXISTS(
-              SELECT 1 FROM knowledge_claims eligible
-              WHERE eligible.id=r.source_claim_id
-                AND eligible.validation_status IN ('verified','unverified','conflicted')
-          )
-         LEFT JOIN knowledge_graph_entities subject ON subject.id=r.subject_entity_id
-         LEFT JOIN knowledge_graph_entities object ON object.id=r.object_entity_id
-         LEFT JOIN knowledge_claims c ON c.id=r.source_claim_id
-         LEFT JOIN knowledge_artifacts artifact ON artifact.id=c.artifact_id
-         LEFT JOIN knowledge_source_versions version ON version.id=artifact.source_version_id
-         LEFT JOIN knowledge_sources source ON source.id=version.source_id
-         WHERE e.canonical_key LIKE ? OR e.aliases_json LIKE ?
-         ORDER BY CASE c.validation_status
-                    WHEN 'verified' THEN 0
-                    WHEN 'unverified' THEN 1
-                    WHEN 'conflicted' THEN 2
-                    ELSE 3
-                  END,
-                  r.confidence DESC,e.canonical_key
-         LIMIT ?",
-    )
-    .bind(as_of)
-    .bind(as_of)
-    .bind(&pattern)
-    .bind(&pattern)
-    .bind(limit.saturating_add(1))
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    let row_truncated = rows.len() as i64 > limit;
-
-    let mut grouped = std::collections::BTreeMap::<String, Value>::new();
-    for row in rows.into_iter().take(limit as usize) {
-        let entity_id: String = row.get("entity_id");
-        let entry = grouped.entry(entity_id.clone()).or_insert_with(|| json!({
-            "id":entity_id,
-            "entity_type":row.get::<String,_>("entity_type"),
-            "name":row.get::<String,_>("canonical_name"),
-            "aliases":serde_json::from_str::<Value>(&row.get::<String,_>("aliases_json")).unwrap_or(json!([])),
-            "relations":[]
-        }));
-        let relation_id: Option<String> = row.get("relation_id");
-        if let Some(relation_id) = relation_id {
-            let relation = json!({
-                "id":relation_id,
-                "subject":row.get::<Option<String>,_>("subject_name"),
-                "predicate":row.get::<Option<String>,_>("predicate"),
-                "object":row.get::<Option<String>,_>("object_name"),
-                "confidence":row.get::<Option<f64>,_>("confidence"),
-                "extraction_confidence":row.get::<Option<f64>,_>("extraction_confidence"),
-                "source_claim_id":row.get::<Option<String>,_>("source_claim_id"),
-                "source_claim_text":row.get::<Option<String>,_>("claim_text"),
-                "source_claim_status":row.get::<Option<String>,_>("validation_status"),
-                "source_url":row.get::<Option<String>,_>("source_url"),
-                "source_title":row.get::<Option<String>,_>("source_title"),
-                "source_sha256":row.get::<Option<String>,_>("source_sha256"),
-                "evidence_reference":row.get::<Option<String>,_>("evidence_reference")
-                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
-                "valid_from_unix":row.get::<Option<i64>,_>("valid_from_unix"),
-                "valid_to_unix":row.get::<Option<i64>,_>("valid_to_unix"),
-                "observed_at_unix":row.get::<Option<i64>,_>("observed_at_unix")
-            });
-            if let Some(relations) = entry.get_mut("relations").and_then(Value::as_array_mut) {
-                relations.push(relation);
-            }
-        }
-    }
-    let matches: Vec<Value> = grouped.into_values().collect();
-    let match_count = matches.len();
-    Ok(Json(json!({
-        "query":query.q,
-        "normalized_query":needle,
-        "as_of_unix":as_of,
-        "matches":matches,
-        "match_count":match_count,
-        "row_limit":limit,
-        "row_truncated":row_truncated,
-        "policy":"Only relations supported by non-rejected claims are returned. Claim status and evidence references remain visible; substring matching is lexical, not semantic."
-    })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1591,8 +1496,7 @@ pub async fn traverse_graph(
     let limit = query.limit.unwrap_or(50).clamp(1, 100);
     let as_of = query.as_of_unix.unwrap_or_else(now_unix);
     let pattern=format!("%{needle}%");
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    if postgres_enabled {
+
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Knowledge Graph repository is unavailable"))?.agent;
         let seed_rows=sqlx::query("SELECT id,canonical_name FROM agent.knowledge_graph_entities WHERE canonical_key LIKE $1 OR aliases_json::text LIKE $1 ORDER BY canonical_key,id LIMIT $2")
             .bind(&pattern).bind(MAX_SEEDS+1).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
@@ -1611,137 +1515,6 @@ pub async fn traverse_graph(
         }).collect::<Vec<_>>();
         let paths=build_traversal_paths(&seeds,&edges,depth,limit);
         return Ok(Json(json!({"query":query.q,"normalized_query":needle,"as_of_unix":as_of,"depth_limit":depth,"seed_count":seeds.len(),"seed_limit":MAX_SEEDS,"seeds_truncated":seeds_truncated,"edge_scan_limit":MAX_EDGE_SCAN,"edge_scan_truncated":edges_truncated,"path_limit":limit,"path_count":paths.len(),"paths":paths,"storage":"postgresql","policy":"Traversal is bidirectional for discovery but preserves relation direction and claim provenance. It returns one shortest path per reached entity and excludes rejected or temporally invalid claims."})));
-    }
-
-    let seed_rows = sqlx::query(
-        "SELECT id,canonical_name FROM knowledge_graph_entities
-         WHERE canonical_key LIKE ? OR aliases_json LIKE ?
-         ORDER BY canonical_key,id LIMIT ?",
-    )
-    .bind(&pattern)
-    .bind(&pattern)
-    .bind(MAX_SEEDS + 1)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let seeds_truncated = seed_rows.len() as i64 > MAX_SEEDS;
-    let seeds = seed_rows
-        .into_iter()
-        .take(MAX_SEEDS as usize)
-        .map(|row| {
-            (
-                row.get::<String, _>("id"),
-                row.get::<String, _>("canonical_name"),
-            )
-        })
-        .collect::<Vec<_>>();
-    if seeds.is_empty() {
-        return Ok(Json(json!({
-            "query":query.q,
-            "normalized_query":needle,
-            "as_of_unix":as_of,
-            "depth_limit":depth,
-            "seed_count":0,
-            "seed_limit":MAX_SEEDS,
-            "seeds_truncated":false,
-            "edge_scan_limit":MAX_EDGE_SCAN,
-            "edge_scan_truncated":false,
-            "path_limit":limit,
-            "path_count":0,
-            "paths":[],
-            "policy":"No matching seed entity was found; no relation scan was performed."
-        })));
-    }
-
-    let edge_rows = sqlx::query(
-        "SELECT r.id,r.subject_entity_id,r.object_entity_id,r.predicate,r.confidence,
-                r.extraction_confidence,r.source_claim_id,r.valid_from_unix,r.valid_to_unix,
-                r.observed_at_unix,subject.canonical_name AS subject_name,
-                object.canonical_name AS object_name,c.claim_text,c.evidence_reference,
-                c.validation_status,source.canonical_url AS source_url,
-                source.title AS source_title,version.content_sha256 AS source_sha256
-         FROM knowledge_graph_relations r
-         JOIN knowledge_graph_entities subject ON subject.id=r.subject_entity_id
-         JOIN knowledge_graph_entities object ON object.id=r.object_entity_id
-         JOIN knowledge_claims c ON c.id=r.source_claim_id
-         LEFT JOIN knowledge_artifacts artifact ON artifact.id=c.artifact_id
-         LEFT JOIN knowledge_source_versions version ON version.id=artifact.source_version_id
-         LEFT JOIN knowledge_sources source ON source.id=version.source_id
-         WHERE r.valid_from_unix<=?
-           AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=?)
-           AND c.validation_status IN ('verified','unverified','conflicted')
-         ORDER BY CASE c.validation_status
-                    WHEN 'verified' THEN 0
-                    WHEN 'unverified' THEN 1
-                    WHEN 'conflicted' THEN 2
-                    ELSE 3
-                  END,r.confidence DESC,r.id
-         LIMIT ?",
-    )
-    .bind(as_of)
-    .bind(as_of)
-    .bind(MAX_EDGE_SCAN + 1)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let edges_truncated = edge_rows.len() as i64 > MAX_EDGE_SCAN;
-    let edges = edge_rows
-        .into_iter()
-        .take(MAX_EDGE_SCAN as usize)
-        .map(|row| {
-            let id: String = row.get("id");
-            let subject_id: String = row.get("subject_entity_id");
-            let object_id: String = row.get("object_entity_id");
-            let subject_name: String = row.get("subject_name");
-            let object_name: String = row.get("object_name");
-            let relation = json!({
-                "id":id,
-                "subject_entity_id":subject_id.clone(),
-                "subject":subject_name.clone(),
-                "predicate":row.get::<String,_>("predicate"),
-                "object_entity_id":object_id.clone(),
-                "object":object_name.clone(),
-                "confidence":row.get::<f64,_>("confidence"),
-                "extraction_confidence":row.get::<f64,_>("extraction_confidence"),
-                "source_claim_id":row.get::<String,_>("source_claim_id"),
-                "source_claim_text":row.get::<String,_>("claim_text"),
-                "source_claim_status":row.get::<String,_>("validation_status"),
-                "source_url":row.get::<Option<String>,_>("source_url"),
-                "source_title":row.get::<Option<String>,_>("source_title"),
-                "source_sha256":row.get::<Option<String>,_>("source_sha256"),
-                "evidence_reference":row.get::<Option<String>,_>("evidence_reference")
-                    .and_then(|raw| serde_json::from_str::<Value>(&raw).ok()),
-                "valid_from_unix":row.get::<i64,_>("valid_from_unix"),
-                "valid_to_unix":row.get::<Option<i64>,_>("valid_to_unix"),
-                "observed_at_unix":row.get::<i64,_>("observed_at_unix")
-            });
-            TraversalEdge {
-                subject_id,
-                subject_name,
-                object_id,
-                object_name,
-                relation,
-            }
-        })
-        .collect::<Vec<_>>();
-
-    let paths = build_traversal_paths(&seeds, &edges, depth, limit);
-
-    Ok(Json(json!({
-        "query":query.q,
-        "normalized_query":needle,
-        "as_of_unix":as_of,
-        "depth_limit":depth,
-        "seed_count":seeds.len(),
-        "seed_limit":MAX_SEEDS,
-        "seeds_truncated":seeds_truncated,
-        "edge_scan_limit":MAX_EDGE_SCAN,
-        "edge_scan_truncated":edges_truncated,
-        "path_limit":limit,
-        "path_count":paths.len(),
-        "paths":paths,
-        "policy":"Traversal is bidirectional for discovery but preserves relation direction and claim provenance. It returns one shortest path per reached entity and excludes rejected or temporally invalid claims."
-    })))
 }
 
 /// Retrieval-facing graph traversal used by chat context construction. Unlike
@@ -1896,8 +1669,7 @@ pub async fn list_graph(
     }
     let as_of = query.as_of_unix.unwrap_or_else(now_unix);
     let limit = query.limit.unwrap_or(500).clamp(1, 2000) as i64;
-    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
-    let (nodes,edges):(Vec<Value>,Vec<Value>)=if postgres_enabled {
+    let (nodes,edges)={
         let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Knowledge Graph repository is unavailable"))?.agent;
         let entities=sqlx::query("SELECT id,entity_type,canonical_name,aliases_json::text AS aliases_json,created_at_unix,updated_at_unix FROM agent.knowledge_graph_entities WHERE ($1::text IS NULL OR entity_type=$1) ORDER BY entity_type,canonical_key LIMIT $2")
             .bind(query.entity_type.as_deref()).bind(limit).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
@@ -1906,15 +1678,7 @@ pub async fn list_graph(
             .bind(as_of).bind(as_of).bind(query.entity_type.as_deref()).bind(limit).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         let edges=relations.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"subject":r.get::<String,_>("subject"),"subject_type":r.get::<String,_>("subject_type"),"predicate":r.get::<String,_>("predicate"),"object":r.get::<String,_>("object"),"object_type":r.get::<String,_>("object_type"),"confidence":r.get::<f64,_>("confidence"),"confidence_at_ingest":r.get::<f64,_>("confidence_at_ingest"),"source_claim_status":r.get::<String,_>("source_claim_status"),"extraction_confidence":r.get::<f64,_>("extraction_confidence"),"source_claim_id":r.get::<String,_>("source_claim_id"),"valid_from_unix":r.get::<i64,_>("valid_from_unix"),"valid_to_unix":r.get::<Option<i64>,_>("valid_to_unix"),"observed_at_unix":r.get::<i64,_>("observed_at_unix")})).collect();
         (nodes,edges)
-    }else{
-        let entities=sqlx::query("SELECT id,entity_type,canonical_name,aliases_json,created_at_unix,updated_at_unix FROM knowledge_graph_entities WHERE (? IS NULL OR entity_type=?) ORDER BY entity_type,canonical_key LIMIT ?")
-            .bind(query.entity_type.as_deref()).bind(query.entity_type.as_deref()).bind(limit).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let nodes=entities.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"entity_type":r.get::<String,_>("entity_type"),"name":r.get::<String,_>("canonical_name"),"aliases":serde_json::from_str::<Value>(&r.get::<String,_>("aliases_json")).unwrap_or(json!([])),"created_at_unix":r.get::<i64,_>("created_at_unix"),"updated_at_unix":r.get::<i64,_>("updated_at_unix")})).collect();
-        let relations=sqlx::query("SELECT r.id,r.predicate,CASE c.validation_status WHEN 'verified' THEN r.extraction_confidence WHEN 'unverified' THEN r.extraction_confidence*0.5 WHEN 'conflicted' THEN r.extraction_confidence*0.25 ELSE 0.0 END AS confidence,r.confidence AS confidence_at_ingest,r.extraction_confidence,r.valid_from_unix,r.valid_to_unix,r.observed_at_unix,r.source_claim_id,c.validation_status AS source_claim_status,s.canonical_name AS subject,o.canonical_name AS object,s.entity_type AS subject_type,o.entity_type AS object_type FROM knowledge_graph_relations r JOIN knowledge_graph_entities s ON s.id=r.subject_entity_id JOIN knowledge_graph_entities o ON o.id=r.object_entity_id JOIN knowledge_claims c ON c.id=r.source_claim_id WHERE c.validation_status IN ('verified','unverified','conflicted') AND r.valid_from_unix<=? AND (r.valid_to_unix IS NULL OR r.valid_to_unix>=?) AND (? IS NULL OR s.entity_type=? OR o.entity_type=?) ORDER BY r.confidence DESC,r.observed_at_unix DESC LIMIT ?")
-            .bind(as_of).bind(as_of).bind(query.entity_type.as_deref()).bind(query.entity_type.as_deref()).bind(query.entity_type.as_deref()).bind(limit).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        let edges=relations.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"subject":r.get::<String,_>("subject"),"subject_type":r.get::<String,_>("subject_type"),"predicate":r.get::<String,_>("predicate"),"object":r.get::<String,_>("object"),"object_type":r.get::<String,_>("object_type"),"confidence":r.get::<f64,_>("confidence"),"confidence_at_ingest":r.get::<f64,_>("confidence_at_ingest"),"source_claim_status":r.get::<String,_>("source_claim_status"),"extraction_confidence":r.get::<f64,_>("extraction_confidence"),"source_claim_id":r.get::<String,_>("source_claim_id"),"valid_from_unix":r.get::<i64,_>("valid_from_unix"),"valid_to_unix":r.get::<Option<i64>,_>("valid_to_unix"),"observed_at_unix":r.get::<i64,_>("observed_at_unix")})).collect();
-        (nodes,edges)
-    };
+};
     let node_count = nodes.len();
     let edge_count = edges.len();
     Ok(Json(json!({
