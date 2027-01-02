@@ -3061,56 +3061,29 @@ pub async fn create_patch_batch(
         }
     }
 
-    let root: Option<String> = if let Some(pools) = state.postgres.as_ref() {
-        sqlx::query_scalar("SELECT root_path FROM agent.projects WHERE id=$1")
-            .bind(&project_id).fetch_optional(&pools.agent).await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?
-    } else {
-        let project = sqlx::query("SELECT root_path FROM projects WHERE id = ?")
-            .bind(&project_id).fetch_optional(&state.agent_db).await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-            .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
-        project.get("root_path")
-    };
+    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Patch Batch repository is unavailable"))?;
+    let root:Option<String>=sqlx::query_scalar("SELECT root_path FROM agent.projects WHERE id=$1")
+        .bind(&project_id).fetch_optional(&pools.agent).await
+        .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
+        .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Project not found"))?;
 
     let root =
         root.ok_or_else(|| api_error(StatusCode::CONFLICT, "Project directory is not connected"))?;
 
-    if let Some(task_id)=payload.task_id.as_deref() {
-        let exists:bool=if let Some(pools)=state.postgres.as_ref() {
-            sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM agent.project_tasks WHERE id=$1 AND project_id=$2)"
-            ).bind(task_id).bind(&project_id).fetch_one(&pools.agent).await
-             .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
-        } else {
-            sqlx::query_scalar::<_,i64>(
-                "SELECT COUNT(*) FROM project_tasks WHERE id=? AND project_id=?"
-            ).bind(task_id).bind(&project_id).fetch_one(&state.agent_db).await
-             .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))? > 0
-        };
-        if !exists {
-            return Err(api_error(StatusCode::BAD_REQUEST,
-                "task_id must reference a task in this project"));
-        }
+    if let Some(task_id)=payload.task_id.as_deref(){
+        let exists:bool=sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM agent.project_tasks WHERE id=$1 AND project_id=$2)"
+        ).bind(task_id).bind(&project_id).fetch_one(&pools.agent).await
+         .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if !exists{return Err(api_error(StatusCode::BAD_REQUEST,"task_id must reference a task in this project"));}
     }
     let changed_paths=payload.files.iter().map(|item|item.path.clone()).collect::<Vec<_>>();
-    let impact_analysis=if state.postgres.is_some() {
-        json!({
-            "status":"unavailable",
-            "reason":"PostgreSQL workspace impact analysis has not yet been ported",
-            "requires_manual_review":true,
-            "changed_paths":changed_paths
-        })
-    } else {
-        crate::workspace_intelligence::analyze_patch_batch_impact(
-            &state.agent_db,&project_id,&changed_paths
-        ).await.unwrap_or_else(|error|json!({
-            "status":"unavailable",
-            "reason":format!("Impact analysis failed: {error}"),
-            "requires_manual_review":true
-        }))
-    };
+    let impact_analysis=crate::workspace_intelligence::analyze_patch_batch_impact_postgres(
+        &pools.agent,&project_id,&changed_paths
+    ).await.unwrap_or_else(|error|json!({
+        "status":"unavailable","reason":format!("PostgreSQL impact analysis failed: {error}"),
+        "requires_manual_review":true,"changed_paths":changed_paths
+    }));
 
     let mut total_bytes = 0usize;
     let batch_id = Uuid::new_v4().to_string();
@@ -3184,40 +3157,15 @@ pub async fn create_patch_batch(
         impact_analysis,
         proposals,
     };
-    if let Some(pools) = state.postgres.as_ref() {
-        let mut tx = pools.agent.begin().await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        let value = create_patch_batch_postgres_in_transaction(&mut *tx, &command).await
-            .map_err(|error| {
-                if error.contains("PATCH_BATCH_CONFLICT:") || error.contains("PATCH_BATCH_REJECTED_FINGERPRINT:") {
-                    api_error(StatusCode::CONFLICT, error)
-                } else {
-                    api_error(StatusCode::INTERNAL_SERVER_ERROR, error)
-                }
-            })?;
-        tx.commit().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        return Ok(Json(value));
-    }
-    let replay_project_id = command.project_id.clone();
-    let replay_action_key = command.agent_action_key.clone();
-    let replay_idempotency_hash = command.idempotency_hash.clone();
-    let task = workspace_writer_task("workspace.patch_batch.create");
-    let ticket = state.agent_writer.submit_patch_batch_create_task(&task, command)
-        .await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-    match ticket.wait().await {
-        Ok(result) => Ok(Json(workspace_writer_result(result)?)),
-        Err(error) if error.contains("PATCH_BATCH_IDEMPOTENCY_REPLAY:") => {
-            if let (Some(key),Some(expected_hash))=(replay_action_key.as_deref(),replay_idempotency_hash.as_deref()) {
-                if let Some(existing)=existing_agent_patch_batch_response(&state,&replay_project_id,key,expected_hash).await? {
-                    return Ok(Json(existing));
-                }
-            }
-            Err(api_error(StatusCode::CONFLICT,error))
-        }
-        Err(error) if error.contains("PATCH_BATCH_REJECTED_FINGERPRINT:") || error.contains("PATCH_BATCH_CONFLICT:") =>
-            Err(api_error(StatusCode::CONFLICT,error)),
-        Err(error) => Err(api_error(StatusCode::INTERNAL_SERVER_ERROR,error)),
-    }
+    let mut tx=pools.agent.begin().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let value=create_patch_batch_postgres_in_transaction(&mut *tx,&command).await
+        .map_err(|error|{
+            if error.contains("PATCH_BATCH_CONFLICT:")||error.contains("PATCH_BATCH_REJECTED_FINGERPRINT:"){
+                api_error(StatusCode::CONFLICT,error)
+            }else{api_error(StatusCode::INTERNAL_SERVER_ERROR,error)}
+        })?;
+    tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(value))
 }
 
 pub async fn list_patch_batches(
