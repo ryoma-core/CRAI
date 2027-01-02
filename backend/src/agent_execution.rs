@@ -2748,56 +2748,58 @@ async fn persist_agent_role_state_fenced_queued(
     // Bound runs keep full role output in the ephemeral ES workspace.
     // PostgreSQL retains only compact status metadata and a stable workspace reference.
     // Unbound legacy runs retain their current path until root-run binding is universal.
-    let mut durable_output = output.clone();
-    if let Some(pools) = postgres {
-        if let Some(binding) =
-            crate::postgres::pg_get_agent_execution_workspace_binding(&pools.agent, &run_id).await?
-        {
-            if binding.lifecycle_state != "active" {
-                return Err(format!(
-                    "Agent role output cannot be staged into a {} workspace binding",
-                    binding.lifecycle_state
-                ));
-            }
-            let record_id = format!(
-                "agent-role:{}:{}:{}:{}",
-                run_id,
-                role.as_str(),
-                stage,
-                cycle
-            );
-            workspace_manager
-                .index_for_execution_required(
-                    crate::cognitive_workspace::WorkspaceIndex::AgentResults,
-                    &binding.root_execution_id,
-                    vec![json!({
-                        "source_id": record_id,
-                        "record_kind": "agent_role_output",
-                        "execution_id": run_id,
-                        "root_execution_id": binding.root_execution_id,
-                        "workspace_id": binding.workspace_id,
-                        "project_id": project_id,
-                        "role": role.as_str(),
-                        "stage": stage,
-                        "cycle": cycle,
-                        "status": status,
-                        "output": output
-                    })],
-                )
-                .await?;
-            durable_output = json!({
-                "workspace_record_id": record_id,
-                "workspace_id": binding.workspace_id,
-                "output_staged": true,
-                "summary": output.get("summary")
-                    .or_else(|| output.get("error"))
-                    .or_else(|| output.get("reason"))
-                    .cloned()
-                    .unwrap_or(Value::Null),
-                "evidence_refs": output.get("evidence_refs").cloned().unwrap_or_else(|| json!([]))
-            });
-        }
+    let pools = postgres
+        .ok_or_else(|| "PostgreSQL Agent workspace binding repository is unavailable".to_owned())?;
+    let binding = crate::postgres::pg_get_agent_execution_workspace_binding(&pools.agent, &run_id)
+        .await?
+        .ok_or_else(|| {
+            format!(
+                "Agent Run {run_id} has no durable Elasticsearch workspace binding; refusing to persist transient role output"
+            )
+        })?;
+    if binding.lifecycle_state != "active" {
+        return Err(format!(
+            "Agent role output cannot be staged into a {} workspace binding",
+            binding.lifecycle_state
+        ));
     }
+    let record_id = format!(
+        "agent-role:{}:{}:{}:{}",
+        run_id,
+        role.as_str(),
+        stage,
+        cycle
+    );
+    workspace_manager
+        .index_for_execution_required(
+            crate::cognitive_workspace::WorkspaceIndex::AgentResults,
+            &binding.root_execution_id,
+            vec![json!({
+                "source_id": record_id,
+                "record_kind": "agent_role_output",
+                "execution_id": run_id,
+                "root_execution_id": binding.root_execution_id,
+                "workspace_id": binding.workspace_id,
+                "project_id": project_id,
+                "role": role.as_str(),
+                "stage": stage,
+                "cycle": cycle,
+                "status": status,
+                "output": output
+            })],
+        )
+        .await?;
+    let durable_output = json!({
+        "workspace_record_id": record_id,
+        "workspace_id": binding.workspace_id,
+        "output_staged": true,
+        "summary": output.get("summary")
+            .or_else(|| output.get("error"))
+            .or_else(|| output.get("reason"))
+            .cloned()
+            .unwrap_or(Value::Null),
+        "evidence_refs": output.get("evidence_refs").cloned().unwrap_or_else(|| json!([]))
+    });
     let dispatch_id = request_payload
         .get("crai_task_dispatch_id")
         .and_then(Value::as_str)
