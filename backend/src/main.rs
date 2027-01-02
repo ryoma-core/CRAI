@@ -967,9 +967,13 @@ pub struct AppState {
     pub(crate) retriever_registry: retriever_registry::GenerationRetrieverRegistry,
     /// Optional PostgreSQL pool used during the staged transactional-store migration.
     pub(crate) postgres: Option<postgres::PostgresPools>,
+    #[cfg(test)]
     pub user_db: sqlx::SqlitePool,
+    #[cfg(test)]
     pub agent_db: sqlx::SqlitePool,
+    #[cfg(test)]
     pub(crate) user_writer: sqlite_writer::SqliteWriteQueue,
+    #[cfg(test)]
     pub(crate) agent_writer: sqlite_writer::SqliteWriteQueue,
     pipeline_lock: lock_order::TrackedMutex<()>,
     snapshot_storage_lock: lock_order::TrackedMutex<()>,
@@ -1203,21 +1207,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(windows)]
     let _single_instance = acquire_single_instance_lock()?;
     let data_root = data_root_dir();
-    let user_database_path = env::var("CRAI_USER_DATABASE_PATH")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| data_root.join("crai_user.db"))
-        .to_string_lossy()
-        .to_string();
-    let agent_database_path = env::var("CRAI_AGENT_DATABASE_PATH")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| data_root.join("crai_agent.db"))
-        .to_string_lossy()
-        .to_string();
-    let legacy_database_path = env::var("CRAI_DATABASE_PATH")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| data_root.join("crai.db"))
-        .to_string_lossy()
-        .to_string();
     println!(
         "CRAI storage roots: home={}, knowledge={}, sources={}, catalog={}, data={}",
         crai_home_dir().display(),
@@ -1226,66 +1215,57 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         knowledge_catalog_dir().display(),
         data_root.display()
     );
-    println!(
-        "CRAI SQLite database paths: user={}, agent={}, legacy={}",
-        user_database_path, agent_database_path, legacy_database_path
-    );
-    // PostgreSQL is initialized alongside the existing SQLite stores during the
-    // migration phase. SQLite remains authoritative until domain repositories
-    // and the verified importer are cut over explicitly.
+
+    // PostgreSQL is mandatory for every production domain repository.
+    // SQLite source databases are opened only by explicitly confirmed offline
+    // import/parity maintenance workflows below, never by normal service startup.
     let postgres_pool = postgres::connect_and_migrate_from_env().await?;
-    let postgres_routing_flags = [
-        "CRAI_POSTGRES_USER_READS",
-        "CRAI_POSTGRES_USER_WRITES",
-        "CRAI_POSTGRES_AGENT_WRITES",
-        "CRAI_POSTGRES_EVIDENCE_WRITES",
-        "CRAI_POSTGRES_KNOWLEDGE_WRITES",
-    ];
-    let enabled_without_pool: Vec<&str> = postgres_routing_flags
-        .iter()
-        .copied()
-        .filter(|name| {
-            std::env::var(name).is_ok_and(|value| {
-                matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on"
-                )
-            })
-        })
-        .filter(|_| postgres_pool.is_none())
-        .collect();
-    if !enabled_without_pool.is_empty() {
-        return Err(format!(
-            "PostgreSQL routing flags require CRAI_POSTGRES_URL and verified domain pools: {}",
-            enabled_without_pool.join(", ")
-        )
-        .into());
-    }
-    let postgres_user_writes_enabled =
-        std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        });
-    let postgres_user_reads_enabled =
-        std::env::var("CRAI_POSTGRES_USER_READS").is_ok_and(|value| {
-            matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "1" | "true" | "yes" | "on"
-            )
-        });
-    if postgres_user_writes_enabled && !postgres_user_reads_enabled {
+    if postgres_pool.is_none() {
         return Err(std::io::Error::other(
-            "CRAI_POSTGRES_USER_WRITES requires CRAI_POSTGRES_USER_READS=true; otherwise User-domain writes would be committed to PostgreSQL while reads continue from SQLite.",
+            "CRAI production startup requires CRAI_POSTGRES_URL and verified PostgreSQL domain pools"
         ).into());
     }
-    let databases = database::initialize_split(
-        &user_database_path,
-        &agent_database_path,
-        Some(&legacy_database_path),
-    )
-    .await?;
+    let env_enabled = |name: &str| {
+        std::env::var(name).is_ok_and(|value| {
+            matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+        })
+    };
+    let postgres_import_requested = env_enabled("CRAI_POSTGRES_IMPORT_USER_EVIDENCE");
+    let configure_cutover_requirements = env_enabled("CRAI_POSTGRES_CONFIGURE_CUTOVER_REQUIREMENTS");
+    let mapped_parity_requested = env_enabled("CRAI_POSTGRES_VERIFY_MAPPED_PARITY");
+    let import_all_reviewed_requested = env_enabled("CRAI_POSTGRES_IMPORT_ALL_REVIEWED");
+    let operator_sqlite_source_mode = postgres_import_requested
+        || configure_cutover_requirements
+        || mapped_parity_requested
+        || import_all_reviewed_requested;
+    let databases = if operator_sqlite_source_mode {
+        let user_database_path = env::var("CRAI_USER_DATABASE_PATH")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| data_root.join("crai_user.db"))
+            .to_string_lossy()
+            .to_string();
+        let agent_database_path = env::var("CRAI_AGENT_DATABASE_PATH")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| data_root.join("crai_agent.db"))
+            .to_string_lossy()
+            .to_string();
+        let legacy_database_path = env::var("CRAI_DATABASE_PATH")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| data_root.join("crai.db"))
+            .to_string_lossy()
+            .to_string();
+        println!(
+            "CRAI operator-only SQLite source paths: user={}, agent={}, legacy={}",
+            user_database_path, agent_database_path, legacy_database_path
+        );
+        Some(database::initialize_split(
+            &user_database_path,
+            &agent_database_path,
+            Some(&legacy_database_path),
+        ).await?)
+    } else {
+        None
+    };
     // Explicit one-shot operator workflow. This runs before any background workers
     // or HTTP listeners start, and never enables PostgreSQL domain writes itself.
     let postgres_import_requested =
@@ -1303,26 +1283,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "PostgreSQL import refused: set CRAI_POSTGRES_IMPORT_CONFIRM=IMPORT_USER_EVIDENCE_FROM_SQLITE explicitly.",
             ).into());
         }
-        let any_postgres_writes_enabled = [
-            "CRAI_POSTGRES_USER_WRITES",
-            "CRAI_POSTGRES_AGENT_WRITES",
-            "CRAI_POSTGRES_EVIDENCE_WRITES",
-            "CRAI_POSTGRES_KNOWLEDGE_WRITES",
-        ]
-        .iter()
-        .any(|name| {
-            std::env::var(name).is_ok_and(|value| {
-                matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on"
-                )
-            })
-        });
-        if any_postgres_writes_enabled {
-            return Err(std::io::Error::other(
-                "PostgreSQL import refused while a PostgreSQL domain write-routing flag is enabled. Run the import in an offline maintenance window with all CRAI_POSTGRES_*_WRITES flags disabled.",
-            ).into());
-        }
+
+        
         let pools = postgres_pool.as_ref().ok_or_else(|| {
             std::io::Error::other(
                 "PostgreSQL import requires CRAI_POSTGRES_URL and verified domain pools",
@@ -1430,26 +1392,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             )
             .into());
         }
-        let any_postgres_writes_enabled = [
-            "CRAI_POSTGRES_USER_WRITES",
-            "CRAI_POSTGRES_AGENT_WRITES",
-            "CRAI_POSTGRES_EVIDENCE_WRITES",
-            "CRAI_POSTGRES_KNOWLEDGE_WRITES",
-        ]
-        .iter()
-        .any(|name| {
-            std::env::var(name).is_ok_and(|value| {
-                matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on"
-                )
-            })
-        });
-        if any_postgres_writes_enabled {
-            return Err(std::io::Error::other(
-                "Outbox cutover preflight requires all PostgreSQL domain write-routing flags disabled.",
-            ).into());
-        }
+
+        
         let pools = postgres_pool.as_ref().ok_or_else(|| {
             std::io::Error::other("Outbox cutover preflight requires verified PostgreSQL pools")
         })?;
@@ -1482,27 +1426,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "Outbox audit refused: set CRAI_POSTGRES_OUTBOX_AUDIT_CONFIRM=AUDIT_CRAI_DOMAIN_OUTBOX explicitly.",
             ).into());
         }
-        let any_postgres_writes_enabled = [
-            "CRAI_POSTGRES_USER_WRITES",
-            "CRAI_POSTGRES_AGENT_WRITES",
-            "CRAI_POSTGRES_EVIDENCE_WRITES",
-            "CRAI_POSTGRES_KNOWLEDGE_WRITES",
-        ]
-        .iter()
-        .any(|name| {
-            std::env::var(name).is_ok_and(|value| {
-                matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on"
-                )
-            })
-        });
-        if any_postgres_writes_enabled {
-            return Err(std::io::Error::other(
-                "Outbox audit requires all PostgreSQL domain write-routing flags disabled.",
-            )
-            .into());
-        }
+
+        
         let pools = postgres_pool.as_ref().ok_or_else(|| {
             std::io::Error::other("Outbox audit requires verified PostgreSQL domain pools")
         })?;
@@ -1544,26 +1469,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "Cutover inventory configuration refused: set CRAI_POSTGRES_CUTOVER_REQUIREMENTS_CONFIRM=CONFIGURE_REVIEWED_DOMAIN_CUTOVER_REQUIREMENTS explicitly.",
             ).into());
         }
-        let any_postgres_writes_enabled = [
-            "CRAI_POSTGRES_USER_WRITES",
-            "CRAI_POSTGRES_AGENT_WRITES",
-            "CRAI_POSTGRES_EVIDENCE_WRITES",
-            "CRAI_POSTGRES_KNOWLEDGE_WRITES",
-        ]
-        .iter()
-        .any(|name| {
-            std::env::var(name).is_ok_and(|value| {
-                matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on"
-                )
-            })
-        });
-        if any_postgres_writes_enabled {
-            return Err(std::io::Error::other(
-                "Cutover inventory configuration requires all PostgreSQL domain write-routing flags disabled.",
-            ).into());
-        }
+
+        
         let pools = postgres_pool.as_ref().ok_or_else(|| {
             std::io::Error::other(
                 "Cutover inventory configuration requires verified PostgreSQL domain pools",
@@ -1611,26 +1518,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "Mapped parity refused: set CRAI_POSTGRES_PARITY_CONFIRM=VERIFY_REVIEWED_SQLITE_POSTGRES_MAPPINGS explicitly.",
             ).into());
         }
-        let any_postgres_writes_enabled = [
-            "CRAI_POSTGRES_USER_WRITES",
-            "CRAI_POSTGRES_AGENT_WRITES",
-            "CRAI_POSTGRES_EVIDENCE_WRITES",
-            "CRAI_POSTGRES_KNOWLEDGE_WRITES",
-        ]
-        .iter()
-        .any(|name| {
-            std::env::var(name).is_ok_and(|value| {
-                matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on"
-                )
-            })
-        });
-        if any_postgres_writes_enabled {
-            return Err(std::io::Error::other(
-                "Mapped parity requires an offline maintenance window with all PostgreSQL domain write-routing flags disabled.",
-            ).into());
-        }
+
+        
         let pools = postgres_pool.as_ref().ok_or_else(|| {
             std::io::Error::other("Mapped parity requires verified PostgreSQL domain pools")
         })?;
@@ -1713,26 +1602,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "Full PostgreSQL import refused: set CRAI_POSTGRES_IMPORT_CONFIRM=IMPORT_ALL_REVIEWED_SQLITE_TABLES explicitly.",
             ).into());
         }
-        let any_postgres_writes_enabled = [
-            "CRAI_POSTGRES_USER_WRITES",
-            "CRAI_POSTGRES_AGENT_WRITES",
-            "CRAI_POSTGRES_EVIDENCE_WRITES",
-            "CRAI_POSTGRES_KNOWLEDGE_WRITES",
-        ]
-        .iter()
-        .any(|name| {
-            std::env::var(name).is_ok_and(|value| {
-                matches!(
-                    value.trim().to_ascii_lowercase().as_str(),
-                    "1" | "true" | "yes" | "on"
-                )
-            })
-        });
-        if any_postgres_writes_enabled {
-            return Err(std::io::Error::other(
-                "Full PostgreSQL import requires an offline maintenance window with all domain write-routing flags disabled.",
-            ).into());
-        }
+
+        
         let pools = postgres_pool.as_ref().ok_or_else(|| {
             std::io::Error::other(
                 "Full PostgreSQL import requires verified PostgreSQL domain pools",
@@ -1777,85 +1648,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("CRAI PostgreSQL full reviewed import finished. No SQLite source data was modified and no write routing was enabled.");
         return Ok(());
     }
-    database::spawn_pool_telemetry(databases.user.clone(), databases.agent.clone());
-    if let Some(postgres_pools) = postgres_pool.as_ref() {
-        println!("CRAI PostgreSQL foundation verified (required repository migration 0074); SQLite remains active only for domains not yet cut over.");
-        postgres::inventory_sqlite_schema(postgres_pools, &databases.user, &databases.agent)
-            .await?;
-        for source_database in ["user", "agent"] {
-            let coverage = postgres::inspect_reviewed_sqlite_import_coverage(
-                &postgres_pools.runtime,
-                source_database,
-            )
-            .await?;
-            println!(
-                "CRAI PostgreSQL import coverage [{}]: ready={}, blocked={}",
-                source_database,
-                coverage["ready_count"].as_u64().unwrap_or(0),
-                coverage["blocked_count"].as_u64().unwrap_or(0),
-            );
-            if let Some(blocked) = coverage["blocked"].as_array() {
-                for item in blocked.iter().take(12) {
-                    eprintln!(
-                        "CRAI PostgreSQL import blocked [{}]: table={}, reason={}",
-                        source_database,
-                        item["table"].as_str().unwrap_or("<unknown>"),
-                        item["reason"].as_str().unwrap_or("<unknown>"),
-                    );
-                }
-                if blocked.len() > 12 {
-                    eprintln!(
-                        "CRAI PostgreSQL import blocked [{}]: {} additional tables",
-                        source_database,
-                        blocked.len() - 12,
-                    );
-                }
-            }
-        }
-        match postgres::pg_list_knowledge_archive_paths(&postgres_pools.knowledge).await {
-            Ok(referenced_paths) => {
-                let archive_root = acquisition_archive_dir();
-                match tokio::task::spawn_blocking(move || {
-                    knowledge_acquisition::inspect_archive_inventory(
-                        &archive_root,
-                        &referenced_paths,
-                    )
-                })
-                .await
-                {
-                    Ok(Ok(report)) => {
-                        println!(
-                            "CRAI Knowledge archive inventory: referenced={}, present={}, missing={}, unreferenced={}, unreferenced_bytes={}, ignored={}",
-                            report.referenced_files,
-                            report.present_referenced_files,
-                            report.missing_referenced_files.len(),
-                            report.unreferenced_files.len(),
-                            report.unreferenced_bytes,
-                            report.ignored_entries,
-                        );
-                        for path in report.missing_referenced_files.iter().take(10) {
-                            eprintln!("CRAI Knowledge archive missing referenced file: {path}");
-                        }
-                        for path in report.unreferenced_files.iter().take(10) {
-                            eprintln!("CRAI Knowledge archive unreferenced candidate (not deleted): {path}");
-                        }
-                    }
-                    Ok(Err(error)) => {
-                        eprintln!("CRAI Knowledge archive inventory deferred: {error}")
-                    }
-                    Err(error) => {
-                        eprintln!("CRAI Knowledge archive inventory task failed: {error}")
-                    }
-                }
-            }
-            Err(error) => eprintln!("CRAI Knowledge archive references unavailable: {error}"),
-        }
-    }
-    if postgres_pool.is_some() {
-        println!("CRAI Runtime admission authority: PostgreSQL (shared priority queue and expiring leases).");
-    } else {
-        println!("CRAI Runtime admission authority: SQLite Writer (legacy fallback).");
-    }
+    println!("CRAI Runtime admission authority: PostgreSQL (shared priority queue and expiring leases).");
+    println!("CRAI Runtime admission authority: PostgreSQL (shared priority queue and expiring leases).");
     let workspace_manager = Arc::new(cognitive_workspace::WorkspaceManager::from_env()?);
     println!(
         "CRAI Elasticsearch Workspace configuration: enabled={}, required={}, endpoint={}",
@@ -1961,18 +1755,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("CRAI Working Memory storage: PostgreSQL; SQLite schema initialization disabled.");
     let cold_archive_root = cold_archive_root_dir();
 
-    println!("CRAI User Database initialized: {user_database_path}");
-    println!("CRAI Agent Database initialized: {agent_database_path}");
-    let user_writer = sqlite_writer::SqliteWriteQueue::start(databases.user.clone(), "user")
-        .await
-        .map_err(|error| {
-            std::io::Error::other(format!("User DB writer initialization failed: {error}"))
-        })?;
-    let agent_writer = sqlite_writer::SqliteWriteQueue::start(databases.agent.clone(), "agent")
-        .await
-        .map_err(|error| {
-            std::io::Error::other(format!("Agent DB writer initialization failed: {error}"))
-        })?;
     let workspace_agent_pool = postgres_pool
         .as_ref()
         .ok_or_else(|| std::io::Error::other("PostgreSQL Agent workspace repository is required"))?
@@ -2332,10 +2114,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         secondary_embedding_provider,
         retriever_registry: retriever_registry::GenerationRetrieverRegistry::new(),
         postgres: postgres_pool,
-        user_db: databases.user,
-        agent_db: databases.agent,
-        user_writer,
-        agent_writer,
         pipeline_lock: lock_order::TrackedMutex::new("pipeline", ()),
         snapshot_storage_lock,
         project_lifecycle_lock: lock_order::TrackedMutex::new("project_lifecycle", ()),
@@ -3239,24 +3017,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
 
-    // Stop new HTTP work first, then drain both durable write queues and
-    // checkpoint their WAL files before releasing the Windows file handles.
-    let user_checkpoint = state
-        .user_writer
-        .shutdown()
-        .await
-        .map_err(std::io::Error::other)?;
-    let agent_checkpoint = state
-        .agent_writer
-        .shutdown()
-        .await
-        .map_err(std::io::Error::other)?;
-    println!(
-        "SQLite shutdown complete: User WAL frames={}/{}, Agent WAL frames={}/{}",
-        user_checkpoint.2, user_checkpoint.1, agent_checkpoint.2, agent_checkpoint.1
-    );
-    state.user_db.close().await;
-    state.agent_db.close().await;
 
     Ok(())
 }
