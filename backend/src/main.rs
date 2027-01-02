@@ -1277,7 +1277,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .await?;
     database::spawn_pool_telemetry(databases.user.clone(), databases.agent.clone());
     if let Some(postgres_pools) = postgres_pool.as_ref() {
-        println!("CRAI PostgreSQL foundation verified (Agent repository migration 0022); SQLite remains authoritative during repository cutover.");
+        println!("CRAI PostgreSQL foundation verified (repository migration 0059); SQLite remains active only for domains not yet cut over.");
         postgres::inventory_sqlite_schema(postgres_pools, &databases.user, &databases.agent)
             .await?;
         for source_database in ["user", "agent"] {
