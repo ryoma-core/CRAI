@@ -1802,6 +1802,223 @@ pub async fn claim_ready_tasks_in_transaction(
     }))
 }
 
+async fn claim_ready_tasks_postgres(
+    pool: &PgPool,
+    project_id: &str,
+    project_name: &str,
+    worker_id: &str,
+    requested: usize,
+    now: i64,
+    expires: i64,
+    enable_scheduler: bool,
+) -> Result<Value, String> {
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+
+    // A single transaction-scoped advisory lock protects global single-flight
+    // admission across every project and every backend instance.
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('crai-agent-dag-global-admission',0))")
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| format!("DAG global admission lock failed: {error}"))?;
+
+    if enable_scheduler {
+        sqlx::query(
+            "INSERT INTO agent.project_dag_schedulers
+             (project_id,enabled,max_parallelism,worker_id,created_at_unix,updated_at_unix)
+             VALUES($1,TRUE,$2,$3,$4,$4)
+             ON CONFLICT(project_id) DO UPDATE SET
+                enabled=TRUE,max_parallelism=EXCLUDED.max_parallelism,
+                worker_id=EXCLUDED.worker_id,updated_at_unix=EXCLUDED.updated_at_unix",
+        )
+        .bind(project_id)
+        .bind(requested.min(GLOBAL_MAX_PARALLEL_AGENT_TASKS) as i64)
+        .bind(worker_id)
+        .bind(now)
+        .execute(&mut *tx)
+        .await
+        .map_err(|error| format!("DAG scheduler activation failed: {error}"))?;
+    } else {
+        let enabled: bool = sqlx::query_scalar(
+            "SELECT enabled FROM agent.project_dag_schedulers
+             WHERE project_id=$1 FOR UPDATE",
+        )
+        .bind(project_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|error| format!("DAG scheduler state lookup failed: {error}"))?
+        .unwrap_or(false);
+        if !enabled {
+            tx.commit().await.map_err(|error| error.to_string())?;
+            return Ok(json!({
+                "project_id":project_id,
+                "scheduler_enabled":false,
+                "claimed_count":0,
+                "launched_count":0,
+                "claims":[],
+                "message":"Project DAG scheduler was stopped before this dispatch cycle."
+            }));
+        }
+    }
+
+    // Fence expired dispatches before calculating capacity. Dispatches with an
+    // Agent Run are failed for checkpointed recovery; never replayed from scratch.
+    let expired = sqlx::query(
+        "UPDATE agent.agent_task_dispatches
+         SET status=CASE WHEN agent_run_id IS NULL THEN 'expired' ELSE 'failed' END,
+             retry_after_unix=$1 + LEAST(900,30 * (1::bigint << LEAST(GREATEST(attempt-1,0),5))),
+             updated_at_unix=$1
+         WHERE project_id=$2 AND status IN ('claimed','running')
+           AND lease_expires_at_unix < $1
+         RETURNING task_id,agent_run_id,attempt,status",
+    )
+    .bind(now)
+    .bind(project_id)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| format!("DAG expired lease recovery failed: {error}"))?;
+    for row in expired {
+        let task_id: String = row.try_get("task_id").map_err(|e| e.to_string())?;
+        let agent_run_id: Option<String> = row.try_get("agent_run_id").map_err(|e| e.to_string())?;
+        let attempt: i64 = row.try_get("attempt").map_err(|e| e.to_string())?;
+        let status: String = row.try_get("status").map_err(|e| e.to_string())?;
+        if status == "expired" && agent_run_id.is_none() && attempt < 3 {
+            sqlx::query(
+                "UPDATE agent.project_tasks SET status='planned',updated_at=now()
+                 WHERE id=$1 AND project_id=$2 AND status='in_progress'",
+            )
+            .bind(&task_id).bind(project_id).execute(&mut *tx).await
+            .map_err(|e| format!("DAG expired task reset failed: {e}"))?;
+        } else {
+            sqlx::query(
+                "UPDATE agent.project_tasks SET status='failed',updated_at=now()
+                 WHERE id=$1 AND project_id=$2 AND status='in_progress'",
+            )
+            .bind(&task_id).bind(project_id).execute(&mut *tx).await
+            .map_err(|e| format!("DAG exhausted task failure update failed: {e}"))?;
+        }
+    }
+
+    let active_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent.agent_task_dispatches
+         WHERE status IN ('claimed','running')
+           AND lease_expires_at_unix >= $1
+           AND lease_expires_at_unix < 9223372036854775807",
+    )
+    .bind(now)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(|error| format!("DAG global active count failed: {error}"))?;
+    let available_capacity = scheduler_available_capacity(GLOBAL_MAX_PARALLEL_AGENT_TASKS, active_count);
+    let effective_parallelism = scheduler_available_capacity(requested, active_count);
+
+    let rows = sqlx::query(
+        "SELECT id,title,status,details_json FROM agent.project_tasks
+         WHERE project_id=$1
+           AND NOT EXISTS (
+             SELECT 1 FROM agent.agent_task_dispatches d
+             WHERE d.project_id=agent.project_tasks.project_id
+               AND d.task_id=agent.project_tasks.id
+               AND d.status IN ('expired','failed')
+               AND d.retry_after_unix>$2
+           )
+         ORDER BY updated_at,id",
+    )
+    .bind(project_id)
+    .bind(now)
+    .fetch_all(&mut *tx)
+    .await
+    .map_err(|error| format!("DAG task snapshot failed: {error}"))?;
+    let tasks = rows.into_iter().map(|row| {
+        Ok(TaskRecord {
+            id: row.try_get("id").map_err(|e: sqlx::Error| e.to_string())?,
+            title: row.try_get("title").map_err(|e: sqlx::Error| e.to_string())?,
+            status: row.try_get("status").map_err(|e: sqlx::Error| e.to_string())?,
+            details: row.try_get::<Option<Value>,_>("details_json")
+                .map_err(|e: sqlx::Error| e.to_string())?
+                .unwrap_or_else(|| json!({})),
+            details_parse_error: false,
+        })
+    }).collect::<Result<Vec<_>,String>>()?;
+
+    let dag = build_agent_task_dag(&tasks);
+    let ready = dag["immediately_runnable_parallel_group"].as_array().cloned().unwrap_or_default();
+    let task_indexes: std::collections::HashMap<&str,usize> = tasks.iter().enumerate()
+        .map(|(index,task)|(task.id.as_str(),index)).collect();
+    let mut claimed = Vec::new();
+    for candidate in ready {
+        if claimed.len() >= effective_parallelism { break; }
+        let task_id = candidate["task_id"].as_str().unwrap_or_default();
+        let Some(index) = task_indexes.get(task_id).copied() else { continue; };
+        let task = &tasks[index];
+        if task.status != "planned" { continue; }
+        let role = crate::agent_execution::AgentRole::scheduler_role(&task.details)
+            .unwrap_or("Developer").to_owned();
+        let lease_owner = format!("{worker_id}:{}",Uuid::new_v4());
+        let dispatch_id = Uuid::new_v4().to_string();
+        let parent_execution_id = Uuid::new_v4().to_string();
+        let prior_attempt: i64 = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(attempt),0) FROM agent.agent_task_dispatches
+             WHERE project_id=$1 AND task_id=$2",
+        ).bind(project_id).bind(task_id).fetch_one(&mut *tx).await
+          .map_err(|e|format!("DAG attempt lookup failed: {e}"))?;
+        let next_attempt = prior_attempt.checked_add(1)
+            .ok_or_else(||format!("TASK_ATTEMPT_EXHAUSTED: Task {task_id} exhausted its dispatch attempt counter"))?;
+        let task_update = sqlx::query(
+            "UPDATE agent.project_tasks SET status='in_progress',updated_at=now()
+             WHERE id=$1 AND project_id=$2 AND status='planned'",
+        ).bind(task_id).bind(project_id).execute(&mut *tx).await
+          .map_err(|e|format!("DAG task claim failed: {e}"))?;
+        if task_update.rows_affected()!=1 { continue; }
+        sqlx::query(
+            "INSERT INTO agent.agent_task_dispatches
+             (id,parent_execution_id,project_id,task_id,agent_role,status,attempt,lease_epoch,
+              lease_owner,lease_expires_at_unix,retry_after_unix,agent_run_id,created_at_unix,updated_at_unix)
+             VALUES($1,$2,$3,$4,$5,'claimed',$6,1,$7,$8,0,NULL,$9,$9)",
+        ).bind(&dispatch_id).bind(&parent_execution_id).bind(project_id).bind(task_id)
+         .bind(&role).bind(next_attempt).bind(&lease_owner).bind(expires).bind(now)
+         .execute(&mut *tx).await.map_err(|e|format!("DAG dispatch insert failed: {e}"))?;
+
+        let event_id = Uuid::new_v4().to_string();
+        let event_payload = json!({
+            "dispatch_id":dispatch_id,
+            "parent_execution_id":parent_execution_id,
+            "task_id":task_id,
+            "agent_role":role,
+            "attempt":next_attempt,
+            "lease_epoch":1,
+            "lease_expires_at_unix":expires
+        });
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,&event_id,"agent","agent_task_dispatch",&dispatch_id,
+            "agent_task.dispatched",&event_payload,
+            &format!("agent_task.dispatched:{dispatch_id}"),1
+        ).await.map_err(|e|format!("DAG dispatch Outbox insert failed: {e}"))?;
+
+        let task_value=json!({
+            "id":task_id,"title":task.title,"status":"in_progress",
+            "priority":task_priority(&task.details),
+            "depends_on":task_dependencies(&task.details),
+            "details":task.details
+        });
+        claimed.push(json!({
+            "dispatch_id":dispatch_id,"parent_execution_id":parent_execution_id,
+            "task_id":task_id,"agent_role":role,"attempt":next_attempt,
+            "lease_epoch":1,"lease_owner":lease_owner,
+            "lease_expires_at_unix":expires,
+            "work_package":build_work_package(project_id,project_name,Some(&task_value))
+        }));
+    }
+
+    tx.commit().await.map_err(|error|format!("DAG claim transaction commit failed: {error}"))?;
+    Ok(json!({
+        "project_id":project_id,"scheduler_enabled":true,
+        "active_count":active_count,"available_capacity":available_capacity,
+        "effective_parallelism":effective_parallelism,
+        "resource_decision":"postgres_global_single_flight",
+        "claimed":claimed,"dag":dag
+    }))
+}
+
 pub async fn claim_ready_tasks(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
