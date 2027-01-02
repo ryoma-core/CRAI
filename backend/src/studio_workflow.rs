@@ -1837,6 +1837,17 @@ async fn claim_ready_tasks_postgres(
         .execute(&mut *tx)
         .await
         .map_err(|error| format!("DAG scheduler activation failed: {error}"))?;
+        let event_id=Uuid::new_v4().to_string();
+        let event_payload=json!({
+            "project_id":project_id,"enabled":true,
+            "max_parallelism":requested.min(GLOBAL_MAX_PARALLEL_AGENT_TASKS),
+            "worker_id":worker_id,"updated_at_unix":now
+        });
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,&event_id,"agent","project_dag_scheduler",project_id,
+            "agent.dag_scheduler.enabled",&event_payload,
+            &format!("agent.dag_scheduler.enabled:{project_id}:{now}"),now
+        ).await.map_err(|error|format!("DAG scheduler activation Outbox insert failed: {error}"))?;
     } else {
         let enabled: bool = sqlx::query_scalar(
             "SELECT enabled FROM agent.project_dag_schedulers
@@ -2308,7 +2319,6 @@ pub fn spawn_persistent_dag_worker(state: Arc<AppState>) {
     }
 
     tokio::spawn(async move {
-        let worker_db = state.agent_db.clone(); // Legacy failed-dispatch resume scan remains to be migrated.
         let worker_pool = match state.postgres.as_ref() {
             Some(pools) => pools.agent.clone(),
             None => {
