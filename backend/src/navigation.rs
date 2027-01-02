@@ -1948,34 +1948,66 @@ pub async fn search(
     }
 
     if request.project_id.is_some() && source_enabled(&request, "workspace") {
-        let latest_scan: Option<String> = sqlx::query_scalar(
-            "SELECT id FROM workspace_scan_runs WHERE project_id=? AND persistence_status='complete' ORDER BY scanned_at_unix DESC LIMIT 1"
-        )
-        .bind(request.project_id.as_deref().unwrap_or(""))
-        .fetch_optional(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
-        if let Some(scan_id) = latest_scan {
-            let rows = sqlx::query(
-                "SELECT path,language,analysis_json FROM workspace_semantic_files
-                 WHERE scan_id=? AND lower(analysis_json) LIKE ?
-                 ORDER BY path LIMIT ?",
+        if postgres_navigation_enabled() {
+            let pool = &state.postgres.as_ref().ok_or_else(|| error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "PostgreSQL Workspace storage is unavailable",
+            ))?.agent;
+            let latest_scan: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM agent.workspace_scan_runs
+                 WHERE project_id=$1 AND persistence_status='complete'
+                 ORDER BY scanned_at_unix DESC,id DESC LIMIT 1",
             )
-            .bind(&scan_id)
-            .bind(&pattern)
-            .bind(limit as i64)
-            .fetch_all(&state.agent_db)
-            .await
-            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-            searched.push("workspace".into());
-            for row in rows {
-                let analysis: String = row.try_get("analysis_json").unwrap_or_default();
-                hits.push(json!({
-                    "source_kind":"workspace_file",
-                    "source_id":row.try_get::<String,_>("path").unwrap_or_default(),
-                    "namespace":scan_id,
-                    "language":row.try_get::<String,_>("language").unwrap_or_default(),
-                    "snippet":analysis.chars().take(1200).collect::<String>(),
-                    "locator":{"scan_id":scan_id}
-                }));
+            .bind(request.project_id.as_deref().unwrap_or(""))
+            .fetch_optional(pool).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            if let Some(scan_id) = latest_scan {
+                let rows = sqlx::query(
+                    "SELECT path,language,analysis_json FROM agent.workspace_semantic_files
+                     WHERE scan_id=$1 AND lower(COALESCE(analysis_json::text,'')) LIKE $2
+                     ORDER BY path LIMIT $3",
+                )
+                .bind(&scan_id).bind(&pattern).bind(limit as i64)
+                .fetch_all(pool).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                searched.push("workspace".into());
+                for row in rows {
+                    let analysis: Value = row.try_get("analysis_json").unwrap_or(Value::Null);
+                    let analysis_text = analysis.to_string();
+                    hits.push(json!({
+                        "source_kind":"workspace_file",
+                        "source_id":row.try_get::<String,_>("path").unwrap_or_default(),
+                        "namespace":scan_id,
+                        "language":row.try_get::<String,_>("language").unwrap_or_default(),
+                        "snippet":analysis_text.chars().take(1200).collect::<String>(),
+                        "locator":{"scan_id":scan_id}
+                    }));
+                }
+            }
+        } else {
+            let latest_scan: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM workspace_scan_runs WHERE project_id=? AND persistence_status='complete' ORDER BY scanned_at_unix DESC LIMIT 1"
+            )
+            .bind(request.project_id.as_deref().unwrap_or(""))
+            .fetch_optional(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+            if let Some(scan_id) = latest_scan {
+                let rows = sqlx::query(
+                    "SELECT path,language,analysis_json FROM workspace_semantic_files
+                     WHERE scan_id=? AND lower(analysis_json) LIKE ?
+                     ORDER BY path LIMIT ?",
+                )
+                .bind(&scan_id).bind(&pattern).bind(limit as i64)
+                .fetch_all(&state.agent_db).await.map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+                searched.push("workspace".into());
+                for row in rows {
+                    let analysis: String = row.try_get("analysis_json").unwrap_or_default();
+                    hits.push(json!({
+                        "source_kind":"workspace_file",
+                        "source_id":row.try_get::<String,_>("path").unwrap_or_default(),
+                        "namespace":scan_id,
+                        "language":row.try_get::<String,_>("language").unwrap_or_default(),
+                        "snippet":analysis.chars().take(1200).collect::<String>(),
+                        "locator":{"scan_id":scan_id}
+                    }));
+                }
             }
         }
     }
