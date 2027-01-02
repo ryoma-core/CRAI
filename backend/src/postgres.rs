@@ -2432,7 +2432,7 @@ pub async fn pg_synchronize_knowledge_navigation_catalog(
             .bind(&generation_id).execute(&mut *tx).await
             .map_err(|error|format!("PostgreSQL Navigation Chunk index reset failed: {error}"))?;
     }
-    let mut chunk_term_batch=Vec::<(String,String,i64,String)>::with_capacity(400);
+    let mut chunk_term_batch=Vec::<(String,String,i64,String)>::with_capacity(4_000);
     for (document_id,document) in documents {
         let source_path=document.get("source_path").and_then(serde_json::Value::as_str).unwrap_or("");
         let artifact=document.get("artifact").and_then(serde_json::Value::as_str).unwrap_or("");
@@ -2486,7 +2486,7 @@ pub async fn pg_synchronize_knowledge_navigation_catalog(
                 terms.extend(path_terms.iter().cloned());
                 for term in terms {
                     chunk_term_batch.push((generation_id.clone(),document_id.clone(),chunk_index,term));
-                    if chunk_term_batch.len()>=400 {
+                    if chunk_term_batch.len()>=4_000 {
                         pg_flush_navigation_chunk_terms(&mut tx,&mut chunk_term_batch).await?;
                     }
                 }
