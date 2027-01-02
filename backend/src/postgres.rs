@@ -6741,21 +6741,24 @@ pub async fn pg_list_conversations(
         .collect()
 }
 
-pub async fn pg_set_conversation_archived(
-    pool: &PgPool,
-    id: &str,
-    archived: bool,
-) -> Result<bool, sqlx::Error> {
-    let result = sqlx::query(
-        "UPDATE user_domain.conversations SET is_archived=$2,updated_at=now() WHERE id=$1",
-    )
-    .bind(id)
-    .bind(archived)
-    .execute(pool)
-    .await?;
-    Ok(result.rows_affected() == 1)
+pub async fn pg_set_conversation_archived(pool:&PgPool,id:&str,archived:bool)->Result<bool,sqlx::Error>{
+    let mut tx=pool.begin().await?;
+    let result=sqlx::query(
+        "UPDATE user_domain.conversations SET is_archived=$2,updated_at=now() WHERE id=$1 AND is_archived<>$2"
+    ).bind(id).bind(archived).execute(&mut *tx).await?;
+    let changed=result.rows_affected()==1;
+    if changed{
+        let event_id=uuid::Uuid::new_v4().to_string();
+        let event_type=if archived{"user.conversation.archived"}else{"user.conversation.restored"};
+        let payload=serde_json::json!({"conversation_id":id,"is_archived":archived});
+        pg_enqueue_domain_outbox(
+            &mut tx,&event_id,"user","conversation",id,event_type,&payload,&event_id,
+            chrono::Utc::now().timestamp()
+        ).await?;
+    }
+    tx.commit().await?;
+    Ok(changed)
 }
-
 pub async fn pg_create_message(pool: &PgPool, message: &PgMessage) -> Result<(), sqlx::Error> {
     sqlx::query(
         r#"INSERT INTO user_domain.messages
@@ -8359,6 +8362,19 @@ pub async fn pg_save_conversation_with_evidence(
             return Err("EVIDENCE_LINK_CONFLICT: RetrievalRun is missing, mismatched, or already linked to another message".into());
         }
     }
+    let event_id=uuid::Uuid::new_v4().to_string();
+    let payload=serde_json::json!({
+        "conversation_id":conversation.id,
+        "project_id":conversation.project_id,
+        "title":conversation.title,
+        "is_archived":conversation.is_archived,
+        "message_count":messages.len(),
+        "evidence_link_count":evidence_links.len()
+    });
+    pg_enqueue_domain_outbox(
+        &mut tx,&event_id,"user","conversation",&conversation.id,
+        "user.conversation.saved",&payload,&event_id,chrono::Utc::now().timestamp()
+    ).await.map_err(|error|error.to_string())?;
     tx.commit().await.map_err(|error| error.to_string())
 }
 
@@ -8404,38 +8420,44 @@ pub async fn pg_list_archives(
 }
 
 /// Delete a personal conversation only. Project-owned conversations are protected.
-pub async fn pg_delete_personal_conversation(pool: &PgPool, id: &str) -> Result<bool, sqlx::Error> {
-    let result =
-        sqlx::query("DELETE FROM user_domain.conversations WHERE id=$1 AND project_id IS NULL")
-            .bind(id)
-            .execute(pool)
-            .await?;
-    Ok(result.rows_affected() == 1)
+pub async fn pg_delete_personal_conversation(pool:&PgPool,id:&str)->Result<bool,sqlx::Error>{
+    let mut tx=pool.begin().await?;
+    let result=sqlx::query(
+        "DELETE FROM user_domain.conversations WHERE id=$1 AND project_id IS NULL"
+    ).bind(id).execute(&mut *tx).await?;
+    let changed=result.rows_affected()==1;
+    if changed{
+        let event_id=uuid::Uuid::new_v4().to_string();
+        let payload=serde_json::json!({"conversation_id":id,"scope":"personal"});
+        pg_enqueue_domain_outbox(
+            &mut tx,&event_id,"user","conversation",id,
+            "user.conversation.deleted",&payload,&event_id,chrono::Utc::now().timestamp()
+        ).await?;
+    }
+    tx.commit().await?;
+    Ok(changed)
 }
-
-pub async fn pg_restore_conversation(pool: &PgPool, id: &str) -> Result<bool, sqlx::Error> {
-    let result = sqlx::query(
-        "UPDATE user_domain.conversations SET is_archived=FALSE,updated_at=now()
-         WHERE id=$1 AND is_archived=TRUE",
-    )
-    .bind(id)
-    .execute(pool)
-    .await?;
-    Ok(result.rows_affected() == 1)
+pub async fn pg_restore_conversation(pool:&PgPool,id:&str)->Result<bool,sqlx::Error>{
+    pg_set_conversation_archived(pool,id,false).await
 }
-
-/// Cascading foreign keys remove metadata only; external attachment bytes are untouched.
-pub async fn pg_delete_personal_archive(pool: &PgPool, id: &str) -> Result<bool, sqlx::Error> {
-    let result = sqlx::query(
+pub async fn pg_delete_personal_archive(pool:&PgPool,id:&str)->Result<bool,sqlx::Error>{
+    let mut tx=pool.begin().await?;
+    let result=sqlx::query(
         "DELETE FROM user_domain.conversations
-         WHERE id=$1 AND project_id IS NULL AND is_archived=TRUE",
-    )
-    .bind(id)
-    .execute(pool)
-    .await?;
-    Ok(result.rows_affected() == 1)
+         WHERE id=$1 AND project_id IS NULL AND is_archived=TRUE"
+    ).bind(id).execute(&mut *tx).await?;
+    let changed=result.rows_affected()==1;
+    if changed{
+        let event_id=uuid::Uuid::new_v4().to_string();
+        let payload=serde_json::json!({"conversation_id":id,"scope":"personal","archived":true});
+        pg_enqueue_domain_outbox(
+            &mut tx,&event_id,"user","conversation",id,
+            "user.conversation.archive_deleted",&payload,&event_id,chrono::Utc::now().timestamp()
+        ).await?;
+    }
+    tx.commit().await?;
+    Ok(changed)
 }
-
 pub async fn pg_get_message(pool: &PgPool, id: &str) -> Result<Option<PgMessage>, sqlx::Error> {
     use sqlx::Row;
     let row = sqlx::query(
