@@ -4455,6 +4455,77 @@ pub struct PatchBatchCreateCommand {
     pub proposals: Vec<PatchBatchProposalRecord>,
 }
 
+pub async fn create_patch_batch_postgres_in_transaction(
+    connection: &mut sqlx::PgConnection,
+    command: &PatchBatchCreateCommand,
+) -> Result<Value, String> {
+    let inserted = sqlx::query(
+        "INSERT INTO agent.project_patch_batches
+         (id,project_id,task_id,title,status,file_count,total_bytes,agent_action_key,agent_action_hash,impact_analysis_json)
+         VALUES($1,$2,$3,$4,'proposed',$5,$6,$7,$8,$9)
+         ON CONFLICT DO NOTHING"
+    ).bind(&command.batch_id).bind(&command.project_id).bind(&command.task_id)
+     .bind(&command.title).bind(command.file_count as i32).bind(command.total_bytes as i64)
+     .bind(&command.agent_action_key).bind(&command.idempotency_hash)
+     .bind(&command.impact_analysis)
+     .execute(&mut *connection).await
+     .map_err(|error| format!("PostgreSQL Patch Batch insert failed: {error}"))?;
+    if inserted.rows_affected()==0 {
+        if let (Some(key),Some(expected_hash))=(command.agent_action_key.as_deref(),command.idempotency_hash.as_deref()) {
+            let existing_hash: Option<String> = sqlx::query_scalar(
+                "SELECT agent_action_hash FROM agent.project_patch_batches WHERE project_id=$1 AND agent_action_key=$2"
+            ).bind(&command.project_id).bind(key).fetch_optional(&mut *connection).await
+             .map_err(|error| format!("Patch Batch idempotency lookup failed: {error}"))?;
+            if existing_hash.as_deref()==Some(expected_hash) {
+                return Err("PATCH_BATCH_IDEMPOTENCY_REPLAY: matching action already committed".into());
+            }
+        }
+        return Err("PATCH_BATCH_CONFLICT: Patch Batch insert conflicted".into());
+    }
+    let mut previews=Vec::with_capacity(command.proposals.len());
+    for proposal in &command.proposals {
+        sqlx::query(
+            "INSERT INTO agent.project_patch_proposals
+             (id,project_id,path,expected_sha256,proposed_sha256,original_content,proposed_content,unified_diff,status)
+             VALUES($1,$2,$3,$4,$5,$6,$7,$8,'proposed')"
+        ).bind(&proposal.id).bind(&command.project_id).bind(&proposal.path)
+         .bind(&proposal.expected_sha256).bind(&proposal.proposed_sha256)
+         .bind(&proposal.original_content).bind(&proposal.proposed_content).bind(&proposal.unified_diff)
+         .execute(&mut *connection).await
+         .map_err(|error| format!("Patch Batch proposal insert failed: {error}"))?;
+        sqlx::query(
+            "INSERT INTO agent.project_patch_batch_items(batch_id,proposal_id,ordinal) VALUES($1,$2,$3)"
+        ).bind(&command.batch_id).bind(&proposal.id).bind(proposal.ordinal as i32)
+         .execute(&mut *connection).await
+         .map_err(|error| format!("Patch Batch item insert failed: {error}"))?;
+        sqlx::query(
+            "INSERT INTO agent.project_patch_events
+             (id,proposal_id,project_id,event_type,from_status,to_status,actor)
+             VALUES($1,$2,$3,'created',NULL,'proposed','agent')"
+        ).bind(Uuid::new_v4().to_string()).bind(&proposal.id).bind(&command.project_id)
+         .execute(&mut *connection).await
+         .map_err(|error| format!("Patch proposal event insert failed: {error}"))?;
+        previews.push(json!({
+            "patch_id":proposal.id,"path":proposal.path,
+            "expected_sha256":proposal.expected_sha256,
+            "proposed_sha256":proposal.proposed_sha256,
+            "unified_diff":proposal.unified_diff
+        }));
+    }
+    crate::postgres_integrity::append_project_audit(
+        connection,&command.project_id,"patch_batch.proposed",Some(&command.batch_id),"local_user",
+        json!({"title":command.title,"file_count":previews.len(),"total_bytes":command.total_bytes}),
+        chrono::Utc::now().timestamp()
+    ).await.map_err(|error|format!("Patch Batch audit append failed: {error}"))?;
+    Ok(json!({
+        "batch_id":command.batch_id,"project_id":command.project_id,"task_id":command.task_id,
+        "title":command.title,"status":"proposed","file_count":previews.len(),
+        "total_bytes":command.total_bytes,"files":previews,
+        "impact_analysis":command.impact_analysis,"audit_recorded":true,
+        "approval_required":true,"applied":false,"idempotent_replay":false
+    }))
+}
+
 pub async fn create_patch_batch_in_transaction(
     connection: &mut sqlx::SqliteConnection,
     command: &PatchBatchCreateCommand,
