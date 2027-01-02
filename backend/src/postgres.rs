@@ -119,8 +119,8 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    if migration_version < 47 {
-        return Err(format!("PostgreSQL migration version {migration_version} is below required version 47 (PostgreSQL Asset Job read model)").into());
+    if migration_version < 48 {
+        return Err(format!("PostgreSQL migration version {migration_version} is below required version 48 (PostgreSQL Asset Job writes)").into());
     }
     for schema in REQUIRED_SCHEMAS {
         let exists: bool = sqlx::query_scalar(
@@ -155,6 +155,7 @@ async fn verify_postgres_foundation(
         ("agent", "asset_jobs"),
         ("agent", "asset_artifacts"),
         ("agent", "asset_promotions"),
+        ("agent", "asset_conversation_messages"),
         ("agent", "agent_execution_spans"),
         ("agent", "agent_task_dispatches"),
         ("evidence", "query_executions"),

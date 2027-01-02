@@ -1395,12 +1395,12 @@ pub async fn create_job(
             "A title and brief up to 16 KiB are required",
         ));
     }
-    let directory: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM asset_directories WHERE asset_project_id=?")
-            .bind(&id)
-            .fetch_one(&state.agent_db)
-            .await
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let directory:i64=if postgres_asset_enabled() {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
+        sqlx::query_scalar("SELECT COUNT(*) FROM agent.asset_directories WHERE asset_project_id=$1").bind(&id).fetch_one(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    } else {
+        sqlx::query_scalar("SELECT COUNT(*) FROM asset_directories WHERE asset_project_id=?").bind(&id).fetch_one(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    };
     if directory == 0 {
         return Err(err(
             StatusCode::CONFLICT,
@@ -1528,17 +1528,12 @@ pub async fn create_job(
                 "blender_interactive_review requires a valid source_job_id",
             ));
         }
-        let source_exists: Option<i64> = sqlx::query_scalar(
-            "SELECT 1 FROM asset_jobs j
-             INNER JOIN asset_artifacts a ON a.job_id=j.id AND a.asset_project_id=j.asset_project_id
-             WHERE j.id=? AND j.asset_project_id=? AND j.status='succeeded'
-               AND a.filename='asset.blend' LIMIT 1",
-        )
-        .bind(source_job_id)
-        .bind(&id)
-        .fetch_optional(&state.agent_db)
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        let source_exists:Option<i64>=if postgres_asset_enabled() {
+            let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
+            sqlx::query_scalar("SELECT 1 FROM agent.asset_jobs j INNER JOIN agent.asset_artifacts a ON a.job_id=j.id AND a.asset_project_id=j.asset_project_id WHERE j.id=$1 AND j.asset_project_id=$2 AND j.status='succeeded' AND a.filename='asset.blend' LIMIT 1").bind(source_job_id).bind(&id).fetch_optional(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        } else {
+            sqlx::query_scalar("SELECT 1 FROM asset_jobs j INNER JOIN asset_artifacts a ON a.job_id=j.id AND a.asset_project_id=j.asset_project_id WHERE j.id=? AND j.asset_project_id=? AND j.status='succeeded' AND a.filename='asset.blend' LIMIT 1").bind(source_job_id).bind(&id).fetch_optional(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+        };
         if source_exists.is_none() {
             return Err(err(
                 StatusCode::BAD_REQUEST,
@@ -2274,18 +2269,30 @@ pub async fn create_job(
         priority,
         timestamp_unix: timestamp,
     };
-    let task = crate::workspace::workspace_writer_task("asset.job.create");
-    let ticket = state
-        .agent_writer
-        .submit_create_asset_job_task(&task, command)
-        .await
-        .map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
-    let result = ticket
-        .wait()
-        .await
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if postgres_asset_enabled() {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
+        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let project_exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM agent.asset_projects WHERE id=$1").bind(&id).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if project_exists!=1 { return Err(err(StatusCode::NOT_FOUND,"Asset Project not found in PostgreSQL")); }
+        sqlx::query("INSERT INTO agent.asset_jobs(id,asset_project_id,job_type,title,brief,parameters_json,status,priority,created_at_unix,updated_at_unix) VALUES($1,$2,$3,$4,$5,$6::jsonb,'awaiting_approval',$7,$8,$8)")
+            .bind(&command.id).bind(&command.asset_project_id).bind(&command.job_type).bind(&command.title).bind(&command.brief).bind(&command.parameters_json).bind(command.priority).bind(command.timestamp_unix)
+            .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let message_id=Uuid::new_v4().to_string();
+        sqlx::query("INSERT INTO agent.asset_conversation_messages(id,asset_project_id,job_id,role,content,created_at_unix) VALUES($1,$2,$3,'user',$4,$5)")
+            .bind(message_id).bind(&command.asset_project_id).bind(&command.id).bind(&command.brief).bind(command.timestamp_unix)
+            .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let event_id=format!("{}:created",command.id);
+        let payload=json!({"asset_project_id":command.asset_project_id,"job_id":command.id,"job_type":command.job_type,"status":"awaiting_approval","priority":command.priority,"approval_required":true});
+        sqlx::query("INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,created_at,available_at) VALUES($1,'asset_job',$2,'asset.job.created',$3::jsonb,to_timestamp($4),to_timestamp($4)) ON CONFLICT(event_id) DO NOTHING")
+            .bind(event_id).bind(&command.id).bind(payload.to_string()).bind(command.timestamp_unix)
+            .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        return Ok(Json(json!({"id":command.id,"status":"awaiting_approval","job_type":command.job_type,"priority":command.priority})));
+    }
+    let task=crate::workspace::workspace_writer_task("asset.job.create");
+    let ticket=state.agent_writer.submit_create_asset_job_task(&task,command).await.map_err(|e|err(StatusCode::SERVICE_UNAVAILABLE,e))?;
+    let result=ticket.wait().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let response:Value=serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}")).map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(response))
 }
 

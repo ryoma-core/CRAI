@@ -918,3 +918,8 @@ Migration 0046 adds the Asset Directory table and guards. Agent command polling 
 ## PostgreSQL Asset Job read model
 
 Migration 0047 adds PostgreSQL Asset Jobs, Artifact metadata, and Promotions tables with relational constraints, queue indexes, and write-freeze/TRUNCATE guards. The Asset Job list endpoint reads its job page, artifact metadata, and promotion summary from PostgreSQL in PostgreSQL mode. Job creation, approval, dispatch, worker result, and artifact byte publication remain separate migration work and are not implied by this read-path conversion.
+
+
+## PostgreSQL Asset Job creation
+
+Migration 0048 adds the Asset conversation-message table. In PostgreSQL mode, Asset Job creation now validates the PostgreSQL directory and source-artifact prerequisites, then inserts the job, its initial user conversation message, and an `asset.job.created` runtime outbox event in one transaction. The outbox event is the durable cross-domain notification boundary; it does not claim that downstream audit/ledger projections have already consumed it. SQLite writer remains active only in SQLite mode. Approval, priority, cancellation, dispatch, worker result and artifact bytes remain outstanding.
