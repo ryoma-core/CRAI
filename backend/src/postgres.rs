@@ -8016,6 +8016,103 @@ pub async fn pg_update_retrieval_run_metadata(
 }
 
 /// Renew a fenced Studio DAG dispatch lease in PostgreSQL.
+/// Atomically claim a failed Studio dispatch for checkpointed Agent Run recovery.
+pub async fn pg_claim_recovery_agent_dispatch(
+    pool: &PgPool,
+    dispatch_id: &str,
+    project_id: &str,
+    expected_attempt: i64,
+    worker_id: &str,
+    now_unix: i64,
+    lease_seconds: i64,
+) -> Result<Option<(i64,String)>,String> {
+    if dispatch_id.trim().is_empty() || project_id.trim().is_empty()
+        || worker_id.trim().is_empty() || expected_attempt < 1 || lease_seconds <= 0
+    {
+        return Err("Invalid Agent dispatch recovery claim arguments".to_owned());
+    }
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('crai-agent-dag-global-admission',0))")
+        .execute(&mut *tx).await.map_err(|e|format!("DAG recovery admission lock failed: {e}"))?;
+    let active:i64=sqlx::query_scalar(
+        "SELECT COUNT(*) FROM agent.agent_task_dispatches
+         WHERE status IN ('claimed','running') AND lease_expires_at_unix >= $1
+           AND lease_expires_at_unix < 9223372036854775807"
+    ).bind(now_unix).fetch_one(&mut *tx).await.map_err(|e|e.to_string())?;
+    if active >= 1 {
+        tx.commit().await.map_err(|e|e.to_string())?;
+        return Ok(None);
+    }
+    let owner=format!("{worker_id}:{}",uuid::Uuid::new_v4());
+    let row=sqlx::query(
+        "UPDATE agent.agent_task_dispatches AS dispatch
+         SET status='claimed',attempt=attempt+1,lease_epoch=lease_epoch+1,
+             lease_owner=$1,lease_expires_at_unix=$2,updated_at_unix=$3
+         WHERE id=$4 AND project_id=$5 AND status='failed'
+           AND agent_run_id IS NOT NULL AND attempt=$6 AND attempt<7
+           AND retry_after_unix <= $3
+           AND EXISTS (
+             SELECT 1 FROM agent.project_dag_schedulers scheduler
+             WHERE scheduler.project_id=dispatch.project_id AND scheduler.enabled=TRUE
+           )
+         RETURNING lease_epoch,agent_run_id",
+    ).bind(&owner).bind(now_unix.saturating_add(lease_seconds)).bind(now_unix)
+     .bind(dispatch_id).bind(project_id).bind(expected_attempt)
+     .fetch_optional(&mut *tx).await.map_err(|e|format!("DAG recovery dispatch claim failed: {e}"))?;
+    let result=if let Some(row)=row {
+        use sqlx::Row;
+        Some((row.try_get("lease_epoch").map_err(|e|e.to_string())?,
+              row.try_get("agent_run_id").map_err(|e|e.to_string())?))
+    } else { None };
+    tx.commit().await.map_err(|e|e.to_string())?;
+    Ok(result.map(|(epoch,run_id)|(epoch,run_id)))
+}
+
+/// Fenced terminal failure for a Studio DAG recovery attempt.
+pub async fn pg_fail_recovery_agent_dispatch(
+    pool: &PgPool,
+    dispatch_id: &str,
+    project_id: &str,
+    lease_owner: &str,
+    lease_epoch: i64,
+    now_unix: i64,
+    error_message: &str,
+) -> Result<bool,String> {
+    let mut tx=pool.begin().await.map_err(|e|e.to_string())?;
+    let updated=sqlx::query(
+        "UPDATE agent.agent_task_dispatches
+         SET status='failed',lease_expires_at_unix=$1,updated_at_unix=$1,
+             retry_after_unix=$1 + LEAST(900,30 * (1::bigint << LEAST(GREATEST(attempt-1,0),5)))
+         WHERE id=$2 AND project_id=$3 AND lease_owner=$4 AND lease_epoch=$5
+           AND status='claimed' AND lease_expires_at_unix >= $1",
+    ).bind(now_unix).bind(dispatch_id).bind(project_id).bind(lease_owner).bind(lease_epoch)
+     .execute(&mut *tx).await.map_err(|e|format!("DAG recovery dispatch failure update failed: {e}"))?;
+    if updated.rows_affected()!=1 {
+        tx.commit().await.map_err(|e|e.to_string())?;
+        return Ok(false);
+    }
+    let task_id:Option<String>=sqlx::query_scalar(
+        "SELECT task_id FROM agent.agent_task_dispatches WHERE id=$1 AND project_id=$2"
+    ).bind(dispatch_id).bind(project_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+    if let Some(task_id)=task_id {
+        sqlx::query(
+            "UPDATE agent.project_tasks SET status='failed',updated_at=now()
+             WHERE id=$1 AND project_id=$2 AND status='in_progress'"
+        ).bind(task_id).bind(project_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    }
+    let event_id=uuid::Uuid::new_v4().to_string();
+    let payload=serde_json::json!({
+        "dispatch_id":dispatch_id,"lease_epoch":lease_epoch,"error":error_message
+    });
+    pg_enqueue_domain_outbox(
+        &mut tx,&event_id,"agent","agent_task_dispatch",dispatch_id,
+        "agent_task.recovery_failed",&payload,
+        &format!("agent_task.recovery_failed:{dispatch_id}:{lease_epoch}"),lease_epoch
+    ).await.map_err(|e|format!("DAG recovery failure Outbox insert failed: {e}"))?;
+    tx.commit().await.map_err(|e|e.to_string())?;
+    Ok(true)
+}
+
 pub async fn pg_renew_agent_task_dispatch_lease(
     pool: &PgPool,
     dispatch_id: &str,
