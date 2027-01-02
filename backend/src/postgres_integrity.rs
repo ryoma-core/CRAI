@@ -69,7 +69,7 @@ pub async fn append_cross_system_event(
         return Err("Invalid correlation_id".into());
     }
     let actor = request.actor.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
-        .unwrap_or_else(|| format!("internal:{source}"));
+        .unwrap_or_else(|| format!("external:{source}"));
     if actor.len() > 128 || actor.chars().any(char::is_control) {
         return Err("Invalid event actor".into());
     }
