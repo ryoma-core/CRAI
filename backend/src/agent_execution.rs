@@ -7621,6 +7621,7 @@ async fn run_tool_followup_inner(
     let experience_future = build_project_experience_context(
         state.agent_writer.clone(),
         state.agent_db.clone(),
+        state.postgres.as_ref(),
         project_id.to_owned(),
         experience_query,
         state.embedding_provider.clone(),
@@ -9324,6 +9325,7 @@ async fn enrich_experience_groups_with_embeddings(
 pub async fn build_project_experience_context(
     writer: crate::sqlite_writer::SqliteWriteQueue,
     pool: sqlx::SqlitePool,
+    postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
     question: String,
     embedding_provider: Option<Arc<dyn EmbeddingProvider>>,
@@ -9334,12 +9336,15 @@ pub async fn build_project_experience_context(
         return String::new();
     }
     let consolidation_future =
-        refresh_project_experience_consolidation_queued(&writer, pool.clone(), state.postgres.as_ref(), project_id.clone());
+        refresh_project_experience_consolidation_queued(&writer, pool.clone(), postgres, project_id.clone());
     assert_send_future(&consolidation_future);
     let mut groups = match consolidation_future.await {
         Ok(groups) => groups,
         Err(error) => {
             eprintln!("Project Experience Memory consolidation refresh failed: {error}");
+            if std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")) {
+                return String::new();
+            }
             let Ok(rows) = sqlx::query(
                 "SELECT action_type,outcome,summary,confidence,created_at_unix
                  FROM agent_experiences
