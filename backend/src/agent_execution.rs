@@ -9543,6 +9543,7 @@ async fn persist_round_plan_queued(
 
 async fn append_round_two_actions_queued(
     writer: &crate::sqlite_writer::SqliteWriteQueue,
+    postgres: Option<&crate::postgres::PostgresPools>,
     project_id: String,
     run_id: String,
     new_actions: Vec<AgentAction>,
@@ -9550,6 +9551,15 @@ async fn append_round_two_actions_queued(
     tool_feedback: String,
     request_payload: Value,
 ) -> Result<(Vec<AgentAction>, Vec<AgentAction>), String> {
+    let postgres_agent_writes=std::env::var("CRAI_POSTGRES_AGENT_WRITES")
+        .is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if postgres_agent_writes {
+        let pool=&postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for repair-round persistence".to_owned())?.agent;
+        let new_json=serde_json::to_value(&new_actions).map_err(|e|e.to_string())?;
+        let all_json=serde_json::to_value(&all_actions).map_err(|e|e.to_string())?;
+        let (round,all)=crate::postgres::pg_append_agent_round_two_actions(pool,&project_id,&run_id,&new_json,&all_json,&tool_feedback,&request_payload,now_unix()).await?;
+        return Ok((serde_json::from_value(round).map_err(|e|e.to_string())?,serde_json::from_value(all).map_err(|e|e.to_string())?));
+    }
     let command = AppendAgentRoundTwoActionsCommand {
         project_id,
         run_id,
@@ -9920,6 +9930,7 @@ async fn run_additional_action_cycles(
         }
         let (combined_round, combined_all) = append_round_two_actions_queued(
             &state.agent_writer,
+            state.postgres.as_ref(),
             project_id.to_owned(),
             run_id.to_owned(),
             next_actions.clone(),
@@ -15790,6 +15801,7 @@ pub(crate) async fn resume_run_impl(
                             if round2.is_some() {
                                 match append_round_two_actions_queued(
                                     &state.agent_writer,
+                                    state.postgres.as_ref(),
                                     project_id.clone(),
                                     run_id.clone(),
                                     next_actions.clone(),
