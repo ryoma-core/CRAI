@@ -272,3 +272,12 @@ The following production call paths were moved away from SQLite routing:
 - `backend/src/runtime_manager.rs` retains SQLite admission adapters for tests. Production now uses the required-PostgreSQL constructor, but SQLite adapter code is still compiled.
 - User/Evidence message and execution paths, Outbox consumer crash/replay semantics, Knowledge generation publication/recovery, and Asset cross-domain promotion still require end-to-end acceptance.
 - SQLite database files were not deleted. No local PostgreSQL migrations, data imports, parity jobs, build, tests, or CI were run in this implementation pass.
+
+## 2027-01-02 follow-up: Knowledge evaluation and artifact lifecycle
+
+- Knowledge acquisition evaluation dataset create/list/run and artifact evaluation history now use PostgreSQL-only repositories; the SQLite fallback branches were removed from these handlers.
+- Evaluation dataset creation and evaluation-result persistence enqueue Knowledge Outbox events in the same PostgreSQL transaction as their domain rows.
+- Extracted Knowledge artifact persistence now adds a stable knowledge.artifact.committed Outbox event in the same transaction as artifact, lexical terms, and extracted claims.
+- Source-version extraction now reads only PostgreSQL source-version metadata, validates the archived source bytes against the stored SHA-256 before extraction, and commits the extracted artifact plus lexical index through the PostgreSQL repository.
+- Knowledge structuring now reads the extracted artifact from PostgreSQL and persists structured artifact, lexical terms, and unverified claims through the PostgreSQL artifact commit path. Its former SQLite write/read fallback was removed.
+- These are source-level changes only. They have not been compiled or exercised against a live PostgreSQL instance; migration application, Outbox consumer delivery/replay, and CI remain unverified.
