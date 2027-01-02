@@ -3801,52 +3801,6 @@ pub async fn pg_create_agent_run_with_dispatch(
         return Err("CONFLICT: Agent dispatch lease expired, reassigned, or does not match the run".into());
     }
 
-    if let Some((dispatch_id, lease_owner, lease_epoch)) = dispatch_lease {
-        let dispatch_status=match final_status {
-            "awaiting_approval"=>"running",
-            "completed"|"awaiting_user_verification"=>"completed",
-            "failed"=>"failed",
-            _=>"running",
-        };
-        let changed=sqlx::query(
-            "UPDATE agent.agent_task_dispatches SET status=$4,
-             lease_expires_at_unix=CASE WHEN $4='running' THEN 9223372036854775807 ELSE lease_expires_at_unix END,
-             updated_at_unix=$5 WHERE id=$1 AND project_id=$2 AND agent_run_id=$3
-             AND status='running' AND lease_owner=$6 AND lease_epoch=$7"
-        ).bind(dispatch_id).bind(project_id).bind(run_id).bind(dispatch_status)
-         .bind(finished_at_unix).bind(lease_owner).bind(*lease_epoch)
-         .execute(&mut *tx).await.map_err(|e|e.to_string())?;
-        if changed.rows_affected()!=1 { return Err("Task dispatch fencing token changed during finalization".into()); }
-        let task_status=match final_status {
-            "failed"=>Some("failed"),
-            "awaiting_user_verification"=>Some("implemented"),
-            _=>None,
-        };
-        if let Some(task_status)=task_status {
-            sqlx::query(
-                "UPDATE agent.project_tasks SET status=$3,updated_at=to_timestamp($4)
-                 WHERE id=(SELECT task_id FROM agent.agent_task_dispatches WHERE id=$1 AND project_id=$2)
-                   AND project_id=$2 AND status='in_progress'"
-            ).bind(dispatch_id).bind(project_id).bind(task_status).bind(finished_at_unix)
-             .execute(&mut *tx).await.map_err(|e|e.to_string())?;
-        }
-        let span_status=if cancelled {"cancelled"} else if final_status=="failed" {"failed"} else {"completed"};
-        sqlx::query(
-            "UPDATE agent.agent_execution_spans
-             SET status=$4,ended_at_unix_ms=$5,
-                 duration_ms=GREATEST(0,$5-started_at_unix_ms),
-                 failure_stage=CASE WHEN $4 IN ('failed','cancelled','interrupted') THEN 'agent_run_finalization' ELSE failure_stage END
-             WHERE project_id=$1 AND agent_run_id=$2 AND dispatch_id=$3 AND status='running'"
-        ).bind(project_id).bind(run_id).bind(dispatch_id).bind(span_status)
-         .bind(finished_at_unix.saturating_mul(1_000))
-         .execute(&mut *tx).await.map_err(|e|e.to_string())?;
-    }
-    sqlx::query(
-        "UPDATE agent.agent_run_execution_state SET current_stage=$3,stage_budget_seconds=0,
-         stage_started_at_unix=$4,deadline_at_unix=$4,updated_at_unix=$4,revision=revision+1
-         WHERE run_id=$1 AND project_id=$2"
-    ).bind(run_id).bind(project_id).bind(if cancelled {"cancelled"} else {final_status})
-     .bind(finished_at_unix).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     let event_id = uuid::Uuid::new_v4().to_string();
     let payload = serde_json::json!({
         "run_id": run.id,
@@ -4592,6 +4546,29 @@ pub async fn pg_finalize_agent_run(
          .bind(finished_at_unix).bind(lease_owner).bind(*lease_epoch)
          .execute(&mut *tx).await.map_err(|e|e.to_string())?;
         if changed.rows_affected()!=1 { return Err("Task dispatch fencing token changed during finalization".into()); }
+        let task_status=match final_status {
+            "failed"=>Some("failed"),
+            "awaiting_user_verification"=>Some("implemented"),
+            _=>None,
+        };
+        if let Some(task_status)=task_status {
+            sqlx::query(
+                "UPDATE agent.project_tasks SET status=$3,updated_at=to_timestamp($4)
+                 WHERE id=(SELECT task_id FROM agent.agent_task_dispatches WHERE id=$1 AND project_id=$2)
+                   AND project_id=$2 AND status='in_progress'"
+            ).bind(dispatch_id).bind(project_id).bind(task_status).bind(finished_at_unix)
+             .execute(&mut *tx).await.map_err(|e|e.to_string())?;
+        }
+        let span_status=if cancelled {"cancelled"} else if final_status=="failed" {"failed"} else {"completed"};
+        sqlx::query(
+            "UPDATE agent.agent_execution_spans
+             SET status=$4,ended_at_unix_ms=$5,
+                 duration_ms=GREATEST(0,$5-started_at_unix_ms),
+                 failure_stage=CASE WHEN $4 IN ('failed','cancelled','interrupted') THEN 'agent_run_finalization' ELSE failure_stage END
+             WHERE project_id=$1 AND agent_run_id=$2 AND dispatch_id=$3 AND status='running'"
+        ).bind(project_id).bind(run_id).bind(dispatch_id).bind(span_status)
+         .bind(finished_at_unix.saturating_mul(1_000))
+         .execute(&mut *tx).await.map_err(|e|e.to_string())?;
     }
     sqlx::query(
         "UPDATE agent.agent_run_execution_state SET current_stage=$3,stage_budget_seconds=0,
