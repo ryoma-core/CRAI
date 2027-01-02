@@ -6520,7 +6520,8 @@ async fn runtime_probe_candidates_postgres(
     }
     let all_open = !candidates.is_empty()
         && candidates.iter().all(|candidate| {
-            health.get(candidate)
+            health
+                .get(candidate)
                 .and_then(|state| state.open_until)
                 .is_some_and(|until| until > now)
         });
@@ -6533,7 +6534,9 @@ async fn runtime_probe_candidates_postgres(
             &candidate,
             now_unix,
             now_unix.saturating_add(10),
-        ).await? {
+        )
+        .await?
+        {
             return Ok(vec![candidate]);
         }
     }
@@ -6553,7 +6556,8 @@ async fn record_runtime_probe_health_postgres(
         runtime_url,
         succeeded,
         unix_now_seconds(),
-    ).await
+    )
+    .await
 }
 
 async fn runtime_probe_candidates_queued(
@@ -6629,7 +6633,14 @@ impl AgentRuntimePoolPermit {
         local_permit: tokio::sync::OwnedSemaphorePermit,
         renewal_interval: Duration,
     ) -> Self {
-        Self::new_with_optional_writer(Some(pool), None, None, lease_id, local_permit, renewal_interval)
+        Self::new_with_optional_writer(
+            Some(pool),
+            None,
+            None,
+            lease_id,
+            local_permit,
+            renewal_interval,
+        )
     }
 
     #[cfg(test)]
@@ -7247,7 +7258,7 @@ async fn run_tool_followup_inner(
     // The action cursor is a stable invocation key for this bounded run. Persist
     // dispatch before network I/O so a restart can identify in-flight role work.
     persist_agent_role_state_fenced_queued(
-            state.postgres.as_ref(),
+        state.postgres.as_ref(),
         FencedAgentRoleStateRequest {
             project_id: project_id.to_owned(),
             run_id: run_id.to_owned(),
@@ -7690,7 +7701,7 @@ async fn run_tool_followup_inner(
     runtime_identity["model_sha256"] = model_fingerprint.map(Value::String).unwrap_or(Value::Null);
     budget["runtime_identity"] = runtime_identity.clone();
     persist_agent_role_state_fenced_queued(
-            state.postgres.as_ref(),
+        state.postgres.as_ref(),
         FencedAgentRoleStateRequest {
             project_id: project_id.to_owned(),
             run_id: run_id.to_owned(),
@@ -7799,12 +7810,10 @@ async fn run_tool_followup_inner(
         .and_then(|value| value.parse::<u64>().ok())
         .filter(|value| (30..=240).contains(value))
         .unwrap_or(180);
-    let remaining_before_dispatch = execution_stage_budget_remaining(
-        project_id.to_owned(),
-        run_id.to_owned(),
-    )
-    .await?
-    .ok_or_else(|| "Agent Run execution state is missing".to_string())?;
+    let remaining_before_dispatch =
+        execution_stage_budget_remaining(project_id.to_owned(), run_id.to_owned())
+            .await?
+            .ok_or_else(|| "Agent Run execution state is missing".to_string())?;
     let timeout_seconds =
         bounded_followup_timeout(configured_timeout_seconds, remaining_before_dispatch)?;
     let runtime_request_started = std::time::Instant::now();
@@ -8034,7 +8043,7 @@ async fn run_tool_followup_inner(
         _ => Value::Null,
     };
     persist_agent_role_state_fenced_queued(
-            state.postgres.as_ref(),
+        state.postgres.as_ref(),
         FencedAgentRoleStateRequest {
             project_id: project_id.to_owned(),
             run_id: run_id.to_owned(),
@@ -12726,7 +12735,7 @@ pub async fn process_chat_response(
             json!(requested_matches != Some(false) && !actual_model.trim().is_empty());
     }
     persist_agent_role_state_queued(
-                    state.postgres.as_ref(),
+        state.postgres.as_ref(),
         PersistAgentRoleStateCommand {
             project_id: project_id.clone(),
             run_id: run_id.clone(),
