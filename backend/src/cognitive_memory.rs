@@ -1465,49 +1465,17 @@ pub async fn list_experiences(
             .into_iter().map(|r|(r.get("id"),r.get("category"),r.get("situation"),r.get("decision"),r.get("rationale"),r.get("outcome"),r.get("tags_json"),r.get("confidence"),r.get("created_at"),r.get("source_run_id"),r.get("verification_run_id"),r.get("artifact_path"),r.get("artifact_sha256"),r.get("verifier_identity"),r.get("verified_at_unix"),r.get("verification_status"),r.get("age_days"))).collect()
     };
     let mut ranked = Vec::<(f64, String, Value)>::new();
-    for row in rows {
-        let id: String = row.get("id");
-        let category: String = row.get("category");
-        let situation: String = row.get("situation");
-        let decision: String = row.get("decision");
-        let rationale: String = row.get("rationale");
-        let outcome: String = row.get("outcome");
-        let tags: String = row.get("tags_json");
-        let confidence: f64 = normalize_memory_confidence(row.get("confidence"));
-        let age_days: f64 = row.try_get("age_days").unwrap_or(3650.0);
-        let outcome_class = experience_outcome_class_with_provenance(ExperienceOutcomeProvenance {
-            outcome: &outcome,
-            source_run_id: row
-                .try_get::<Option<String>, _>("source_run_id")
-                .ok()
-                .flatten()
-                .as_deref(),
-            verification_run_id: row
-                .try_get::<Option<String>, _>("verification_run_id")
-                .ok()
-                .flatten()
-                .as_deref(),
-            artifact_path: row
-                .try_get::<Option<String>, _>("artifact_path")
-                .ok()
-                .flatten()
-                .as_deref(),
-            artifact_sha256: row
-                .try_get::<String, _>("artifact_sha256")
-                .unwrap_or_default()
-                .as_str(),
-            verifier_identity: row
-                .try_get::<String, _>("verifier_identity")
-                .unwrap_or_default()
-                .as_str(),
-            verified_at_unix: row
-                .try_get::<Option<i64>, _>("verified_at_unix")
-                .ok()
-                .flatten(),
-            verification_status: row
-                .try_get::<String, _>("verification_status")
-                .unwrap_or_else(|_| "unverified".into())
-                .as_str(),
+    for (id,category,situation,decision,rationale,outcome,tags,raw_confidence,created_at,source_run_id,verification_run_id,artifact_path,artifact_sha256,verifier_identity,verified_at_unix,verification_status,age_days) in rows {
+        let confidence=normalize_memory_confidence(raw_confidence);
+        let outcome_class=experience_outcome_class_with_provenance(ExperienceOutcomeProvenance {
+            outcome:&outcome,
+            source_run_id:source_run_id.as_deref(),
+            verification_run_id:verification_run_id.as_deref(),
+            artifact_path:artifact_path.as_deref(),
+            artifact_sha256:&artifact_sha256,
+            verifier_identity:&verifier_identity,
+            verified_at_unix,
+            verification_status:&verification_status,
         });
         let base_score = if terms.is_empty() {
             0.0
