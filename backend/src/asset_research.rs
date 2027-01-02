@@ -589,7 +589,7 @@ pub async fn resolve_claim(
         tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         return Ok(Json(json!({"claim_id":claim_id,"validation_status":disposition,"evidence_sha256":evidence_sha256,"review_id":review_id,"storage":"postgresql","note":"A human disposition is recorded with rationale. It does not modify the immutable source evidence."})));
     }
-
+}
 
 pub async fn retry_job(
     State(state): State<Arc<AppState>>,
@@ -631,7 +631,7 @@ pub async fn retry_job(
         }});
         return Ok(Json(json!({"id":id,"parent_job_id":research_job_id,"status":"queued","storage":"postgresql"})));
     }
-
+}
 
 pub async fn cancel_job(
     State(state): State<Arc<AppState>>,
@@ -664,7 +664,7 @@ pub async fn cancel_job(
         tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         return Ok(Json(json!({"id":research_job_id,"status":status,"storage":"postgresql"})));
     }
-
+}
 
 pub async fn update_brief(
     State(state): State<Arc<AppState>>,
@@ -700,7 +700,7 @@ pub async fn update_brief(
         tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         return Ok(Json(json!({"status":"draft_updated","updated_at_unix":timestamp,"storage":"postgresql"})));
     }
-
+}
 
 pub async fn approve_brief(
     State(state): State<Arc<AppState>>,
@@ -726,7 +726,7 @@ pub async fn approve_brief(
         tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
         return Ok(Json(json!({"status":"approved","approved_at_unix":timestamp,"storage":"postgresql"})));
     }
-
+}
 
 pub async fn production_handoff(
     State(state): State<Arc<AppState>>,
