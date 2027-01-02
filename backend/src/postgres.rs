@@ -3520,6 +3520,36 @@ pub async fn pg_configure_reviewed_domain_cutover_requirements(
     if minimum_rollback_seconds < 3600 || minimum_rollback_seconds > 2_592_000 {
         return Err("Reviewed cutover requirements need a rollback window between 1 hour and 30 days".into());
     }
+    let blocked = sqlx::query(
+        "SELECT review.source_database,review.table_name,review.import_mode,
+                run.status,catalog.schema_fingerprint
+         FROM runtime.sqlite_table_contract_reviews review
+         JOIN runtime.sqlite_source_catalog catalog
+           ON catalog.source_database=review.source_database
+          AND catalog.table_name=review.table_name
+         LEFT JOIN runtime.migration_table_runs run
+           ON run.source_database=review.source_database
+          AND run.source_table=review.table_name
+          AND run.source_fingerprint=catalog.schema_fingerprint
+         WHERE review.ownership_status='reviewed'
+           AND review.import_mode IN ('copy','rebuild')
+           AND (run.migration_key IS NULL OR run.status<>'completed')
+         ORDER BY review.source_database,review.table_name
+         LIMIT 100"
+    ).fetch_all(pool).await.map_err(|e|e.to_string())?;
+    if !blocked.is_empty() {
+        use sqlx::Row;
+        let items: Vec<serde_json::Value> = blocked.into_iter().map(|row| {
+            serde_json::json!({
+                "source_database":row.try_get::<String,_>("source_database").unwrap_or_default(),
+                "source_table":row.try_get::<String,_>("table_name").unwrap_or_default(),
+                "import_mode":row.try_get::<String,_>("import_mode").unwrap_or_default(),
+                "status":row.try_get::<Option<String>,_>("status").unwrap_or(None),
+                "source_fingerprint":row.try_get::<String,_>("schema_fingerprint").unwrap_or_default()
+            })
+        }).collect();
+        return Err(format!("REVIEWED_CUTOVER_MAPPINGS_INCOMPLETE: {}", serde_json::Value::Array(items)));
+    }
     let rows = sqlx::query(
         "SELECT r.source_database,r.source_table,r.target_schema,r.target_table,r.status,
                 r.source_fingerprint
@@ -3579,6 +3609,12 @@ pub async fn pg_configure_reviewed_domain_cutover_requirements(
     for (domain, tables) in grouped {
         if tables.is_empty() || tables.len() > 512 {
             return Err(format!("REVIEWED_CUTOVER_TABLE_COUNT_INVALID: {domain}"));
+        }
+        let protected: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM runtime.domain_migration_state WHERE domain=$1 AND status IN ('frozen','cutover'))"
+        ).bind(&domain).fetch_one(pool).await.map_err(|e|e.to_string())?;
+        if protected {
+            return Err(format!("CUTOVER_REQUIREMENTS_IMMUTABLE_AFTER_FREEZE: {domain}"));
         }
         let required: Vec<String> = tables.into_iter().collect();
         pg_set_domain_cutover_requirements(pool, &domain, &required, minimum_rollback_seconds).await?;
