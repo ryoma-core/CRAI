@@ -177,3 +177,8 @@ Remove-Item Env:CRAI_POSTGRES_MINIMUM_ROLLBACK_SECONDS
 The configured inventory contains target table names grouped by their approved target schema/domain. A successful configuration only records cutover prerequisites and the minimum rollback window. It does not establish content parity, freeze writes, enable PostgreSQL routing, or approve cutover.
 
 
+### Navigation User/Evidence read routing
+
+Navigation's conversation search now treats PostgreSQL User write routing as authoritative for reads as well: when either `CRAI_POSTGRES_USER_READS=1` or `CRAI_POSTGRES_USER_WRITES=1`, conversation search reads from `user_domain.messages` and `user_domain.conversations` instead of falling back to the SQLite User database. Navigation's QueryExecution scope checks use the PostgreSQL Evidence pool whenever Evidence PostgreSQL routing is enabled. This prevents a split-brain read where writes have moved to PostgreSQL but Navigation still searches stale SQLite rows.
+
+This is a routing correction, not proof that every Navigation source/API has completed migration. Workspace, Agent Run, Knowledge, Asset, and other Navigation source paths still require domain-by-domain verification and parity before SQLite can be retired.
