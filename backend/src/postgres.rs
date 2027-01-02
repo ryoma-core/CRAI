@@ -5622,6 +5622,105 @@ pub async fn import_user_domain_from_sqlite(
         offset += 500;
     }
 
+    // Cold Archive catalog import is part of the User-domain transaction.
+    // Payload files are immutable and remain at their existing archive_root paths.
+    let archive_tables_exist: bool = sqlx::query_scalar(
+        "SELECT COUNT(*)=3 FROM sqlite_master WHERE type='table' \
+         AND name IN ('cold_archives','cold_archive_conversations','cold_archive_terms')",
+    ).fetch_one(&mut *source_tx).await.map_err(|e| e.to_string())?;
+    if archive_tables_exist {
+        let mut archive_offset = 0_i64;
+        loop {
+            let rows = sqlx::query(
+                "SELECT id,format_version,codec,relative_path,archive_sha256,payload_sha256, \
+                 compressed_size_bytes,uncompressed_size_bytes,record_count,status,created_at \
+                 FROM cold_archives ORDER BY id LIMIT 500 OFFSET ?",
+            ).bind(archive_offset).fetch_all(&mut *source_tx).await.map_err(|e| e.to_string())?;
+            if rows.is_empty() { break; }
+            for row in rows {
+                let id: String = row.try_get("id").map_err(|e| e.to_string())?;
+                let format_version: i64 = row.try_get("format_version").map_err(|e| e.to_string())?;
+                let codec: String = row.try_get("codec").map_err(|e| e.to_string())?;
+                let relative_path: String = row.try_get("relative_path").map_err(|e| e.to_string())?;
+                let archive_sha256: String = row.try_get("archive_sha256").map_err(|e| e.to_string())?;
+                let payload_sha256: String = row.try_get("payload_sha256").map_err(|e| e.to_string())?;
+                let compressed_size: i64 = row.try_get("compressed_size_bytes").map_err(|e| e.to_string())?;
+                let uncompressed_size: i64 = row.try_get("uncompressed_size_bytes").map_err(|e| e.to_string())?;
+                let record_count: i64 = row.try_get("record_count").map_err(|e| e.to_string())?;
+                let status: String = row.try_get("status").map_err(|e| e.to_string())?;
+                let created_at: String = row.try_get("created_at").map_err(|e| e.to_string())?;
+                sqlx::query(
+                    "INSERT INTO user_domain.cold_archives \
+                     (id,format_version,codec,relative_path,archive_sha256,payload_sha256,compressed_size_bytes,uncompressed_size_bytes,record_count,status,created_at) \
+                     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::timestamptz) \
+                     ON CONFLICT(id) DO UPDATE SET format_version=EXCLUDED.format_version,codec=EXCLUDED.codec, \
+                     archive_sha256=EXCLUDED.archive_sha256,payload_sha256=EXCLUDED.payload_sha256, \
+                     compressed_size_bytes=EXCLUDED.compressed_size_bytes,uncompressed_size_bytes=EXCLUDED.uncompressed_size_bytes, \
+                     record_count=EXCLUDED.record_count,status=EXCLUDED.status \
+                     WHERE user_domain.cold_archives.relative_path=EXCLUDED.relative_path",
+                ).bind(id).bind(format_version).bind(codec).bind(relative_path).bind(archive_sha256)
+                 .bind(payload_sha256).bind(compressed_size).bind(uncompressed_size).bind(record_count)
+                 .bind(status).bind(created_at).execute(&mut *tx).await.map_err(|e| e.to_string())?;
+            }
+            archive_offset += 500;
+        }
+
+        let mut archive_offset = 0_i64;
+        loop {
+            let rows = sqlx::query(
+                "SELECT archive_id,conversation_id,title,created_at,updated_at,message_count,restored_at,is_archived \
+                 FROM cold_archive_conversations ORDER BY archive_id,conversation_id LIMIT 500 OFFSET ?",
+            ).bind(archive_offset).fetch_all(&mut *source_tx).await.map_err(|e| e.to_string())?;
+            if rows.is_empty() { break; }
+            for row in rows {
+                let archive_id: String = row.try_get("archive_id").map_err(|e| e.to_string())?;
+                let conversation_id: String = row.try_get("conversation_id").map_err(|e| e.to_string())?;
+                let title: String = row.try_get("title").map_err(|e| e.to_string())?;
+                let created_at: String = row.try_get("created_at").map_err(|e| e.to_string())?;
+                let updated_at: String = row.try_get("updated_at").map_err(|e| e.to_string())?;
+                let message_count: i64 = row.try_get("message_count").map_err(|e| e.to_string())?;
+                let restored_at: Option<String> = row.try_get("restored_at").map_err(|e| e.to_string())?;
+                let is_archived: i64 = row.try_get("is_archived").map_err(|e| e.to_string())?;
+                let result = sqlx::query(
+                    "INSERT INTO user_domain.cold_archive_conversations \
+                     (archive_id,conversation_id,title,created_at,updated_at,message_count,restored_at,is_archived) \
+                     VALUES($1,$2,$3,$4,$5,$6,$7::timestamptz,$8) \
+                     ON CONFLICT(archive_id,conversation_id) DO UPDATE SET title=EXCLUDED.title, \
+                     updated_at=EXCLUDED.updated_at,message_count=EXCLUDED.message_count, \
+                     restored_at=EXCLUDED.restored_at,is_archived=EXCLUDED.is_archived \
+                     WHERE user_domain.cold_archive_conversations.conversation_id=EXCLUDED.conversation_id",
+                ).bind(archive_id).bind(conversation_id).bind(title).bind(created_at).bind(updated_at)
+                 .bind(message_count).bind(restored_at).bind(is_archived != 0)
+                 .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+                if result.rows_affected() == 0 {
+                    return Err("USER_IMPORT_COLD_ARCHIVE_CONVERSATION_CONFLICT".into());
+                }
+            }
+            archive_offset += 500;
+        }
+
+        let mut archive_offset = 0_i64;
+        loop {
+            let rows = sqlx::query(
+                "SELECT archive_id,conversation_id,message_id,term \
+                 FROM cold_archive_terms ORDER BY archive_id,message_id,term LIMIT 500 OFFSET ?",
+            ).bind(archive_offset).fetch_all(&mut *source_tx).await.map_err(|e| e.to_string())?;
+            if rows.is_empty() { break; }
+            for row in rows {
+                let archive_id: String = row.try_get("archive_id").map_err(|e| e.to_string())?;
+                let conversation_id: String = row.try_get("conversation_id").map_err(|e| e.to_string())?;
+                let message_id: String = row.try_get("message_id").map_err(|e| e.to_string())?;
+                let term: String = row.try_get("term").map_err(|e| e.to_string())?;
+                sqlx::query(
+                    "INSERT INTO user_domain.cold_archive_terms(archive_id,conversation_id,message_id,term) \
+                     VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+                ).bind(archive_id).bind(conversation_id).bind(message_id).bind(term)
+                 .execute(&mut *tx).await.map_err(|e| e.to_string())?;
+            }
+            archive_offset += 500;
+        }
+    }
+
     tx.commit().await.map_err(|error| error.to_string())?;
     source_tx
         .commit()
