@@ -2033,7 +2033,6 @@ async fn claim_ready_tasks_impl(
     payload: Value,
     enforce_user_permission: bool,
 ) -> ApiResult {
-    let agent_db = state.agent_db.clone();
     if enforce_user_permission {
         agent_control::require_permission(&state, &project_id, "workspace.write", "project")
             .await?;
@@ -2049,69 +2048,45 @@ async fn claim_ready_tasks_impl(
         ));
     }
     let requested = requested_raw as usize;
-    let project_name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id=?")
-        .bind(project_id.clone())
-        .fetch_optional(&agent_db)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-        .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
     let worker_id = payload
         .get("worker_id")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|value| !value.is_empty() && value.len() <= 128)
         .unwrap_or("crai-project-engineering")
-        .to_string();
+        .to_owned();
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i64;
-    // Keep the pre-heartbeat claim window short: if the process exits after
-    // committing a claim but before spawning its worker, another scheduler cycle
-    // can recover it without waiting for the former two-hour lease to expire.
     const INITIAL_DISPATCH_LEASE_SECONDS: i64 = 20 * 60;
     let expires = now.saturating_add(INITIAL_DISPATCH_LEASE_SECONDS);
-    let (resource_parallelism, resource_decision) =
-        crate::engineering_intelligence::effective_parallelism(
-            agent_db.clone(),
-            project_id.clone(),
-            requested,
-            now,
-        )
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    // Claim cycles read the current lease set before inserting new dispatches.
-    // Reserve SQLite's writer slot up front so concurrent workers cannot both
-    // build decisions from the same deferred read snapshot and fail on upgrade.
-    let command = DagClaimCommand {
-        project_id: project_id.clone(),
-        project_name: project_name.clone(),
-        worker_id: worker_id.clone(),
+    let agent_pool = state
+        .postgres
+        .as_ref()
+        .map(|pools| &pools.agent)
+        .ok_or_else(|| api_error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Agent pool is unavailable"))?;
+    let project_name: String = sqlx::query_scalar(
+        "SELECT name FROM agent.projects WHERE id=$1",
+    )
+    .bind(&project_id)
+    .fetch_optional(agent_pool)
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
+    .ok_or_else(|| api_error(StatusCode::NOT_FOUND, "Project not found"))?;
+    let resource_parallelism = requested.min(GLOBAL_MAX_PARALLEL_AGENT_TASKS);
+    let claim_result = claim_ready_tasks_postgres(
+        agent_pool,
+        &project_id,
+        &project_name,
+        &worker_id,
         requested,
-        resource_parallelism,
-        resource_decision: resource_decision.to_owned(),
         now,
         expires,
         enforce_user_permission,
-    };
-    let task = dag_writer_task("studio_workflow.claim_ready_tasks", 60_000);
-    let ticket = state
-        .agent_writer
-        .submit_studio_dag_claim_task(&task, command)
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let result = ticket
-        .wait()
-        .await
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let payload = result.returned_text.as_deref().ok_or_else(|| {
-        api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "DAG claim Writer result is missing",
-        )
-    })?;
-    let claim_result = serde_json::from_str::<Value>(payload)
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    )
+    .await
+    .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     if claim_result
         .get("scheduler_enabled")
         .and_then(Value::as_bool)
@@ -2144,21 +2119,6 @@ async fn claim_ready_tasks_impl(
     // own Agent Run, role-state history, action checkpoints and approval gates.
     // The scheduler only starts work after the explicit claim API call.
     let launched_count = claimed.len();
-    if let Err(error) = crate::engineering_intelligence::record_scheduler_observation(
-        &state.agent_writer,
-        project_id.clone(),
-        requested,
-        effective_parallelism,
-        resource_decision.to_owned(),
-        launched_count,
-        now,
-    )
-    .await
-    {
-        eprintln!(
-            "Engineering scheduler telemetry could not be persisted for {project_id}: {error}"
-        );
-    }
     for claim in claimed.iter().cloned() {
         let task_id = claim["task_id"].as_str().unwrap_or_default().to_string();
         let dispatch_id = claim["dispatch_id"]
