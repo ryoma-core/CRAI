@@ -119,7 +119,7 @@ async fn verify_postgres_foundation(
         "knowledge",
         "telemetry",
     ];
-    const REQUIRED_MIGRATION_VERSION: i64 = 72;
+    const REQUIRED_MIGRATION_VERSION: i64 = 73;
     if migration_version < REQUIRED_MIGRATION_VERSION {
         return Err(format!(
             "PostgreSQL migration version {migration_version} is below required version {REQUIRED_MIGRATION_VERSION} (PostgreSQL Cold Archive catalog repository)"
