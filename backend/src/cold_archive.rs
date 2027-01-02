@@ -2049,7 +2049,7 @@ async fn restore_conversation_postgres(
 
     let mut tx = pool.begin().await.map_err(|e| e.to_string())?;
     let catalog = sqlx::query(
-        "SELECT restored_at FROM user_domain.cold_archive_conversations \
+        "SELECT restored_at::text AS restored_at FROM user_domain.cold_archive_conversations \
          WHERE archive_id=$1 AND conversation_id=$2 FOR UPDATE",
     ).bind(&archive_id).bind(&conversation_id).fetch_optional(&mut *tx)
         .await.map_err(|e| e.to_string())?
