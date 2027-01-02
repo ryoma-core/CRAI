@@ -2338,37 +2338,31 @@ pub async fn create_acceptance_link(
             "Compiler and Cargo test mappings must use an exact allowlisted command; integration tests may select one safe Cargo test target",
         ));
     }
-    let exists: i64 =
-        sqlx::query_scalar("SELECT COUNT(*) FROM project_tasks WHERE id=? AND project_id=?")
-            .bind(&task_id)
-            .bind(&project_id)
-            .fetch_one(&state.agent_db)
-            .await
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-    if exists == 0 {
-        return Err(err(StatusCode::NOT_FOUND, "Task not found in project"));
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let id=Uuid::new_v4().to_string();
+    let now=now_unix();
+    if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Acceptance repository is unavailable"))?.agent;
+        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM agent.project_tasks WHERE id=$1 AND project_id=$2")
+            .bind(&task_id).bind(&project_id).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if exists==0{return Err(err(StatusCode::NOT_FOUND,"Task not found in project"));}
+        sqlx::query("INSERT INTO agent.acceptance_test_links(id,project_id,task_id,criterion_id,criterion_text,test_kind,test_ref,status,created_at_unix,updated_at_unix) VALUES($1,$2,$3,$4,$5,$6,$7,'pending',$8,$8)")
+            .bind(&id).bind(&project_id).bind(&task_id).bind(p.criterion_id.trim()).bind(p.criterion_text.trim()).bind(&p.test_kind).bind(p.test_ref.trim()).bind(now)
+            .execute(&mut *tx).await.map_err(|e|err(StatusCode::CONFLICT,e))?;
+        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        return Ok(Json(json!({"id":id,"task_id":task_id,"status":"pending","traceability":"criterion_linked_to_test","storage":"postgresql"})));
     }
-    let id = Uuid::new_v4().to_string();
-    let now = now_unix();
-    if let Err(e) = state.agent_writer.execute(
+    let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM project_tasks WHERE id=? AND project_id=?")
+        .bind(&task_id).bind(&project_id).fetch_one(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if exists==0{return Err(err(StatusCode::NOT_FOUND,"Task not found in project"));}
+    if let Err(e)=state.agent_writer.execute(
         "engineering_intelligence.create_acceptance_test_link",
         vec![crate::sqlite_writer::WriteStatement::new(
             "INSERT INTO acceptance_test_links(id,project_id,task_id,criterion_id,criterion_text,test_kind,test_ref,status,created_at_unix,updated_at_unix) VALUES(?,?,?,?,?,?,?,'pending',?,?)",
-            vec![
-                crate::sqlite_writer::SqliteValue::Text(id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(project_id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(task_id.clone()),
-                crate::sqlite_writer::SqliteValue::Text(p.criterion_id.trim().to_owned()),
-                crate::sqlite_writer::SqliteValue::Text(p.criterion_text.trim().to_owned()),
-                crate::sqlite_writer::SqliteValue::Text(p.test_kind),
-                crate::sqlite_writer::SqliteValue::Text(p.test_ref.trim().to_owned()),
-                crate::sqlite_writer::SqliteValue::Integer(now),
-                crate::sqlite_writer::SqliteValue::Integer(now),
-            ],
-        )],
-    ).await {
-        return Err(err(StatusCode::CONFLICT, e));
-    }
+            vec![crate::sqlite_writer::SqliteValue::Text(id.clone()),crate::sqlite_writer::SqliteValue::Text(project_id.clone()),crate::sqlite_writer::SqliteValue::Text(task_id.clone()),crate::sqlite_writer::SqliteValue::Text(p.criterion_id.trim().to_owned()),crate::sqlite_writer::SqliteValue::Text(p.criterion_text.trim().to_owned()),crate::sqlite_writer::SqliteValue::Text(p.test_kind),crate::sqlite_writer::SqliteValue::Text(p.test_ref.trim().to_owned()),crate::sqlite_writer::SqliteValue::Integer(now),crate::sqlite_writer::SqliteValue::Integer(now)]
+        )]
+    ).await{return Err(err(StatusCode::CONFLICT,e));}
     Ok(Json(
         json!({"id":id,"task_id":task_id,"status":"pending","traceability":"criterion_linked_to_test"}),
     ))
@@ -2378,12 +2372,19 @@ pub async fn list_acceptance_links(
     Path((project_id, task_id)): Path<(String, String)>,
 ) -> ApiResult {
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    let rows=sqlx::query("SELECT id,criterion_id,criterion_text,test_kind,test_ref,status,compiler_check_id,evidence_json,created_at_unix,updated_at_unix FROM acceptance_test_links WHERE project_id=? AND task_id=? ORDER BY created_at_unix,id")
-        .bind(&project_id).bind(&task_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let rows=if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Acceptance repository is unavailable"))?.agent;
+        sqlx::query("SELECT id,criterion_id,criterion_text,test_kind,test_ref,status,compiler_check_id,evidence_json::text AS evidence_json,created_at_unix,updated_at_unix FROM agent.acceptance_test_links WHERE project_id=$1 AND task_id=$2 ORDER BY created_at_unix,id")
+            .bind(&project_id).bind(&task_id).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    }else{
+        sqlx::query("SELECT id,criterion_id,criterion_text,test_kind,test_ref,status,compiler_check_id,evidence_json,created_at_unix,updated_at_unix FROM acceptance_test_links WHERE project_id=? AND task_id=? ORDER BY created_at_unix,id")
+            .bind(&project_id).bind(&task_id).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    };
     let items:Vec<Value>=rows.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"criterion_id":r.get::<String,_>("criterion_id"),
         "criterion_text":r.get::<String,_>("criterion_text"),"test_kind":r.get::<String,_>("test_kind"),"test_ref":r.get::<String,_>("test_ref"),
         "status":r.get::<String,_>("status"),"compiler_check_id":r.get::<Option<String>,_>("compiler_check_id"),
-        "evidence":serde_json::from_str::<Value>(&r.get::<String,_>("evidence_json")).unwrap_or(json!({})),
+        "evidence":if postgres_enabled {r.get::<Value,_>("evidence_json")} else {serde_json::from_str::<Value>(&r.get::<String,_>("evidence_json")).unwrap_or(json!({}))},
         "created_at_unix":r.get::<i64,_>("created_at_unix"),"updated_at_unix":r.get::<i64,_>("updated_at_unix")})).collect();
     Ok(Json(
         json!({"project_id":project_id,"task_id":task_id,"items":items,"total":items.len()}),
