@@ -9355,30 +9355,42 @@ fn spawn_domain_outbox_confirmation_worker(
                     }
                     continue;
                 }
-                let verified = crate::postgres::pg_verify_domain_outbox_event(
+                let verified = match crate::postgres::pg_verify_domain_outbox_event(
                     &pool,
                     event_id,
                     domain,
                     event_type,
                     &payload,
                 )
-                .await;
-                let Ok(true) = verified else {
-                    let reason = match verified {
-                        Ok(false) => "Claimed Outbox payload no longer matches its durable event".to_owned(),
-                        Err(error) => format!("Outbox payload verification failed: {error}"),
-                        Ok(true) => unreachable!(),
-                    };
-                    let _ = crate::postgres::pg_nack_domain_outbox(
-                        &pool,
-                        event_id,
-                        &worker,
-                        generation,
-                        &reason,
-                    )
-                    .await;
-                    continue;
+                .await
+                {
+                    Ok(true) => true,
+                    Ok(false) => {
+                        let _ = crate::postgres::pg_nack_domain_outbox(
+                            &pool,
+                            event_id,
+                            &worker,
+                            generation,
+                            "Claimed Outbox payload no longer matches its durable event",
+                        )
+                        .await;
+                        continue;
+                    }
+                    Err(error) => {
+                        let _ = crate::postgres::pg_nack_domain_outbox(
+                            &pool,
+                            event_id,
+                            &worker,
+                            generation,
+                            &format!("Outbox payload verification failed: {error}"),
+                        )
+                        .await;
+                        continue;
+                    }
                 };
+                if !verified {
+                    continue;
+                }
                 let digest = hex::encode(sha2::Sha256::digest(
                     serde_json::to_vec(&payload).unwrap_or_default(),
                 ));
