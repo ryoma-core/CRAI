@@ -291,9 +291,9 @@ pub async fn pg_enqueue_domain_outbox(
     // These identities match the concrete projection workers in main.rs.
     // The consumer contract is inserted in the caller's aggregate transaction.
     let consumer = match domain {
-        "agent" => Some("crai-elasticsearch-agent-v1"),
+        "agent" => Some("crai-postgres-agent-event-confirm-v1"),
         "knowledge" => Some("crai-postgres-knowledge-confirm-v1"),
-        "asset" => Some("crai-elasticsearch-asset-v1"),
+        "asset" => Some("crai-postgres-asset-event-confirm-v1"),
         _ => None,
     };
     let required_consumer_count = if consumer.is_some() { 1_i32 } else { 0_i32 };
