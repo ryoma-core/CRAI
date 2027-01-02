@@ -5762,7 +5762,7 @@ pub async fn verify_cold_archive_catalog_parity(
              FROM cold_archive_conversations ORDER BY archive_id,conversation_id LIMIT 500 OFFSET ?",
             "SELECT COALESCE(archive_id,'<NULL>'),COALESCE(conversation_id,'<NULL>'),COALESCE(title,'<NULL>'), \
              COALESCE(created_at,'<NULL>'),COALESCE(updated_at,'<NULL>'),COALESCE(message_count::text,'<NULL>'), \
-             COALESCE(EXTRACT(EPOCH FROM restored_at)::BIGINT::text,'<NULL>'),is_archived::text \
+             COALESCE(FLOOR(EXTRACT(EPOCH FROM restored_at))::BIGINT::text,'<NULL>'),is_archived::text \
              FROM user_domain.cold_archive_conversations ORDER BY archive_id,conversation_id LIMIT 500 OFFSET $1",
         ),
         (
@@ -6157,8 +6157,8 @@ async fn verify_user_content_parity(
         let rows = sqlx::query(
             "SELECT id, jsonb_build_object(
                 'project_id', project_id, 'title', title, 'is_archived', is_archived,
-                'created_epoch', EXTRACT(EPOCH FROM created_at)::BIGINT,
-                'updated_epoch', EXTRACT(EPOCH FROM updated_at)::BIGINT
+                'created_epoch', FLOOR(EXTRACT(EPOCH FROM created_at))::BIGINT,
+                'updated_epoch', FLOOR(EXTRACT(EPOCH FROM updated_at))::BIGINT
              ) AS payload FROM user_domain.conversations WHERE id = ANY($1)",
         ).bind(&ids).fetch_all(postgres).await.map_err(|e| format!("conversations target page: {e}"))?;
         let mut target = HashMap::with_capacity(rows.len());
@@ -6202,7 +6202,7 @@ async fn verify_user_content_parity(
             "SELECT id, jsonb_build_object(
                 'conversation_id', conversation_id, 'role', role, 'content', content,
                 'evidence_envelope_json', evidence_envelope_json,
-                'created_epoch', EXTRACT(EPOCH FROM created_at)::BIGINT,
+                'created_epoch', FLOOR(EXTRACT(EPOCH FROM created_at))::BIGINT,
                 'sequence_no', sequence_no
              ) AS payload FROM user_domain.messages WHERE id = ANY($1)",
         ).bind(&ids).fetch_all(postgres).await.map_err(|e| format!("messages target page: {e}"))?;
@@ -6245,7 +6245,7 @@ async fn verify_user_content_parity(
         let rows = sqlx::query(
             "SELECT id, jsonb_build_object(
                 'message_id', message_id, 'filename', filename, 'file_path', file_path,
-                'mime_type', mime_type, 'created_epoch', EXTRACT(EPOCH FROM created_at)::BIGINT
+                'mime_type', mime_type, 'created_epoch', FLOOR(EXTRACT(EPOCH FROM created_at))::BIGINT
              ) AS payload FROM user_domain.attachments WHERE id = ANY($1)",
         ).bind(&ids).fetch_all(postgres).await.map_err(|e| format!("attachments target page: {e}"))?;
         let mut target = HashMap::with_capacity(rows.len());
@@ -6332,17 +6332,17 @@ async fn verify_evidence_parent_content_parity(
                 'status', status,
                 'outcome_json', outcome_json,
                 'message_id', message_id,
-                'created_epoch', EXTRACT(EPOCH FROM created_at)::BIGINT,
-                'completed_epoch', CASE WHEN completed_at IS NULL THEN NULL ELSE EXTRACT(EPOCH FROM completed_at)::BIGINT END,
-                'retrieval_started_epoch', CASE WHEN retrieval_started_at IS NULL THEN NULL ELSE EXTRACT(EPOCH FROM retrieval_started_at)::BIGINT END,
-                'retrieval_completed_epoch', CASE WHEN retrieval_completed_at IS NULL THEN NULL ELSE EXTRACT(EPOCH FROM retrieval_completed_at)::BIGINT END,
-                'generation_started_epoch', CASE WHEN generation_started_at IS NULL THEN NULL ELSE EXTRACT(EPOCH FROM generation_started_at)::BIGINT END,
-                'generation_completed_epoch', CASE WHEN generation_completed_at IS NULL THEN NULL ELSE EXTRACT(EPOCH FROM generation_completed_at)::BIGINT END,
-                'review_completed_epoch', CASE WHEN review_completed_at IS NULL THEN NULL ELSE EXTRACT(EPOCH FROM review_completed_at)::BIGINT END,
+                'created_epoch', FLOOR(EXTRACT(EPOCH FROM created_at))::BIGINT,
+                'completed_epoch', CASE WHEN completed_at IS NULL THEN NULL ELSE FLOOR(EXTRACT(EPOCH FROM completed_at))::BIGINT END,
+                'retrieval_started_epoch', CASE WHEN retrieval_started_at IS NULL THEN NULL ELSE FLOOR(EXTRACT(EPOCH FROM retrieval_started_at))::BIGINT END,
+                'retrieval_completed_epoch', CASE WHEN retrieval_completed_at IS NULL THEN NULL ELSE FLOOR(EXTRACT(EPOCH FROM retrieval_completed_at))::BIGINT END,
+                'generation_started_epoch', CASE WHEN generation_started_at IS NULL THEN NULL ELSE FLOOR(EXTRACT(EPOCH FROM generation_started_at))::BIGINT END,
+                'generation_completed_epoch', CASE WHEN generation_completed_at IS NULL THEN NULL ELSE FLOOR(EXTRACT(EPOCH FROM generation_completed_at))::BIGINT END,
+                'review_completed_epoch', CASE WHEN review_completed_at IS NULL THEN NULL ELSE FLOOR(EXTRACT(EPOCH FROM review_completed_at))::BIGINT END,
                 'backend_instance_id', backend_instance_id,
                 'owner_instance_id', owner_instance_id,
                 'owner_fencing_token', owner_fencing_token,
-                'lease_expires_epoch', CASE WHEN lease_expires_at IS NULL THEN NULL ELSE EXTRACT(EPOCH FROM lease_expires_at)::BIGINT END
+                'lease_expires_epoch', CASE WHEN lease_expires_at IS NULL THEN NULL ELSE FLOOR(EXTRACT(EPOCH FROM lease_expires_at))::BIGINT END
              ) AS payload
              FROM evidence.query_executions WHERE id = ANY($1)",
         ).bind(&ids).fetch_all(postgres).await.map_err(|e| format!("query_executions target page: {e}"))?;
@@ -6403,7 +6403,7 @@ async fn verify_evidence_parent_content_parity(
                 'status', status,
                 'metadata_json', metadata_json,
                 'message_id', message_id,
-                'created_epoch', EXTRACT(EPOCH FROM created_at)::BIGINT
+                'created_epoch', FLOOR(EXTRACT(EPOCH FROM created_at))::BIGINT
              ) AS payload
              FROM evidence.retrieval_runs WHERE id = ANY($1)",
         ).bind(&ids).fetch_all(postgres).await.map_err(|e| format!("retrieval_runs target page: {e}"))?;
@@ -6531,7 +6531,7 @@ async fn verify_evidence_child_content_parity(
             ));
         }
         let target_rows = sqlx::query(
-            "SELECT id,retrieval_run_id,reason,EXTRACT(EPOCH FROM created_at)::BIGINT AS created_epoch
+            "SELECT id,retrieval_run_id,reason,FLOOR(EXTRACT(EPOCH FROM created_at))::BIGINT AS created_epoch
              FROM evidence.retrieval_fallbacks WHERE id = ANY($1)",
         )
         .bind(&ids)
