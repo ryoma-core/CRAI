@@ -3393,306 +3393,122 @@ async fn create_knowledge_research_request(
 }
 
 async fn acquire_knowledge_source(
-    State(state): State<Arc<AppState>>,
-    Json(request): Json<KnowledgeSourceAcquireRequest>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_system_permission(&state, "knowledge.acquire").await?;
-    let postgres_knowledge_writes =
-        postgres_knowledge_writes_enabled();
-    if let Some(candidate_id) = request.candidate_id.as_deref() {
-        let request_id = request.research_request_id.as_deref().ok_or_else(|| (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error":"research_request_id is required when candidate_id is supplied"}))
+    State(state):State<Arc<AppState>>,
+    Json(request):Json<KnowledgeSourceAcquireRequest>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    agent_control::require_system_permission(&state,"knowledge.acquire").await?;
+    let pool=&state.postgres.as_ref().ok_or_else(||(
+        StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))
+    ))?.knowledge;
+
+    if let Some(candidate_id)=request.candidate_id.as_deref(){
+        let request_id=request.research_request_id.as_deref().ok_or_else(||(
+            StatusCode::BAD_REQUEST,Json(json!({"error":"research_request_id is required when candidate_id is supplied"}))
         ))?;
-        let submitted_url = knowledge_acquisition::validate_source_url(&request.url)
-            .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({"error":error}))))?
-            .to_string();
-        let matches: i64 = if postgres_knowledge_writes {
-            let postgres = state.postgres.as_ref().ok_or_else(|| {
-                (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"})),
-                )
-            })?;
-            sqlx::query_scalar("SELECT COUNT(*) FROM knowledge.research_candidates WHERE id=$1 AND research_request_id=$2 AND canonical_url=$3")
-                .bind(candidate_id).bind(request_id).bind(&submitted_url).fetch_one(&postgres.knowledge).await
-                .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"PostgreSQL candidate lookup failed","details":error.to_string()}))))?
-        } else {
-            sqlx::query_scalar("SELECT COUNT(*) FROM knowledge_research_candidates WHERE id=? AND research_request_id=? AND canonical_url=?")
-                .bind(candidate_id).bind(request_id).bind(&submitted_url).fetch_one(&state.agent_db).await
-                .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Search candidate lookup failed","details":error.to_string()}))))?
-        };
-        if matches == 0 {
-            return Err((
-                StatusCode::CONFLICT,
-                Json(
-                    json!({"error":"Candidate, research request, and submitted URL do not match"}),
-                ),
-            ));
+        let submitted_url=knowledge_acquisition::validate_source_url(&request.url)
+            .map_err(|error|(StatusCode::BAD_REQUEST,Json(json!({"error":error}))))?.to_string();
+        let matches:i64=sqlx::query_scalar(
+            "SELECT COUNT(*) FROM knowledge.research_candidates
+             WHERE id=$1 AND research_request_id=$2 AND canonical_url=$3"
+        ).bind(candidate_id).bind(request_id).bind(&submitted_url).fetch_one(pool).await
+          .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"PostgreSQL candidate lookup failed","details":error.to_string()}))))?;
+        if matches!=1{
+            return Err((StatusCode::CONFLICT,Json(json!({"error":"Candidate, research request, and submitted URL do not match"}))));
         }
     }
-    if let Some(request_id) = request.research_request_id.as_deref() {
-        let exists: i64 = if postgres_knowledge_writes {
-            let postgres = state.postgres.as_ref().ok_or_else(|| {
-                (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"})),
-                )
-            })?;
-            sqlx::query_scalar("SELECT COUNT(*) FROM knowledge.research_requests WHERE id=$1")
-                .bind(request_id).fetch_one(&postgres.knowledge).await
-                .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"PostgreSQL research request lookup failed","details":error.to_string()}))))?
-        } else {
-            sqlx::query_scalar("SELECT COUNT(*) FROM knowledge_research_requests WHERE id=?")
-                .bind(request_id).fetch_one(&state.agent_db).await
-                .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Research request lookup failed","details":error.to_string()}))))?
-        };
-        if exists == 0 {
-            return Err((
-                StatusCode::NOT_FOUND,
-                Json(json!({"error":"Research request was not found"})),
-            ));
+    if let Some(request_id)=request.research_request_id.as_deref(){
+        let exists:i64=sqlx::query_scalar("SELECT COUNT(*) FROM knowledge.research_requests WHERE id=$1")
+            .bind(request_id).fetch_one(pool).await
+            .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"PostgreSQL research request lookup failed","details":error.to_string()}))))?;
+        if exists!=1{
+            return Err((StatusCode::NOT_FOUND,Json(json!({"error":"Research request was not found"}))));
         }
     }
 
-    // Keep the permit alive through archive persistence, not just the HTTP
-    // transfer, because the fetched bytes remain resident until the archive write ends.
-    let _acquisition_permit = knowledge_acquisition::acquire_source_fetch_permit()
-        .await
-        .map_err(|error| {
-            (
-                StatusCode::TOO_MANY_REQUESTS,
-                Json(json!({
-                    "error": "Source acquisition capacity is busy",
-                    "details": error,
-                    "retryable": true,
-                    "retry_after_seconds": 15
-                })),
-            )
-        })?;
+    let _acquisition_permit=knowledge_acquisition::acquire_source_fetch_permit().await
+        .map_err(|error|(StatusCode::TOO_MANY_REQUESTS,Json(json!({
+            "error":"Source acquisition capacity is busy","details":error,
+            "retryable":true,"retry_after_seconds":15
+        }))))?;
+    let fetched=knowledge_acquisition::fetch_source(&request.url).await
+        .map_err(|error|(StatusCode::BAD_REQUEST,Json(json!({"error":"Source acquisition failed","details":error}))))?;
+    let canonical_url=fetched.canonical_url.clone();
+    let parsed_url=knowledge_acquisition::validate_source_url(&canonical_url)
+        .map_err(|error|(StatusCode::BAD_REQUEST,Json(json!({"error":error}))))?;
+    let domain=parsed_url.host_str().unwrap_or_default().to_string();
+    let content_type=fetched.content_type.clone();
+    let existing_source_id:Option<String>=sqlx::query_scalar(
+        "SELECT id FROM knowledge.sources WHERE canonical_url=$1"
+    ).bind(&canonical_url).fetch_optional(pool).await
+      .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Existing PostgreSQL Knowledge source lookup failed","details":error.to_string()}))))?;
+    let source_id=existing_source_id.unwrap_or_else(||Uuid::new_v4().to_string());
+    let archive_root=acquisition_archive_dir();
+    let archive_source_id=source_id.clone();
+    let archive_bytes=fetched.bytes;
+    let archive=tokio::task::spawn_blocking(move||knowledge_acquisition::store_original(
+        &archive_root,&archive_source_id,&archive_bytes,&content_type
+    )).await.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Archive task failed","details":error.to_string()}))))?
+      .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Original source could not be archived","details":error}))))?;
 
-    let fetched = knowledge_acquisition::fetch_source(&request.url)
-        .await
-        .map_err(|error| {
-            (
-                StatusCode::BAD_REQUEST,
-                Json(json!({ "error": "Source acquisition failed", "details": error })),
-            )
-        })?;
-
-    let archive_root = acquisition_archive_dir();
-
-    let canonical_url = fetched.canonical_url.clone();
-    let parsed_url = knowledge_acquisition::validate_source_url(&canonical_url)
-        .map_err(|error| (StatusCode::BAD_REQUEST, Json(json!({ "error": error }))))?;
-    let domain = parsed_url.host_str().unwrap_or_default().to_string();
-    let content_type = fetched.content_type.clone();
-    let archive_bytes = fetched.bytes;
-    let existing_source_id: Option<String> = if postgres_knowledge_writes {
-        if let Some(postgres) = state.postgres.as_ref() {
-            sqlx::query_scalar("SELECT id FROM knowledge.sources WHERE canonical_url=$1")
-                .bind(&canonical_url).fetch_optional(&postgres.knowledge).await
-                .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
-                    "error":"Existing PostgreSQL Knowledge source lookup failed","details":error.to_string()
-                }))))?
-        } else {
-            return Err((
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({
-                    "error":"PostgreSQL Knowledge writes were enabled but PostgreSQL is not configured"
-                })),
-            ));
-        }
-    } else {
-        sqlx::query_scalar("SELECT id FROM knowledge_sources WHERE canonical_url = ?")
-            .bind(&canonical_url)
-            .fetch_optional(&state.agent_db)
-            .await
-            .map_err(|error| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({
-                        "error":"Existing source lookup failed","details":error.to_string()
-                    })),
-                )
-            })?
+    let now=unix_timestamp()?;
+    let version_id=Uuid::new_v4().to_string();
+    let commit=crate::postgres::PgKnowledgeAcquisitionCommit{
+        source:crate::postgres::PgKnowledgeSource{
+            id:source_id.clone(),canonical_url:canonical_url.clone(),
+            title:request.title.clone(),publisher:request.publisher.clone(),
+            domain:Some(domain.clone()),
+            document_type:request.document_type.clone().or_else(||Some(archive.content_type.clone())),
+            created_at_unix:now
+        },
+        version_id:version_id.clone(),
+        research_request_id:request.research_request_id.clone(),
+        version_label:request.version_label.clone(),
+        published_at:request.published_at.clone(),
+        updated_at:request.updated_at.clone(),
+        content_type:Some(archive.content_type.clone()),
+        content_sha256:archive.sha256.clone(),
+        archive_relative_path:archive.relative_path.clone(),
+        acquired_at_unix:now,
+        candidate_id:request.candidate_id.clone()
     };
-    let source_id = existing_source_id.unwrap_or_else(|| Uuid::new_v4().to_string());
-    let archive_source_id = source_id.clone();
-    let archive = tokio::task::spawn_blocking(move || {
-        knowledge_acquisition::store_original(
-            &archive_root,
-            &archive_source_id,
-            &archive_bytes,
-            &content_type,
-        )
-    })
-    .await
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Archive task failed", "details": error.to_string() })),
-        )
-    })?
-    .map_err(|error| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Original source could not be archived", "details": error })),
-        )
-    })?;
-
-    if postgres_knowledge_writes {
-        let postgres = state.postgres.as_ref().ok_or_else(|| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"})),
-            )
-        })?;
-        let now = unix_timestamp()?;
-        let version_id = Uuid::new_v4().to_string();
-        let commit = crate::postgres::PgKnowledgeAcquisitionCommit {
-            source: crate::postgres::PgKnowledgeSource {
-                id: source_id.clone(),
-                canonical_url: canonical_url.clone(),
-                title: request.title.clone(),
-                publisher: request.publisher.clone(),
-                domain: Some(domain.clone()),
-                document_type: request
-                    .document_type
-                    .clone()
-                    .or_else(|| Some(archive.content_type.clone())),
-                created_at_unix: now,
-            },
-            version_id: version_id.clone(),
-            research_request_id: request.research_request_id.clone(),
-            version_label: request.version_label.clone(),
-            published_at: request.published_at.clone(),
-            updated_at: request.updated_at.clone(),
-            content_type: Some(archive.content_type.clone()),
-            content_sha256: archive.sha256.clone(),
-            archive_relative_path: archive.relative_path.clone(),
-            acquired_at_unix: now,
-            candidate_id: request.candidate_id.clone(),
-        };
-        let (persisted_source_id, persisted_version_id, duplicate_content) =
-            crate::postgres::pg_commit_knowledge_acquisition(&postgres.knowledge, &commit)
-                .await.map_err(|error| {
-                    let status = if error.contains("KNOWLEDGE_REQUEST_CONFLICT")
-                        || error.contains("KNOWLEDGE_CANDIDATE_CONFLICT") {
-                        StatusCode::CONFLICT
-                    } else { StatusCode::INTERNAL_SERVER_ERROR };
-                    (status, Json(json!({"error":"Knowledge metadata transaction failed","details":error})))
-                })?;
-        return Ok(Json(json!({
-            "source_id":persisted_source_id,
-            "source_version_id":persisted_version_id,
-            "canonical_url":canonical_url,
-            "sha256":archive.sha256,
-            "archive_path":archive.relative_path,
-            "size_bytes":archive.size_bytes,
-            "content_type":archive.content_type,
-            "duplicate_content":duplicate_content,
-            "status":"archived",
-            "storage":"postgresql"
-        })));
-    }
-
-    let now = unix_timestamp()?;
-    let version_id = Uuid::new_v4().to_string();
-    let mut statements = vec![
-        sqlite_writer::WriteStatement::new(
-            "INSERT INTO knowledge_sources (id,canonical_url,title,publisher,domain,document_type,created_at_unix) VALUES (?,?,?,?,?,?,?) ON CONFLICT(canonical_url) DO UPDATE SET canonical_url=excluded.canonical_url RETURNING id",
-            vec![
-                sqlite_writer::SqliteValue::Text(source_id.clone()),
-                sqlite_writer::SqliteValue::Text(canonical_url.clone()),
-                request.title.clone().map(sqlite_writer::SqliteValue::Text).unwrap_or(sqlite_writer::SqliteValue::Null),
-                request.publisher.clone().map(sqlite_writer::SqliteValue::Text).unwrap_or(sqlite_writer::SqliteValue::Null),
-                sqlite_writer::SqliteValue::Text(domain.clone()),
-                request.document_type.clone().or_else(|| Some(archive.content_type.clone()))
-                    .map(sqlite_writer::SqliteValue::Text).unwrap_or(sqlite_writer::SqliteValue::Null),
-                sqlite_writer::SqliteValue::Integer(now),
-            ],
-        )
-        .returning_text(),
-        sqlite_writer::WriteStatement::new(
-            "INSERT INTO knowledge_source_versions (id,source_id,research_request_id,predecessor_version_id,version_label,published_at,updated_at,acquired_at_unix,content_type,content_sha256,archive_relative_path,acquisition_status) VALUES (?, ?, ?, (SELECT id FROM knowledge_source_versions WHERE source_id=? ORDER BY acquired_at_unix DESC,rowid DESC LIMIT 1), ?, ?, ?, ?, ?, ?, ?, 'complete') ON CONFLICT(source_id,content_sha256) DO UPDATE SET content_sha256=excluded.content_sha256 RETURNING source_id || char(31) || id",
-            vec![
-                sqlite_writer::SqliteValue::Text(version_id.clone()),
-                sqlite_writer::SqliteValue::PreviousText,
-                request.research_request_id.clone().map(sqlite_writer::SqliteValue::Text).unwrap_or(sqlite_writer::SqliteValue::Null),
-                sqlite_writer::SqliteValue::PreviousText,
-                request.version_label.clone().map(sqlite_writer::SqliteValue::Text).unwrap_or(sqlite_writer::SqliteValue::Null),
-                request.published_at.clone().map(sqlite_writer::SqliteValue::Text).unwrap_or(sqlite_writer::SqliteValue::Null),
-                request.updated_at.clone().map(sqlite_writer::SqliteValue::Text).unwrap_or(sqlite_writer::SqliteValue::Null),
-                sqlite_writer::SqliteValue::Integer(now),
-                sqlite_writer::SqliteValue::Text(archive.content_type.clone()),
-                sqlite_writer::SqliteValue::Text(archive.sha256.clone()),
-                sqlite_writer::SqliteValue::Text(archive.relative_path.clone()),
-            ],
-        )
-        .returning_text(),
-    ];
-
-    if let Some(request_id) = request.research_request_id.as_deref() {
-        statements.push(sqlite_writer::WriteStatement::new(
-            "UPDATE knowledge_research_requests SET status='completed',error=NULL,updated_at_unix=? WHERE id=?",
-            vec![
-                sqlite_writer::SqliteValue::Integer(now),
-                sqlite_writer::SqliteValue::Text(request_id.to_owned()),
-            ],
-        ));
-    }
-    if let Some(candidate_id) = request.candidate_id.as_deref() {
-        statements.push(sqlite_writer::WriteStatement::new(
-            "UPDATE knowledge_research_candidates SET status='acquired' WHERE id=?",
-            vec![sqlite_writer::SqliteValue::Text(candidate_id.to_owned())],
-        ));
-    }
-
-    let write_result = state
-        .agent_writer
-        .execute("knowledge.persist_acquired_source_transaction", statements)
-        .await
-        .map_err(|error| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({
-                    "error": "Source metadata transaction could not be committed",
-                    "details": error
-                })),
-            )
-        })?;
-    let persisted_identity = write_result.returned_text.ok_or_else(|| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": "Source metadata transaction returned no persisted identity" })),
-        )
-    })?;
-    let (persisted_source_id, persisted_version_id) = persisted_identity
-        .split_once('\u{1f}')
-        .map(|(source_id, version_id)| (source_id.to_owned(), version_id.to_owned()))
-        .ok_or_else(|| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(
-                    json!({ "error": "Source metadata transaction returned an invalid identity" }),
-                ),
-            )
-        })?;
-
+    let committed=crate::postgres::pg_commit_knowledge_acquisition(pool,&commit).await;
+    let (persisted_source_id,persisted_version_id,duplicate_content)=match committed{
+        Ok(value)=>value,
+        Err(error)=>{
+            // A lost connection during COMMIT is ambiguous. Reconcile by the
+            // immutable source/hash identity before reporting failure.
+            let reconciled=sqlx::query(
+                "SELECT source_id,id FROM knowledge.source_versions
+                 WHERE source_id=$1 AND content_sha256=lower($2)
+                   AND archive_relative_path=$3"
+            ).bind(&source_id).bind(&archive.sha256).bind(&archive.relative_path)
+             .fetch_optional(pool).await;
+            match reconciled{
+                Ok(Some(row))=>{
+                    let persisted_source_id:String=sqlx::Row::get(&row,"source_id");
+                    let persisted_version_id:String=sqlx::Row::get(&row,"id");
+                    (persisted_source_id,persisted_version_id,true)
+                }
+                Ok(None)=>return Err((StatusCode::INTERNAL_SERVER_ERROR,Json(json!({
+                    "error":"Knowledge metadata transaction failed; archived source retained for orphan reconciliation",
+                    "details":error,"archive_path":archive.relative_path,"sha256":archive.sha256
+                })))),
+                Err(reconcile_error)=>return Err((StatusCode::SERVICE_UNAVAILABLE,Json(json!({
+                    "error":"Knowledge metadata commit outcome is unknown; archived source retained for safe reconciliation",
+                    "details":error,"reconciliation_error":reconcile_error.to_string(),
+                    "archive_path":archive.relative_path,"sha256":archive.sha256
+                }))))
+            }
+        }
+    };
     Ok(Json(json!({
-        "source_id": persisted_source_id,
-        "source_version_id": persisted_version_id,
-        "canonical_url": canonical_url,
-        "sha256": archive.sha256,
-        "archive_path": archive.relative_path,
-        "size_bytes": archive.size_bytes,
-        "content_type": archive.content_type,
-        "duplicate_content": persisted_version_id != version_id,
-        "status": "archived"
+        "source_id":persisted_source_id,"source_version_id":persisted_version_id,
+        "canonical_url":canonical_url,"sha256":archive.sha256,
+        "archive_path":archive.relative_path,"size_bytes":archive.size_bytes,
+        "content_type":archive.content_type,"duplicate_content":duplicate_content,
+        "status":"archived","storage":"postgresql"
     })))
 }
-
 #[derive(Deserialize)]
 struct AcquiredKnowledgeSearchRequest {
     query: String,
