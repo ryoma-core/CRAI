@@ -387,27 +387,6 @@ async fn build_agent_role_state_context(
                 );
             }
         }
-        if let Ok(Some(details)) = sqlx::query_scalar::<_, Option<Value>>(
-            "SELECT details_json FROM agent.project_tasks WHERE id=$1 AND project_id=$2",
-        )
-        .bind(task_id)
-        .bind(&project_id)
-        .fetch_optional(&pools.agent)
-        .await
-        {
-            if let Some(workspace) = details
-                .as_ref()
-                .and_then(|value| value.get("_agent_workspace"))
-            {
-                entries.push(
-                    json!({
-                        "scope":"shared_workspace",
-                        "document":compact_agent_workspace_context(workspace)
-                    })
-                    .to_string(),
-                );
-            }
-        }
     }
     if entries.is_empty() {
         return String::new();
@@ -5060,46 +5039,6 @@ fn bound_workspace_context(records: Vec<Value>, max_chars: usize) -> Vec<Value> 
         }
     }
     bounded
-}
-
-fn compact_agent_workspace_context(workspace: &Value) -> Value {
-    let sections = workspace
-        .get("sections")
-        .and_then(Value::as_array)
-        .map(|sections| {
-            sections
-                .iter()
-                .rev()
-                .take(8)
-                .rev()
-                .map(|section| {
-                    let evidence_refs = section
-                        .get("evidence_refs")
-                        .and_then(Value::as_array)
-                        .map(|items| items.iter().take(8).cloned().collect::<Vec<_>>())
-                        .unwrap_or_default();
-                    json!({
-                        "section_id": section.get("section_id"),
-                        "owner": section.get("owner"),
-                        "stage": section.get("stage"),
-                        "cycle": section.get("cycle"),
-                        "status": section.get("status"),
-                        "summary": section.get("summary")
-                            .and_then(Value::as_str)
-                            .map(|summary| truncate_text(summary, 400)),
-                        "evidence_refs": evidence_refs,
-                        "next_action": section.get("next_action")
-                    })
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-
-    json!({
-        "version": workspace.get("version"),
-        "revision": workspace.get("revision"),
-        "sections": sections
-    })
 }
 
 fn action_name(action: &AgentAction) -> &'static str {
@@ -21593,32 +21532,16 @@ mod inter_agent_delivery_tests {
         assert!(reviewer_context.contains("Implementation completed"));
         assert!(!tester_context.contains("Implementation completed"));
 
-        let encoded_workspace: String = sqlx::query_scalar(
+        let encoded_details: String = sqlx::query_scalar(
             "SELECT details_json FROM project_tasks WHERE id='task-1' AND project_id='project-1'",
         )
         .fetch_one(&pool)
         .await
         .unwrap();
-        let workspace_document: Value = serde_json::from_str(&encoded_workspace).unwrap();
-        let workspace_sections = workspace_document
-            .pointer("/_agent_workspace/sections")
-            .and_then(Value::as_array)
-            .unwrap();
-        assert!(workspace_sections.iter().any(|section| {
-            section.get("owner").and_then(Value::as_str) == Some("Developer")
-                && section.get("status").and_then(Value::as_str) == Some("completed")
-                && section.get("next_action").and_then(Value::as_str) == Some("Reviewer")
-        }));
-        assert!(workspace_sections.iter().any(|section| {
-            section.get("owner").and_then(Value::as_str) == Some("Reviewer")
-                && section.get("status").and_then(Value::as_str) == Some("pending")
-        }));
-        assert_eq!(
-            workspace_document
-                .pointer("/_agent_workspace/revision")
-                .and_then(Value::as_u64),
-            Some(1),
-            "duplicate terminal callbacks must not advance the shared workspace revision"
+        let task_details: Value = serde_json::from_str(&encoded_details).unwrap();
+        assert!(
+            task_details.get("_agent_workspace").is_none(),
+            "transient Agent collaboration content must not be persisted in task details"
         );
 
         // A legacy multi-recipient preference list must persist only its first
