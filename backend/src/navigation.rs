@@ -1712,13 +1712,12 @@ pub async fn search_knowledge_chunk_refs_for_state(
     category: Option<String>,
     limit: usize,
 ) -> Result<Vec<crate::retriever::RankedChunkRef>, String> {
-    if postgres_navigation_enabled() {
-        let pool = &state.postgres.as_ref()
-            .ok_or_else(|| "PostgreSQL Navigation storage is enabled but unavailable".to_string())?.agent;
-        crate::postgres::pg_search_knowledge_chunk_refs(pool, queries, category, limit).await
-    } else {
-        search_knowledge_chunk_refs(&state.agent_db, &state.knowledge_root, queries, category, limit).await
-    }
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| "PostgreSQL Navigation storage is required".to_string())?
+        .agent;
+    crate::postgres::pg_search_knowledge_chunk_refs(pool, queries, category, limit).await
 }
 
 pub async fn load_knowledge_chunk_batch_for_state(
@@ -1726,17 +1725,18 @@ pub async fn load_knowledge_chunk_batch_for_state(
     refs: &[crate::retriever::RankedChunkRef],
     max_source_bytes: usize,
 ) -> Result<Vec<crate::retriever::RetrievedChunk>, String> {
-    if postgres_navigation_enabled() {
-        let pool = &state.postgres.as_ref()
-            .ok_or_else(|| "PostgreSQL Navigation storage is enabled but unavailable".to_string())?.agent;
-        load_knowledge_chunk_batch_bounded_postgres(
-            pool, &state.knowledge_root, refs, max_source_bytes,
-        ).await
-    } else {
-        load_knowledge_chunk_batch_bounded(
-            &state.agent_db, &state.knowledge_root, refs, max_source_bytes,
-        ).await
-    }
+    let pool = &state
+        .postgres
+        .as_ref()
+        .ok_or_else(|| "PostgreSQL Navigation storage is required".to_string())?
+        .agent;
+    load_knowledge_chunk_batch_bounded_postgres(
+        pool,
+        &state.knowledge_root,
+        refs,
+        max_source_bytes,
+    )
+    .await
 }
 
 pub async fn search_for_agent(
