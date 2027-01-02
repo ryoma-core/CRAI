@@ -2739,22 +2739,24 @@ pub async fn update_job_priority(
         timestamp_unix: timestamp,
         event_id: format!("{job_id}:priority:{timestamp}:{}", Uuid::new_v4()),
     };
-    let task = crate::workspace::workspace_writer_task("asset.job.priority.update");
-    let ticket = state
-        .agent_writer
-        .submit_update_asset_job_priority_task(&task, command)
-        .await
-        .map_err(|error| err(StatusCode::SERVICE_UNAVAILABLE, error))?;
-    let result = ticket.wait().await.map_err(|error| {
-        let status = if error.contains("ASSET_JOB_PRIORITY_CONFLICT") {
-            StatusCode::CONFLICT
-        } else {
-            StatusCode::INTERNAL_SERVER_ERROR
-        };
-        err(status, error)
-    })?;
-    let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
-        .map_err(|error| err(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    if postgres_asset_enabled() {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset storage is unavailable"))?.agent;
+        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let updated=sqlx::query("UPDATE agent.asset_jobs SET priority=$1,updated_at_unix=$2 WHERE id=$3 AND asset_project_id=$4 AND status IN ('awaiting_approval','queued')")
+            .bind(command.priority).bind(command.timestamp_unix).bind(&command.job_id).bind(&command.asset_project_id)
+            .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if updated.rows_affected()!=1 { return Err(err(StatusCode::CONFLICT,"ASSET_JOB_PRIORITY_CONFLICT: Job not found or is no longer editable")); }
+        let payload=json!({"asset_project_id":command.asset_project_id,"job_id":command.job_id,"priority":command.priority,"target_project_id":command.target_project_id});
+        sqlx::query("INSERT INTO runtime.outbox_events(event_id,aggregate_type,aggregate_id,event_type,payload,created_at,available_at) VALUES($1,'asset_job',$2,'asset.job.priority.updated',$3::jsonb,to_timestamp($4),to_timestamp($4)) ON CONFLICT(event_id) DO NOTHING")
+            .bind(&command.event_id).bind(&command.job_id).bind(payload.to_string()).bind(command.timestamp_unix)
+            .execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        return Ok(Json(json!({"id":command.job_id,"priority":command.priority,"outbox_event":"asset.job.priority.updated"})));
+    }
+    let task=crate::workspace::workspace_writer_task("asset.job.priority.update");
+    let ticket=state.agent_writer.submit_update_asset_job_priority_task(&task,command).await.map_err(|e|err(StatusCode::SERVICE_UNAVAILABLE,e))?;
+    let result=ticket.wait().await.map_err(|e|if e.contains("ASSET_JOB_PRIORITY_CONFLICT"){err(StatusCode::CONFLICT,e)}else{err(StatusCode::INTERNAL_SERVER_ERROR,e)})?;
+    let response:Value=serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}")).map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     Ok(Json(response))
 }
 
