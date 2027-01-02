@@ -1147,18 +1147,54 @@ async fn finish_failed_job_postgres(pool:&PgPool,job_id:&str,error:&str)->Result
     sqlx::query("DELETE FROM agent.asset_research_claim_relations WHERE research_job_id=$1").bind(job_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     sqlx::query("DELETE FROM agent.asset_research_claims WHERE research_job_id=$1").bind(job_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     sqlx::query("DELETE FROM agent.asset_research_sources WHERE research_job_id=$1").bind(job_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
-    sqlx::query("UPDATE agent.asset_research_jobs SET status=CASE WHEN status='cancel_requested' THEN 'cancelled' ELSE 'failed' END,error=$1,completed_at_unix=$2,updated_at_unix=$2 WHERE id=$3 AND status IN ('queued','running','cancel_requested')")
-        .bind(error.chars().take(1200).collect::<String>()).bind(now).bind(job_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
+    let failed = sqlx::query("UPDATE agent.asset_research_jobs SET status=CASE WHEN status='cancel_requested' THEN 'cancelled' ELSE 'failed' END,error=$1,completed_at_unix=$2,updated_at_unix=$2 WHERE id=$3 AND status IN ('queued','running','cancel_requested') RETURNING asset_project_id,status")
+        .bind(error.chars().take(1200).collect::<String>()).bind(now).bind(job_id).fetch_optional(&mut *tx).await.map_err(|e|e.to_string())?;
+    if let Some(row) = failed {
+        let project_id: String = row.get("asset_project_id");
+        let status: String = row.get("status");
+        let event_id = format!("{job_id}:research-{status}:{now}");
+        let payload = json!({
+            "asset_project_id": project_id,
+            "research_job_id": job_id,
+            "status": status,
+            "error": error.chars().take(1200).collect::<String>(),
+            "completed_at_unix": now
+        });
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,
+            &event_id,
+            "asset",
+            "asset_research_job",
+            job_id,
+            if status == "cancelled" { "asset.research.cancelled" } else { "asset.research.failed" },
+            &payload,
+            &event_id,
+            now,
+        ).await.map_err(|e|e.to_string())?;
+    }
     tx.commit().await.map_err(|e|e.to_string())
 }
 
 async fn run_research_job_postgres(pool:&PgPool,job_id:&str,query:&str)->Result<(),String>{
     let timestamp=now();
+    let mut start_tx=pool.begin().await.map_err(|e|e.to_string())?;
     let started=sqlx::query("UPDATE agent.asset_research_jobs SET status='running',started_at_unix=$1,updated_at_unix=$1 WHERE id=$2 AND status='queued' RETURNING asset_project_id,query")
-        .bind(timestamp).bind(job_id).fetch_optional(pool).await.map_err(|e|e.to_string())?;
+        .bind(timestamp).bind(job_id).fetch_optional(&mut *start_tx).await.map_err(|e|e.to_string())?;
     let Some(started)=started else{return Ok(());};
     let asset_project_id:String=started.get("asset_project_id");
     let job_query:String=started.get("query");
+    let start_event_id = format!("{job_id}:research-started");
+    let start_payload = json!({
+        "asset_project_id": asset_project_id,
+        "research_job_id": job_id,
+        "status": "running",
+        "started_at_unix": timestamp
+    });
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut start_tx,&start_event_id,"asset","asset_research_job",job_id,
+        "asset.research.started",&start_payload,&start_event_id,timestamp,
+    ).await.map_err(|e|e.to_string())?;
+    start_tx.commit().await.map_err(|e|e.to_string())?;
     let result=tokio::select!{
         response=search_approved_sources(query)=>Some(response),
         cancelled=wait_for_cancel_postgres(pool,job_id)=>match cancelled{Ok(())=>None,Err(e)=>Some(Err(e))}
@@ -1219,6 +1255,19 @@ async fn run_research_job_postgres(pool:&PgPool,job_id:&str,query:&str)->Result<
     let completed=sqlx::query("UPDATE agent.asset_research_jobs SET status='succeeded',completed_at_unix=$1,updated_at_unix=$1,error=NULL WHERE id=$2 AND status='running'")
         .bind(timestamp).bind(job_id).execute(&mut *tx).await.map_err(|e|e.to_string())?;
     if completed.rows_affected()!=1{return Err("Research Job was cancelled or transitioned before completion".into());}
+    let event_id = format!("{job_id}:research-succeeded");
+    let payload = json!({
+        "asset_project_id": asset_project_id,
+        "research_job_id": job_id,
+        "status": "succeeded",
+        "source_count": sources.len(),
+        "claim_count": claim_rows.len(),
+        "completed_at_unix": timestamp
+    });
+    crate::postgres::pg_enqueue_domain_outbox(
+        &mut tx,&event_id,"asset","asset_research_job",job_id,
+        "asset.research.succeeded",&payload,&event_id,timestamp,
+    ).await.map_err(|e|e.to_string())?;
     tx.commit().await.map_err(|e|e.to_string())?;
     // Semantic relation evaluation remains disabled here because its current
     // implementation persists through the SQLite writer. Lexical relations
