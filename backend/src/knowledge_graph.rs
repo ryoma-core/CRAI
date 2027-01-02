@@ -603,7 +603,7 @@ pub async fn resolve_entity(
     let mut scan_truncated=false;
     if query.fuzzy&&matches.is_empty() {
         let rows=sqlx::query(
-            "SELECT id,entity_type,canonical_name,identity_key,aliases_json
+            "SELECT id,entity_type,canonical_name,identity_key,aliases_json::text AS aliases_json
              FROM agent.knowledge_graph_entities
              WHERE ($1::text IS NULL OR entity_type=$1)
              ORDER BY entity_type,canonical_key LIMIT 2001"
@@ -615,7 +615,7 @@ pub async fn resolve_entity(
             let kind:String=row.get("entity_type");
             let name:String=row.get("canonical_name");
             let key:String=row.get("identity_key");
-            let aliases:Vec<String>=row.get("aliases_json");
+            let aliases:Vec<String>=serde_json::from_str(&row.get::<String,_>("aliases_json")).unwrap_or_default();
             let score=std::iter::once(&name).chain(aliases.iter())
                 .map(|candidate|normalized_similarity(&requested,&canonical_key(candidate)))
                 .fold(0.0_f64,f64::max);
