@@ -1862,6 +1862,19 @@ pub async fn create_project(
         ).await.map(|_| ()).map_err(|error| error.to_string())
     };
 
+    if postgres_user_enabled && archive_result.is_err() {
+        return Ok(Json(json!({
+            "id": id,
+            "name": name,
+            "description": payload.description,
+            "root_path": root_path,
+            "created_at": created_at,
+            "updated_at": updated_at,
+            "conversation_id": conversation_id,
+            "archive_sync": "pending"
+        })));
+    }
+
     if let Err(archive_error) = archive_result {
         // Compensate in the same authoritative User store, then remove the
         // Agent project only after proving that no owned conversation remains.
@@ -2327,7 +2340,7 @@ pub async fn connect_project(
             &id,
             "workspace.project.archive_upsert",
             &json!({"project_id":id,"title":format!("{name} 프로젝트")}),
-            &format!("workspace.project.connected:{}:{}", id, root_path),
+            &format!("workspace.project.connected:{}:{}", id, Uuid::new_v4()),
             1,
         ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
         tx.commit().await
