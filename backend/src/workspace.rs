@@ -3611,84 +3611,57 @@ pub async fn rollback_patch_batch(
 }
 
 pub async fn approve_patch_batch(
-    State(state): State<Arc<AppState>>,
-    Path((project_id, batch_id)): Path<(String, String)>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    agent_control::require_permission(&state, &project_id, "workspace.write", "project").await?;
-    if let Some(pools) = state.postgres.as_ref() {
-        let mut tx = pools.agent.begin().await
-            .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        let row = sqlx::query(
-            "SELECT status,file_count FROM agent.project_patch_batches
-             WHERE id=$1 AND project_id=$2 FOR UPDATE"
-        ).bind(&batch_id).bind(&project_id).fetch_optional(&mut *tx).await
-         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?
-         .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Patch batch not found"))?;
-        let status:String=row.get("status");
-        let expected:i32=row.get("file_count");
-        if status!="proposed" {
-            return Err(api_error(StatusCode::CONFLICT,"Only proposed batches can be approved"));
-        }
-        let changed=sqlx::query(
-            "UPDATE agent.project_patch_proposals SET status='approved',updated_at=now()
-             WHERE id IN (SELECT proposal_id FROM agent.project_patch_batch_items WHERE batch_id=$1)
-               AND project_id=$2 AND status='proposed'"
-        ).bind(&batch_id).bind(&project_id).execute(&mut *tx).await
-         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        if changed.rows_affected()!=expected as u64 {
-            return Err(api_error(StatusCode::CONFLICT,
-                "Batch contains a missing or non-proposed file patch"));
-        }
-        let updated=sqlx::query(
-            "UPDATE agent.project_patch_batches SET status='approved',updated_at=now()
-             WHERE id=$1 AND project_id=$2 AND status='proposed'"
-        ).bind(&batch_id).bind(&project_id).execute(&mut *tx).await
-         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        if updated.rows_affected()!=1 {
-            return Err(api_error(StatusCode::CONFLICT,"Patch batch changed before approval"));
-        }
-        sqlx::query(
-            "INSERT INTO agent.project_patch_events
-             (id,proposal_id,project_id,event_type,from_status,to_status,actor)
-             SELECT gen_random_uuid()::text,p.id,$2,'approved','proposed','approved','local_user'
-             FROM agent.project_patch_batch_items i
-             JOIN agent.project_patch_proposals p ON p.id=i.proposal_id
-             WHERE i.batch_id=$1"
-        ).bind(&batch_id).bind(&project_id).execute(&mut *tx).await
-         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        crate::postgres_integrity::append_project_audit(
-            &mut *tx,&project_id,"patch_batch.approved",Some(&batch_id),"local_user",
-            json!({"file_count":expected}),chrono::Utc::now().timestamp()
-        ).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        tx.commit().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
-        return Ok(Json(json!({
-            "batch_id":batch_id,"status":"approved","file_count":expected,
-            "audit_recorded":true,"approval_required":false,"awaiting_apply":true
-        })));
+    State(state):State<Arc<AppState>>,
+    Path((project_id,batch_id)):Path<(String,String)>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    agent_control::require_permission(&state,&project_id,"workspace.write","project").await?;
+    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Patch Batch repository is unavailable"))?;
+    let mut tx=pools.agent.begin().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let row=sqlx::query(
+        "SELECT status,file_count FROM agent.project_patch_batches
+         WHERE id=$1 AND project_id=$2 FOR UPDATE"
+    ).bind(&batch_id).bind(&project_id).fetch_optional(&mut *tx).await
+     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?
+     .ok_or_else(||api_error(StatusCode::NOT_FOUND,"Patch batch not found"))?;
+    let status:String=row.get("status");
+    let expected:i32=row.get("file_count");
+    if status!="proposed"{return Err(api_error(StatusCode::CONFLICT,"Only proposed batches can be approved"));}
+    let changed=sqlx::query(
+        "UPDATE agent.project_patch_proposals SET status='approved',updated_at=now()
+         WHERE id IN (SELECT proposal_id FROM agent.project_patch_batch_items WHERE batch_id=$1)
+           AND project_id=$2 AND status='proposed'"
+    ).bind(&batch_id).bind(&project_id).execute(&mut *tx).await
+     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if changed.rows_affected()!=expected as u64{
+        return Err(api_error(StatusCode::CONFLICT,"Batch contains a missing or non-proposed file patch"));
     }
-    let command = PatchBatchApproveCommand {
-        project_id: project_id.clone(),
-        batch_id: batch_id.clone(),
-    };
-    let task = workspace_writer_task("workspace.patch_batch.approve");
-    let ticket = state
-        .agent_writer
-        .submit_patch_batch_approve_task(&task, command)
-        .await
-        .map_err(|error| api_error(StatusCode::SERVICE_UNAVAILABLE, error))?;
-    let result = ticket.wait().await.map_err(|error| {
-        let status = if error.contains("PATCH_BATCH_NOT_FOUND") {
-            StatusCode::NOT_FOUND
-        } else if error.contains("PATCH_BATCH_CONFLICT") {
-            StatusCode::CONFLICT
-        } else {
-            StatusCode::INTERNAL_SERVER_ERROR
-        };
-        api_error(status, error)
-    })?;
-    let response: Value = serde_json::from_str(result.returned_text.as_deref().unwrap_or("{}"))
-        .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    Ok(Json(response))
+    let updated=sqlx::query(
+        "UPDATE agent.project_patch_batches SET status='approved',updated_at=now()
+         WHERE id=$1 AND project_id=$2 AND status='proposed'"
+    ).bind(&batch_id).bind(&project_id).execute(&mut *tx).await
+     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    if updated.rows_affected()!=1{return Err(api_error(StatusCode::CONFLICT,"Patch batch changed before approval"));}
+    sqlx::query(
+        "INSERT INTO agent.project_patch_events
+         (id,proposal_id,project_id,event_type,from_status,to_status,actor)
+         SELECT gen_random_uuid()::text,p.id,$2,'approved','proposed','approved','local_user'
+         FROM agent.project_patch_batch_items i
+         JOIN agent.project_patch_proposals p ON p.id=i.proposal_id
+         WHERE i.batch_id=$1"
+    ).bind(&batch_id).bind(&project_id).execute(&mut *tx).await
+     .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let payload=json!({"batch_id":batch_id,"project_id":project_id,"file_count":expected,"status":"approved"});
+    crate::postgres_integrity::append_project_audit(
+        &mut *tx,&project_id,"patch_batch.approved",Some(&batch_id),"local_user",
+        payload.clone(),chrono::Utc::now().timestamp()
+    ).await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let event_id=Uuid::new_v4().to_string();
+    crate::postgres::pg_enqueue_domain_outbox(&mut tx,&event_id,"agent","patch_batch",&batch_id,
+        "agent.patch_batch.approved",&payload,&event_id,chrono::Utc::now().timestamp())
+        .await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    tx.commit().await.map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    Ok(Json(json!({"batch_id":batch_id,"status":"approved","file_count":expected,
+        "audit_recorded":true,"approval_required":false,"awaiting_apply":true,"storage":"postgresql"})))
 }
 
 /// Applies every approved file in a batch as one supervised operation.
