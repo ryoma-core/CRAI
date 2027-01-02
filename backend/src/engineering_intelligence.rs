@@ -3736,11 +3736,18 @@ pub async fn list_engineering_events(
         return Err(err(StatusCode::BAD_REQUEST, "Invalid severity filter"));
     }
     let limit = q.limit.unwrap_or(100).clamp(1, 500) as i64;
-    let rows=sqlx::query("SELECT id,run_id,task_id,component,event_type,severity,duration_ms,details_json,created_at_unix FROM engineering_observability_events WHERE project_id=? AND (? IS NULL OR severity=?) ORDER BY created_at_unix DESC,id DESC LIMIT ?")
-        .bind(&project_id).bind(q.severity.as_deref()).bind(q.severity.as_deref()).bind(limit).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let rows=if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Engineering Intelligence repository is unavailable"))?.agent;
+        sqlx::query("SELECT id,run_id,task_id,component,event_type,severity,duration_ms,details_json::text AS details_json,created_at_unix FROM agent.engineering_observability_events WHERE project_id=$1 AND ($2::text IS NULL OR severity=$2) ORDER BY created_at_unix DESC,id DESC LIMIT $3")
+            .bind(&project_id).bind(q.severity.as_deref()).bind(limit).fetch_all(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    }else{
+        sqlx::query("SELECT id,run_id,task_id,component,event_type,severity,duration_ms,details_json,created_at_unix FROM engineering_observability_events WHERE project_id=? AND (? IS NULL OR severity=?) ORDER BY created_at_unix DESC,id DESC LIMIT ?")
+            .bind(&project_id).bind(q.severity.as_deref()).bind(q.severity.as_deref()).bind(limit).fetch_all(&state.agent_db).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+    };
     let items:Vec<Value>=rows.into_iter().map(|r|json!({"id":r.get::<String,_>("id"),"run_id":r.get::<Option<String>,_>("run_id"),"task_id":r.get::<Option<String>,_>("task_id"),
         "component":r.get::<String,_>("component"),"event_type":r.get::<String,_>("event_type"),"severity":r.get::<String,_>("severity"),
-        "duration_ms":r.get::<Option<i64>,_>("duration_ms"),"details":serde_json::from_str::<Value>(&r.get::<String,_>("details_json")).unwrap_or(json!({})),"created_at_unix":r.get::<i64,_>("created_at_unix")})).collect();
+        "duration_ms":r.get::<Option<i64>,_>("duration_ms"),"details":if postgres_enabled {r.get::<Value,_>("details_json")} else {serde_json::from_str::<Value>(&r.get::<String,_>("details_json")).unwrap_or(json!({}))},"created_at_unix":r.get::<i64,_>("created_at_unix")})).collect();
     Ok(Json(
         json!({"project_id":project_id,"items":items,"limit":limit}),
     ))
