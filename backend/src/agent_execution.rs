@@ -14413,6 +14413,7 @@ fn agent_run_cancel_requested_selected(
     }
 }
 
+#[cfg(test)]
 fn agent_run_cancel_requested(
     pool: &sqlx::SqlitePool,
     project_id: &str,
