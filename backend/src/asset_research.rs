@@ -1175,6 +1175,49 @@ async fn finish_failed_job_postgres(pool:&PgPool,job_id:&str,error:&str)->Result
     tx.commit().await.map_err(|e|e.to_string())
 }
 
+async fn finish_cancelled_job_postgres(
+    pool: &PgPool,
+    job_id: &str,
+    timestamp: i64,
+) -> Result<(), String> {
+    let mut tx = pool.begin().await.map_err(|error| error.to_string())?;
+    let row = sqlx::query(
+        "UPDATE agent.asset_research_jobs
+         SET status='cancelled',completed_at_unix=$1,updated_at_unix=$1
+         WHERE id=$2 AND status='cancel_requested'
+         RETURNING asset_project_id",
+    )
+    .bind(timestamp)
+    .bind(job_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    if let Some(row) = row {
+        let asset_project_id: String = row.get("asset_project_id");
+        let event_id = format!("{job_id}:research-cancelled:{timestamp}");
+        let payload = json!({
+            "asset_project_id": asset_project_id,
+            "research_job_id": job_id,
+            "status": "cancelled",
+            "completed_at_unix": timestamp
+        });
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,
+            &event_id,
+            "asset",
+            "asset_research_job",
+            job_id,
+            "asset.research.cancelled",
+            &payload,
+            &event_id,
+            timestamp,
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+    }
+    tx.commit().await.map_err(|error| error.to_string())
+}
+
 async fn run_research_job_postgres(pool:&PgPool,job_id:&str,query:&str)->Result<(),String>{
     let timestamp=now();
     let mut start_tx=pool.begin().await.map_err(|e|e.to_string())?;
@@ -1200,17 +1243,13 @@ async fn run_research_job_postgres(pool:&PgPool,job_id:&str,query:&str)->Result<
         cancelled=wait_for_cancel_postgres(pool,job_id)=>match cancelled{Ok(())=>None,Err(e)=>Some(Err(e))}
     };
     let Some(result)=result else{
-        let t=now();
-        sqlx::query("UPDATE agent.asset_research_jobs SET status='cancelled',completed_at_unix=$1,updated_at_unix=$1 WHERE id=$2 AND status='cancel_requested'")
-            .bind(t).bind(job_id).execute(pool).await.map_err(|e|e.to_string())?;
+        finish_cancelled_job_postgres(pool, job_id, now()).await?;
         return Ok(());
     };
     let sources=result?;
     let status:String=sqlx::query_scalar("SELECT status FROM agent.asset_research_jobs WHERE id=$1").bind(job_id).fetch_one(pool).await.map_err(|e|e.to_string())?;
     if status=="cancel_requested"{
-        let t=now();
-        sqlx::query("UPDATE agent.asset_research_jobs SET status='cancelled',completed_at_unix=$1,updated_at_unix=$1 WHERE id=$2 AND status='cancel_requested'")
-            .bind(t).bind(job_id).execute(pool).await.map_err(|e|e.to_string())?;
+        finish_cancelled_job_postgres(pool, job_id, now()).await?;
         return Ok(());
     }
     let timestamp=now();
