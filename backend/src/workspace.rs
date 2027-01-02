@@ -4448,7 +4448,7 @@ async fn existing_agent_patch_batch_response(
 ) -> Result<Option<Value>, (StatusCode, Json<Value>)> {
     let (existing,existing_files)=if let Some(pools)=state.postgres.as_ref() {
         let row=sqlx::query(
-            "SELECT id,task_id,title,status,file_count,total_bytes,agent_action_hash,impact_analysis_json
+            "SELECT id,task_id,title,status,file_count::bigint AS file_count,total_bytes,agent_action_hash,impact_analysis_json
              FROM agent.project_patch_batches WHERE project_id=$1 AND agent_action_key=$2"
         ).bind(project_id).bind(key).fetch_optional(&pools.agent).await
          .map_err(|e|api_error(StatusCode::INTERNAL_SERVER_ERROR,e))?;
@@ -5042,7 +5042,7 @@ pub async fn list_patch_batches(
     agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
     let rows = if let Some(pools) = state.postgres.as_ref() {
         sqlx::query(
-            "SELECT b.id,b.task_id,b.title,b.status,b.file_count,b.total_bytes,
+            "SELECT b.id,b.task_id,b.title,b.status,b.file_count::bigint AS file_count,b.total_bytes,
                     b.created_at::text AS created_at,b.updated_at::text AS updated_at,
                     b.impact_analysis_json,r.status AS rollback_status
              FROM agent.project_patch_batches b
