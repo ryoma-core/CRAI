@@ -4875,31 +4875,43 @@ async fn run_knowledge_acquisition_dataset(
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     agent_control::require_system_permission(&state,"knowledge.acquire").await?;
     let pg=postgres_knowledge_writes_enabled();
-    let pool=if pg {Some(&state.postgres.as_ref().ok_or_else(||(StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))))?.knowledge)}else{None};
-    let dataset=if let Some(pool)=pool {
-        sqlx::query("SELECT name,version,fingerprint FROM knowledge.acquisition_evaluation_datasets WHERE id=$1").bind(&dataset_id).fetch_optional(pool).await
-    }else{
-        sqlx::query("SELECT name,version,fingerprint FROM knowledge_acquisition_evaluation_datasets WHERE id=?").bind(&dataset_id).fetch_optional(&state.agent_db).await
-    }.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Evaluation dataset lookup failed","details":error.to_string()}))))?
-      .ok_or_else(||(StatusCode::NOT_FOUND,Json(json!({"error":"Evaluation dataset was not found"}))))?;
-    let rows=if let Some(pool)=pool {
-        sqlx::query("SELECT case_key,section_index,expected_quote FROM knowledge.acquisition_evaluation_cases WHERE dataset_id=$1 ORDER BY case_key").bind(&dataset_id).fetch_all(pool).await
-    }else{
-        sqlx::query("SELECT case_key,section_index,expected_quote FROM knowledge_acquisition_evaluation_cases WHERE dataset_id=? ORDER BY case_key").bind(&dataset_id).fetch_all(&state.agent_db).await
-    }.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Evaluation cases could not be loaded","details":error.to_string()}))))?;
-    let cases:Vec<knowledge_acquisition_eval::EvidenceCase>=rows.into_iter().map(|row|knowledge_acquisition_eval::EvidenceCase{id:sqlx::Row::get(&row,"case_key"),section_index:sqlx::Row::get::<i64,_>(&row,"section_index") as usize,expected_quote:sqlx::Row::get(&row,"expected_quote")}).collect();
-    let content:String=if let Some(pool)=pool {
-        sqlx::query_scalar("SELECT content FROM knowledge.artifacts WHERE id=$1 AND artifact_type='extracted_text'").bind(&request.artifact_id).fetch_optional(pool).await
-    }else{
-        sqlx::query_scalar("SELECT content FROM knowledge_artifacts WHERE id=? AND artifact_type='extracted_text'").bind(&request.artifact_id).fetch_optional(&state.agent_db).await
-    }.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Evaluation artifact lookup failed","details":error.to_string()}))))?
-      .ok_or_else(||(StatusCode::NOT_FOUND,Json(json!({"error":"Extracted artifact was not found"}))))?;
+    let (dataset_name,dataset_version,dataset_fingerprint,cases,content)=if pg {
+        let pool=&state.postgres.as_ref().ok_or_else(||(StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))))?.knowledge;
+        let dataset=sqlx::query("SELECT name,version,fingerprint FROM knowledge.acquisition_evaluation_datasets WHERE id=$1")
+            .bind(&dataset_id).fetch_optional(pool).await.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Evaluation dataset lookup failed","details":error.to_string()}))))?
+            .ok_or_else(||(StatusCode::NOT_FOUND,Json(json!({"error":"Evaluation dataset was not found"}))))?;
+        let rows=sqlx::query("SELECT case_key,section_index,expected_quote FROM knowledge.acquisition_evaluation_cases WHERE dataset_id=$1 ORDER BY case_key")
+            .bind(&dataset_id).fetch_all(pool).await.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Evaluation cases could not be loaded","details":error.to_string()}))))?;
+        let cases=rows.into_iter().map(|row|knowledge_acquisition_eval::EvidenceCase{
+            id:sqlx::Row::get(&row,"case_key"),section_index:sqlx::Row::get::<i64,_>(&row,"section_index") as usize,
+            expected_quote:sqlx::Row::get(&row,"expected_quote")
+        }).collect::<Vec<_>>();
+        let content=sqlx::query_scalar::<_,String>("SELECT content FROM knowledge.artifacts WHERE id=$1 AND artifact_type='extracted_text'")
+            .bind(&request.artifact_id).fetch_optional(pool).await.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Evaluation artifact lookup failed","details":error.to_string()}))))?
+            .ok_or_else(||(StatusCode::NOT_FOUND,Json(json!({"error":"Extracted artifact was not found"}))))?;
+        (sqlx::Row::get::<String,_>(&dataset,"name"),sqlx::Row::get::<String,_>(&dataset,"version"),sqlx::Row::get::<String,_>(&dataset,"fingerprint"),cases,content)
+    } else {
+        let dataset=sqlx::query("SELECT name,version,fingerprint FROM knowledge_acquisition_evaluation_datasets WHERE id=?")
+            .bind(&dataset_id).fetch_optional(&state.agent_db).await.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Evaluation dataset lookup failed","details":error.to_string()}))))?
+            .ok_or_else(||(StatusCode::NOT_FOUND,Json(json!({"error":"Evaluation dataset was not found"}))))?;
+        let rows=sqlx::query("SELECT case_key,section_index,expected_quote FROM knowledge_acquisition_evaluation_cases WHERE dataset_id=? ORDER BY case_key")
+            .bind(&dataset_id).fetch_all(&state.agent_db).await.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Evaluation cases could not be loaded","details":error.to_string()}))))?;
+        let cases=rows.into_iter().map(|row|knowledge_acquisition_eval::EvidenceCase{
+            id:sqlx::Row::get(&row,"case_key"),section_index:sqlx::Row::get::<i64,_>(&row,"section_index") as usize,
+            expected_quote:sqlx::Row::get(&row,"expected_quote")
+        }).collect::<Vec<_>>();
+        let content=sqlx::query_scalar::<_,String>("SELECT content FROM knowledge_artifacts WHERE id=? AND artifact_type='extracted_text'")
+            .bind(&request.artifact_id).fetch_optional(&state.agent_db).await.map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Evaluation artifact lookup failed","details":error.to_string()}))))?
+            .ok_or_else(||(StatusCode::NOT_FOUND,Json(json!({"error":"Extracted artifact was not found"}))))?;
+        (sqlx::Row::get::<String,_>(&dataset,"name"),sqlx::Row::get::<String,_>(&dataset,"version"),sqlx::Row::get::<String,_>(&dataset,"fingerprint"),cases,content)
+    };
     let artifact:Value=serde_json::from_str(&content).map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Stored extracted artifact is invalid","details":error.to_string()}))))?;
     let report=knowledge_acquisition_eval::evaluate_extracted_artifact(&artifact,&cases).map_err(|error|(StatusCode::BAD_REQUEST,Json(json!({"error":error}))))?;
-    let report_value=json!({"dataset_id":dataset_id,"dataset_name":sqlx::Row::get::<String,_>(&dataset,"name"),"dataset_version":sqlx::Row::get::<String,_>(&dataset,"version"),"dataset_fingerprint":sqlx::Row::get::<String,_>(&dataset,"fingerprint"),"artifact_id":request.artifact_id,"report":report});
+    let report_value=json!({"dataset_id":dataset_id,"dataset_name":dataset_name,"dataset_version":dataset_version,"dataset_fingerprint":dataset_fingerprint,"artifact_id":request.artifact_id,"report":report});
     let evaluation_id=Uuid::new_v4().to_string();
     let now=unix_timestamp()?;
-    if let Some(pool)=pool {
+    if pg {
+        let pool=&state.postgres.as_ref().ok_or_else(||(StatusCode::SERVICE_UNAVAILABLE,Json(json!({"error":"PostgreSQL Knowledge pool is unavailable"}))))?.knowledge;
         sqlx::query("INSERT INTO knowledge.acquisition_evaluations(id,artifact_id,report_json,created_at_unix) VALUES($1,$2,$3,$4)")
             .bind(&evaluation_id).bind(&request.artifact_id).bind(report_value.clone()).bind(now).execute(pool).await
             .map_err(|error|(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":"Dataset evaluation report could not be saved","details":error.to_string()}))))?;
