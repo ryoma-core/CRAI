@@ -2830,7 +2830,9 @@ pub async fn create_asset_revision(
             err(status,error)
         })?;
         return Ok(Json(response));
+    }
 }
+
 pub async fn list_jobs(
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
