@@ -4421,7 +4421,7 @@ pub async fn pg_claim_due_knowledge_refresh_sources(
          WHERE enabled=TRUE AND next_refresh_at_unix<=$1
            AND (lease_expires_at_unix IS NULL OR lease_expires_at_unix<=$1)
          ORDER BY next_refresh_at_unix,source_id
-         FOR UPDATE SKIP LOCKED LIMIT $2
+          LIMIT $2 FOR UPDATE SKIP LOCKED
        )
        UPDATE knowledge.refresh_schedules AS schedule
        SET lease_owner=$3,lease_generation=schedule.lease_generation+1,
