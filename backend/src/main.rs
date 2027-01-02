@@ -1736,7 +1736,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     workspace_manager.spawn_maintenance_worker();
 
-    engineering_intelligence::initialize(&databases.agent).await?;
+    let postgres_agent_writes_enabled = std::env::var("CRAI_POSTGRES_AGENT_WRITES")
+        .is_ok_and(|value| matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
+    if postgres_agent_writes_enabled {
+        println!("CRAI Engineering Intelligence storage: PostgreSQL; SQLite schema initialization skipped.");
+    } else {
+        engineering_intelligence::initialize(&databases.agent).await?;
+    }
     if postgres_pool.is_none() {
         native_runtime_telemetry::initialize(&databases.agent).await?;
     } else {
