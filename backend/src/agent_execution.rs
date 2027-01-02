@@ -6860,10 +6860,9 @@ async fn runtime_probe_candidates_queued(
     if !all_open {
         return Ok(filter_runtime_probe_candidates(candidates, &health, now));
     }
-    // Release the read connection before enqueueing a Writer operation. This is
-    // required for single-connection SQLite pools and avoids self-deadlock.
     // A short durable lease allows only one backend process to probe an endpoint
-    // when every configured circuit is open.
+    // when every configured circuit is open. PostgreSQL and SQLite both claim
+    // this lease atomically in their respective storage modes.
     for candidate in candidates {
         if claim_runtime_recovery_probe_queued(writer, postgres, candidate.clone(), now_unix).await? {
             return Ok(vec![candidate]);
