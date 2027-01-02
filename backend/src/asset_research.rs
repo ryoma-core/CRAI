@@ -238,8 +238,40 @@ pub async fn recover_interrupted_jobs_postgres(pool:&PgPool)->Result<(),sqlx::Er
         .execute(&mut *tx).await?;
     sqlx::query("DELETE FROM agent.asset_research_sources WHERE research_job_id IN (SELECT id FROM agent.asset_research_jobs WHERE status IN ('queued','running','cancel_requested'))")
         .execute(&mut *tx).await?;
-    sqlx::query("UPDATE agent.asset_research_jobs SET status='interrupted',error=COALESCE(error,'Backend restarted before research completed'),completed_at_unix=$1,updated_at_unix=$1 WHERE status IN ('queued','running','cancel_requested')")
-        .bind(timestamp).execute(&mut *tx).await?;
+    let interrupted = sqlx::query(
+        "UPDATE agent.asset_research_jobs
+         SET status='interrupted',
+             error=COALESCE(error,'Backend restarted before research completed'),
+             completed_at_unix=$1,updated_at_unix=$1
+         WHERE status IN ('queued','running','cancel_requested')
+         RETURNING id,asset_project_id",
+    )
+    .bind(timestamp)
+    .fetch_all(&mut *tx)
+    .await?;
+    for row in interrupted {
+        let job_id: String = row.get("id");
+        let asset_project_id: String = row.get("asset_project_id");
+        let event_id = format!("{job_id}:research-interrupted:{timestamp}");
+        let payload = serde_json::json!({
+            "asset_project_id": asset_project_id,
+            "research_job_id": job_id,
+            "status": "interrupted",
+            "recovered_at_unix": timestamp
+        });
+        crate::postgres::pg_enqueue_domain_outbox(
+            &mut tx,
+            &event_id,
+            "asset",
+            "asset_research_job",
+            &job_id,
+            "asset.research.interrupted",
+            &payload,
+            &event_id,
+            timestamp,
+        )
+        .await?;
+    }
     tx.commit().await?;
     Ok(())
 }
