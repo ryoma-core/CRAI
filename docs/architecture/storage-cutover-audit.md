@@ -307,3 +307,12 @@ A consolidated Windows CI run is requested for the current PostgreSQL cutover ch
 - Windows CI run `53304140334` failed at the initial `cargo fmt` parse stage, before compilation or tests. The reported error was an unclosed delimiter in `backend/src/asset.rs` inside `create_asset_revision`.
 - Added the missing function-closing brace after the PostgreSQL-only revision creation block in commit `13c73fce4292e339c3257b960677a1be229a61e0`.
 - A new Windows CI run `53304610168` was queued for the syntax fix. No build/test success is claimed until that run completes.
+
+## 2027-01-02 follow-up: User conversation PostgreSQL authority
+
+- Removed the SQLite fallback from the Knowledge Search catalog-count path; it now queries the PostgreSQL Navigation catalog directly.
+- User conversation save/list/detail/delete/archive/restore APIs now use PostgreSQL directly. Their SQLite repository fallback branches were removed from these HTTP handlers.
+- Production User routing no longer depends on `CRAI_POSTGRES_USER_READS` or `CRAI_POSTGRES_USER_WRITES`; those helpers are forced to PostgreSQL in non-test builds. SQLite test fixtures remain isolated behind `cfg(test)` while Workspace/Project test adapters are still being migrated.
+- User conversation save, personal delete, archive/restore, and archived conversation delete now enqueue User-domain Outbox events inside the same PostgreSQL transaction as the domain mutation. User events currently have no required downstream consumer configured; this is an event ledger record, not a claim that a User Outbox consumer exists.
+- The remaining `workspace.rs` Project/Patch/Task/Conversation helper paths still contain SQLite pool/Writer references and require further PostgreSQL migration. Startup still initializes SQLite and starts the Writer queues; neither has been removed yet.
+- These are source changes only. Rust formatting/build/tests and PostgreSQL runtime behavior remain unverified pending the next Windows CI run and the operator's local validation.
