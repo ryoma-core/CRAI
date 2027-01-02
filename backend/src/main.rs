@@ -4009,7 +4009,8 @@ fn valid_knowledge_outbox_payload(event_type: &str, payload: &Value) -> bool {
 fn valid_agent_outbox_payload(event_type: &str, payload: &Value) -> bool {
     match event_type {
         "agent.message_published" => outbox_non_empty_string(payload, "message_id"),
-        "agent.run.started" | "agent.run.finalized" | "agent.run.stale_recovered" =>
+        "agent.run.started" | "agent.run.finalized" | "agent.run.stale_recovered"
+        | "agent.run.cancel_requested" =>
             outbox_non_empty_string(payload, "run_id"),
         "agent.dispatch.stale_failed" | "agent.dispatch.expired"
         | "agent_task.dispatched" | "agent_task.dispatch_failed"
