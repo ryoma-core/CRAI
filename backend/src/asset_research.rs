@@ -341,7 +341,21 @@ pub async fn create_job(
 
     let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
     if postgres_enabled {
-        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"Asset Research PostgreSQL worker persistence is not yet enabled; refusing to create a SQLite-backed job while PostgreSQL writes are active"));
+        let pool=state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent.clone();
+        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))").bind(&asset_project_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let active:i64=sqlx::query_scalar("SELECT COUNT(*) FROM agent.asset_research_jobs WHERE asset_project_id=$1 AND status IN ('queued','running','cancel_requested')")
+            .bind(&asset_project_id).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if active>=2{return Err(err(StatusCode::TOO_MANY_REQUESTS,"At most two active Asset Research Jobs are allowed per Asset Project"));}
+        let id=Uuid::new_v4().to_string(); let timestamp=now();
+        sqlx::query("INSERT INTO agent.asset_research_jobs(id,asset_project_id,query,status,created_at_unix,updated_at_unix) VALUES($1,$2,$3,'queued',$4,$4)")
+            .bind(&id).bind(&asset_project_id).bind(query).bind(timestamp).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let worker_pool=pool.clone();let worker_id=id.clone();let worker_query=query.to_owned();
+        tokio::spawn(async move{if let Err(error)=run_research_job_postgres(&worker_pool,&worker_id,&worker_query).await{
+            if let Err(write_error)=finish_failed_job_postgres(&worker_pool,&worker_id,&error).await{eprintln!("PostgreSQL Research Job failure state could not be persisted for {worker_id}: {write_error}");}
+        }});
+        return Ok(Json(json!({"id":id,"asset_project_id":asset_project_id,"status":"queued","storage":"postgresql"})));
     }
     let id = Uuid::new_v4().to_string();
     let timestamp = now();
@@ -582,7 +596,26 @@ pub async fn retry_job(
     authorize_project(&state, &headers, &asset_project_id, true).await?;
     let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
     if postgres_enabled {
-        return Err(err(StatusCode::SERVICE_UNAVAILABLE,"Asset Research PostgreSQL retry worker is not yet enabled; refusing to create a SQLite-backed retry"));
+        let pool=state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Asset Research repository is unavailable"))?.agent.clone();
+        let mut tx=pool.begin().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))").bind(&asset_project_id).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let original=sqlx::query("SELECT query,status FROM agent.asset_research_jobs WHERE id=$1 AND asset_project_id=$2 FOR UPDATE")
+            .bind(&research_job_id).bind(&asset_project_id).fetch_optional(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?
+            .ok_or_else(||err(StatusCode::NOT_FOUND,"Research Job was not found"))?;
+        let original_status:String=original.get("status");
+        if !matches!(original_status.as_str(),"failed"|"interrupted"|"cancelled"){return Err(err(StatusCode::CONFLICT,"Only failed, interrupted, or cancelled Research Jobs can be retried"));}
+        let active:i64=sqlx::query_scalar("SELECT COUNT(*) FROM agent.asset_research_jobs WHERE asset_project_id=$1 AND status IN ('queued','running','cancel_requested')")
+            .bind(&asset_project_id).fetch_one(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        if active>=2{return Err(err(StatusCode::TOO_MANY_REQUESTS,"At most two active Asset Research Jobs are allowed per Asset Project"));}
+        let query:String=original.get("query");let id=Uuid::new_v4().to_string();let timestamp=now();
+        sqlx::query("INSERT INTO agent.asset_research_jobs(id,asset_project_id,query,parent_job_id,status,created_at_unix,updated_at_unix) VALUES($1,$2,$3,$4,'queued',$5,$5)")
+            .bind(&id).bind(&asset_project_id).bind(&query).bind(&research_job_id).bind(timestamp).execute(&mut *tx).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        tx.commit().await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        let worker_pool=pool.clone();let worker_id=id.clone();let worker_query=query.clone();
+        tokio::spawn(async move{if let Err(error)=run_research_job_postgres(&worker_pool,&worker_id,&worker_query).await{
+            if let Err(write_error)=finish_failed_job_postgres(&worker_pool,&worker_id,&error).await{eprintln!("PostgreSQL Retried Research Job failure could not be persisted for {worker_id}: {write_error}");}
+        }});
+        return Ok(Json(json!({"id":id,"parent_job_id":research_job_id,"status":"queued","storage":"postgresql"})));
     }
     let original = sqlx::query(
         "SELECT query,status FROM asset_research_jobs WHERE id=? AND asset_project_id=?",
@@ -1066,9 +1099,7 @@ async fn finish_failed_job_postgres(pool:&PgPool,job_id:&str,error:&str)->Result
     tx.commit().await.map_err(|e|e.to_string())
 }
 
-async fn run_research_job_postgres(
-    pool:&PgPool,job_id:&str,query:&str,client:&reqwest::Client,runtime_url:&str
-)->Result<(),String>{
+async fn run_research_job_postgres(pool:&PgPool,job_id:&str,query:&str)->Result<(),String>{
     let timestamp=now();
     let started=sqlx::query("UPDATE agent.asset_research_jobs SET status='running',started_at_unix=$1,updated_at_unix=$1 WHERE id=$2 AND status='queued' RETURNING asset_project_id,query")
         .bind(timestamp).bind(job_id).fetch_optional(pool).await.map_err(|e|e.to_string())?;
