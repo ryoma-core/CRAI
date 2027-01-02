@@ -1931,7 +1931,10 @@ async fn claim_ready_tasks_postgres(
     .await
     .map_err(|error| format!("DAG global active count failed: {error}"))?;
     let available_capacity = scheduler_available_capacity(GLOBAL_MAX_PARALLEL_AGENT_TASKS, active_count);
-    let effective_parallelism = scheduler_available_capacity(requested, active_count);
+    let effective_parallelism = scheduler_available_capacity(
+        requested.min(GLOBAL_MAX_PARALLEL_AGENT_TASKS),
+        active_count,
+    );
 
     let rows = sqlx::query(
         "SELECT id,title,status,details_json FROM agent.project_tasks
