@@ -3213,6 +3213,164 @@ async fn set_execution_stage_fenced_queued(
     ).await
 }
 
+#[cfg(test)]
+async fn set_execution_stage_fenced(
+    pool: sqlx::SqlitePool,
+    project_id: String,
+    run_id: String,
+    stage: String,
+    request_payload: Value,
+) -> Result<(), String> {
+    let Some(dispatch_id) = request_payload
+        .get("crai_task_dispatch_id")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+    else {
+        let has_task_identity = ["crai_task_id", "crai_active_task_id"].iter().any(|key| {
+            request_payload
+                .get(*key)
+                .and_then(Value::as_str)
+                .is_some_and(|task_id| !task_id.trim().is_empty())
+        });
+        if has_task_identity {
+            return Err(
+                "Task-scoped execution stage update is missing its dispatch lease identity".into(),
+            );
+        }
+        return set_execution_stage(
+            pool.clone(),
+            project_id.clone(),
+            run_id.clone(),
+            stage.clone(),
+        )
+        .await;
+    };
+    let task_id = request_payload
+        .get("crai_task_id")
+        .or_else(|| request_payload.get("crai_active_task_id"))
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| "Execution stage update has no task identity".to_string())?;
+    let owner = request_payload
+        .get("crai_task_lease_owner")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| "Execution stage update has no lease owner".to_string())?;
+    let epoch = request_payload
+        .get("crai_task_lease_epoch")
+        .and_then(Value::as_i64)
+        .filter(|epoch| *epoch >= 1)
+        .ok_or_else(|| "Execution stage update has no lease epoch".to_string())?;
+    let mut tx_connection = pool.acquire().await.map_err(|error| error.to_string())?;
+    let mut tx = (*tx_connection)
+        .begin()
+        .await
+        .map_err(|error| error.to_string())?;
+    let guard = sqlx::query(
+        "UPDATE agent_task_dispatches SET updated_at_unix=updated_at_unix
+         WHERE id=? AND project_id=? AND task_id=? AND agent_run_id=?
+           AND status='running' AND lease_owner=? AND lease_epoch=?
+           AND lease_expires_at_unix>?",
+    )
+    .bind(dispatch_id)
+    .bind(project_id.clone())
+    .bind(task_id)
+    .bind(run_id.clone())
+    .bind(owner)
+    .bind(epoch)
+    .bind(now_unix())
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    if guard.rows_affected() != 1 {
+        tx.rollback().await.map_err(|error| error.to_string())?;
+        return Err(
+            "Dispatch lease expired or was reassigned; stale execution-stage update rejected"
+                .into(),
+        );
+    }
+    let now = now_unix();
+    let budget = execution_stage_budget_seconds(stage.as_str());
+    // Older runs predate the execution-state table. Backfill lazily so their
+    // persisted checkpoints remain resumable without rewriting historical rows.
+    sqlx::query(
+        "INSERT OR IGNORE INTO agent_run_execution_state
+         (run_id,project_id,plan_json,current_stage,current_round,current_action_index,
+          stage_budget_seconds,stage_started_at_unix,deadline_at_unix,updated_at_unix,revision)
+         SELECT id,project_id,?,'resume_recovery',0,0,?,?,?,?,1
+         FROM agent_runs WHERE id=? AND project_id=?",
+    )
+    .bind(execution_plan_document().to_string())
+    .bind(budget)
+    .bind(now)
+    .bind(now.saturating_add(budget))
+    .bind(now)
+    .bind(run_id.clone())
+    .bind(project_id.clone())
+    .execute(&mut *tx)
+    .await
+    .map_err(|error| error.to_string())?;
+    let updated = sqlx::query(
+        "UPDATE agent_run_execution_state
+         SET current_stage=?,
+             current_round=CASE WHEN ?='action_round_1' THEN 1 WHEN ?='action_round_2' THEN 2 ELSE current_round END,
+             current_action_index=CASE WHEN ? IN ('action_round_1','action_round_2') THEN 0 ELSE current_action_index END,
+             stage_budget_seconds=CASE WHEN current_stage<>? THEN ? ELSE stage_budget_seconds END,
+             stage_started_at_unix=CASE WHEN current_stage<>? THEN ? ELSE stage_started_at_unix END,
+             deadline_at_unix=CASE WHEN current_stage<>? THEN ? ELSE deadline_at_unix END,
+             updated_at_unix=?,revision=revision+1
+         WHERE run_id=? AND project_id=?"
+    )
+    .bind(stage.clone()).bind(stage.clone()).bind(stage.clone()).bind(stage.clone())
+    .bind(stage.clone()).bind(budget).bind(stage.clone()).bind(now)
+    .bind(stage.clone()).bind(now.saturating_add(budget))
+    .bind(now).bind(run_id.clone()).bind(project_id.clone())
+    .execute(&mut *tx).await.map_err(|error|error.to_string())?;
+    if updated.rows_affected() != 1 {
+        return Err("Agent Run execution state is missing".into());
+    }
+    tx.commit().await.map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+async fn execution_stage_budget_remaining(
+    _pool: sqlx::SqlitePool,
+    postgres: Option<&crate::postgres::PostgresPools>,
+    project_id: String,
+    run_id: String,
+) -> Result<Option<i64>,String> {
+    let pools=postgres.ok_or_else(||"PostgreSQL Agent pool is unavailable for execution budget lookup".to_owned())?;
+    crate::postgres::pg_agent_execution_stage_budget_remaining(
+        &pools.agent,&project_id,&run_id,MAX_AGENT_RUN_DURATION_SECONDS,now_unix()
+    ).await
+}
+
+async fn require_execution_stage_budget(
+    pool: sqlx::SqlitePool,
+    postgres: Option<&crate::postgres::PostgresPools>,
+    project_id: String,
+    run_id: String,
+) -> Result<(), String> {
+    match execution_stage_budget_remaining(pool, postgres, project_id, run_id).await? {
+        Some(remaining) if remaining > 0 => Ok(()),
+        Some(_) => Err("Agent Run execution stage budget exhausted".into()),
+        None => Err("Agent Run execution state is missing".into()),
+    }
+}
+
+fn bounded_followup_timeout(
+    configured_seconds: u64,
+    remaining_stage_seconds: i64,
+) -> Result<u64, String> {
+    if remaining_stage_seconds < 30 {
+        return Err("Agent Run stage has less than 30 seconds remaining; refusing to start another model request".into());
+    }
+    Ok(configured_seconds.min(remaining_stage_seconds as u64))
+}
+
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct CreateAgentRunAssetJobCommand {
     pub project_id: String,
