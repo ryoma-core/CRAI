@@ -4691,6 +4691,25 @@ pub async fn pg_compare_reviewed_mapped_domain(
         || source_instance.trim().is_empty() || source_revision < 0 {
         return Err("Invalid reviewed mapped domain parity request".into());
     }
+    // Keep this API fail-closed even when called outside the startup operator
+    // mode: comparing only the mappings that happen to exist must never hide
+    // unreviewed source tables, missing target DDL, or stale/incomplete imports.
+    let coverage = inspect_reviewed_sqlite_import_coverage(postgres_pool, source_database)
+        .await.map_err(|error| format!(
+            "REVIEWED_MAPPING_COVERAGE_INSPECTION_FAILED: {source_database}: {error}"
+        ))?;
+    let blocked_count = coverage["blocked_count"].as_u64().unwrap_or(u64::MAX);
+    let ready_tables = coverage["ready"].as_array()
+        .ok_or_else(|| format!("REVIEWED_MAPPING_COVERAGE_INVALID: {source_database}"))?;
+    let incomplete_tables: Vec<String> = ready_tables.iter()
+        .filter(|item| item["status"].as_str() != Some("completed"))
+        .map(|item| item["table"].as_str().unwrap_or("<unknown>").to_owned())
+        .collect();
+    if blocked_count != 0 || !incomplete_tables.is_empty() {
+        return Err(format!(
+            "REVIEWED_MAPPING_COVERAGE_INCOMPLETE: source={source_database}, blocked_count={blocked_count}, non_completed_tables={incomplete_tables:?}"
+        ));
+    }
     let rows = sqlx::query(
         "SELECT r.target_schema,r.source_table,r.target_table,r.status
          FROM runtime.migration_table_runs r
