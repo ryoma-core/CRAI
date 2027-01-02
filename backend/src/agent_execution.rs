@@ -12463,7 +12463,8 @@ pub async fn recover_stale_runs(
 }
 
 struct AgentOrchestrationSpanGuard {
-    writer: crate::sqlite_writer::SqliteWriteQueue,
+    writer:crate::sqlite_writer::SqliteWriteQueue,
+    postgres:Option<sqlx::PgPool>,
     span_id: String,
     dispatch_id: String,
     lease_owner: String,
@@ -12478,6 +12479,7 @@ impl AgentOrchestrationSpanGuard {
         }
         let result = crate::engineering_intelligence::finish_agent_execution_span_queued(
             self.writer.clone(),
+            self.postgres.as_ref(),
             self.span_id.clone(),
             self.dispatch_id.clone(),
             self.lease_owner.clone(),
@@ -12496,8 +12498,9 @@ impl Drop for AgentOrchestrationSpanGuard {
         if self.finalized {
             return;
         }
-        let writer = self.writer.clone();
-        let span_id = self.span_id.clone();
+        let writer=self.writer.clone();
+        let postgres=self.postgres.clone();
+        let span_id=self.span_id.clone();
         let dispatch_id = self.dispatch_id.clone();
         let lease_owner = self.lease_owner.clone();
         let lease_epoch = self.lease_epoch;
@@ -12505,6 +12508,7 @@ impl Drop for AgentOrchestrationSpanGuard {
             runtime.spawn(async move {
                 let _ = crate::engineering_intelligence::finish_agent_execution_span_queued(
                     writer,
+                    postgres.as_ref(),
                     span_id,
                     dispatch_id,
                     lease_owner,
@@ -13049,6 +13053,7 @@ pub async fn process_chat_response(
                     .unwrap_or_else(|| "Developer".to_owned());
                 let span_id = crate::engineering_intelligence::start_agent_execution_span_queued(
                     state.agent_writer.clone(),
+                    state.postgres.as_ref().map(|p|&p.agent),
                     crate::engineering_intelligence::AgentExecutionSpanStart {
                         project_id: project_id.clone(),
                         task_id: task_id.clone(),
@@ -13063,7 +13068,8 @@ pub async fn process_chat_response(
                 .await
                 .map_err(|error| api_error(StatusCode::CONFLICT, error))?;
                 Some(AgentOrchestrationSpanGuard {
-                    writer: state.agent_writer.clone(),
+                    writer:state.agent_writer.clone(),
+                    postgres:state.postgres.as_ref().map(|p|p.agent.clone()),
                     span_id,
                     dispatch_id,
                     lease_owner: owner,
