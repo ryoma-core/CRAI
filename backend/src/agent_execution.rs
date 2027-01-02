@@ -16792,6 +16792,7 @@ mod tests {
         let recovered = super::runtime_probe_candidates_queued(
             restarted_pool.clone(),
             &restarted_writer,
+            None,
             vec!["http://runtime-a".into()],
         )
         .await
