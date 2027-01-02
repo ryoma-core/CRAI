@@ -3333,7 +3333,7 @@ pub async fn verify_native_runtime_telemetry_parity(
          "SELECT id,jsonb_build_object('project_id',project_id,'runtime_instance_id',runtime_instance_id,'model_fingerprint',model_fingerprint,'process_id',process_id,'observed_at_unix_ms',observed_at_unix_ms,'kv_capacity_bytes',kv_capacity_bytes,'kv_used_bytes',kv_used_bytes,'kv_occupied_cells',kv_occupied_cells,'kv_total_cells',kv_total_cells,'kv_type_k',kv_type_k,'kv_type_v',kv_type_v,'moe_cache_capacity_bytes',moe_cache_capacity_bytes,'moe_cache_resident_bytes',moe_cache_resident_bytes,'moe_cache_hits',moe_cache_hits,'moe_cache_misses',moe_cache_misses,'moe_cache_evictions',moe_cache_evictions,'moe_cpu_fallbacks',moe_cpu_fallbacks,'moe_transfer_bytes',moe_transfer_bytes,'moe_transfer_duration_us',moe_transfer_duration_us,'moe_prefetch_hits',moe_prefetch_hits,'moe_prefetch_misses',moe_prefetch_misses,'layer_count',layer_count,'created_at_unix',created_at_unix) AS payload FROM telemetry.native_runtime_telemetry WHERE id = ANY($1)"),
         ("native_moe_layer_telemetry",
          "SELECT telemetry_id || ':' || layer_index AS id,json_object('expert_count',expert_count,'resident_expert_count',resident_expert_count,'invocation_count',invocation_count,'cache_hit_count',cache_hit_count,'cache_miss_count',cache_miss_count,'eviction_count',eviction_count,'transfer_bytes',transfer_bytes,'transfer_duration_us',transfer_duration_us,'cpu_fallback_count',cpu_fallback_count) AS payload FROM native_moe_layer_telemetry ORDER BY telemetry_id,layer_index LIMIT 500 OFFSET ?",
-         "SELECT telemetry_id || ':' || layer_index AS id,jsonb_build_object('expert_count',expert_count,'resident_expert_count',resident_expert_count,'invocation_count',invocation_count,'cache_hit_count',cache_hit_count,'cache_miss_count',cache_miss_count,'eviction_count',eviction_count,'transfer_bytes',transfer_bytes,'transfer_duration_us',transfer_duration_us,'cpu_fallback_count',cpu_fallback_count) AS payload FROM telemetry.native_moe_layer_telemetry WHERE (telemetry_id || ':' || layer_index) = ANY($1)")
+         "SELECT telemetry_id || ':' || layer_index::text AS id,jsonb_build_object('expert_count',expert_count,'resident_expert_count',resident_expert_count,'invocation_count',invocation_count,'cache_hit_count',cache_hit_count,'cache_miss_count',cache_miss_count,'eviction_count',eviction_count,'transfer_bytes',transfer_bytes,'transfer_duration_us',transfer_duration_us,'cpu_fallback_count',cpu_fallback_count) AS payload FROM telemetry.native_moe_layer_telemetry WHERE (telemetry_id || ':' || layer_index) = ANY($1)")
     ] {
         let mut offset = 0_i64;
         let mut verified = 0_i64;
@@ -8997,7 +8997,7 @@ pub async fn import_reviewed_database(
         let fk_count: i64 = row.try_get("foreign_key_count")?;
         let migration_key: String = row.try_get("migration_key")?;
         let status: String = row.try_get("status")?;
-        if status != "pending" && status != "running" {
+        if status != "pending" && status != "running" && status != "validating" {
             continue;
         }
         let target_table_row = sqlx::query(
