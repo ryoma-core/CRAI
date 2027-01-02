@@ -374,7 +374,6 @@ pub async fn consolidate_memories_postgres(
     let rows=rows.into_iter().take(limit).collect::<Vec<_>>();
     let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
     let mut counts=std::collections::BTreeMap::<String,usize>::new();
-    let mut processed_ids=Vec::with_capacity(rows.len());
     for row in rows{
         let id:String=row.get("id");let category:String=row.get("category");
         let situation:String=row.get("situation");let decision:String=row.get("decision");
@@ -413,7 +412,7 @@ pub async fn consolidate_memories_postgres(
         sqlx::query("INSERT INTO agent.cognitive_memory_nodes(id,node_kind,parent_id,source_experience_id,tier,category,confidence,outcome_class,content_json,created_at_unix,updated_at_unix) VALUES($1,'experience',$2,$3,$4,$5,$6,$7,$8,$9,$9) ON CONFLICT(source_experience_id) DO UPDATE SET parent_id=EXCLUDED.parent_id,tier=EXCLUDED.tier,category=EXCLUDED.category,confidence=EXCLUDED.confidence,outcome_class=EXCLUDED.outcome_class,content_json=EXCLUDED.content_json,updated_at_unix=EXCLUDED.updated_at_unix")
             .bind(Uuid::new_v4().to_string()).bind(&category_node_id).bind(&id).bind(tier).bind(&category).bind(confidence.clamp(0.0,1.0)).bind(outcome_class).bind(&content).bind(now)
             .execute(&mut *tx).await.map_err(|e|e.to_string())?;
-        processed_ids.push(id);*counts.entry(tier.to_string()).or_default()+=1;
+        *counts.entry(tier.to_string()).or_default()+=1;
     }
     let pruned_memories=sqlx::query("DELETE FROM agent.cognitive_memory_nodes memory WHERE memory.node_kind='experience' AND (memory.source_experience_id IS NULL OR NOT EXISTS(SELECT 1 FROM agent.cognitive_experiences experience LEFT JOIN LATERAL(SELECT state FROM agent.cognitive_experience_lifecycle_events WHERE experience_id=experience.id ORDER BY created_at_unix DESC,id DESC LIMIT 1) lifecycle ON true WHERE experience.id=memory.source_experience_id AND COALESCE(lifecycle.state,CASE WHEN experience.verification_status='verified_success' THEN 'active' ELSE 'quarantined' END) IN ('active','archived')))")
         .execute(&mut *tx).await.map_err(|e|e.to_string())?.rows_affected() as i64;
