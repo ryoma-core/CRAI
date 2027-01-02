@@ -220,3 +220,8 @@ With PostgreSQL Asset routing enabled, revision creation now reads the parent Jo
 ### Asset transactional outbox consolidation
 
 PostgreSQL-routed Asset Job creation, approval, cancellation, priority updates, conversation-message creation, artifact upload, and vision-report persistence now enqueue through `runtime.domain_outbox` in the same transaction as their owning data mutation. These paths no longer write the legacy `runtime.outbox_events` table. The Asset domain's required Elasticsearch consumer is registered by the shared outbox helper. This consolidates delivery and retry semantics, but does not by itself prove downstream consumer completion or legacy cross-system ledger projection parity.
+
+
+### Asset lifecycle ledger parity
+
+PostgreSQL Asset Agent revocation, Asset promotion creation/retry, and Asset revision creation now append their corresponding immutable event to `runtime.cross_system_events` in the same transaction as the domain mutation, project audit, and domain-outbox enqueue. Their PostgreSQL paths therefore publish both the durable cross-system ledger event and the downstream outbox event. This does not yet establish projection rebuild/replay parity for all historical SQLite ledger events or all other Asset event types.
