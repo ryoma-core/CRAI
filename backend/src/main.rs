@@ -8978,7 +8978,6 @@ impl StreamingAgentSpanGuard {
         }
         if let Some((span_id, dispatch_id, lease_owner, lease_epoch)) = self.binding.as_ref() {
             if let Err(error) = engineering_intelligence::finish_agent_execution_span_queued(
-                self.writer.clone(),
                 self.postgres.as_ref(),
                 span_id.clone(),
                 dispatch_id.clone(),
@@ -9008,7 +9007,6 @@ impl Drop for StreamingAgentSpanGuard {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
                 let _ = engineering_intelligence::finish_agent_execution_span_queued(
-                    writer,
                     postgres.as_ref(),
                     span_id,
                     dispatch_id,
