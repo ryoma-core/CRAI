@@ -106,16 +106,20 @@ The SQLite transaction helpers remain for legacy writer compatibility and are no
 
 ### 9. Asset Project and Job read paths are PostgreSQL-only
 
-Two Asset read workflows now fail closed instead of selecting SQLite:
+Asset Project and Job read workflows now fail closed instead of selecting SQLite:
 
 - Asset Project listing joins PostgreSQL Asset Projects, game-project directory labels, and Agent status.
 - Asset Job listing reads jobs, artifact metadata, and promotion metadata from PostgreSQL. The permission check is also performed against the PostgreSQL-backed project target before returning the list.
+- Asset conversation listing and artifact download metadata lookup use PostgreSQL. Artifact bytes continue to be read from Local Storage using the stored path, preserving the storage architecture.
+- Asset conversation message creation writes the message and its Asset Outbox event in the same PostgreSQL transaction, after checking the target project permission and optional job ownership.
 
 Implementation commits:
 - `6334d19a2fd6609c848303026dab3bfe18873b70` (Asset Project listing)
 - `6915f46248ffe0eac65f6042de367b574cc6e8cd` (Asset Job, artifact, and promotion listing)
+- `9450bcdd1d24e5d3a0416bd239d3da013f81858e` (Asset conversation and artifact reads)
+- `d71a093e0187d9442aa34d497f3ee158de4300be` (Asset conversation message write + Outbox)
 
-These are read-path slices only. Asset mutations, agent enrollment/heartbeat, command dispatch, artifact upload/download, job execution/lease, promotion, cancellation, and recovery still require their own PostgreSQL cutover and transaction/outbox review. Build, tests, and CI are not yet verified.
+These are bounded read/write slices only. Other Asset mutations, agent enrollment/heartbeat, command dispatch, artifact upload, job execution/lease, promotion, cancellation, and recovery still require their own PostgreSQL cutover and transaction/outbox review. Build, tests, and CI are not yet verified.
 
 ## Required migration sequence
 
