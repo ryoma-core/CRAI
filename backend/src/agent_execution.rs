@@ -7932,7 +7932,7 @@ async fn run_tool_followup_inner(
         state.agent_db.clone(),
         &state.agent_writer,
         state.postgres.as_ref(),
-            crate::engineering_intelligence::AgentRuntimeEventInput {
+        crate::engineering_intelligence::AgentRuntimeEventInput {
             project_id: project_id.to_owned(),
             run_id: run_id.to_owned(),
             task_id: observability_task_id.map(str::to_owned),
@@ -8083,7 +8083,7 @@ async fn run_tool_followup_inner(
                 state.agent_db.clone(),
                 &state.agent_writer,
                 state.postgres.as_ref(),
-            crate::engineering_intelligence::AgentRuntimeEventInput {
+                crate::engineering_intelligence::AgentRuntimeEventInput {
                     project_id: project_id.to_owned(),
                     run_id: run_id.to_owned(),
                     task_id: observability_task_id.map(str::to_owned),
@@ -8149,7 +8149,7 @@ async fn run_tool_followup_inner(
         state.agent_db.clone(),
         &state.agent_writer,
         state.postgres.as_ref(),
-            crate::engineering_intelligence::AgentRuntimeEventInput {
+        crate::engineering_intelligence::AgentRuntimeEventInput {
             project_id: project_id.to_owned(),
             run_id: run_id.to_owned(),
             task_id: observability_task_id.map(str::to_owned),
