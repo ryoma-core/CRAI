@@ -281,3 +281,10 @@ The following production call paths were moved away from SQLite routing:
 - Source-version extraction now reads only PostgreSQL source-version metadata, validates the archived source bytes against the stored SHA-256 before extraction, and commits the extracted artifact plus lexical index through the PostgreSQL repository.
 - Knowledge structuring now reads the extracted artifact from PostgreSQL and persists structured artifact, lexical terms, and unverified claims through the PostgreSQL artifact commit path. Its former SQLite write/read fallback was removed.
 - These are source-level changes only. They have not been compiled or exercised against a live PostgreSQL instance; migration application, Outbox consumer delivery/replay, and CI remain unverified.
+
+## 2027-01-02 follow-up: Cognitive lifecycle worker
+
+- Added a PostgreSQL lifecycle evaluator for Cognitive Experiences. It selects due rows with row-level locking and SKIP LOCKED, validates independent verification provenance, advances the evaluation cursor, and appends lifecycle state transitions.
+- Cursor updates, lifecycle events, and the corresponding Agent-domain Outbox event are committed in one PostgreSQL transaction. The production startup now launches this PostgreSQL worker instead of the SQLite Writer-backed worker.
+- The old SQLite lifecycle evaluator remains as legacy/test code and must be removed only after the remaining test adapters are reviewed.
+- No live PostgreSQL execution, Rust compilation, tests, or CI result is available for this change. The query and migration compatibility therefore remain unverified.
