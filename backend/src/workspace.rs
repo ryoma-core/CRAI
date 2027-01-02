@@ -458,78 +458,124 @@ pub async fn reject_patch_proposal_in_transaction(
 }
 
 pub async fn reject_patch_proposal(
-    State(state): State<Arc<AppState>>,
-    Path((project_id, patch_id)): Path<(String, String)>,
-) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let path: Option<String> = if let Some(pools) = state.postgres.as_ref() {
-        sqlx::query_scalar(
-            "SELECT path FROM agent.project_patch_proposals
-             WHERE id=$1 AND project_id=$2 AND status IN ('proposed','approved')"
-        ).bind(&patch_id).bind(&project_id).fetch_optional(&pools.agent).await
-         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    } else {
-        sqlx::query_scalar(
-            "SELECT path FROM project_patch_proposals
-             WHERE id=? AND project_id=? AND status IN ('proposed','approved')"
-        ).bind(&patch_id).bind(&project_id).fetch_optional(&state.agent_db).await
-         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?
-    };
-    let path = path.ok_or_else(|| {
-        api_error(
-            StatusCode::CONFLICT,
-            "Patch proposal not found or cannot be rejected",
-        )
-    })?;
-    agent_control::require_permission(&state, &project_id, "workspace.write", &path).await?;
-    let command = PatchProposalRejectCommand {
-        project_id,
-        patch_id,
-    };
-    if let Some(pools) = state.postgres.as_ref() {
-        let mut tx = pools.agent.begin().await
-            .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        let updated = sqlx::query(
-            "UPDATE agent.project_patch_proposals SET status='rejected',updated_at=now()
-             WHERE id=$1 AND project_id=$2 AND status IN ('proposed','approved')"
-        ).bind(&patch_id).bind(&project_id).execute(&mut *tx).await
-         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        if updated.rows_affected()!=1 {
-            return Err(api_error(StatusCode::CONFLICT,
-                "Patch proposal not found or cannot be rejected"));
-        }
-        sqlx::query(
-            "UPDATE agent.project_patch_batches b SET status='rejected',updated_at=now()
-             WHERE b.project_id=$1 AND b.status IN ('proposed','approved')
-               AND EXISTS(SELECT 1 FROM agent.project_patch_batch_items i
-                          WHERE i.batch_id=b.id AND i.proposal_id=$2)"
-        ).bind(&project_id).bind(&patch_id).execute(&mut *tx).await
-         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        sqlx::query(
-            "INSERT INTO agent.project_patch_events
-             (id,proposal_id,project_id,event_type,from_status,to_status,actor)
-             VALUES($1,$2,$3,'rejected',NULL,'rejected','local_user')"
-        ).bind(Uuid::new_v4().to_string()).bind(&patch_id).bind(&project_id)
-         .execute(&mut *tx).await
-         .map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        crate::postgres_integrity::append_project_audit(
-            &mut *tx,&project_id,"patch.rejected",Some(&patch_id),"local_user",json!({}),
-            chrono::Utc::now().timestamp()
-        ).await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        tx.commit().await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-        return Ok(Json(json!({"id":patch_id,"status":"rejected","audit_recorded":true})));
-    }
-    let task = workspace_writer_task("workspace.patch_proposal.reject");
-    let ticket = state.agent_writer.submit_patch_proposal_reject_task(&task, command)
-        .await.map_err(|error| api_error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    State(state):State<Arc<AppState>>,
+    Path((project_id,patch_id)):Path<(String,String)>,
+)->Result<Json<Value>,(StatusCode,Json<Value>)>{
+    let pools=state.postgres.as_ref().ok_or_else(||api_error(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Agent repository is unavailable"))?;
+    let path:Option<String>=sqlx::query_scalar(
+        "SELECT path FROM agent.project_patch_proposals
+         WHERE id=$1 AND project_id=$2 AND status IN ('proposed','approved')"
+    ).bind(&patch_id).bind(&project_id).fetch_optional(&pools.agent).await
+     .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let path=path.ok_or_else(||api_error(StatusCode::CONFLICT,"Patch proposal not found or cannot be rejected"))?;
+    agent_control::require_permission(&state,&project_id,"workspace.write",&path).await?;
+    let now=chrono::Utc::now().timestamp();
+    let mut tx=pools.agent.begin().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let previous_status:Option<String>=sqlx::query_scalar(
+        "SELECT status FROM agent.project_patch_proposals
+         WHERE id=$1 AND project_id=$2 AND status IN ('proposed','approved') FOR UPDATE"
+    ).bind(&patch_id).bind(&project_id).fetch_optional(&mut *tx).await
+     .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let previous_status=previous_status.ok_or_else(||api_error(StatusCode::CONFLICT,"Patch proposal changed before rejection"))?;
+    let updated=sqlx::query(
+        "UPDATE agent.project_patch_proposals SET status='rejected',updated_at=now()
+         WHERE id=$1 AND project_id=$2 AND status=$3"
+    ).bind(&patch_id).bind(&project_id).bind(&previous_status).execute(&mut *tx).await
+     .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    if updated.rows_affected()!=1{return Err(api_error(StatusCode::CONFLICT,"Patch proposal changed before rejection"));}
 
-    let result = ticket.wait().await.map_err(|error| {
-        if error.contains("PATCH_PROPOSAL_CONFLICT:") {
-            api_error(StatusCode::CONFLICT, error)
-        } else {
-            api_error(StatusCode::INTERNAL_SERVER_ERROR, error)
+    let batch_rows=sqlx::query(
+        "SELECT b.id,b.title FROM agent.project_patch_batches b
+         JOIN agent.project_patch_batch_items i ON i.batch_id=b.id
+         WHERE b.project_id=$1 AND i.proposal_id=$2 AND b.status IN ('proposed','approved')
+         ORDER BY b.id FOR UPDATE OF b"
+    ).bind(&project_id).bind(&patch_id).fetch_all(&mut *tx).await
+     .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let mut rejected_batches=Vec::new();
+    for row in batch_rows{
+        let batch_id:String=row.get("id");
+        let batch_title:String=row.get("title");
+        sqlx::query(
+            "UPDATE agent.project_patch_batches SET status='rejected',updated_at=now()
+             WHERE id=$1 AND project_id=$2 AND status IN ('proposed','approved')"
+        ).bind(&batch_id).bind(&project_id).execute(&mut *tx).await
+         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        let paths=sqlx::query_scalar::<_,String>(
+            "SELECT p.path FROM agent.project_patch_batch_items i
+             JOIN agent.project_patch_proposals p ON p.id=i.proposal_id
+             WHERE i.batch_id=$1 ORDER BY i.ordinal"
+        ).bind(&batch_id).fetch_all(&mut *tx).await
+         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        let linked_runs=sqlx::query(
+            "SELECT l.run_id FROM agent.agent_run_patch_batches l
+             WHERE l.project_id=$1 AND l.batch_id=$2 ORDER BY l.run_id"
+        ).bind(&project_id).bind(&batch_id).fetch_all(&mut *tx).await
+         .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+        for linked in linked_runs{
+            let run_id:String=linked.get("run_id");
+            sqlx::query(
+                "UPDATE agent.agent_runs r SET
+                    status=CASE
+                      WHEN EXISTS(
+                        SELECT 1 FROM agent.agent_run_patch_batches l
+                        JOIN agent.project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
+                        WHERE l.project_id=r.project_id AND l.run_id=r.id AND b.status IN ('proposed','approved')
+                      ) THEN 'awaiting_approval'
+                      WHEN EXISTS(
+                        SELECT 1 FROM agent.agent_run_patch_batches l
+                        JOIN agent.project_patch_batches b ON b.id=l.batch_id AND b.project_id=l.project_id
+                        WHERE l.project_id=r.project_id AND l.run_id=r.id AND b.status='applied'
+                      ) THEN 'awaiting_user_verification'
+                      ELSE 'failed'
+                    END,
+                    error_text='Patch proposal rejected by user',
+                    updated_at_unix=$3,finished_at_unix=$3
+                 WHERE r.project_id=$1 AND r.id=$2
+                   AND r.status IN ('awaiting_approval','failed','completed')"
+            ).bind(&project_id).bind(&run_id).bind(now).execute(&mut *tx).await
+             .map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+            let experience_id=format!("{run_id}:patch-rejected:{batch_id}");
+            let path_summary=paths.iter().take(20).map(|value|value.chars().take(160).collect::<String>()).collect::<Vec<_>>().join(", ");
+            let summary=format!(
+                "Patch Batch '{batch_title}' was rejected by the user for files [{path_summary}]. Do not repeat identical file changes; inspect the rejection context and propose materially different content."
+            );
+            sqlx::query(
+                "INSERT INTO agent.agent_experiences
+                 (id,project_id,run_id,action_type,outcome,summary,confidence,created_at_unix)
+                 VALUES($1,$2,$3,'patch_batch_rejected','rejected',$4,0.9,$5)
+                 ON CONFLICT(id) DO UPDATE SET outcome=EXCLUDED.outcome,
+                    summary=EXCLUDED.summary,confidence=EXCLUDED.confidence,
+                    created_at_unix=EXCLUDED.created_at_unix
+                 WHERE agent.agent_experiences.project_id=EXCLUDED.project_id
+                   AND agent.agent_experiences.run_id=EXCLUDED.run_id"
+            ).bind(&experience_id).bind(&project_id).bind(&run_id).bind(summary).bind(now)
+             .execute(&mut *tx).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
         }
-    })?;
-    Ok(Json(workspace_writer_result(result)?))
+        rejected_batches.push(json!({"batch_id":batch_id,"title":batch_title}));
+    }
+    sqlx::query(
+        "INSERT INTO agent.project_patch_events
+         (id,proposal_id,project_id,event_type,from_status,to_status,actor)
+         VALUES($1,$2,$3,'rejected',$4,'rejected','local_user')"
+    ).bind(Uuid::new_v4().to_string()).bind(&patch_id).bind(&project_id).bind(&previous_status)
+     .execute(&mut *tx).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let payload=json!({"proposal_id":patch_id,"previous_status":previous_status,"status":"rejected","affected_batches":rejected_batches});
+    crate::postgres_integrity::append_project_audit(&mut *tx,&project_id,"patch.rejected",Some(&patch_id),"local_user",payload.clone(),now)
+        .await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    let event_id=Uuid::new_v4().to_string();
+    crate::postgres::pg_enqueue_domain_outbox(&mut tx,&event_id,"agent","patch_proposal",&patch_id,
+        "agent.patch_proposal.rejected",&payload,&event_id,now)
+        .await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    crate::postgres_integrity::append_cross_system_event(&mut tx,&project_id,
+        crate::cross_system_ledger::EventIngestRequest{
+            source:"agent".into(),event_type:"agent.patch_proposal.rejected".into(),
+            external_event_id:format!("patch-proposal:{patch_id}:rejected:{now}"),
+            correlation_id:Some(patch_id.clone()),actor:Some("local_user".into()),
+            occurred_at_unix:Some(now),payload:payload.clone(),
+            evidence_refs:vec![format!("patch-proposal:{patch_id}")]
+        },now).await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    tx.commit().await.map_err(|error|api_error(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    Ok(Json(json!({"id":patch_id,"status":"rejected","affected_batches":rejected_batches,"audit_recorded":true,"storage":"postgresql"})))
 }
 
 async fn atomic_replace(path: &std::path::Path, bytes: &[u8]) -> Result<(), std::io::Error> {
