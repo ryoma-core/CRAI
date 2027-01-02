@@ -3494,10 +3494,10 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
     )
     .fetch_one(pool)
     .await
-    .map_err(|error| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let traces: i64 = row.try_get("traces").map_err(|error| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let catalog: i64 = row.try_get("catalog").map_err(|error| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
-    let knowledge_items: i64 = row.try_get("knowledge_items").map_err(|error| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let traces: i64 = row.try_get("traces").map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let catalog: i64 = row.try_get("catalog").map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    let knowledge_items: i64 = row.try_get("knowledge_items").map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
 
     let pointer_path = state
         .knowledge_root
@@ -3613,7 +3613,7 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
     let active_generation_key = generation_id.as_deref().unwrap_or("");
     let (indexed_items, indexed_chunks) = crate::postgres::pg_knowledge_navigation_index_status(pool)
         .await
-        .map_err(|error| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let indexed_term_documents: i64 = sqlx::query_scalar(
         "SELECT COUNT(DISTINCT document_id)::BIGINT
          FROM agent.navigation_knowledge_chunk_terms WHERE generation_id=$1",
@@ -3621,7 +3621,7 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
     .bind(active_generation_key)
     .fetch_one(pool)
     .await
-    .map_err(|error| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let indexed_category_documents: i64 = sqlx::query_scalar(
         "SELECT COUNT(DISTINCT native_id)::BIGINT
          FROM agent.navigation_source_catalog
@@ -3631,7 +3631,7 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
     .bind(active_generation_key)
     .fetch_one(pool)
     .await
-    .map_err(|error| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let indexed_document_count = Some(indexed_items);
     let indexed_chunk_count = Some(indexed_chunks);
 
