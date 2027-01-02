@@ -5729,6 +5729,83 @@ pub async fn import_user_domain_from_sqlite(
     Ok(counts)
 }
 
+/// Compare the complete Cold Archive catalog contents, not only table row counts.
+/// Timestamps that cross SQLite/PostgreSQL types are normalized to Unix seconds.
+pub async fn verify_cold_archive_catalog_parity(
+    sqlite: &sqlx::SqlitePool,
+    postgres: &PgPool,
+) -> Result<Vec<String>, String> {
+    use sqlx::Row;
+    let contracts = [
+        (
+            "cold_archives",
+            "SELECT COALESCE(CAST(id AS TEXT),'<NULL>'),COALESCE(CAST(format_version AS TEXT),'<NULL>'), \
+             COALESCE(codec,'<NULL>'),COALESCE(relative_path,'<NULL>'),COALESCE(archive_sha256,'<NULL>'), \
+             COALESCE(payload_sha256,'<NULL>'),COALESCE(CAST(compressed_size_bytes AS TEXT),'<NULL>'), \
+             COALESCE(CAST(uncompressed_size_bytes AS TEXT),'<NULL>'),COALESCE(CAST(record_count AS TEXT),'<NULL>'), \
+             COALESCE(status,'<NULL>') FROM cold_archives ORDER BY id LIMIT 500 OFFSET ?",
+            "SELECT COALESCE(id,'<NULL>'),COALESCE(format_version::text,'<NULL>'),COALESCE(codec,'<NULL>'), \
+             COALESCE(relative_path,'<NULL>'),COALESCE(archive_sha256,'<NULL>'),COALESCE(payload_sha256,'<NULL>'), \
+             COALESCE(compressed_size_bytes::text,'<NULL>'),COALESCE(uncompressed_size_bytes::text,'<NULL>'), \
+             COALESCE(record_count::text,'<NULL>'),COALESCE(status,'<NULL>') \
+             FROM user_domain.cold_archives ORDER BY id LIMIT 500 OFFSET $1",
+        ),
+        (
+            "cold_archive_conversations",
+            "SELECT COALESCE(archive_id,'<NULL>'),COALESCE(conversation_id,'<NULL>'),COALESCE(title,'<NULL>'), \
+             COALESCE(created_at,'<NULL>'),COALESCE(updated_at,'<NULL>'),COALESCE(CAST(message_count AS TEXT),'<NULL>'), \
+             COALESCE(CAST(strftime('%s',restored_at) AS TEXT),'<NULL>'), \
+             CASE WHEN is_archived<>0 THEN 'true' ELSE 'false' END \
+             FROM cold_archive_conversations ORDER BY archive_id,conversation_id LIMIT 500 OFFSET ?",
+            "SELECT COALESCE(archive_id,'<NULL>'),COALESCE(conversation_id,'<NULL>'),COALESCE(title,'<NULL>'), \
+             COALESCE(created_at,'<NULL>'),COALESCE(updated_at,'<NULL>'),COALESCE(message_count::text,'<NULL>'), \
+             COALESCE(EXTRACT(EPOCH FROM restored_at)::BIGINT::text,'<NULL>'),is_archived::text \
+             FROM user_domain.cold_archive_conversations ORDER BY archive_id,conversation_id LIMIT 500 OFFSET $1",
+        ),
+        (
+            "cold_archive_terms",
+            "SELECT COALESCE(archive_id,'<NULL>'),COALESCE(conversation_id,'<NULL>'), \
+             COALESCE(message_id,'<NULL>'),COALESCE(term,'<NULL>') \
+             FROM cold_archive_terms ORDER BY archive_id,message_id,term LIMIT 500 OFFSET ?",
+            "SELECT COALESCE(archive_id,'<NULL>'),COALESCE(conversation_id,'<NULL>'), \
+             COALESCE(message_id,'<NULL>'),COALESCE(term,'<NULL>') \
+             FROM user_domain.cold_archive_terms ORDER BY archive_id,message_id,term LIMIT 500 OFFSET $1",
+        ),
+    ];
+    let mut report = Vec::new();
+    for (table, source_sql, target_sql) in contracts {
+        let source_exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?)",
+        ).bind(table).fetch_one(sqlite).await.map_err(|e| e.to_string())?;
+        let mut offset = 0_i64;
+        loop {
+            let source_rows = if source_exists {
+                sqlx::query(source_sql).bind(offset).fetch_all(sqlite).await
+                    .map_err(|e| format!("{table} SQLite checksum page: {e}"))?
+            } else {
+                Vec::new()
+            };
+            let target_rows = sqlx::query(target_sql).bind(offset).fetch_all(postgres).await
+                .map_err(|e| format!("{table} PostgreSQL checksum page: {e}"))?;
+            let source_values = source_rows.iter().map(|row| {
+                (0..row.len()).map(|index| row.try_get::<String,_>(index).map_err(|e| e.to_string()))
+                    .collect::<Result<Vec<_>,_>>()
+            }).collect::<Result<Vec<_>,_>>()?;
+            let target_values = target_rows.iter().map(|row| {
+                (0..row.len()).map(|index| row.try_get::<String,_>(index).map_err(|e| e.to_string()))
+                    .collect::<Result<Vec<_>,_>>()
+            }).collect::<Result<Vec<_>,_>>()?;
+            if source_values != target_values {
+                return Err(format!("Cold Archive content parity failed for {table} at offset {offset}"));
+            }
+            if source_rows.len() < 500 { break; }
+            offset += 500;
+        }
+        report.push(format!("{table}: content parity verified"));
+    }
+    Ok(report)
+}
+
 /// Import QueryExecution and RetrievalRun history, including child evidence rows,
 /// from the same SQLite snapshot. SQLite remains untouched.
 pub async fn import_evidence_from_sqlite(
