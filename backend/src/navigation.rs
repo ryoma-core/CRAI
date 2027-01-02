@@ -1767,7 +1767,7 @@ pub async fn search_knowledge_chunk_refs_for_state(
     let pool = &state
         .postgres
         .as_ref()
-        .ok_or_else(|| "PostgreSQL Navigation storage is required".to_string())?
+        .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Navigation storage is required"))?
         .agent;
     crate::postgres::pg_search_knowledge_chunk_refs(pool, queries, category, limit).await
 }
@@ -1780,7 +1780,7 @@ pub async fn load_knowledge_chunk_batch_for_state(
     let pool = &state
         .postgres
         .as_ref()
-        .ok_or_else(|| "PostgreSQL Navigation storage is required".to_string())?
+        .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Navigation storage is required"))?
         .agent;
     load_knowledge_chunk_batch_bounded_postgres(pool, &state.knowledge_root, refs, max_source_bytes)
         .await
@@ -2376,7 +2376,7 @@ pub async fn search(
         &state
             .postgres
             .as_ref()
-            .ok_or_else(|| "PostgreSQL Navigation storage is required".to_string())?
+            .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Navigation storage is required"))?
             .agent,
         &trace_id,
         query,
@@ -3176,7 +3176,7 @@ pub async fn search_workspace(
         &state
             .postgres
             .as_ref()
-            .ok_or_else(|| "PostgreSQL Navigation storage is required".to_string())?
+            .ok_or_else(|| error(StatusCode::SERVICE_UNAVAILABLE, "PostgreSQL Navigation storage is required"))?
             .agent,
         &trace_id,
         query,
@@ -3280,16 +3280,16 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
     )
     .fetch_one(pool)
     .await
-    .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let traces: i64 = row
         .try_get("traces")
-        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let catalog: i64 = row
         .try_get("catalog")
-        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let knowledge_items: i64 = row
         .try_get("knowledge_items")
-        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+        .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
 
     let pointer_path = state
         .knowledge_root
@@ -3406,7 +3406,7 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
     let (indexed_items, indexed_chunks) =
         crate::postgres::pg_knowledge_navigation_index_status(pool)
             .await
-            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+            .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let indexed_term_documents: i64 = sqlx::query_scalar(
         "SELECT COUNT(DISTINCT document_id)::BIGINT
          FROM agent.navigation_knowledge_chunk_terms WHERE generation_id=$1",
@@ -3414,7 +3414,7 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
     .bind(active_generation_key)
     .fetch_one(pool)
     .await
-    .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let indexed_category_documents: i64 = sqlx::query_scalar(
         "SELECT COUNT(DISTINCT native_id)::BIGINT
          FROM agent.navigation_source_catalog
@@ -3424,7 +3424,7 @@ pub async fn status(State(state): State<Arc<AppState>>) -> ApiResult {
     .bind(active_generation_key)
     .fetch_one(pool)
     .await
-    .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+    .map_err(|e| error(StatusCode::INTERNAL_SERVER_ERROR, e))?;
     let indexed_document_count = Some(indexed_items);
     let indexed_chunk_count = Some(indexed_chunks);
 
