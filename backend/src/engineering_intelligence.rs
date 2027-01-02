@@ -2585,6 +2585,108 @@ pub struct AcceptanceEvidenceCommand {
     pub check_id: String,
 }
 
+pub async fn attach_manual_acceptance_evidence_in_transaction(
+    connection: &mut SqliteConnection,
+    command: &ManualAcceptanceEvidenceCommand,
+) -> Result<Value, String> {
+    let locked = sqlx::query("UPDATE acceptance_test_links SET updated_at_unix=updated_at_unix WHERE id=? AND project_id=? AND task_id=? AND test_kind='manual'")
+        .bind(&command.link_id).bind(&command.project_id).bind(&command.task_id)
+        .execute(&mut *connection).await
+        .map_err(|error| format!("Manual acceptance lock failed: {error}"))?;
+    if locked.rows_affected() != 1 {
+        return Err("MAPPING_NOT_FOUND: Manual acceptance mapping not found".into());
+    }
+    let link = sqlx::query("SELECT criterion_id FROM acceptance_test_links WHERE id=? AND project_id=? AND task_id=? AND test_kind='manual'")
+        .bind(&command.link_id).bind(&command.project_id).bind(&command.task_id)
+        .fetch_one(&mut *connection).await
+        .map_err(|error| format!("Manual acceptance mapping lookup failed: {error}"))?;
+    let criterion_id: String = link.get("criterion_id");
+    let latest_patch_at: Option<i64> = sqlx::query_scalar(
+        "SELECT MAX(CAST(strftime('%s',updated_at) AS INTEGER)) FROM project_patch_batches
+         WHERE project_id=? AND task_id=? AND status='applied'",
+    )
+    .bind(&command.project_id)
+    .bind(&command.task_id)
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(|error| format!("Manual acceptance patch lookup failed: {error}"))?;
+    let now = now_unix();
+    if latest_patch_at.is_some_and(|patched_at| now <= patched_at) {
+        return Err("PATCH_FRESHNESS_CONFLICT: Manual attestation must occur after the latest applied patch".into());
+    }
+    let evidence = json!({
+        "kind":"manual_attestation",
+        "passed":command.passed,
+        "operator":"control_operator",
+        "operator_note":command.operator_note.trim(),
+        "evidence_reference":command.evidence_reference.trim(),
+        "attested_at_unix":now,
+        "latest_applied_patch_at_unix":latest_patch_at,
+        "fresh_after_latest_patch":true
+    });
+    let updated = sqlx::query(
+        "UPDATE acceptance_test_links SET status=?,compiler_check_id=NULL,evidence_json=?,updated_at_unix=?
+         WHERE id=? AND project_id=? AND task_id=? AND test_kind='manual'"
+    )
+    .bind(if command.passed { "passed" } else { "failed" })
+    .bind(evidence.to_string()).bind(now)
+    .bind(&command.link_id).bind(&command.project_id).bind(&command.task_id)
+    .execute(&mut *connection).await
+    .map_err(|error| format!("Manual acceptance update failed: {error}"))?;
+    if updated.rows_affected() != 1 {
+        return Err(
+            "MAPPING_CONFLICT: Manual acceptance mapping changed during attestation".into(),
+        );
+    }
+    agent_control::record_event_in_transaction(
+        connection,
+        &command.project_id,
+        "acceptance.manual_evidence_attached",
+        Some(&command.link_id),
+        json!({
+            "task_id":command.task_id,
+            "criterion_id":criterion_id,
+            "passed":command.passed,
+            "operator":"control_operator",
+            "evidence_reference":command.evidence_reference.trim()
+        }),
+    )
+    .await
+    .map_err(|error| format!("Manual acceptance audit append failed: {error}"))?;
+    let linked_batches = sqlx::query_scalar::<_, String>(
+        "SELECT id FROM project_patch_batches WHERE project_id=? AND task_id=? AND status='applied' ORDER BY created_at,id"
+    )
+    .bind(&command.project_id).bind(&command.task_id)
+    .fetch_all(&mut *connection).await
+    .map_err(|error| format!("Manual acceptance patch lineage lookup failed: {error}"))?;
+    for batch_id in linked_batches {
+        crate::semantic_repair_lineage::record_in_transaction(
+            connection,
+            &command.project_id,
+            Some(&command.task_id),
+            &batch_id,
+            "verification_attached",
+            "Manual acceptance attestation attached to the task",
+            json!({
+                "acceptance_link_id":command.link_id,
+                "criterion_id":criterion_id,
+                "passed":command.passed,
+                "evidence_reference":command.evidence_reference.trim(),
+                "operator":"control_operator"
+            }),
+        )
+        .await
+        .map_err(|error| format!("Manual acceptance lineage append failed: {error}"))?;
+    }
+    Ok(json!({
+        "link_id":command.link_id,
+        "status":if command.passed { "passed" } else { "failed" },
+        "evidence":evidence,
+        "attestation_required_control_token":true
+    }))
+}
+
+
 pub async fn attach_acceptance_evidence_in_transaction(
     connection: &mut SqliteConnection,
     command: &AcceptanceEvidenceCommand,
