@@ -306,101 +306,12 @@ pub async fn history(
     State(state): State<Arc<AppState>>,
     Path(project_id): Path<String>,
 ) -> ApiResult {
-    agent_control::require_permission(&state, &project_id, "workspace.read", "project").await?;
-    if let Some(postgres) = state.postgres.as_ref() {
-        let result = postgres_history(&postgres.telemetry, &project_id)
-            .await
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        return Ok(Json(result));
-    }
-    let rows = sqlx::query(
-        r#"SELECT * FROM (
-            SELECT * FROM native_runtime_telemetry
-            WHERE project_id=?
-            ORDER BY observed_at_unix_ms DESC, id DESC LIMIT 300
-        ) ORDER BY observed_at_unix_ms ASC, id ASC"#,
-    )
-    .bind(&project_id)
-    .fetch_all(&state.agent_db)
-    .await
-    .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-
-    // Avoid one layer query per sample. Fetch layer rows in bounded groups so
-    // history remains efficient without materializing all 300 x 256 possible
-    // layer records in one unbounded result set.
-    let telemetry_ids = rows
-        .iter()
-        .map(|row| row.get::<String, _>("id"))
-        .collect::<Vec<_>>();
-    let mut layers_by_telemetry = HashMap::<String, Vec<Value>>::with_capacity(rows.len());
-    for id_batch in telemetry_ids.chunks(25) {
-        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-            "SELECT telemetry_id, layer_index, expert_count, resident_expert_count, invocation_count, cache_hit_count, cache_miss_count, eviction_count, transfer_bytes, transfer_duration_us, cpu_fallback_count FROM native_moe_layer_telemetry WHERE telemetry_id IN (",
-        );
-        let mut separated = query.separated(",");
-        for id in id_batch {
-            separated.push_bind(id.as_str());
-        }
-        separated.push_unseparated(") ORDER BY telemetry_id, layer_index");
-        let layer_rows = query
-            .build()
-            .fetch_all(&state.agent_db)
-            .await
-            .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
-        for layer in layer_rows {
-            let telemetry_id: String = layer.get("telemetry_id");
-            layers_by_telemetry
-                .entry(telemetry_id)
-                .or_default()
-                .push(json!({
-                    "layer_index": layer.get::<i64,_>("layer_index"),
-                    "expert_count": layer.get::<i64,_>("expert_count"),
-                    "resident_expert_count": layer.get::<i64,_>("resident_expert_count"),
-                    "invocation_count": layer.get::<i64,_>("invocation_count"),
-                    "cache_hit_count": layer.get::<i64,_>("cache_hit_count"),
-                    "cache_miss_count": layer.get::<i64,_>("cache_miss_count"),
-                    "eviction_count": layer.get::<i64,_>("eviction_count"),
-                    "transfer_bytes": layer.get::<i64,_>("transfer_bytes"),
-                    "transfer_duration_us": layer.get::<i64,_>("transfer_duration_us"),
-                    "cpu_fallback_count": layer.get::<i64,_>("cpu_fallback_count")
-                }));
-        }
-    }
-
-    let mut samples = Vec::with_capacity(rows.len());
-    for row in rows {
-        let id: String = row.get("id");
-        let layers = layers_by_telemetry.remove(&id).unwrap_or_default();
-        samples.push(json!({
-            "id": id,
-            "runtime_instance_id": row.get::<String,_>("runtime_instance_id"),
-            "model_fingerprint": row.get::<String,_>("model_fingerprint"),
-            "process_id": row.get::<i64,_>("process_id"),
-            "observed_at_unix_ms": row.get::<i64,_>("observed_at_unix_ms"),
-            "kv": {
-                "capacity_bytes": row.try_get::<Option<i64>,_>("kv_capacity_bytes").unwrap_or(None),
-                "used_bytes": row.try_get::<Option<i64>,_>("kv_used_bytes").unwrap_or(None),
-                "occupied_cells": row.try_get::<Option<i64>,_>("kv_occupied_cells").unwrap_or(None),
-                "total_cells": row.try_get::<Option<i64>,_>("kv_total_cells").unwrap_or(None),
-                "type_k": row.try_get::<Option<String>,_>("kv_type_k").unwrap_or(None),
-                "type_v": row.try_get::<Option<String>,_>("kv_type_v").unwrap_or(None)
-            },
-            "moe": {
-                "cache_capacity_bytes": row.try_get::<Option<i64>,_>("moe_cache_capacity_bytes").unwrap_or(None),
-                "cache_resident_bytes": row.try_get::<Option<i64>,_>("moe_cache_resident_bytes").unwrap_or(None),
-                "cache_hits": row.try_get::<Option<i64>,_>("moe_cache_hits").unwrap_or(None),
-                "cache_misses": row.try_get::<Option<i64>,_>("moe_cache_misses").unwrap_or(None),
-                "cache_evictions": row.try_get::<Option<i64>,_>("moe_cache_evictions").unwrap_or(None),
-                "cpu_fallbacks": row.try_get::<Option<i64>,_>("moe_cpu_fallbacks").unwrap_or(None),
-                "transfer_bytes": row.try_get::<Option<i64>,_>("moe_transfer_bytes").unwrap_or(None),
-                "transfer_duration_us": row.try_get::<Option<i64>,_>("moe_transfer_duration_us").unwrap_or(None),
-                "prefetch_hits": row.try_get::<Option<i64>,_>("moe_prefetch_hits").unwrap_or(None),
-                "prefetch_misses": row.try_get::<Option<i64>,_>("moe_prefetch_misses").unwrap_or(None)
-            },
-            "layers": layers
-        }));
-    }
-    Ok(Json(json!({ "samples": samples, "count": samples.len() })))
+    agent_control::require_permission(&state,&project_id,"workspace.read","project").await?;
+    let postgres=state.postgres.as_ref()
+        .ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Telemetry pool is unavailable"))?;
+    let result=postgres_history(&postgres.telemetry,&project_id).await
+        .map_err(|error|err(StatusCode::INTERNAL_SERVER_ERROR,error))?;
+    Ok(Json(result))
 }
 
 fn chrono_unix() -> i64 {
