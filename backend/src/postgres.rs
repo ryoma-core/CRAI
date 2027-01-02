@@ -8015,6 +8015,45 @@ pub async fn pg_update_retrieval_run_metadata(
     Ok(true)
 }
 
+/// Renew a fenced Studio DAG dispatch lease in PostgreSQL.
+pub async fn pg_renew_agent_task_dispatch_lease(
+    pool: &PgPool,
+    dispatch_id: &str,
+    project_id: &str,
+    lease_owner: &str,
+    lease_epoch: i64,
+    now_unix: i64,
+    renewed_until_unix: i64,
+) -> Result<bool, String> {
+    if dispatch_id.trim().is_empty()
+        || project_id.trim().is_empty()
+        || lease_owner.trim().is_empty()
+        || lease_epoch < 1
+        || renewed_until_unix < now_unix
+    {
+        return Err("Invalid Agent Task dispatch lease renewal arguments".to_owned());
+    }
+    let updated = sqlx::query(
+        "UPDATE agent.agent_task_dispatches
+         SET lease_expires_at_unix=GREATEST(lease_expires_at_unix,$1),
+             updated_at_unix=$2
+         WHERE id=$3 AND project_id=$4
+           AND status IN ('claimed','running')
+           AND lease_owner=$5 AND lease_epoch=$6
+           AND lease_expires_at_unix >= $2",
+    )
+    .bind(renewed_until_unix)
+    .bind(now_unix)
+    .bind(dispatch_id)
+    .bind(project_id)
+    .bind(lease_owner)
+    .bind(lease_epoch)
+    .execute(pool)
+    .await
+    .map_err(|error| format!("PostgreSQL Agent Task dispatch lease renewal failed: {error}"))?;
+    Ok(updated.rows_affected() == 1)
+}
+
 pub async fn pg_link_execution_records_to_message(
     pool: &PgPool,
     message_id: &str,
