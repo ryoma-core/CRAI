@@ -977,21 +977,35 @@ pub async fn memory_hierarchy(
 }
 
 pub async fn get_profile(State(state): State<Arc<AppState>>) -> ApiResult {
-    let row = sqlx::query("SELECT personality_json, philosophy_json, communication_json, boundaries_json, updated_at FROM cognitive_profiles WHERE id = 'default'")
-        .fetch_optional(&state.agent_db).await
-        .map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e))?;
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    let row=if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Memory repository is unavailable"))?.agent;
+        sqlx::query("SELECT personality_json,philosophy_json,communication_json,boundaries_json,updated_at::text AS updated_at FROM agent.cognitive_profiles WHERE id='default'")
+            .fetch_optional(pool).await
+    }else{
+        sqlx::query("SELECT personality_json,philosophy_json,communication_json,boundaries_json,updated_at FROM cognitive_profiles WHERE id='default'")
+            .fetch_optional(&state.agent_db).await
+    }.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
     let Some(row) = row else {
         return Ok(Json(
             json!({"profile":{"personality":{},"philosophy":{},"communication":{},"boundaries":{}},"configured":false}),
         ));
     };
-    let parse = |raw: String| serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| json!({}));
+    let parse = |raw: Value| raw;
+    let profile_values=if postgres_enabled {
+        (row.get::<Value,_>("personality_json"),row.get::<Value,_>("philosophy_json"),row.get::<Value,_>("communication_json"),row.get::<Value,_>("boundaries_json"))
+    }else{
+        (serde_json::from_str(&row.get::<String,_>("personality_json")).unwrap_or_else(|_|json!({})),
+         serde_json::from_str(&row.get::<String,_>("philosophy_json")).unwrap_or_else(|_|json!({})),
+         serde_json::from_str(&row.get::<String,_>("communication_json")).unwrap_or_else(|_|json!({})),
+         serde_json::from_str(&row.get::<String,_>("boundaries_json")).unwrap_or_else(|_|json!({})))
+    };
     Ok(Json(json!({
         "profile": {
-            "personality": parse(row.get("personality_json")),
-            "philosophy": parse(row.get("philosophy_json")),
-            "communication": parse(row.get("communication_json")),
-            "boundaries": parse(row.get("boundaries_json"))
+            "personality": parse(profile_values.0),
+            "philosophy": parse(profile_values.1),
+            "communication": parse(profile_values.2),
+            "boundaries": parse(profile_values.3)
         },
         "configured": true,
         "updated_at": row.get::<String, _>("updated_at")
@@ -1014,6 +1028,14 @@ pub async fn update_profile(
                 "Each profile section must be an object no larger than 8 KiB",
             ));
         }
+    }
+    let postgres_enabled=std::env::var("CRAI_POSTGRES_AGENT_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on"));
+    if postgres_enabled {
+        let pool=&state.postgres.as_ref().ok_or_else(||err(StatusCode::SERVICE_UNAVAILABLE,"PostgreSQL Cognitive Memory repository is unavailable"))?.agent;
+        sqlx::query("INSERT INTO agent.cognitive_profiles(id,personality_json,philosophy_json,communication_json,boundaries_json) VALUES('default',$1,$2,$3,$4) ON CONFLICT(id) DO UPDATE SET personality_json=EXCLUDED.personality_json,philosophy_json=EXCLUDED.philosophy_json,communication_json=EXCLUDED.communication_json,boundaries_json=EXCLUDED.boundaries_json,updated_at=now()")
+            .bind(&p.personality).bind(&p.philosophy).bind(&p.communication).bind(&p.boundaries)
+            .execute(pool).await.map_err(|e|err(StatusCode::INTERNAL_SERVER_ERROR,e))?;
+        return Ok(Json(json!({"saved":true,"configured":true,"storage":"postgresql"})));
     }
     let write_result = state.agent_writer.execute(
         "cognitive-profile-update",
