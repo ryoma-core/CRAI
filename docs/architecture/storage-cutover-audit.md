@@ -39,6 +39,22 @@ User writes require User reads, but the remaining flags still permit mixed per-d
 
 `backend/Cargo.toml` still enables SQLx `sqlite` and includes `rusqlite`. These dependencies may remain temporarily for explicitly isolated legacy import tooling or tests, but must not remain as production domain storage after cutover.
 
+## Implementation progress (2027-01-02)
+
+The following PostgreSQL Asset mutation paths now write their domain row and enqueue the corresponding Asset outbox event in the **same PostgreSQL transaction**:
+
+- Asset Project creation: `asset_projects` + `asset.project.created`.
+- Asset Project target-project relink/unlink: `asset_projects.target_project_id` + `asset.project.target_updated`.
+- Pairing-code creation: `asset_pairing_codes` + `asset.agent.pairing_code.created`.
+- Agent directory-registration commands: `asset_agent_commands` + `asset.agent_command.created`.
+- Game-project directory-registration commands: `asset_agent_commands` + `asset.agent_command.created`.
+
+Implementation commits:
+- `246bb611b72f1539732d0e7fd3946142329666e0`
+- `79146c9ec043d6d9e839668d376a184277e85f0b`
+
+These changes improve PostgreSQL transaction/outbox consistency only when the existing PostgreSQL feature gate is enabled. They **do not** complete the Asset cutover: SQLite branches remain, the PostgreSQL feature gate remains, and the full Agent/Asset worker/lease/recovery surface has not been migrated. Build, tests, database integration tests, and CI are not yet verified for these commits.
+
 ## Required migration sequence
 
 1. **Inventory and classify:** enumerate every production SQLite open/read/write, writer queue, schema initializer, background worker, and route. Mark each as domain persistence, immutable artifact/file access, legacy import-only, or test-only.
