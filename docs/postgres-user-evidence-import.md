@@ -196,3 +196,10 @@ Agent arbitration analytics are also routed by `CRAI_POSTGRES_AGENT_WRITES=1`: t
 When `CRAI_POSTGRES_AGENT_WRITES=1`, arbitration-label submission now validates the Developer verdict from PostgreSQL Agent role-state storage and persists the human label in `agent.agent_arbitration_labels`. The label insert, `runtime.domain_outbox` event, and project audit record are committed in one Agent PostgreSQL transaction. The outbox event is idempotent on the label ID and is the durable cross-domain publication signal for this operation.
 
 The SQLite route remains active when Agent PostgreSQL writes are disabled. This change does not move the legacy SQLite trusted-event ledger row into PostgreSQL `runtime.cross_system_events`; consumers should use the Agent domain outbox event for the PostgreSQL path. Do not claim full cross-system ledger parity or final cutover based on this change alone.
+
+
+### Asset Agent revocation PostgreSQL write routing
+
+With PostgreSQL Asset routing enabled, Agent revocation now updates the Agent status, releases its running jobs, fails pending/running commands, writes the project audit record when linked, and enqueues the `asset.agent.revoked` domain event in one Agent PostgreSQL transaction. The outbox idempotency key is scoped to the Agent ID and revocation timestamp. The SQLite Writer path remains in use when PostgreSQL Asset routing is disabled.
+
+This PostgreSQL path publishes through the domain outbox; it does not itself append a row to the legacy SQLite `cross_system_events` ledger. Full cross-system ledger parity and consumer reconciliation remain separate cutover requirements.
