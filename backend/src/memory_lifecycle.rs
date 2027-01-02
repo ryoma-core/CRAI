@@ -295,22 +295,13 @@ pub async fn store_retrieval_items(
 /// Requests are split into bounded atomic batches to keep queue latency predictable;
 /// every batch remains idempotent on (run_id, source_kind, source_id).
 pub async fn store_retrieval_items_queued(
-    writer:&crate::sqlite_writer::SqliteWriteQueue,
+    _writer:&crate::sqlite_writer::SqliteWriteQueue,
     postgres:Option<&sqlx::PgPool>,
     run_id:String,
     items:Vec<RetrievalMemoryItem>,
 )->Result<usize,String>{
-    if std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")){
-        let pool=postgres.ok_or_else(||"PostgreSQL Working Memory repository is unavailable".to_owned())?;
-        return store_retrieval_items_postgres(pool,&run_id,items).await;
-    }
-    store_retrieval_items_queued_with_budget(
-        writer,
-        run_id,
-        items,
-        WorkingMemoryBudget::from_environment(),
-    )
-    .await
+    let pool=postgres.ok_or_else(||"PostgreSQL Working Memory repository is unavailable".to_owned())?;
+    store_retrieval_items_postgres(pool,&run_id,items).await
 }
 
 /// Persist retrieved evidence with the same per-run/global byte budgets as SQLite.
@@ -497,56 +488,32 @@ pub async fn load_retrieval_items(
 
 /// Queue the terminal cleanup mutation through the User DB single-writer.
 pub async fn release_run_queued(
-    writer:&crate::sqlite_writer::SqliteWriteQueue,
+    _writer:&crate::sqlite_writer::SqliteWriteQueue,
     run_id:String,
     postgres:Option<&sqlx::PgPool>,
 )->Result<u64,String>{
-    if std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")){
-        let pool=postgres.ok_or_else(||"PostgreSQL Working Memory repository is unavailable".to_owned())?;
-        let result=sqlx::query("DELETE FROM user_domain.working_memory_entries WHERE run_id=$1")
-            .bind(run_id).execute(pool).await.map_err(|e|e.to_string())?;
-        return Ok(result.rows_affected());
-    }
-    let result = writer
-        .execute(
-            "working-memory-release",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "DELETE FROM working_memory_entries WHERE run_id = ?",
-                vec![crate::sqlite_writer::SqliteValue::Text(run_id)],
-            )],
-        )
-        .await?;
-    Ok(result.rows_affected)
+    let pool=postgres.ok_or_else(||"PostgreSQL Working Memory repository is unavailable".to_owned())?;
+    let result=sqlx::query("DELETE FROM user_domain.working_memory_entries WHERE run_id=$1")
+        .bind(run_id).execute(pool).await.map_err(|e|e.to_string())?;
+    Ok(result.rows_affected())
 }
 
 /// Reconcile terminal QueryExecutions through the User DB single-writer.
 pub async fn reconcile_terminal_runs_queued(
-    writer:&crate::sqlite_writer::SqliteWriteQueue,
+    _writer:&crate::sqlite_writer::SqliteWriteQueue,
     postgres:Option<&sqlx::PgPool>,
 )->Result<u64,String>{
-    if std::env::var("CRAI_POSTGRES_USER_WRITES").is_ok_and(|v|matches!(v.trim().to_ascii_lowercase().as_str(),"1"|"true"|"yes"|"on")){
-        let pool=postgres.ok_or_else(||"PostgreSQL Working Memory repository is unavailable".to_owned())?;
-        let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d|d.as_secs().min(i64::MAX as u64) as i64).unwrap_or_default();
-        let result=sqlx::query("DELETE FROM user_domain.working_memory_entries entry WHERE entry.expires_at_unix<=$1 OR EXISTS(SELECT 1 FROM evidence.query_executions execution WHERE execution.id=entry.run_id AND execution.status IN ('answered','interrupted','failed'))")
-            .bind(now).execute(pool).await.map_err(|e|e.to_string())?;
-        return Ok(result.rows_affected());
-    }
-    let result = writer
-        .execute(
-            "working-memory-reconcile",
-            vec![crate::sqlite_writer::WriteStatement::new(
-                "DELETE FROM working_memory_entries
-             WHERE expires_at_unix <= unixepoch()
-                OR EXISTS (
-                    SELECT 1 FROM query_executions execution
-                    WHERE execution.id = working_memory_entries.run_id
-                      AND execution.status IN ('answered', 'interrupted', 'failed')
-                )",
-                vec![],
-            )],
-        )
-        .await?;
-    Ok(result.rows_affected)
+    let pool=postgres.ok_or_else(||"PostgreSQL Working Memory repository is unavailable".to_owned())?;
+    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
+        .map(|d|d.as_secs().min(i64::MAX as u64) as i64).unwrap_or_default();
+    let result=sqlx::query(
+        "DELETE FROM user_domain.working_memory_entries entry
+         WHERE entry.expires_at_unix<=$1
+            OR EXISTS(SELECT 1 FROM evidence.query_executions execution
+                      WHERE execution.id=entry.run_id
+                        AND execution.status IN ('answered','interrupted','failed'))"
+    ).bind(now).execute(pool).await.map_err(|e|e.to_string())?;
+    Ok(result.rows_affected())
 }
 
 pub fn spawn_cleanup_worker_postgres(pool: sqlx::PgPool) {
