@@ -238,3 +238,10 @@ The mapped parity API independently enforces the same full-coverage gate before 
 ### Cross-system projection rebuild response semantics
 
 The PostgreSQL projection rebuild endpoint now returns a conflict response when the rebuilt checkpoint is `incomplete` or `integrity_failed`, while preserving the complete verification report in the response body. HTTP success is reserved for a fully verified cross-system ledger and project-audit chain. The rebuild remains read-only with respect to both immutable ledgers; it updates only the derived projection checkpoint.
+
+
+### Outbox consumer lease-loss handling
+
+Knowledge, Agent, and Asset consumers now distinguish a confirmed lease loss from a transient heartbeat error. If PostgreSQL reports that the exact worker/generation lease is no longer current, the consumer does not attempt an ACK or NACK using the stale lease. It logs that the projection result may be replayed under a new lease and leaves recovery to the normal expiry/claim path. ACK and NACK remain fenced by event ID, worker identity, lease generation, and unexpired lease.
+
+This does not make external projection side effects transactional with PostgreSQL. Projection handlers must remain idempotent because a worker can finish an external side effect immediately before losing its lease, then another worker can replay the event. This change prevents stale workers from treating a lost lease as a successful delivery; it does not claim exactly-once execution.
