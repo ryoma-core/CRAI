@@ -68,6 +68,18 @@ Implementation commit: `feacf8080b0aefd91083b0c6ebc3d1b89a9081e2`.
 
 This is a bounded workflow cutover, not a full Agent cutover. Other Agent Control routes/helpers and the broader application still retain SQLite paths; PostgreSQL startup is still optional. No Build, tests, or CI result is claimed for this change.
 
+### 7. Project audit append path is PostgreSQL-only
+
+The shared `record_event_as` path no longer reads the SQLite audit head or submits audit writes to the SQLite writer queue. It now:
+
+- Requires the PostgreSQL runtime pool and fails closed with HTTP 503 when it is unavailable.
+- Appends through `postgres_integrity::append_project_audit`, preserving the PostgreSQL project-scoped advisory lock and hash-chain contract.
+- Commits the audit append in an explicit PostgreSQL transaction.
+
+Implementation commit: `8999cb614d81783b84218f1e52bd8d58fcb5d8b4`.
+
+This removes one shared production SQLite audit-write route. The legacy SQLite statement builder and other Agent Control SQLite helpers remain and require separate caller-by-caller migration. Build, tests, and CI are not yet verified.
+
 ## Required migration sequence
 
 1. **Inventory and classify:** enumerate every production SQLite open/read/write, writer queue, schema initializer, background worker, and route. Mark each as domain persistence, immutable artifact/file access, legacy import-only, or test-only.
