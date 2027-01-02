@@ -383,6 +383,7 @@ pub async fn pg_register_domain_outbox_consumers(
     let required: Option<i32> = sqlx::query_scalar(
         "SELECT required_consumer_count FROM runtime.domain_outbox
          WHERE event_id=$1 AND processed_at IS NULL AND dead_lettered_at IS NULL
+           AND attempt_count=0 AND lease_owner IS NULL
          FOR UPDATE"
     ).bind(event_id).fetch_optional(&mut *tx).await.map_err(|e| e.to_string())?;
     let Some(required) = required else {
@@ -518,8 +519,24 @@ pub async fn pg_domain_outbox_health_report(
         "SELECT COUNT(*)::bigint FROM runtime.domain_outbox event
          WHERE event.domain=$1 AND event.processed_at IS NULL AND event.dead_lettered_at IS NULL
            AND event.required_consumer_count > 0
-           AND (SELECT COUNT(*) FROM runtime.domain_outbox_deliveries delivery
-                WHERE delivery.event_id=event.event_id) < event.required_consumer_count"
+           AND (
+             (SELECT COUNT(*) FROM runtime.domain_outbox_required_consumers required
+              WHERE required.event_id=event.event_id) <> event.required_consumer_count
+             OR
+             (SELECT COUNT(*) FROM runtime.domain_outbox_deliveries delivery
+              JOIN runtime.domain_outbox_required_consumers required
+                ON required.event_id=delivery.event_id AND required.consumer=delivery.consumer
+              WHERE delivery.event_id=event.event_id) < event.required_consumer_count
+           )"
+    ).bind(domain).fetch_one(pool).await.map_err(|e|e.to_string())?;
+    let unexpected_deliveries: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*)::bigint FROM runtime.domain_outbox_deliveries delivery
+         JOIN runtime.domain_outbox event ON event.event_id=delivery.event_id
+         WHERE event.domain=$1 AND event.required_consumer_count > 0
+           AND NOT EXISTS (
+             SELECT 1 FROM runtime.domain_outbox_required_consumers required
+             WHERE required.event_id=delivery.event_id AND required.consumer=delivery.consumer
+           )"
     ).bind(domain).fetch_one(pool).await.map_err(|e|e.to_string())?;
     Ok(serde_json::json!({
         "domain":domain,
@@ -529,7 +546,8 @@ pub async fn pg_domain_outbox_health_report(
         "dead_lettered":dead_lettered,"processed":processed,
         "requiring_consumers":requiring_consumers,
         "incomplete_consumer_delivery":incomplete_deliveries,
-        "requires_operator_attention":expired_leases>0 || exhausted>0 || dead_lettered>0
+        "unexpected_consumer_delivery":unexpected_deliveries,
+        "requires_operator_attention":expired_leases>0 || exhausted>0 || dead_lettered>0 || incomplete_deliveries>0 || unexpected_deliveries>0
     }))
 }
 
